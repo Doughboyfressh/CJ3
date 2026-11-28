@@ -41,21 +41,13 @@ skill chat_bench(subject) -> Any {
     let states = put(states,fields[0],[fields[1],edges])
   }
   if states[header[1]] == null { return null }
-  return [path,header[1],states,events,witness,width,raw,chat_data("sensor_" ++ name ++ ".txt"),chat_data("probes_" ++ name ++ ".txt")]
+  let tool = {"id":"bench/" ++ name,"kind":"bench","source":path,"input":"trace (" ++ join(events,", ") ++ ")","output":if witness == null { "binary reading" } else { witness },"read":instrument_bench,"data":[header[1],states]}
+  return [path,header[1],states,events,witness,width,raw,chat_data("sensor_" ++ name ++ ".txt"),chat_data("probes_" ++ name ++ ".txt"),tool]
 }
 
 skill bench_reading(bench,trace) -> Any {
   if bench == null { return null }
-  let states = bench[2]
-  let state = states[bench[1]]
-  if state == null { return null }
-  for event in split(trace) {
-    let target = state[1][event]
-    if target == null { return null }
-    let state = states[target]
-    if state == null { return null }
-  }
-  return state[0]
+  return instrument_call(bench[9],trace)
 }
 
 skill chat_bench_probe(bench,trace,channel) -> Any {

@@ -1,0 +1,79 @@
+# Sample anonymous sensor vectors on short action traces. The reference
+# observation is available separately and is consulted after selecting a trace.
+skill sensor_trials(bench) -> Any {
+  let trials = []
+  let pending = [""]
+  let i = 0
+  while i < len(pending) {
+    let trace = pending[i]
+    let i = i+1
+    let sample = bench_reading(bench,trace)
+    if sample == null { continue }
+    let trials = append(trials,[trace,split(sample,"/")[0]])
+    for event in bench[3] {
+      if len(pending) >= 32 { break }
+      let pending = append(pending,trim(trace ++ " " ++ event))
+    }
+  }
+  return trials
+}
+
+skill sensor_reference(bench,trace) -> Any {
+  return split(bench_reading(bench,trace),"/")[1]
+}
+
+skill sensor_calibrate(bench) -> Any {
+  let saved = read_file(bench[7])
+  if saved != null {
+    let rows = split(saved,"\n")
+    let ch = hm_number(rows[0])
+    if ch != null and ch >= 0 and ch < bench[5] and slice(saved,len(rows[0])+1,len(saved)) == bench[6] {
+      return [ch,["Reused channel " ++ str(ch+1) ++ " for " ++ bench[4] ++ " from the saved calibration."]]
+    }
+  }
+  let trials = sensor_trials(bench)
+  let candidates = range(0,bench[5])
+  let checked = {}
+  let outcomes = {}
+  let report = []
+  while len(candidates) > 0 {
+    let best = null
+    let score = 0
+    for trial in trials {
+      if checked[trial[0]] != null { continue }
+      let ones = 0
+      for ch in candidates {
+        if slice(trial[1],ch,ch+1) == "1" { let ones = ones+1 }
+      }
+      let value = 2*min(ones,len(candidates)-ones)
+      if (ones > 0 and outcomes["1"] == null) or (ones < len(candidates) and outcomes["0"] == null) { let value = value+1 }
+      if value > score { let best = trial let score = value }
+    }
+    if best == null { break }
+    let trace = best[0]
+    let bit = sensor_reference(bench,trace)
+    let checked = put(checked,trace,true)
+    let outcomes = put(outcomes,bit,true)
+    let remaining = []
+    for ch in candidates { if slice(best[1],ch,ch+1) == bit { let remaining = append(remaining,ch) } }
+    let candidates = remaining
+    let replay = if trace == "" { "reset" } else { "reset, then " ++ trace }
+    let report = append(report,replay ++ ": sensors " ++ best[1] ++ ", " ++ bench[4] ++ " " ++ bit ++ ".")
+  }
+  if len(candidates) != 1 or len(keys(outcomes)) != 2 {
+    return [null,append(report,"I could not establish a unique sensor using both reference outcomes within the probe budget.")]
+  }
+  let channel = candidates[0]
+  # Check the selected channel on remaining traces, including traces with
+  # identical sensor readings that could hide different reference outcomes.
+  for trial in trials {
+    if checked[trial[0]] == null and slice(trial[1],channel,channel+1) != sensor_reference(bench,trial[0]) {
+      return [null,append(report,"A validation trace contradicted the selected channel.")]
+    }
+  }
+  let summary = "Matched channel " ++ str(channel+1) ++ " to " ++ bench[4] ++ " across " ++ str(len(trials)) ++ " simulated traces."
+  if write_file(bench[7],str(channel) ++ "\n" ++ bench[6]) == null {
+    let summary = summary ++ " The calibration could not be saved."
+  }
+  return [channel,append(report,summary)]
+}

@@ -1,0 +1,128 @@
+# Finite propositional semantics. Each distinct clause is one Boolean atom.
+# A counterexample must satisfy every premise and falsify the conclusion.
+skill arg_words(text) -> Any {
+  let spaced = join(split(join(split(text,"(")," ( "),")")," ) ")
+  return split(spaced)
+}
+
+skill arg_parse(words) -> Any {
+  if len(words) == 0 { return null }
+  let depth = 0
+  let disj = null
+  let conj = null
+  let then_at = null
+  let closes = null
+  for i in range(0,len(words)) {
+    let w = words[i]
+    if w == "(" { let depth = depth+1 }
+    if w == ")" {
+      let depth = depth-1
+      if depth < 0 { return null }
+      if depth == 0 and closes == null { let closes = i }
+    }
+    if depth == 0 {
+      if w == "or" { let disj = i }
+      if w == "and" { let conj = i }
+      if w == "then" and then_at == null { let then_at = i }
+    }
+  }
+  if depth != 0 { return null }
+  if words[0] == "(" and closes == len(words)-1 { return arg_parse(slice(words,1,len(words)-1)) }
+  let cut = disj
+  let start = 0
+  if words[0] == "if" {
+    if then_at == null { return null }
+    let cut = then_at
+    let start = 1
+  } else if then_at != null { return null }
+  if cut == null { let cut = conj }
+  if cut != null {
+    let lhs = arg_parse(slice(words,start,cut))
+    let rhs = arg_parse(slice(words,cut+1,len(words)))
+    if lhs == null or rhs == null { return null }
+    return [words[cut],lhs,rhs]
+  }
+  if words[0] == "not" {
+    let child = arg_parse(slice(words,1,len(words)))
+    if child == null { return null }
+    return ["not",child]
+  }
+  for w in words {
+    if not hm_word(w) or contains(["if","then","not","(",")"],w) { return null }
+  }
+  return ["atom",join(words," ")]
+}
+
+skill arg_atoms(node,names) -> Any {
+  if node[0] == "atom" {
+    if not contains(names,node[1]) { let names = append(names,node[1]) }
+    return names
+  }
+  let names = arg_atoms(node[1],names)
+  if len(node) == 3 { let names = arg_atoms(node[2],names) }
+  return names
+}
+
+skill arg_value(node,values) -> Any {
+  let op = node[0]
+  if op == "atom" { return values[node[1]] }
+  let left = arg_value(node[1],values)
+  if op == "not" { return not left }
+  let right = arg_value(node[2],values)
+  if op == "then" { return not left or right }
+  if op == "or" { return left or right }
+  return left and right
+}
+
+skill chat_argument(st,text) -> Any {
+  if slice(text,0,15) != "check argument:" { return null }
+  let spec = trim(slice(text,15,len(text)))
+  let usage = "Write 'Check argument: If a then b. A. Therefore b.' Use and, or, not, and parentheses to group clauses."
+  let parts = split(spec,". therefore ")
+  if len(parts) != 2 or len(spec) > 1024 { return [usage,st,false] }
+  let names = []
+  let trees = []
+  for sentence in append(split(parts[0],"."),parts[1]) {
+    let words = arg_words(trim(sentence))
+    if len(words) > 96 { return [usage,st,false] }
+    let node = arg_parse(words)
+    if node == null { return [usage,st,false] }
+    let names = arg_atoms(node,names)
+    let trees = append(trees,node)
+  }
+  if len(names) > 10 { return ["I can check up to ten distinct propositions in one argument.",st,false] }
+  let premises = slice(trees,0,len(trees)-1)
+  let conclusion = trees[len(trees)-1]
+  let consistent = 0
+  let failing = 0
+  let witness = null
+  for mask in range(0,2^len(names)) {
+    let values = {}
+    let bits = mask
+    for name in names {
+      let values = put(values,name,bits%2 == 1)
+      let bits = bits//2
+    }
+    let fits = true
+    for node in premises { if not arg_value(node,values) { let fits = false break } }
+    if not fits { continue }
+    let consistent = consistent+1
+    if not arg_value(conclusion,values) {
+      let failing = failing+1
+      if witness == null { let witness = values }
+    }
+  }
+  let reply = "The conclusion follows from the stated premises."
+  let reason = "In all " ++ str(consistent) ++ " assignments satisfying the premises, the conclusion is true."
+  if consistent == 1 { let reason = "The only assignment satisfying every premise also satisfies the conclusion." }
+  if consistent == 0 {
+    let reply = "The premises are inconsistent."
+    let reason = "No truth assignment satisfies every premise."
+  } else if failing > 0 {
+    let reply = "The conclusion does not follow from the stated premises."
+    let facts = []
+    for name in names { let facts = append(facts,name ++ " = " ++ if witness[name] { "true" } else { "false" }) }
+    let reason = "Counterexample: " ++ join(facts,", ") ++ ". Every premise is true and the conclusion is false."
+  }
+  return [reply ++ "\n" ++ reason,put(put(st,"argument_reason",reason),"program_result",reply),false]
+}

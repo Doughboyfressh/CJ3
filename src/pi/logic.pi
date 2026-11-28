@@ -137,6 +137,10 @@ skill prove(goals, s, kb, depth, gen, limit) -> Any {
     let c = rename(clause, gen)
     let s2 = unify(g, c[0], s)
     if s2 != null {
+      if len(c[1]) == 0 and s2["!support"] != null {
+        let evidence = s2["!support"]
+        if not contains(evidence,c[0]) { let s2 = put(s2,"!support",append(evidence,c[0])) }
+      }
       let r = prove(c[1] ++ rest, s2, kb, depth - 1, gen, limit - len(out))
       let out = out ++ r[0]
       let gen = r[1]

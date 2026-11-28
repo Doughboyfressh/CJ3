@@ -1,0 +1,100 @@
+# Keep attributed statements separate from the user's facts. Ordinary
+# yes/no questions may use both, with the premises of a successful proof.
+skill evidence_clause(st,claim) -> Any {
+  if ends(trim(claim),"?") { return null }
+  let parsed = parse(st,claim)
+  if parsed == null or parsed[0] != "stmt" { return null }
+  return parsed
+}
+
+skill evidence_support(kb,goal) -> Any {
+  let result = prove([goal],{"!support":[]},kb,40,0,1)
+  if len(result[0]) == 0 { return null }
+  return result[0][0]["!support"]
+}
+
+skill chat_evidence(st,line) -> Any {
+  let text = lower(trim(line))
+  if slice(text,0,13) == "according to " {
+    let parts = split(slice(line,13,len(line)),",")
+    if len(parts) < 2 { return ["Give the source name, a comma, and its statement.",st,false] }
+    let label = trim(parts[0])
+    let claim = trim(join(slice(parts,1,len(parts)),","))
+    if label == "" or contains(line,"|") or evidence_clause(st,claim) == null {
+      return ["Give a source and a statement about a kind, property, ability, or relationship I can read.",st,false]
+    }
+    if not rt_append_file(chat_data("attributed_facts.txt"),"\n" ++ label ++ " | " ++ claim ++ "\n") {
+      return ["I could not save the attributed statement.",st,false]
+    }
+    let reply = "Recorded the statement from " ++ label ++ "."
+    let pending = st["prob_pending"]
+    if pending != null and pending[1][4] != null {
+      let resumed = chat_probability(st,pending[0])
+      if resumed[0] != pending[4] { return [reply ++ "\n" ++ resumed[0],resumed[1],false] }
+    }
+    return [reply,st,false]
+  }
+  let words = split(text)
+  if len(words) == 0 or not contains(["is","are","can","do","does"],words[0]) { return null }
+  let sources = evidence_book(st)
+  if sources == null { return null }
+  let result = evidence_match(sources,line)
+  if result == null { return null }
+  let reply = result[0]
+  let reason = join(result[2],"\n")
+  return [reply ++ "\n" ++ reason,put(put(st,"evidence_reason",reason),"program_result",reply),false]
+}
+
+skill evidence_book(st) -> Any {
+  let raw = read_file(chat_data("attributed_facts.txt"))
+  if raw == null { return null }
+  let book = st
+  let citations = {}
+  for row in split(raw,"\n") {
+    let parts = split(row," | ")
+    if len(parts) != 2 { continue }
+    let parsed = evidence_clause(book,parts[1])
+    if parsed == null { continue }
+    let book = note_names(book,parsed[2])
+    let facts = facts_of(parsed[1],parsed[2])
+    for phrase in facts[1] { let book = put(book,"phr",put(book["phr"],phrase[0],phrase[1])) }
+    for fact in facts[0] {
+      let key = join(fact,"|")
+      let refs = citations[key]
+      if refs == null { let refs = [] }
+      if not contains(refs,row) { let citations = put(citations,key,append(refs,row)) }
+      if not contains(book["facts"],fact) { let book = add_fact(book,fact) }
+    }
+  }
+  return [book,citations]
+}
+
+skill evidence_match(sources,line) -> Any {
+  let book = sources[0]
+  let citations = sources[1]
+  let query = parse(book,line)
+  if query == null or query[0] != "q" { return null }
+  let rel = {"isq":"kind_of","hasq":"prop","canq":"can_inh"}[query[1]]
+  if rel == null { return null }
+  let x = query[2][0][1]
+  let y = query[2][1][1]
+  let yes = evidence_support(book["kb"],[rel,x,y])
+  let no = null
+  if rel == "can_inh" { let no = evidence_support(book["kb"],["no_inh",x,y]) }
+  if yes == null and no == null { return null }
+  let reply = answer(book,query[1],query[2])
+  if yes != null and no != null { let reply = "The available statements support conflicting answers." }
+  let evidence = []
+  let cited = false
+  for proof in [yes,no] {
+    if proof == null { continue }
+    for fact in proof {
+      let refs = citations[join(fact,"|")]
+      if refs == null { let refs = ["Conversation | " ++ say_fact(book,fact)] } else { let cited = true }
+      for row in refs { if not contains(evidence,row) { let evidence = append(evidence,row) } }
+    }
+  }
+  if not cited { return null }
+  let value = if yes == null { false } else if no == null { true } else { null }
+  return [reply,value,evidence]
+}

@@ -1,0 +1,283 @@
+# Groups summarize disjoint cases. A missing label is unknown. Each named
+# group has one current count, so replaying a correction never adds cases.
+skill prob_group(row) -> Any {
+  let fields = split(row,"|")
+  if len(fields) != 4 and len(fields) != 5 { return null }
+  let study = trim(fields[0])
+  let group = trim(fields[1])
+  let count = hm_number(trim(fields[2]))
+  if study == "" or group == "" or count == null or count < 0 { return null }
+  let known = {}
+  if trim(fields[3]) != "unknown" {
+    for literal in split(fields[3],",") {
+      let node = arg_parse(arg_words(trim(literal)))
+      if node == null { return null }
+      let value = true
+      if node[0] == "not" { let node = node[1] let value = false }
+      if node[0] != "atom" or known[node[1]] != null { return null }
+      let known = put(known,node[1],value)
+    }
+  }
+  let entity = null
+  if len(fields) == 5 {
+    let entity = trim(fields[4])
+    if count != 1 or not hm_word(entity) { return null }
+  }
+  return [study,group,count,known,entity]
+}
+
+skill prob_groups(study) -> Any {
+  let raw = read_file(chat_data("cohort_groups.txt"))
+  let groups = {}
+  if raw == null { return groups }
+  for row in split(raw,"\n") {
+    if trim(row) == "" { continue }
+    let cells = split(row," | ")
+    if len(cells) == 7 and cells[0] == "@split" {
+      if cells[1] != study { continue }
+      let group = groups[cells[2]]
+      if group == null { continue }
+      let revised = []
+      for leaf in group {
+        if str(leaf[2]) != cells[3] or prob_labels(leaf[3]) != cells[4] {
+          let revised = append(revised,leaf)
+          continue
+        }
+        let yes = hm_number(cells[6])
+        let name = cells[5]
+        if yes == null or yes < 0 or yes > leaf[2] or leaf[3][name] != null {
+          let revised = append(revised,leaf)
+          continue
+        }
+        if yes > 0 { let revised = append(revised,[study,leaf[1],yes,put(leaf[3],name,true),leaf[4]]) }
+        if yes < leaf[2] { let revised = append(revised,[study,leaf[1],leaf[2]-yes,put(leaf[3],name,false),leaf[4]]) }
+      }
+      let groups = put(groups,cells[2],revised)
+      continue
+    }
+    let data = prob_group(row)
+    if data != null and data[0] == study { let groups = put(groups,data[1],[data]) }
+  }
+  return groups
+}
+
+skill prob_labels(known) -> Any {
+  let parts = []
+  for name in sort(keys(known)) {
+    let label = if known[name] { name } else { "not " ++ name }
+    let parts = append(parts,label)
+  }
+  return if len(parts) == 0 { "unknown" } else { join(parts,", ") }
+}
+
+# For a partial record enumerate the attainable categories: outside the
+# condition, condition with event false, and condition with event true.
+skill prob_categories(names,known,event,condition) -> Any {
+  let unknown = []
+  for name in names { if known[name] == null { let unknown = append(unknown,name) } }
+  let possible = [false,false,false]
+  let categories = []
+  for mask in range(0,2^len(unknown)) {
+    let values = known
+    let bits = mask
+    for name in unknown {
+      let values = put(values,name,bits%2 == 1)
+      let bits = bits//2
+    }
+    let category = 0
+    if condition == null or arg_value(condition,values) {
+      let category = if arg_value(event,values) { 2 } else { 1 }
+    }
+    if category == 0 { let possible = [true,possible[1],possible[2]] }
+    if category == 1 { let possible = [possible[0],true,possible[2]] }
+    if category == 2 { let possible = [possible[0],possible[1],true] }
+    let categories = append(categories,category)
+  }
+  # Evaluate one-bit counterfactuals under the same assignment of the
+  # remaining labels. This still detects informative labels in an XOR.
+  let best = 0
+  let label = null
+  for i in range(0,len(unknown)) {
+    let stride = 2^i
+    let flips = 0
+    for mask in range(0,len(categories)) {
+      if (mask//stride)%2 == 0 and categories[mask] != categories[mask+stride] { let flips = flips+1 }
+    }
+    let influence = flips*(2048//len(categories))
+    if influence > best { let best = influence let label = unknown[i] }
+  }
+  return [possible,label,best]
+}
+
+skill prob_threshold(text) -> Any {
+  let text = trim(text)
+  let den = 1
+  if ends(text,"%") {
+    let den = 100
+    let text = trim(slice(text,0,len(text)-1))
+  } else {
+    let parts = split(text,"/")
+    if len(parts) > 2 { return null }
+    if len(parts) == 2 {
+      let den = hm_number(trim(parts[1]))
+      let text = trim(parts[0])
+    }
+  }
+  let n = hm_number(text)
+  if den == null or den <= 0 or n == null or n < 0 or n > den { return null }
+  return qty_times([n,den],1,1)
+}
+
+skill prob_passes(value,threshold,comparison) -> Any {
+  let left = value[0]*threshold[1]
+  let right = threshold[0]*value[1]
+  if comparison == "above" { return left > right }
+  if comparison == "below" { return left < right }
+  if comparison == "at least" { return left >= right }
+  return left <= right
+}
+
+skill chat_probability(st,text) -> Any {
+  let open = st["prob_pending"]
+  if open != null and ends(text," of them") {
+    let yes = qty_spoken(trim(slice(text,0,len(text)-8)))
+    let row = open[1]
+    if yes == null or yes < 0 or yes > row[2] { return ["Give a count from 0 through " ++ str(row[2]) ++ ".",st,false] }
+    let leaves = prob_groups(row[0])[row[1]]
+    let current = false
+    if leaves != null {
+      for leaf in leaves {
+        if leaf[2] == row[2] and prob_labels(leaf[3]) == prob_labels(row[3]) { let current = true }
+      }
+    }
+    if not current { return chat_probability(put(st,"prob_pending",null),open[0]) }
+    let record = join(["@split",row[0],row[1],str(row[2]),prob_labels(row[3]),open[2],str(yes)]," | ")
+    if not rt_append_file(chat_data("cohort_groups.txt"),"\n" ++ record ++ "\n") { return ["Could not save the label count.",st,false] }
+    return chat_probability(put(st,"prob_pending",null),open[0])
+  }
+  if slice(text,0,5) == "case " {
+    let cells = split(slice(text,5,len(text)),"|")
+    if len(cells) != 3 or not hm_word(trim(cells[1])) { return ["Use 'case STUDY | NAME | labels' for a named individual.",st,false] }
+    let name = trim(cells[1])
+    let text = "cohort " ++ trim(cells[0]) ++ " | case " ++ name ++ " | 1 | " ++ trim(cells[2]) ++ " | " ++ name
+  }
+  if slice(text,0,7) == "cohort " {
+    let row = trim(slice(text,7,len(text)))
+    let group = prob_group(row)
+    if group == null { return ["Use 'cohort STUDY | GROUP | COUNT | label, not other label' or use 'unknown' for missing labels.",st,false] }
+    if not rt_append_file(chat_data("cohort_groups.txt"),"\n" ++ row ++ "\n") { return ["Could not save the group.",st,false] }
+    if open != null and open[1][0] == group[0] { return chat_probability(put(st,"prob_pending",null),open[0]) }
+    return ["Saved group " ++ group[1] ++ " in " ++ group[0] ++ ".",st,false]
+  }
+  let prefix = "probability of "
+  let original = text
+  let comparison = null
+  let threshold = null
+  if slice(text,0,22) == "is the probability of " {
+    let text = slice(text,7,len(text))
+    for op in ["above","below","at least","at most"] {
+      let pair = split(text," " ++ op ++ " ")
+      if len(pair) == 2 {
+        let comparison = op
+        let text = pair[0]
+        let threshold = prob_threshold(pair[1])
+        break
+      }
+    }
+    if threshold == null { return ["End the question with a comparison such as 'above 10%' or 'at least 1/4'.",st,false] }
+  }
+  if slice(text,0,len(prefix)) != prefix { return null }
+  let parts = split(slice(text,len(prefix),len(text))," in ")
+  let usage = "Use 'probability of EVENT given CONDITION in STUDY'. The condition is optional."
+  if len(parts) != 2 or trim(parts[1]) == "" or len(parts[0]) > 512 { return [usage,st,false] }
+  let spec = split(parts[0]," given ")
+  let event = arg_parse(arg_words(spec[0]))
+  if event == null or len(spec) > 2 { return [usage,st,false] }
+  let names = arg_atoms(event,[])
+  let condition = null
+  if len(spec) == 2 {
+    let condition = arg_parse(arg_words(spec[1]))
+    if condition == null { return [usage,st,false] }
+    let names = arg_atoms(condition,names)
+  }
+  if len(names) > 10 { return ["I can resolve at most ten propositions per probability question.",st,false] }
+  let st = put(st,"prob_pending",null)
+  let groups = prob_groups(trim(parts[1]))
+  if len(keys(groups)) == 0 { return ["I have no recorded groups for that study.",st,false] }
+  let must_true = 0
+  let can_true = 0
+  let must_false = 0
+  let can_false = 0
+  let must_condition = 0
+  let total = 0
+  let best = 0
+  let inquiry = null
+  let leaves = []
+  for key in sort(keys(groups)) { let leaves = leaves ++ groups[key] }
+  let sources = null
+  let basis = []
+  for row in leaves {
+    let known = row[3]
+    if row[4] != null {
+      if sources == null { let sources = evidence_book(st) }
+      for name in names {
+        if known[name] != null or sources == null { continue }
+        let phrase = split(name)
+        if len(phrase) < 2 or not contains(["can","is","has"],phrase[0]) { continue }
+        let tail = join(slice(phrase,1,len(phrase))," ")
+        let question = if phrase[0] == "has" { "Does " ++ cap(row[4]) ++ " have " ++ tail } else { cap(phrase[0]) ++ " " ++ cap(row[4]) ++ " " ++ tail }
+        let answer = evidence_match(sources,question ++ "?")
+        if answer == null { continue }
+        if answer[1] != null { let known = put(known,name,answer[1]) }
+        else {
+          let clash = "Sources disagree about " ++ row[4] ++ ": " ++ name ++ "."
+          if not contains(basis,clash) { let basis = append(basis,clash) }
+        }
+        for ref in answer[2] { if not contains(basis,ref) { let basis = append(basis,ref) } }
+      }
+    }
+    let n = row[2]
+    let analysis = prob_categories(names,known,event,condition)
+    let possibilities = analysis[0]
+    let score = n*analysis[2]
+    if score > best { let best = score let inquiry = [original,row,analysis[1]] }
+    let total = total+n
+    if possibilities[2] { let can_true = can_true+n }
+    if possibilities[1] { let can_false = can_false+n }
+    if possibilities == [false,false,true] { let must_true = must_true+n }
+    if possibilities == [false,true,false] { let must_false = must_false+n }
+    if not possibilities[0] { let must_condition = must_condition+n }
+  }
+  if can_true+can_false == 0 {
+    let reply = "The probability is undefined: no recorded case can satisfy the condition."
+    if len(basis) > 0 { let reply = reply ++ "\n" ++ join(basis,"\n") }
+    return [reply,put(put(st,"number_reason",reply),"program_result",reply),false]
+  }
+  let low = [1,1]
+  let high = [0,1]
+  if must_true+can_false > 0 { let low = qty_times([must_true,must_true+can_false],1,1) }
+  if can_true+must_false > 0 { let high = qty_times([can_true,can_true+must_false],1,1) }
+  let reply = if low == high { "Recorded probability: " ++ qty_show(low) ++ "." } else { "The recorded labels allow probabilities from " ++ qty_show(low) ++ " to " ++ qty_show(high) ++ "." }
+  let reason = "Across " ++ str(total) ++ " recorded cases, " ++ str(must_true) ++ " must satisfy both event and condition, and " ++ str(can_true) ++ " could. For " ++ str(must_false) ++ " cases the condition must hold and the event must fail; that combination is possible for " ++ str(can_false) ++ "."
+  if len(basis) > 0 { let reason = reason ++ "\n" ++ join(basis,"\n") }
+  let unresolved = low != high
+  if comparison != null {
+    let left = prob_passes(low,threshold,comparison)
+    let right = prob_passes(high,threshold,comparison)
+    let unresolved = left != right
+    let verdict = if unresolved { "The missing labels can change the decision." } else if left { "Yes." } else { "No." }
+    let reply = verdict ++ " " ++ reply
+    let reason = reason ++ " I compared both ends of the range with " ++ qty_show(threshold) ++ " (" ++ comparison ++ ")."
+  }
+  if condition != null and must_condition == 0 { let reply = reply ++ " These values require a nonempty conditioning group; it could also be empty." }
+  if len(basis) > 0 { let reply = reply ++ "\n" ++ join(basis,"\n") }
+  if inquiry != null and (unresolved or must_condition == 0) {
+    let row = inquiry[1]
+    let label = prob_labels(row[3])
+    let question = "Of the " ++ str(row[2]) ++ " cases in group " ++ row[1] ++ " (" ++ label ++ "), how many have " ++ inquiry[2] ++ "? Reply 'N of them'."
+    if row[4] != null { let question = "For " ++ cap(row[4]) ++ ", is the label '" ++ inquiry[2] ++ "' present? Reply '1 of them' or '0 of them'." }
+    let reply = reply ++ "\n" ++ question
+    let st = put(st,"prob_pending",inquiry ++ [question,reply])
+  }
+  return [reply,put(put(st,"number_reason",reason),"program_result",reply),false]
+}

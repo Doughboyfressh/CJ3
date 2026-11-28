@@ -1,6 +1,14 @@
 import "chatprofile.pi"
 import "chatneuron.pi"
 import "curvenet.pi"
+import "quantities.pi"
+import "measurements.pi"
+import "quantityenglish.pi"
+import "quantitygoals.pi"
+import "polynomials.pi"
+import "arguments.pi"
+import "probability.pi"
+import "evidence.pi"
 import "researchmemory.pi"
 import "heedlessons.pi"
 import "english.pi"
@@ -90,17 +98,25 @@ skill chat_handle(st,line) -> Any {
     if lesson != null { let questions = append(questions,hm_prompt(lesson[0][1],[lesson[0][0],lesson[1]])) }
     let goal = st["goal_request"]
     if goal != null { let questions = append(questions,goal["question"]) }
+    if st["prob_pending"] != null { let questions = append(questions,st["prob_pending"][3]) }
+    if st["qty_objective"] != null { let questions = append(questions,"I need a relationship from " ++ st["qty_objective"][0] ++ " to " ++ st["qty_objective"][5] ++ ".") }
+    if st["qty_pending_unit"] != null { let questions = append(questions,"How many " ++ st["qty_pending_unit"] ++ " should I use?") }
     if len(questions) == 0 { return ["There is no pending goal observation.",st,false] }
     return [join(questions,"\n"),st,false]
   }
   let why_number = text == "how did you get that number"
   let why_either = contains(["why","why will that work","why does that work","how did you get that"],text)
   if why_number or why_either {
+    if not why_number and st["evidence_reason"] != null { return [st["evidence_reason"],st,false] }
+    if not why_number and st["argument_reason"] != null { return [st["argument_reason"],st,false] }
     if st["number_reason"] != null { return [st["number_reason"],st,false] }
     if why_number { return ["Which calculation do you mean?",st,false] }
     if st["planning"] != null { return [chat_plan_reason(st),st,false] }
   }
   if text != "" { let st = put(st,"number_reason",null) }
+  let st = put(put(st,"argument_reason",null),"evidence_reason",null)
+  let argument = chat_argument(st,text)
+  if argument != null { return argument }
   let request = chat_lesson(text)
   for prefix in ["no, it should be ", "it should be ", "the correct answer is "] {
     if slice(text,0,len(prefix)) != prefix { continue }
@@ -120,6 +136,14 @@ skill chat_handle(st,line) -> Any {
     let note = if st["neuron_unsaved"] { " Some feedback is session-only." } else { "" }
     return ["Shared surprise estimate: " ++ str(value) ++ "/1024." ++ note,st,false]
   }
+  let probability = chat_probability(st,text)
+  if probability != null { return probability }
+  let hypothesis = chat_hypothesis(st,text)
+  if hypothesis != null { return hypothesis }
+  let estimate = chat_quantities(st,text)
+  if estimate != null { return estimate }
+  let symbolic = chat_polynomial(st,text)
+  if symbolic != null { return symbolic }
   let repair = chat_repair(st,text)
   if repair != null { return repair }
   let curve = chat_curve(st,text)
@@ -152,6 +176,8 @@ skill chat_handle(st,line) -> Any {
     let target = pending[2]
   }
   if request == null {
+    let sourced = chat_evidence(st,trim(line))
+    if sourced != null { return sourced }
     let fact = handle(st,line)
     let reply = fact[0]
     if reply != "I don't understand that yet." and reply != "Not as far as I know." and slice(reply,0,12) != "I don't know" { return fact }
@@ -253,6 +279,27 @@ skill chat_apply(st,text) -> Any {
 
 # An interpretation can name a Heed operation. Only transformations with an
 # actual numeric input enter that evaluator; learned text stays data elsewhere.
+# Reuse learned language interpretations as mathematical requests. An
+# alias can name a pure symbolic operation and accept a new expression.
+skill chat_learned_math(st,text,meaning) -> Any {
+  if meaning != null {
+    let turn = chat_polynomial(st,lower(meaning))
+    if turn != null { return turn }
+  }
+  let words = split(text)
+  for size in range(1,min(len(words),7)) {
+    let n = min(len(words),7)-size
+    let suffix = join(slice(words,n,len(words))," ")
+    let first = slice(suffix,0,1)
+    if not contains("0123456789x(-+",first) and not contains(suffix,"(") { continue }
+    let verb = chat_meaning(join(slice(words,0,n)," "))
+    if verb != null and contains(["calculate","simplify","solve","differentiate","integrate","verify identity"],lower(verb)) {
+      return chat_polynomial(st,lower(verb) ++ " " ++ suffix)
+    }
+  }
+  return null
+}
+
 skill chat_grounded(st,text,line) -> Any {
   let parts = split(text," on ")
   if len(parts) > 1 {
@@ -272,6 +319,8 @@ skill chat_grounded(st,text,line) -> Any {
     }
   }
   let meaning = chat_meaning(text)
+  let math = chat_learned_math(st,text,meaning)
+  if math != null { return math }
   if meaning != null { return [meaning,put(st,"program_result",meaning),false] }
   let words = split(text)
   if len(words) == 0 { return null }

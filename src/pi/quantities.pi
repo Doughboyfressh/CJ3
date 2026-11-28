@@ -1,0 +1,366 @@
+# A quantity is a nonnegative rational count of a named unit. Rates connect
+# units. Pi can follow rates in either direction if the divisor is positive.
+skill qty_gcd(a,b) -> Any {
+  while b != 0 {
+    let rem = a % b
+    let a = b
+    let b = rem
+  }
+  return a
+}
+
+skill qty_times(value,n,d) -> Any {
+  let a = qty_gcd(value[0],d)
+  let b = qty_gcd(n,value[1])
+  let num = (value[0]//a)*(n//b)
+  let den = (value[1]//b)*(d//a)
+  let scale = qty_gcd(num,den)
+  return [num//scale,den//scale]
+}
+
+skill qty_show(v) -> Any {
+  if v[1] == 1 { return str(v[0]) }
+  return str(v[0]) ++ "/" ++ str(v[1])
+}
+
+skill qty_unit(words) -> Any {
+  if len(words) == 0 { return null }
+  for word in words { if not hm_word(word) or word == "per" { return null } }
+  return join(words," ")
+}
+
+skill qty_amount(text) -> Any {
+  let words = split(trim(text))
+  if len(words) < 2 { return null }
+  let n = hm_number(words[0])
+  let unit = qty_unit(slice(words,1,len(words)))
+  if n == null or n < 0 or unit == null { return null }
+  return [n,unit]
+}
+
+# Learn a constant rate only when it explains at least three distinct input
+# sizes. Repeated copies of an observation cannot corroborate the hypothesis.
+skill qty_observation(text) -> Any {
+  let parts = split(text," in ")
+  if len(parts) != 2 { return null }
+  let a = qty_amount(parts[0])
+  let b = qty_amount(parts[1])
+  if a == null or b == null or b[0] == 0 or a[1] == b[1] { return null }
+  return [a,b]
+}
+
+skill qty_add_point(model,from,to,x,y,source) -> Any {
+  let ratio = qty_times([1,1],y,x)
+  if model == null { let model = [from,to,ratio,{},true,true,[]] }
+  let key = str(x)
+  let previous = model[3][key]
+  let consistent = model[5] and (previous == null or previous == y)
+  let sizes = put(model[3],key,y)
+  let sources = model[6]
+  if source != null and not contains(sources,source) { let sources = append(sources,source) }
+  return [from,to,model[2],sizes,model[4] and model[2] == ratio,consistent,sources]
+}
+
+skill qty_models() -> Any {
+  let history = read_file(chat_data("quantity_observations.txt"))
+  let models = {}
+  if history != null {
+    for line in split(history,"\n") {
+      let pair = qty_observation(line)
+      if pair == null { continue }
+      let a = pair[0]
+      let b = pair[1]
+      let key = b[1] ++ "|" ++ a[1]
+      let models = put(models,key,qty_add_point(models[key],b[1],a[1],b[0],a[0],null))
+    }
+  }
+  for d in measure_inventory() {
+    let key = d["from"] ++ "|" ++ d["to"]
+    for x in d["selected"] {
+      let model = qty_add_point(models[key],d["from"],d["to"],hm_number(x),d["values"][x],d["path"])
+      let models = put(models,key,model)
+    }
+  }
+  return models
+}
+
+# Try low-degree laws in increasing complexity. Interpolate using the first
+# d+1 distinct sizes, then verify every remaining observation exactly.
+skill qty_law(m) -> Any {
+  if m == null or not m[5] { return null }
+  let sizes = []
+  for key in keys(m[3]) { let sizes = append(sizes,hm_number(key)) }
+  let sizes = sort(sizes)
+  if len(sizes) < 3 { return null }
+  if m[4] { return poly_normal([0,m[2][0]],m[2][1]) }
+  for degree in range(0,4) {
+    if len(sizes) < degree+3 { break }
+    let law = [[0],1]
+    for i in range(0,degree+1) {
+      let term = [[m[3][str(sizes[i])]],1]
+      for j in range(0,degree+1) {
+        if i == j { continue }
+        let basis = poly_normal([0-sizes[j],1],sizes[i]-sizes[j])
+        if basis == null { return null }
+        let term = poly_mul(term,basis)
+        if term == null { return null }
+      }
+      let law = poly_add(law,term,1)
+      if law == null { return null }
+    }
+    let fits = true
+    for x in sizes {
+      let predicted = poly_at(law,[[x],1])
+      if predicted != [[m[3][str(x)]],1] { let fits = false break }
+    }
+    if fits { return law }
+  }
+  return null
+}
+
+# A short function name is available only when its output has one observed
+# input unit. The qualified form disambiguates distinct relationships.
+skill qty_functions() -> Any {
+  let models = qty_models()
+  let functions = {}
+  for key in keys(models) {
+    let model = models[key]
+    let name = join(split(model[1]),"_")
+    let qualified = name ++ "_from_" ++ join(split(model[0]),"_")
+    let law = qty_law(model)
+    let description = "Fitted " ++ model[1] ++ " from " ++ model[0] ++ " using " ++ str(len(keys(model[3]))) ++ " distinct observed sizes."
+    if len(model[6]) > 0 { let description = description ++ " Source: " ++ join(model[6],", ") ++ "." }
+    let entry = [law,description]
+    let functions = put(functions,qualified,entry)
+    if functions[name] == null { let functions = put(functions,name,entry) }
+    else { let functions = put(functions,name,[null,"Ambiguous output unit. Use OUTPUT_from_INPUT(x) to identify the relationship."]) }
+  }
+  return functions
+}
+
+# Both directions of a fitted relationship carry the same evidence. Explicit
+# scenario assumptions take priority, including zero rates with no inverse.
+skill qty_learned_edges(models,assumed) -> Any {
+  let edges = []
+  for key in keys(models) {
+    let m = models[key]
+    let law = qty_law(m)
+    if law == null { continue }
+    let reverse = m[1] ++ "|" ++ m[0]
+    if assumed[key] != null or assumed[reverse] != null { continue }
+    let provenance = if len(m[6]) > 0 { " Source: " ++ join(m[6],", ") ++ "." } else { "" }
+    if not m[4] {
+      let source = " Fitted to " ++ str(len(keys(m[3]))) ++ " distinct observed group sizes." ++ provenance
+      let edges = append(edges,[m[0],m[1],null,null,source,law])
+      continue
+    }
+    let source = " Rate inferred from " ++ str(len(keys(m[3]))) ++ " distinct observed group sizes." ++ provenance
+    let rate = m[2]
+    let edges = append(edges,[m[0],m[1],rate[0],rate[1],source])
+    if rate[0] > 0 { let edges = append(edges,[m[1],m[0],rate[1],rate[0],source]) }
+  }
+  return edges
+}
+
+# Propagate one value and its derivation per unit. A second, unequal value
+# marks that unit and its downstream quantities as inconsistent.
+skill qty_estimate_with(st,target,models) -> Any {
+  let facts = st["qty_counts"]
+  let rates = st["qty_rates"]
+  if facts == null { let facts = {} }
+  if rates == null { let rates = {} }
+  let known = {}
+  let queue = []
+  let steps = {}
+  let conflicts = {}
+  for unit in keys(facts) {
+    let known = put(known,unit,[facts[unit],1])
+    let steps = put(steps,unit,["Assumed " ++ str(facts[unit]) ++ " " ++ unit ++ "."])
+    let queue = append(queue,unit)
+  }
+  let edges = {}
+  let available = qty_learned_edges(models,rates)
+  for key in keys(rates) { let available = append(available,rates[key]) }
+  for edge in available {
+    let list = edges[edge[0]]
+    if list == null { let list = [] }
+    let edges = put(edges,edge[0],append(list,edge))
+  }
+  let i = 0
+  while i < len(queue) {
+    let unit = queue[i]
+    let i = i+1
+    let list = edges[unit]
+    if list == null { continue }
+    for e in list {
+      let dest = e[1]
+      let next = null
+      let line = ""
+      let variable = true
+      if len(e) == 6 {
+        let law = e[5]
+        let output = poly_at(law,[[known[unit][0]],known[unit][1]])
+        if output == null or output[0][0] < 0 { continue }
+        let next = [output[0][0],output[1]]
+        let variable = len(law[0]) > 1
+        let line = "For x = " ++ qty_show(known[unit]) ++ " " ++ unit ++ ", " ++ poly_show(law) ++ " gives " ++ qty_show(next) ++ " " ++ dest ++ "."
+      } else {
+        let next = qty_times(known[unit],e[2],e[3])
+        let variable = e[2] != 0
+        let line = qty_show(known[unit]) ++ " " ++ unit ++ " x (" ++ str(e[2]) ++ " " ++ dest ++ " / " ++ str(e[3]) ++ " " ++ unit ++ ") = " ++ qty_show(next) ++ " " ++ dest ++ "."
+      }
+      if known[dest] == null {
+        let known = put(known,dest,next)
+        if len(e) > 4 { let line = line ++ e[4] }
+        let steps = put(steps,dest,append(steps[unit],line))
+        let queue = append(queue,dest)
+      }
+      if conflicts[dest] == null and (known[dest] != next or (conflicts[unit] != null and variable)) {
+        let conflicts = put(conflicts,dest,true)
+        let queue = append(queue,dest)
+      }
+    }
+  }
+  if conflicts[target] != null {
+    return ["The assumptions imply conflicting values for " ++ target ++ ". Revise a count or rate.",null]
+  }
+  if known[target] == null {
+    let units = sort(keys(known))
+    let hint = if len(units) == 0 { "Give a starting count with 'assume NUMBER UNIT'." } else { "I can derive " ++ join(units,", ") ++ ". Give a rate connecting one of these to " ++ target ++ "." }
+    return ["I need more information to estimate " ++ target ++ ". " ++ hint,null,units,available]
+  }
+  return ["Estimated " ++ qty_show(known[target]) ++ " " ++ target ++ " from the assumptions.",join(steps[target],"\n"),known[target]]
+}
+
+skill qty_estimate(st,target) -> Any {
+  return qty_estimate_with(st,target,qty_models())
+}
+
+skill qty_answer(st,target) -> Any {
+  let st = put(st,"qty_objective",null)
+  let result = qty_estimate(st,target)
+  let st = put(st,"qty_pending_unit",null)
+  if len(result) == 4 and len(result[2]) == 0 {
+    let options = qty_inventory(st)[1][target]
+    if options != null and len(options) == 1 {
+      let st = put(st,"qty_pending_unit",options[0])
+      let result = ["How many " ++ options[0] ++ " should I use?",null]
+    }
+  }
+  let investigated = []
+  let log = []
+  while len(result) == 4 and len(result[2]) > 0 and len(investigated) < 4 {
+    let d = measure_needed(target,result[2],measure_inventory(),investigated,result[3])
+    if d == null { break }
+    let log = log ++ measure_investigate(d)
+    let investigated = append(investigated,d["path"])
+    let result = qty_estimate(st,target)
+  }
+  if len(log) > 0 { let result = [join(append(log,result[0]),"\n"),result[1]] }
+  let st = put(put(st,"qty_target",target),"number_reason",result[1])
+  return [result[0],put(st,"program_result",result[0]),false]
+}
+
+skill chat_quantities(st,text) -> Any {
+  if st["qty_pending_unit"] != null and st["lesson_probe"] == null and st["goal_request"] == null {
+    let supplied = qty_spoken(text)
+    if supplied != null {
+      let st = put(st,"qty_counts",put({},st["qty_pending_unit"],supplied))
+      return qty_answer(st,st["qty_target"])
+    }
+  }
+  let goal = chat_qty_goal(st,text)
+  if goal != null { return goal }
+  let relation = "explain relationship "
+  let slope = "differentiate relationship "
+  let prefix = if slice(text,0,len(slope)) == slope { slope } else { relation }
+  if slice(text,0,len(prefix)) == prefix {
+    let units = split(slice(text,len(prefix),len(text))," to ")
+    if len(units) != 2 { return ["Name the input and output units, separated by ' to '.",st,false] }
+    let m = qty_models()[trim(units[0]) ++ "|" ++ trim(units[1])]
+    let law = qty_law(m)
+    if law == null { return ["I do not have a checked relationship for these units.",st,false] }
+    let why = "The model " ++ poly_show(law) ++ " fits " ++ str(len(keys(m[3]))) ++ " distinct observed group sizes."
+    let reply = why ++ " Here x counts " ++ m[0] ++ " and the result counts " ++ m[1] ++ "."
+    if prefix == slope {
+      let deriv = poly_derivative(law)
+      if deriv == null { return ["The derivative exceeds my polynomial limits.",st,false] }
+      let reply = "The fitted rate of change is " ++ poly_show(deriv) ++ " " ++ m[1] ++ " per unit of " ++ m[0] ++ "."
+    }
+    return [reply,put(put(st,"number_reason",why),"program_result",reply),false]
+  }
+  if slice(text,0,10) == "i counted " {
+    let record = slice(text,10,len(text))
+    let pair = qty_observation(record)
+    if pair == null { return ["Use 'I counted 12 seats in 3 vans' with two distinct units.",st,false] }
+    if not rt_append_file(chat_data("quantity_observations.txt"),"\n" ++ record ++ "\n") {
+      return ["I could not save that observation.",st,false]
+    }
+    let key = pair[1][1] ++ "|" ++ pair[0][1]
+    let model = qty_models()[key]
+    let count = len(keys(model[3]))
+    let reply = "Recorded. I need " ++ str(3-count) ++ " more distinct group sizes to check a constant rate."
+    if not model[4] { let reply = "Recorded. These observations disagree with a constant rate." }
+    else if count >= 3 { let reply = "Recorded. The observations fit " ++ qty_show(model[2]) ++ " " ++ model[1] ++ " per unit of " ++ model[0] ++ "." }
+    if not model[4] {
+      let fit = qty_law(model)
+      if fit != null { let reply = "Recorded. The observations fit " ++ poly_show(fit) ++ ", with x counting " ++ model[0] ++ "." }
+    }
+    if st["qty_objective"] != null {
+      let result = qty_goal(st,st["qty_objective"])
+      return [reply ++ "\n" ++ result[0],result[1],false]
+    }
+    if st["qty_target"] != null {
+      let result = qty_answer(st,st["qty_target"])
+      return [reply ++ "\n" ++ result[0],result[1],false]
+    }
+    return [reply,st,false]
+  }
+  if text == "clear estimate" {
+    let st = put(put(put(st,"qty_counts",{}),"qty_rates",{}),"qty_target",null)
+    return ["Estimate cleared.",put(put(st,"qty_pending_unit",null),"qty_objective",null),false]
+  }
+  for start in ["how many ","about how many "] {
+    if slice(text,0,len(start)) != start { continue }
+    let parts = split(slice(text,len(start),len(text))," in ")
+    if len(parts) == 2 {
+      let target = qty_unit(split(trim(parts[0])))
+      let anchor = qty_amount(parts[1])
+      if target != null and anchor != null {
+        let st = put(st,"qty_counts",put({},anchor[1],anchor[0]))
+        return qty_answer(st,target)
+      }
+    }
+  }
+  let question = qty_question(st,text)
+  if question != null { return question }
+  if slice(text,0,15) == "about how many " {
+    let target = qty_unit(split(trim(slice(text,15,len(text)))))
+    if target == null { return ["Which quantity should I estimate?",st,false] }
+    return qty_answer(st,target)
+  }
+  if slice(text,0,7) != "assume " { return null }
+  let parts = split(slice(text,7,len(text))," per ")
+  let amount = qty_amount(parts[0])
+  if len(parts) > 2 or amount == null { return ["Use 'assume 400 homes' or 'assume 3 pianos per 20 homes'.",st,false] }
+  if len(parts) == 1 {
+    let counts = st["qty_counts"]
+    if counts == null { let counts = {} }
+    let st = put(st,"qty_counts",put(counts,amount[1],amount[0]))
+  } else {
+    let base = qty_amount(parts[1])
+    if base == null or base[0] == 0 or base[1] == amount[1] { return ["Give a positive denominator and two distinct units.",st,false] }
+    let rates = st["qty_rates"]
+    if rates == null { let rates = {} }
+    let rates = put(rates,base[1] ++ "|" ++ amount[1],[base[1],amount[1],amount[0],base[0]])
+    # A zero forward rate has no inverse. Rebuild the reverse edge on revision.
+    let reverse = amount[1] ++ "|" ++ base[1]
+    let copy = {}
+    for k in keys(rates) { if k != reverse { let copy = put(copy,k,rates[k]) } }
+    if amount[0] > 0 { let copy = put(copy,reverse,[amount[1],base[1],base[0],amount[0]]) }
+    let st = put(st,"qty_rates",copy)
+  }
+  if st["qty_objective"] != null { return qty_goal(st,st["qty_objective"]) }
+  if st["qty_target"] != null { return qty_answer(st,st["qty_target"]) }
+  return ["Assumption recorded.",st,false]
+}

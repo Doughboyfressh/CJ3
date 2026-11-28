@@ -11,13 +11,26 @@ skill chat_bench(subject) -> Any {
   if raw == null { return null }
   let rows = split(trim(raw),"\n")
   let header = split(trim(rows[0]))
-  if len(header) != 2 or header[0] != "reset" { return null }
+  if len(header) < 2 or header[0] != "reset" { return null }
+  let witness = null
+  if len(header) == 4 and header[2] == "witness" { let witness = header[3] }
+  else if len(header) != 2 { return null }
+  let width = null
   let states = {}
   let events = []
   for row in slice(rows,1,len(rows)) {
     let fields = split(trim(row))
     if len(fields) < 2 or len(fields) % 2 != 0 { return null }
-    if states[fields[0]] != null or not contains(["0","1"],fields[1]) { return null }
+    if states[fields[0]] != null { return null }
+    if witness == null {
+      if not contains(["0","1"],fields[1]) { return null }
+    } else {
+      let reading = split(fields[1],"/")
+      if len(reading) != 2 or not contains(["0","1"],reading[1]) { return null }
+      if width == null { let width = len(reading[0]) }
+      if width < 1 or width > 16 or len(reading[0]) != width { return null }
+      for bit in chars(reading[0]) { if not contains(["0","1"],bit) { return null } }
+    }
     let edges = {}
     for i in range(0,(len(fields)-2)//2) {
       let event = fields[2+i*2]
@@ -27,10 +40,11 @@ skill chat_bench(subject) -> Any {
     }
     let states = put(states,fields[0],[fields[1],edges])
   }
-  return [path,header[1],states,events]
+  if states[header[1]] == null { return null }
+  return [path,header[1],states,events,witness,width,raw,chat_data("sensor_" ++ name ++ ".txt"),chat_data("probes_" ++ name ++ ".txt")]
 }
 
-skill chat_bench_probe(bench,trace) -> Any {
+skill bench_reading(bench,trace) -> Any {
   if bench == null { return null }
   let states = bench[2]
   let state = states[bench[1]]
@@ -41,6 +55,50 @@ skill chat_bench_probe(bench,trace) -> Any {
     let state = states[target]
     if state == null { return null }
   }
+  return state[0]
+}
+
+skill chat_bench_probe(bench,trace,channel) -> Any {
+  let reading = bench_reading(bench,trace)
+  if reading == null { return null }
+  let source = ""
+  if bench[4] != null {
+    if channel == null { return null }
+    let reading = slice(reading,channel,channel+1)
+    let source = " on channel " ++ str(channel+1)
+  }
   let replay = if trace == "" { "reset" } else { "reset, then " ++ trace }
-  return [state[0],bench[0],"Simulated " ++ replay ++ " and measured " ++ state[0] ++ "."]
+  return [reading,bench[0],"Simulated " ++ replay ++ " and measured " ++ reading ++ source ++ "."]
+}
+
+# A complete append is one batch of measurements. Its exact instrument
+# definition and calibrated port identify when those measurements apply.
+skill bench_stamp(bench,channel) -> Any {
+  return bench[6] ++ "\n[port " ++ str(channel) ++ "]\n"
+}
+
+skill bench_recall(bench,channel) -> Any {
+  let known = {}
+  if bench == null { return known }
+  let log = read_file(bench[8])
+  if log == null { return known }
+  let stamp = bench_stamp(bench,channel)
+  for block in split(log,"\n[bench observations]\n") {
+    if slice(block,0,len(stamp)) != stamp or not ends(block,"\n[end]\n") { continue }
+    let rows = slice(block,len(stamp),len(block)-len("\n[end]\n"))
+    for row in split(rows,"\n") {
+      let cells = split(trim(row))
+      if len(cells) == 0 or not contains(["0","1"],cells[0]) { continue }
+      let trace = join(slice(cells,1,len(cells))," ")
+      let previous = known[trace]
+      if previous != null and previous != cells[0] { let known = put(known,trace,"conflict") }
+      else { let known = put(known,trace,cells[0]) }
+    }
+  }
+  return known
+}
+
+skill bench_remember(bench,channel,rows) -> Any {
+  let batch = "\n[bench observations]\n" ++ bench_stamp(bench,channel) ++ join(rows,"\n") ++ "\n[end]\n"
+  return rt_append_file(bench[8],batch)
 }

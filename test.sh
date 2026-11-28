@@ -208,6 +208,21 @@ fi
   grep -Fx 'plan brighten' effect-plan.txt
   grep -Fx 'plan enable spin' effect-plan.txt
   grep -Fx 'For desk fan: At reset the recorded outcome was 0. The recorded outcome after enable spin from reset was 1, which matches the goal.' effect-plan.txt
+  ./ask 'decision matrix | cost=2, time=1 | Bus=9,4 | Train=6,8' > decision.txt
+  printf '%s\n' 'Bus: cost 2 x 9 + time 1 x 4 = 22/30' 'Train: cost 2 x 6 + time 1 x 8 = 20/30' 'Highest weighted score: Bus' > decision.expect
+  cmp decision.expect decision.txt
+  ./ask 'decision matrix | cost=1, time=1 | Bus=9,4 | Train=5,8' | grep -Fx 'Tied for highest weighted score: Bus, Train'
+  [ "$(./ask 'decision matrix | cost=1, time=1 | Bus=9 | Train=5,8')" = 'Give one score per criterion for Bus.' ]
+  printf '%s\n' 'I counted 12 seats in 3 vans' 'I counted 20 seats in 5 vans' 'I counted 36 seats in 9 vans' | ./chat > /dev/null
+  printf '%s\n' 'About how many seats?' 'Assume 2 teams' 'Assume 3 vans per 1 teams' 'Why?' 'I counted 30 seats in 6 vans' | ./chat > estimates.txt
+  grep -Fx 'Estimated 24 seats from the assumptions.' estimates.txt
+  grep -Fx '6 vans x (4 seats / 1 vans) = 24 seats. Rate inferred from 3 distinct observed group sizes.' estimates.txt
+  grep -Fx 'Recorded. These observations disagree with a constant rate.' estimates.txt
+  grep -F 'I can derive teams, vans. Give a rate connecting one of these to seats.' estimates.txt
+  ./ask 'Please make the ribbon flutter.' > calibrated.txt
+  grep -Fx 'Matched channel 2 to ribbon across 32 simulated traces.' calibrated.txt
+  grep -Fx 'plan power open' calibrated.txt
+  ./ask 'Please make the ribbon flutter.' | grep -Fx 'Reused channel 2 for ribbon from the saved calibration.'
 )
 if [ "$?" = 0 ]; then echo "ok   native chat and ask share persistent facts"; else echo "FAIL native dialogue integration"; fail=1; fi
 if [ "$fail" = 0 ]; then echo "ALL PASS: fixpoint and $n programs"; exit 0; fi

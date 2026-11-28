@@ -1,0 +1,199 @@
+# File-backed simulated measuring instruments. The experiment selector gets
+# the available settings, never the table of outcomes.
+skill measure_inventory() -> Any {
+  let folder = "examples/native/measurements/"
+  let files = listdir(folder)
+  let devices = []
+  if files == null { return devices }
+  for file in sort(files) {
+    if not ends(file,".measure") { continue }
+    let path = folder ++ file
+    let raw = read_file(path)
+    if raw == null { continue }
+    let rows = split(trim(raw),"\n")
+    let header = split(trim(rows[0])," | ")
+    if len(header) != 2 { continue }
+    let from = qty_unit(split(header[0]))
+    let to = qty_unit(split(header[1]))
+    if from == null or to == null or from == to { continue }
+    let values = {}
+    let valid = true
+    for row in slice(rows,1,len(rows)) {
+      let cells = split(trim(row))
+      if len(cells) != 2 { let valid = false break }
+      let x = hm_number(cells[0])
+      let y = hm_number(cells[1])
+      if x == null or x <= 0 or y == null or y < 0 or values[cells[0]] != null { let valid = false break }
+      let values = put(values,cells[0],y)
+    }
+    if not valid or len(keys(values)) == 0 { continue }
+    let cache = chat_data("measurement_" ++ file ++ ".txt")
+    let selected = []
+    let saved = read_file(cache)
+    if saved != null {
+      let lines = split(saved,"\n")
+      if slice(saved,len(lines[0])+1,len(saved)) == raw {
+        for key in split(lines[0]) {
+          if values[key] != null and not contains(selected,key) { let selected = append(selected,key) }
+        }
+      }
+    }
+    let devices = append(devices,{"from":from,"to":to,"path":path,"values":values,"raw":raw,"cache":cache,"selected":selected})
+  }
+  return devices
+}
+
+# Spread probes across the range. Select the setting farthest from the
+# closest previous probe; deterministic ties favor the smaller setting.
+skill measure_next(settings,used) -> Any {
+  let best = null
+  let distance = -1
+  for key in settings {
+    if contains(used,key) { continue }
+    let x = hm_number(key)
+    let nearest = null
+    for other in used {
+      let delta = abs(x-hm_number(other))
+      if nearest == null or delta < nearest { let nearest = delta }
+    }
+    if nearest == null { let nearest = 0 }
+    if nearest > distance or (nearest == distance and x < hm_number(best)) {
+      let best = key
+      let distance = nearest
+    }
+  }
+  return best
+}
+
+skill measure_model(d,used) -> Any {
+  let model = null
+  for key in used {
+    let model = qty_add_point(model,d["from"],d["to"],hm_number(key),d["values"][key],d["path"])
+  }
+  return model
+}
+
+skill measure_investigate(d) -> Any {
+  let used = d["selected"]
+  let settings = keys(d["values"])
+  let report = []
+  let validated = 0
+  let law = qty_law(measure_model(d,used))
+  for attempt in range(0,12) {
+    let key = measure_next(settings,used)
+    if key == null { break }
+    let value = d["values"][key]
+    let old = law
+    let used = append(used,key)
+    let law = qty_law(measure_model(d,used))
+    let report = append(report,"Measured " ++ key ++ " " ++ d["from"] ++ ": " ++ str(value) ++ " " ++ d["to"] ++ ".")
+    if law != null and old == law { let validated = validated+1 } else { let validated = 0 }
+    if validated >= 2 { break }
+  }
+  if len(report) == 0 { return ["The available settings have already been measured."] }
+  if write_file(d["cache"],join(used," ") ++ "\n" ++ d["raw"]) == null {
+    return append(report,"Could not save the measurements.")
+  }
+  if law != null { let report = append(report,"Model from " ++ d["path"] ++ ": " ++ poly_show(law) ++ ".") }
+  else { let report = append(report,"These readings do not establish a model in my search range.") }
+  return report
+}
+
+# Work backwards from the requested unit through the available instrument
+# interfaces. Return a needed instrument whose input is already reachable.
+skill measure_needed(target,reachable,devices,skip,links) -> Any {
+  let goals = [target]
+  let seen = put({},target,true)
+  let i = 0
+  while i < len(goals) {
+    let goal = goals[i]
+    let i = i+1
+    for link in links {
+      if link[1] == goal and seen[link[0]] == null {
+        let seen = put(seen,link[0],true)
+        let goals = append(goals,link[0])
+      }
+    }
+    for d in devices {
+      if d["to"] != goal or contains(skip,d["path"]) { continue }
+      if contains(reachable,d["from"]) { return d }
+      if seen[d["from"]] == null {
+        let seen = put(seen,d["from"],true)
+        let goals = append(goals,d["from"])
+      }
+    }
+  }
+  return null
+}
+
+# Try to falsify a proposed law on an independent measurement. If an
+# empirical model exists, try settings on which the two predictions differ.
+skill measure_challenge(d,law,baseline,used) -> Any {
+  let settings = keys(d["values"])
+  let disputed = []
+  if baseline != null and baseline != law {
+    for key in settings {
+      if contains(used,key) { continue }
+      let input = [[hm_number(key)],1]
+      let a = poly_at(baseline,input)
+      let b = poly_at(law,input)
+      if a != null and b != null and a != b { let disputed = append(disputed,key) }
+    }
+  }
+  if len(disputed) > 0 { let settings = disputed }
+  return measure_next(settings,used)
+}
+
+skill chat_hypothesis(st,text) -> Any {
+  let prefix = "test whether "
+  if slice(text,0,len(prefix)) != prefix { return null }
+  let parts = split(slice(text,len(prefix),len(text))," for ")
+  let sides = split(parts[0],"=")
+  let usage = "Use 'test whether OUTPUT = FORMULA for INPUT', with x counting input units."
+  if len(parts) != 2 or len(sides) != 2 { return [usage,st,false] }
+  let from = qty_unit(split(trim(parts[1])))
+  let to = qty_unit(split(trim(sides[0])))
+  let expr = poly_parse(trim(sides[1]),{})
+  if expr == null or from == null or to == null { return [usage,st,false] }
+  let matches = []
+  for d in measure_inventory() {
+    if d["from"] == from and d["to"] == to { let matches = append(matches,d) }
+  }
+  if len(matches) != 1 { return ["I need one matching local instrument to test this hypothesis.",st,false] }
+  let d = matches[0]
+  let law = expr[0]
+  let baseline = qty_law(measure_model(d,d["selected"]))
+  let used = []
+  let pending = d["selected"]
+  let evidence = []
+  let verdict = null
+  let newly = 0
+  while true {
+    let key = null
+    if len(used) < len(pending) { let key = pending[len(used)] }
+    else {
+      if newly >= 12 { break }
+      let key = measure_challenge(d,law,baseline,used)
+      if key == null { break }
+      let newly = newly+1
+    }
+    let x = hm_number(key)
+    let expected = poly_at(law,[[x],1])
+    if expected == null { let verdict = "This calculation exceeded the polynomial limits." break }
+    let observed = d["values"][key]
+    let used = append(used,key)
+    let evidence = append(evidence,key ++ " " ++ from ++ ": predicted " ++ poly_show(expected) ++ ", observed " ++ str(observed) ++ " " ++ to ++ ".")
+    if expected != [[observed],1] { let verdict = "The hypothesis has a counterexample." break }
+  }
+  let note = ""
+  if newly > 0 and write_file(d["cache"],join(used," ") ++ "\n" ++ d["raw"]) == null {
+    let note = " New measurements could not be saved."
+  }
+  if verdict == null {
+    let verdict = "The hypothesis matched " ++ str(len(used)) ++ " of " ++ str(len(keys(d["values"]))) ++ " available settings tested or recalled."
+    let verdict = verdict ++ " Its behavior at other settings remains open."
+  }
+  let reason = join(append(evidence,"Source: " ++ d["path"] ++ "."),"\n")
+  let reply = verdict ++ note ++ "\n" ++ reason
+  return [reply,put(put(st,"evidence_reason",reason),"program_result",reply),false]
+}

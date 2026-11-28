@@ -1,0 +1,48 @@
+# Weights and scores come from the user. Keep the arithmetic visible so
+# the ranking can be checked or recomputed with different priorities.
+skill decision_matrix(spec) -> Any {
+  let rows = split(spec,"|")
+  let usage = "Use decision matrix | cost=2, time=1 | Bus=9,4 | Train=6,8. Higher scores mean better outcomes."
+  if len(rows) < 4 { return usage }
+  let criteria = []
+  let weights = []
+  for field in split(rows[1],",") {
+    let pair = split(field,"=")
+    if len(pair) != 2 { return usage }
+    let name = lower(trim(pair[0]))
+    let weight = hm_number(trim(pair[1]))
+    if name == "" or contains(criteria,name) { return "Give each criterion a distinct name." }
+    if weight == null or weight < 0 or weight > 100 { return "Use whole-number weights from 0 to 100." }
+    let criteria = append(criteria,name)
+    let weights = append(weights,weight)
+  }
+  let total_weight = 0
+  for weight in weights { let total_weight = total_weight+weight }
+  if total_weight == 0 { return "Give at least one criterion a positive weight." }
+  let names = []
+  let best = -1
+  let leaders = []
+  let lines = []
+  for row in slice(rows,2,len(rows)) {
+    let pair = split(row,"=")
+    if len(pair) != 2 { return usage }
+    let name = trim(pair[0])
+    if name == "" or contains(names,lower(name)) { return "Give each option a distinct name." }
+    let names = append(names,lower(name))
+    let scores = split(pair[1],",")
+    if len(scores) != len(criteria) { return "Give one score per criterion for " ++ name ++ "." }
+    let terms = []
+    let total = 0
+    for i in range(0,len(scores)) {
+      let score = hm_number(trim(scores[i]))
+      if score == null or score < 0 or score > 10 { return "Use whole-number scores from 0 to 10, with higher scores better." }
+      let total = total+weights[i]*score
+      let terms = append(terms,criteria[i] ++ " " ++ str(weights[i]) ++ " x " ++ str(score))
+    }
+    let lines = append(lines,name ++ ": " ++ join(terms," + ") ++ " = " ++ str(total) ++ "/" ++ str(10*total_weight))
+    if total > best { let best = total let leaders = [] }
+    if total == best { let leaders = append(leaders,name) }
+  }
+  let result = if len(leaders) == 1 { "Highest weighted score: " } else { "Tied for highest weighted score: " }
+  return join(append(lines,result ++ join(leaders,", ")),"\n")
+}

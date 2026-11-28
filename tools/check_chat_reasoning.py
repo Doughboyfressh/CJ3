@@ -267,6 +267,29 @@ def shared_evidence(binary, root, rng):
     return 2
 
 
+def shared_instruments(binary, root, rng):
+    meters = root / "examples/native/measurements"
+    benches = root / "examples/native/benches"
+    (meters / "new-meter.measure").write_text("turns | marks\n1 5\n2 10\n3 15\n")
+    (benches / "new-dial.bench").write_text("reset idle\nidle 0 click ready\nready 1 click ready\n")
+    listed = chat(binary, root, ["List instruments"])
+    require(listed, "measure/new-meter: turns -> marks")
+    require(listed, "bench/new-dial: trace (click) -> binary reading")
+    for setting in [1, 2, 3]:
+        require(chat(binary, root, [f"Read instrument measure/new-meter | {setting}"]),
+                f"{setting} turns -> {setting*5} marks")
+    # All three manual observations are available to a fresh autonomous turn.
+    lines = chat(binary, root, ["How many marks in 8 turns?"])
+    require(lines, "Estimated 40 marks from the assumptions.")
+    assert not any(line.startswith("Measured ") for line in lines)
+    require(chat(binary, root, ["Read instrument bench/new-dial | click"]),
+            "Simulated reset, then click and measured 1.")
+    lines = chat(binary, root, ["Find a way to turn on new dial."])
+    require(lines, "evidence: Recalled reset, then click with measured outcome 1.")
+    require(lines, "plan click")
+    return 2
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -277,7 +300,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "out").mkdir()
-        for check in (polynomials, sensors, estimates, instruments, arguments, sourced_answers, probabilities, shared_evidence):
+        for check in (polynomials, sensors, estimates, instruments, arguments, sourced_answers, probabilities, shared_evidence, shared_instruments):
             count = check(binary, root, rng)
             print(f"{check.__name__}: {count} cases passed", flush=True)
 

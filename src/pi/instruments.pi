@@ -1,0 +1,76 @@
+# A local instrument advertises its input and output, its source, and
+# the native reader used for both chat requests and autonomous probes.
+skill instrument_call(tool,input) -> Any {
+  let read = tool["read"]
+  return read(tool["data"],input)
+}
+
+skill instrument_measure(values,setting) -> Any { return values[setting] }
+
+skill instrument_bench(data,trace) -> Any {
+  let states = data[1]
+  let state = states[data[0]]
+  for event in split(trace) {
+    let target = state[1][event]
+    if target == null { return null }
+    let state = states[target]
+    if state == null { return null }
+  }
+  return state[0]
+}
+
+skill instrument_inventory() -> Any {
+  let found = []
+  for device in measure_inventory() { let found = append(found,[device["tool"],device]) }
+  let files = listdir("examples/native/benches")
+  if files != null {
+    for file in sort(files) {
+      if not ends(file,".bench") { continue }
+      let name = slice(file,0,len(file)-6)
+      let bench = chat_bench(name)
+      if bench != null { let found = append(found,[bench[9],bench]) }
+    }
+  }
+  return found
+}
+
+skill chat_instrument(line) -> Any {
+  let text = lower(trim(line))
+  let list = contains(["list instruments","what instruments are available?"],text)
+  let prefix = "read instrument "
+  if not list and slice(text,0,len(prefix)) != prefix { return null }
+  let parts = split(trim(slice(line,len(prefix),len(line))),"|")
+  if not list and len(parts) != 2 { return "Use read instrument ID | INPUT. Leave INPUT empty for a bench at reset." }
+  let names = []
+  for entry in instrument_inventory() {
+    let tool = entry[0]
+    let device = entry[1]
+    let names = append(names,tool["id"] ++ ": " ++ tool["input"] ++ " -> " ++ tool["output"])
+    if list or tool["id"] != trim(parts[0]) { continue }
+    let input = join(split(trim(parts[1]))," ")
+    if tool["kind"] == "measurement" {
+      let value = instrument_call(tool,input)
+      if value == null { return "Unavailable setting. Available settings: " ++ join(tool["settings"],", ") }
+      let selected = device["selected"]
+      if not contains(selected,input) {
+        if not measure_save(device,append(selected,input)) { return "Measured " ++ str(value) ++ " " ++ tool["output"] ++ " but could not save the observation." }
+      }
+      return input ++ " " ++ tool["input"] ++ " -> " ++ str(value) ++ " " ++ tool["output"] ++ "\nsource: " ++ tool["source"]
+    }
+    let channel = null
+    if device[4] != null {
+      let calibration = sensor_calibrate(device)
+      let channel = calibration[0]
+      if channel == null { return join(calibration[1],"\n") }
+    }
+    let item = chat_bench_probe(device,input,channel)
+    if item == null { return "Unavailable trace. Controls: " ++ join(device[3],", ") }
+    let reply = item[2] ++ "\nsource: " ++ item[1]
+    if bench_recall(device,channel)[input] != item[0] {
+      if not bench_remember(device,channel,[trim(item[0] ++ " " ++ input)]) { let reply = reply ++ "\nCould not save the observation." }
+    }
+    return reply
+  }
+  if not list { return "Unknown instrument. Ask 'list instruments' for its ID." }
+  return if len(names) == 0 { "No local instruments found." } else { join(names,"\n") }
+}

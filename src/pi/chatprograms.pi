@@ -1,5 +1,6 @@
 import "chatprofile.pi"
 import "chatbench.pi"
+import "instruments.pi"
 import "sensors.pi"
 import "decision.pi"
 import "goalrequest.pi"
@@ -79,6 +80,8 @@ skill chat_run(name,args) -> Any {
 }
 
 skill chat_program_turn(line) -> Any {
+  let instrument = chat_instrument(line)
+  if instrument != null { return instrument }
   let text = lower(line)
   if slice(text,0,15) == "decision matrix" and trim(split(text,"|")[0]) == "decision matrix" { return decision_matrix(line) }
   if text == "investigate on your own" { return chat_run("investigate",[]) }

@@ -38,9 +38,14 @@ skill measure_inventory() -> Any {
         }
       }
     }
-    let devices = append(devices,{"from":from,"to":to,"path":path,"values":values,"raw":raw,"cache":cache,"selected":selected})
+    let tool = {"id":"measure/" ++ slice(file,0,len(file)-8),"kind":"measurement","input":from,"output":to,"source":path,"settings":keys(values),"read":instrument_measure,"data":values}
+    let devices = append(devices,{"from":from,"to":to,"path":path,"tool":tool,"raw":raw,"cache":cache,"selected":selected})
   }
   return devices
+}
+
+skill measure_save(device,used) -> Any {
+  return write_file(device["cache"],join(used," ") ++ "\n" ++ device["raw"]) != null
 }
 
 # Spread probes across the range. Select the setting farthest from the
@@ -68,21 +73,21 @@ skill measure_next(settings,used) -> Any {
 skill measure_model(d,used) -> Any {
   let model = null
   for key in used {
-    let model = qty_add_point(model,d["from"],d["to"],hm_number(key),d["values"][key],d["path"])
+    let model = qty_add_point(model,d["from"],d["to"],hm_number(key),instrument_call(d["tool"],key),d["path"])
   }
   return model
 }
 
 skill measure_investigate(d) -> Any {
   let used = d["selected"]
-  let settings = keys(d["values"])
+  let settings = d["tool"]["settings"]
   let report = []
   let validated = 0
   let law = qty_law(measure_model(d,used))
   for attempt in range(0,12) {
     let key = measure_next(settings,used)
     if key == null { break }
-    let value = d["values"][key]
+    let value = instrument_call(d["tool"],key)
     let old = law
     let used = append(used,key)
     let law = qty_law(measure_model(d,used))
@@ -91,7 +96,7 @@ skill measure_investigate(d) -> Any {
     if validated >= 2 { break }
   }
   if len(report) == 0 { return ["The available settings have already been measured."] }
-  if write_file(d["cache"],join(used," ") ++ "\n" ++ d["raw"]) == null {
+  if not measure_save(d,used) {
     return append(report,"Could not save the measurements.")
   }
   if law != null { let report = append(report,"Model from " ++ d["path"] ++ ": " ++ poly_show(law) ++ ".") }
@@ -129,7 +134,7 @@ skill measure_needed(target,reachable,devices,skip,links) -> Any {
 # Try to falsify a proposed law on an independent measurement. If an
 # empirical model exists, try settings on which the two predictions differ.
 skill measure_challenge(d,law,baseline,used) -> Any {
-  let settings = keys(d["values"])
+  let settings = d["tool"]["settings"]
   let disputed = []
   if baseline != null and baseline != law {
     for key in settings {
@@ -180,17 +185,17 @@ skill chat_hypothesis(st,text) -> Any {
     let x = hm_number(key)
     let expected = poly_at(law,[[x],1])
     if expected == null { let verdict = "This calculation exceeded the polynomial limits." break }
-    let observed = d["values"][key]
+    let observed = instrument_call(d["tool"],key)
     let used = append(used,key)
     let evidence = append(evidence,key ++ " " ++ from ++ ": predicted " ++ poly_show(expected) ++ ", observed " ++ str(observed) ++ " " ++ to ++ ".")
     if expected != [[observed],1] { let verdict = "The hypothesis has a counterexample." break }
   }
   let note = ""
-  if newly > 0 and write_file(d["cache"],join(used," ") ++ "\n" ++ d["raw"]) == null {
+  if newly > 0 and not measure_save(d,used) {
     let note = " New measurements could not be saved."
   }
   if verdict == null {
-    let verdict = "The hypothesis matched " ++ str(len(used)) ++ " of " ++ str(len(keys(d["values"]))) ++ " available settings tested or recalled."
+    let verdict = "The hypothesis matched " ++ str(len(used)) ++ " of " ++ str(len(d["tool"]["settings"])) ++ " available settings tested or recalled."
     let verdict = verdict ++ " Its behavior at other settings remains open."
   }
   let reason = join(append(evidence,"Source: " ++ d["path"] ++ "."),"\n")

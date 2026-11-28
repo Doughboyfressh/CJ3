@@ -36,6 +36,16 @@ those files. Repair history is imported into the same profile on launch, includi
 `./build.sh examples/native/chat.pi out/pi-chat` (Windows:
 `build.cmd examples/native/chat.pi out/pi-chat.exe`).
 
+## Discover and use local instruments
+
+Ask `List instruments` to see the available simulated benches and measurement
+tables, with their input controls or units and their output. For example,
+`Read instrument measure/press | 2` measures impressions after two cycles.
+`Read instrument bench/studio-lamp | brighten` replays the control from reset.
+A direct reading enters the same observation memory that planning and estimation
+consult on later turns and after restart. Adding a supported instrument file
+makes it discoverable on the next request.
+
 ## Estimates from counts and observations
 
 Ask `About how many pianos?`, then supply scenario assumptions such as

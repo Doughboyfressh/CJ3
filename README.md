@@ -36,6 +36,92 @@ those files. Repair history is imported into the same profile on launch, includi
 `./build.sh examples/native/chat.pi out/pi-chat` (Windows:
 `build.cmd examples/native/chat.pi out/pi-chat.exe`).
 
+## Estimates from counts and observations
+
+Ask `About how many pianos?`, then supply scenario assumptions such as
+`Assume 1200 people`, `Assume 3 people per 1 household`, and
+`Assume 2 pianos per 100 household`. Pi resumes the question as each
+assumption arrives. Ask `Why?` to see the unit conversions behind the
+estimate of eight. Keep unit names consistent. Updating an assumption
+recalculates the answer. `Clear estimate` clears the current scenario.
+
+You can also supply observations such as `I counted 12 seats in 3 vans`.
+If the same ratio holds across at least three distinct group sizes, Pi
+can reuse it after a restart, including in reverse or as one step of a
+longer calculation. A contrary observation withdraws the fitted rate.
+These estimates depend on the assumption that the observed rate continues
+to apply. Explicit scenario rates take priority over fitted rates.
+
+For simulated measurement tasks, ask `How many impressions in 7 cycles?`.
+The press table omits that setting. Pi discovers the instrument by its
+input and output units, chooses settings spread over its range, fits an
+exact model, probes further settings, and estimates 63. Its selected
+observations can be reused across restarts. Try `Test whether impressions = 3x for cycles`
+to search for a measured counterexample. A matching finite set of
+measurements is reported with the number of settings checked.
+Changing the underlying table
+invalidates the saved measurements for that instrument. Instrument files
+in `examples/native/measurements` have an `input | output` header and
+one positive integer setting and nonnegative integer output per row.
+When needed, Pi can investigate a chain of instruments to reach a goal.
+
+When a constant rate fails, Pi also tests polynomial laws up to degree
+three. Each candidate must fit every distinct observed size, with at
+least two sizes beyond those required for interpolation. Fitted laws
+can be used by name in later calculations, derivatives, or equations,
+such as `Differentiate impressions(x)`. Estimates and their derivatives
+are conditional on the fitted models.
+
+## Attributed knowledge
+
+Tell Pi `According to Fieldbook, Kiri is a glider.` and
+`According to Manual, a glider can float.` A later question such as
+`Can Kiri float?` can use both statements, with the premises and their
+sources shown in the answer. A source supporting the opposite ability
+produces a conflict report. Source names identify supplied statements.
+
+## Exact mathematics
+
+Try `Calculate -2^2 + 5/3`, `Differentiate (2x+1)^3`,
+`Integrate 3x^2+1/2`, `Solve 6x^2+5x-6=0`, or
+`Verify identity (x+1)(x-1)=x^2-1`. Ask `Why?` for the calculation.
+Pi normalizes polynomials in one variable over rational coefficients.
+Equation solving covers real linear and quadratic equations, including
+irrational roots. Input expressions have bounded size and degree.
+
+## Checking an argument
+
+Try `Check argument: If rain then wet streets. Wet streets. Therefore rain.`
+Pi treats each clause as a proposition. It checks all truth assignments,
+shows a counterexample if the conclusion can be false, and reports
+inconsistent premises separately. Use `and`, `or`, prefix `not`,
+`if ... then ...`, and parentheses. This checks the stated logical form.
+Whether the premises are true in the world needs separate evidence.
+
+## Probability with incomplete observations
+
+Record disjoint groups with a common label set, for example
+`Cohort bench | flagged | 5 | signal, fault`. Re-enter a group name
+to replace its count and labels. Omitted labels remain unknown. Ask
+`Probability of fault given signal in bench?` for the exact fraction
+or the range allowed by the records. In a follow-up such as
+`Is the probability of fault given signal in bench above 20%?`,
+Pi checks whether missing labels can affect the decision. If it asks
+how many cases have a label, answer `3 of them`. The counts persist,
+and Pi recomputes the original question. These are frequencies within
+the recorded groups.
+
+For named individuals, enter `Case fleet | Kiri | tested`. When a query
+needs a missing label such as `can float`, Pi checks its attributed facts
+and follows their inference rules. Try `Probability of can float given
+tested in fleet?`. The result includes the supporting statements. Conflicting
+sources leave that case unresolved. If a new attributed statement settles
+a pending named-case question, Pi resumes the decision in the same turn.
+
+## Weighted decisions
+
+In chat, try `decision matrix | cost=2, time=1 | Bus=9,4 | Train=6,8`. Enter an importance weight (0–100) for each criterion and rate each option in the same order (0–10). A higher rating always means a better outcome, so the cheaper option gets the higher cost rating. Pi shows each calculation and reports all options tied for first.
+
 ## Autonomous investigation
 
 Say `investigate on your own` to start one experiment in Pi’s integer-program
@@ -133,10 +219,32 @@ simulator, replays its chosen sequence, and feeds the measured bit back
 into the pending plan. Chat displays the probes and returns `plan brighten`.
 Ask `Why will that work?` to see the observation supporting the action.
 
+Try “The studio lamp is dark. How can I light it?” or “It’s stuffy in here.
+Can you get the air moving?” on one line. The effect catalog in
+`examples/native/benches/outcomes.txt` links request phrases to a device
+and desired sensor reading. It contains no plans. Chat can also interpret
+a taught phrase that resolves to a catalog phrase. The fan requires
+two controls in sequence. When the initial model predicts the goal is
+unreachable on a simulated bench, Pi tries further observation-table
+checks within its probe budget.
+
+Ask `Please make the ribbon flutter.` to run a calibration inside a
+planning task. The vent fan exposes two anonymous sensor bits and a
+separate simulated ribbon reading. Pi replays short control sequences,
+requests reference readings where candidate channels disagree, checks
+the surviving channel on the remaining sampled traces, and plans using
+that channel. A fresh session can reuse the calibration for the same
+bench definition. Identical channels or a constant reference leave the
+calibration unresolved. The language-to-effect description and independent
+reference instrument are supplied.
+
 Simulated instruments live in `examples/native/benches/`. For example,
 `studio-lamp.bench` starts with `reset dark`. Each following row gives
 a state, its binary reading, and pairs of event and destination names.
-A turn can run up to 32 new probes. An unavailable reading or conflicting
+Pi remembers measured traces for the exact simulated bench definition and
+reuses them after restart. If its current model declares a goal unreachable,
+it investigates successively longer unmeasured traces. A turn can run up
+to 32 new probes. Say `continue plan` to keep exploring with the same goal. An unavailable reading or conflicting
 notebook evidence leaves the planner's question open.
 
 Say `Find a way to turn on lamp A.` to start a named plan. Pi treats

@@ -1,0 +1,126 @@
+# Bind quantities in a question to units already seen in observations,
+# assumptions, or local instrument interfaces. Leave unfamiliar questions
+# to the rest of chat unless they explicitly request an estimate.
+skill qty_inventory(st) -> Any {
+  let sources = {}
+  let names = []
+  let rates = st["qty_rates"]
+  let counts = st["qty_counts"]
+  if counts != null { let names = keys(counts) }
+  let links = []
+  if rates != null { for key in keys(rates) { let links = append(links,rates[key]) } }
+  for d in measure_inventory() { let links = append(links,[d["from"],d["to"]]) }
+  let models = qty_models()
+  for key in keys(models) {
+    let m = models[key]
+    let links = append(links,[m[0],m[1]])
+    if m[4] and m[2][0] != 0 { let links = append(links,[m[1],m[0]]) }
+  }
+  for link in links {
+    for unit in [link[0],link[1]] { if not contains(names,unit) { let names = append(names,unit) } }
+    let inputs = sources[link[1]]
+    if inputs == null { let inputs = [] }
+    if not contains(inputs,link[0]) { let sources = put(sources,link[1],append(inputs,link[0])) }
+  }
+  return [names,sources]
+}
+
+skill qty_spoken(text) -> Any {
+  let n = hm_number(text)
+  if n != null and n >= 0 { return n }
+  let small = ["zero","one","two","three","four","five","six","seven","eight","nine","ten","eleven","twelve","thirteen","fourteen","fifteen","sixteen","seventeen","eighteen","nineteen"]
+  let tens = ["twenty","thirty","forty","fifty","sixty","seventy","eighty","ninety"]
+  let ws = split(text)
+  if len(ws) == 1 {
+    for i in range(0,len(small)) { if ws[0] == small[i] { return i } }
+  }
+  if len(ws) == 1 or len(ws) == 2 {
+    for i in range(0,len(tens)) {
+      if ws[0] != tens[i] { continue }
+      if len(ws) == 1 { return (i+2)*10 }
+      for j in range(1,10) { if ws[1] == small[j] { return (i+2)*10+j } }
+    }
+  }
+  return null
+}
+
+skill qty_unit_at(words,pos,names) -> Any {
+  let best = null
+  let size = 0
+  let tie = false
+  for name in names {
+    let parts = split(name)
+    let n = len(parts)
+    if n < size or pos+n > len(words) { continue }
+    let span = slice(words,pos,pos+n)
+    let exact = span == parts
+    if not exact {
+      if slice(span,0,n-1) != slice(parts,0,n-1) or singular(span[n-1]) != singular(parts[n-1]) { continue }
+    }
+    if n == size and best != name { let tie = true }
+    if n > size { let tie = false let size = n let best = name }
+  }
+  return if tie { null } else { best }
+}
+
+skill qty_question(st,text) -> Any {
+  if not contains(text,"how many ") { return null }
+  # Preserve the meaning of signed quantities, decimals and ranges by
+  # declining them before the general English tokenizer removes punctuation.
+  let cs = chars(text)
+  for i in range(0,len(cs)) {
+    if contains(["-",".",",","/"],cs[i]) and i+1 < len(cs) and contains("0123456789",cs[i+1]) { return null }
+  }
+  let words = tokenize(text)[0]
+  let at = null
+  for i in range(0,len(words)-1) {
+    if words[i] == "how" and words[i+1] == "many" {
+      if at != null { return null }
+      let at = i+2
+    }
+  }
+  if at == null { return null }
+  let names = qty_inventory(st)[0]
+  let target = qty_unit_at(words,at,names)
+  if target == null { return null }
+  for qualifier in ["not","minus","half","double","extra","except","hundred","thousand","million","per","fewer","more","less","between","without","twice"] {
+    if contains(words,qualifier) { return null }
+  }
+  let anchors = []
+  let positions = []
+  for i in range(0,len(words)) {
+    let n = qty_spoken(words[i])
+    if n == null { continue }
+    let j = i+1
+    if j < len(words) and qty_spoken(words[j]) != null {
+      let n = qty_spoken(join(slice(words,i,j+1)," "))
+      if n == null { return null }
+      let j = j+1
+    }
+    if i > 0 and qty_spoken(words[i-1]) != null { continue }
+    let unit = qty_unit_at(words,j,names)
+    if unit == null or unit == target { return null }
+    let anchors = append(anchors,[n,unit])
+    let positions = append(positions,[i,j+len(split(unit))])
+  }
+  if len(anchors) > 1 { return null }
+  if len(anchors) == 1 {
+    let pos = positions[0]
+    let end_target = at+len(split(target))
+    if pos[0] < at-2 {
+      let before = join(slice(words,0,pos[0])," ")
+      let after = join(slice(words,end_target,len(words))," ")
+      if pos[1] != at-2 or not contains(["given","for","with","from","after","if i run","if we run","if i use","if we use","assuming",""],before) { return null }
+      if not contains(["","should i expect","would i get","will i get","would that make"],after) { return null }
+    } else {
+      let between = join(slice(words,end_target,pos[0])," ")
+      if pos[1] != len(words) or not contains(["in","for","from","would i get from","should i expect from","would i get in","should i expect in"],between) { return null }
+      if at != 2 and not (at == 3 and words[0] == "about") { return null }
+    }
+    let st = put(st,"qty_counts",put({},anchors[0][1],anchors[0][0]))
+  } else {
+    let tail = join(slice(words,at+len(split(target)),len(words))," ")
+    if not contains(["","should i expect","would i get","will i get","would that make"],tail) { return null }
+  }
+  return qty_answer(st,target)
+}

@@ -1,0 +1,69 @@
+# Find the smallest input meeting a numerical goal, allowing nonmonotone
+# relationships. A missing prediction at a smaller input prevents claiming
+# a minimum. Scenarios stay local to this search.
+skill qty_goal(st,goal) -> Any {
+  let from = goal[0]
+  let lo = goal[1]
+  let hi = goal[2]
+  let cmp = goal[3]
+  let threshold = goal[4]
+  let to = goal[5]
+  let base = put(st,"qty_counts",put({},from,lo))
+  let investigation = qty_answer(base,to)
+  let models = qty_models()
+  let prefix = []
+  for line in split(investigation[0],"\n") {
+    if slice(line,0,9) == "Measured " or slice(line,0,11) == "Model from " { let prefix = append(prefix,line) }
+  }
+  let steps = 0
+  let answer = null
+  let why = null
+  let blocked = false
+  for x in range(lo,hi+1) {
+    let scenario = put(st,"qty_counts",put({},from,x))
+    let estimate = qty_estimate_with(scenario,to,models)
+    if len(estimate) != 3 {
+      let answer = "I cannot establish a minimum. " ++ estimate[0]
+      let blocked = true
+      break
+    }
+    let value = estimate[2]
+    let required = threshold*value[1]
+    let fits = if cmp == "at least" { value[0] >= required } else { value[0] <= required }
+    let steps = steps+1
+    if fits {
+      let answer = "The smallest modeled setting is " ++ str(x) ++ " " ++ from ++ ", yielding " ++ qty_show(value) ++ " " ++ to ++ "."
+      let why = estimate[1] ++ "\nI checked the integer settings from " ++ str(lo) ++ " through " ++ str(x) ++ " in order."
+      break
+    }
+  }
+  if answer == null {
+    let answer = "No modeled setting in the requested range meets the goal."
+    let why = "I checked all " ++ str(steps) ++ " integer settings from " ++ str(lo) ++ " through " ++ str(hi) ++ "."
+  }
+  let pending = if blocked { goal } else { null }
+  let updated = put(put(put(st,"qty_objective",pending),"qty_pending_unit",null),"number_reason",why)
+  let reply = join(append(prefix,answer),"\n")
+  return [reply,put(updated,"program_result",reply),false]
+}
+
+skill chat_qty_goal(st,text) -> Any {
+  let prefix = "find the fewest "
+  if slice(text,0,len(prefix)) != prefix { return null }
+  let usage = "Use 'find the fewest cycles from 1 to 20 for at least 63 impressions'. Use at least or at most."
+  let parts = split(slice(text,len(prefix),len(text))," from ")
+  if len(parts) != 2 { return [usage,st,false] }
+  let from = qty_unit(split(trim(parts[0])))
+  let spec = split(parts[1]," for ")
+  if from == null or len(spec) != 2 { return [usage,st,false] }
+  let bounds = split(spec[0]," to ")
+  let words = split(spec[1])
+  if len(bounds) != 2 or len(words) < 4 { return [usage,st,false] }
+  let lo = hm_number(trim(bounds[0]))
+  let hi = hm_number(trim(bounds[1]))
+  let cmp = join(slice(words,0,2)," ")
+  let target = qty_amount(join(slice(words,2,len(words))," "))
+  if target == null or not contains(["at least","at most"],cmp) { return [usage,st,false] }
+  if lo == null or hi == null or lo < 0 or hi < lo or hi-lo >= 512 { return ["Choose a nonnegative range of up to 512 consecutive integer settings.",st,false] }
+  return qty_goal(put(st,"qty_target",null),[from,lo,hi,cmp,target[0],target[1]])
+}

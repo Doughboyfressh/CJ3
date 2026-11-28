@@ -1,5 +1,7 @@
 import "chatprofile.pi"
 import "chatbench.pi"
+import "sensors.pi"
+import "decision.pi"
 import "goalrequest.pi"
 import "tracestates.pi"
 
@@ -78,6 +80,7 @@ skill chat_run(name,args) -> Any {
 
 skill chat_program_turn(line) -> Any {
   let text = lower(line)
+  if slice(text,0,15) == "decision matrix" and trim(split(text,"|")[0]) == "decision matrix" { return decision_matrix(line) }
   if text == "investigate on your own" { return chat_run("investigate",[]) }
   if slice(text,0,17) == "use discovery on " { return chat_run("investigate",["use",trim(slice(text,17,len(text)))]) }
   let language = chat_language(line)
@@ -181,16 +184,38 @@ skill chat_follow_goal(turn) -> Any {
   let bench = chat_bench(subject)
   let probes = 0
   let findings = []
+  let channel = null
+  if bench != null and bench[4] != null {
+    let calibration = sensor_calibrate(bench)
+    let channel = calibration[0]
+    let findings = calibration[1]
+    if channel == null { return [join(append(findings,turn[0]),"\n"),st,false] }
+  }
+  let stored = bench_recall(bench,channel)
+  let measured = []
   while st["goal_request"] != null {
     let request = st["goal_request"]
     let q = request["question"]
     let item = known[research_key(q)]
+    let trace = request["context"]
+    let saved = stored[trace]
+    if saved != null {
+      if saved == "conflict" or (item != null and item[0] != saved) { let item = ["conflict"] }
+      else if item == null {
+        let replay = if trace == "" { "reset" } else { "reset, then " ++ trace }
+        let item = [saved,bench[0],"Recalled " ++ replay ++ " with measured outcome " ++ saved ++ "."]
+      }
+    }
     if item == null {
-      if probes >= 32 { break }
-      let item = chat_bench_probe(bench,request["context"])
+      if probes >= 32 {
+        let findings = append(findings,"The probe budget for this turn is used. Say 'continue plan' to test the next trace.")
+        break
+      }
+      let item = chat_bench_probe(bench,request["context"],channel)
       if item == null { break }
       let known = put(known,research_key(q),item)
       let probes = probes+1
+      let measured = append(measured,trim(item[0] ++ " " ++ trace))
     }
     if item[0] == "conflict" {
       let findings = append(findings,"Sources disagree: " ++ q)
@@ -200,6 +225,9 @@ skill chat_follow_goal(turn) -> Any {
     let findings = append(findings,q ++ " " ++ item[0] ++ "\nevidence: " ++ item[2] ++ "\nsource: " ++ item[1])
     let st = turn[1]
     if st["goal_request"] != null and st["goal_request"]["id"] == request["id"] { break }
+  }
+  if len(measured) > 0 and not bench_remember(bench,channel,measured) {
+    let findings = append(findings,"These measurements could not be saved.")
   }
   if len(findings) == 0 { return turn }
   let reply = join(append(findings,turn[0]),"\n")
@@ -240,13 +268,60 @@ skill chat_plan_reason(st) -> Any {
   return reason
 }
 
+# Match a requested effect to a sensor reading. The catalog describes what
+# each reading means; only the simulator knows how to reach it.
+skill chat_effect_goal(st,line) -> Any {
+  let sentences = split(research_key(line),".")
+  let request = trim(sentences[len(sentences)-1])
+  let intent = null
+  for prefix in ["can you ","how can i ","how do i ","please "] {
+    if slice(request,0,len(prefix)) == prefix {
+      let intent = trim(slice(request,len(prefix),len(request)))
+      break
+    }
+  }
+  if intent == null or intent == "" { return null }
+  let context = " " ++ trim(join(slice(sentences,0,len(sentences)-1)," ")) ++ " "
+  let catalog = read_file("examples/native/benches/outcomes.txt")
+  if catalog == null { return null }
+  let rows = []
+  let named = []
+  for row in split(catalog,"\n") {
+    let fields = split(trim(row)," | ")
+    if len(fields) != 3 or not contains(["0","1"],fields[1]) { continue }
+    let rows = append(rows,fields)
+    if contains(context," " ++ fields[0] ++ " ") and not contains(named,fields[0]) {
+      let named = append(named,fields[0])
+    }
+  }
+  let meaning = chat_meaning(intent)
+  let matches = []
+  for fields in rows {
+    if fields[2] != intent and fields[2] != meaning { continue }
+    if len(named) > 0 and not contains(named,fields[0]) { continue }
+    if contains(split(fields[2]),"it") and len(named) == 0 {
+      if trim(context) != "" or st["plan_subject"] != fields[0] { continue }
+    }
+    let pair = [fields[0],fields[1]]
+    if not contains(matches,pair) { let matches = append(matches,pair) }
+  }
+  if len(matches) == 1 { return matches[0] }
+  return null
+}
+
 skill chat_goal_turn(st,line) -> Any {
   let text = lower(line)
+  if research_key(line) == "continue plan" {
+    let request = st["goal_request"]
+    if request == null { return ["There is no pending planning observation.",st,false] }
+    return chat_follow_goal([request["question"],st,false])
+  }
   if contains(["why will that work","why will that action work","why will that plan work","explain the plan"],research_key(line)) {
     return [chat_plan_reason(st),st,false]
   }
   let subject = null
   let command = line
+  let desired = chat_effect_goal(st,line)
   for action in ["on","off"] {
     let prefix = "find a way to turn " ++ action ++ " "
     if slice(text,0,len(prefix)) != prefix { continue }
@@ -254,11 +329,15 @@ skill chat_goal_turn(st,line) -> Any {
     if ends(subject,".") or ends(subject,"?") { let subject = trim(slice(subject,0,len(subject)-1)) }
     if subject == "" { return ["Which system should I plan for?",st,false] }
     let goal = if action == "on" { "1" } else { "0" }
-    let bench = chat_bench(subject)
-    let events = action
-    if bench != null and len(bench[3]) > 0 { let events = join(bench[3]," ") }
-    let command = "plan goal " ++ goal ++ " using events " ++ events
+    let desired = [subject,goal]
     break
+  }
+  if desired != null {
+    let subject = desired[0]
+    let bench = chat_bench(subject)
+    let events = if desired[1] == "1" { "on" } else { "off" }
+    if bench != null and len(bench[3]) > 0 { let events = join(bench[3]," ") }
+    let command = "plan goal " ++ desired[1] ++ " using events " ++ events
   }
   if slice(text,0,10) == "plan goal " and contains(text," for ") and not contains(text," | ") {
     let words = split(text)
@@ -370,7 +449,11 @@ skill chat_plan_start(st,line,subject) -> Any {
     }
     if goal != 0 and goal != 1 { return ["Give a binary goal (0 or 1).",st,false] }
   } else { return null }
-  if current == null { let st = put(st,"plan_subject",subject) }
+  if current == null {
+    let st = put(st,"plan_subject",subject)
+    let simulated = subject != null and chat_bench(subject) != null
+    let st = put(st,"plan_simulated",simulated)
+  }
   return chat_plan_advance(st,raw,goal,prefix,null,false)
 }
 
@@ -395,11 +478,38 @@ skill chat_plan_observed(st,request,bit) -> Any {
   return chat_plan_advance(st,raw,goal,prefix,witness,probed)
 }
 
+# An inferred model can merge states that look identical after short
+# traces. On a simulator, try the shortest unmeasured extension from the
+# requested starting prefix; keep the same frontier across turn budgets by
+# reconstructing it from the observations already recorded in the plan.
+skill chat_unmeasured(raw,prefix) -> Any {
+  let lines = split(raw,"\n")
+  let events = split(lines[0])
+  let seen = {}
+  for row in slice(lines,1,len(lines)) {
+    let seen = put(seen,trim(slice(trim(row),1,len(trim(row)))),true)
+  }
+  let start = if prefix == null { "" } else { trim(prefix) }
+  let queue = [start]
+  let i = 0
+  while i < len(queue) {
+    let trace = queue[i]
+    let i = i+1
+    if seen[trace] == null { return "observe " ++ trace }
+    for event in slice(events,1,len(events)) {
+      let child = trim(trace ++ " " ++ event)
+      if seen[child] == null { return "observe " ++ child }
+      let queue = append(queue,child)
+    }
+  }
+  return null
+}
+
 skill chat_plan_advance(st,raw,goal,prefix,witness,probed) -> Any {
   let expected = null
   let answer = if witness == null { ts_observations(raw,prefix,null,goal) } else { witness }
-  if answer == "Goal unreachable in learned model." and not probed and neuron_gate(st) {
-    let check = ts_observations(raw,prefix,2,goal)
+  if answer == "Goal unreachable in learned model." and (st["plan_simulated"] or (not probed and neuron_gate(st))) {
+    let check = if st["plan_simulated"] { chat_unmeasured(raw,prefix) } else { ts_observations(raw,prefix,2,goal) }
     if slice(check,0,8) == "observe " {
       let answer = check
       let predicted = ts_observations(raw,slice(check,8,len(check)),null,null)

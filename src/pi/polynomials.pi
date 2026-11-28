@@ -1,0 +1,337 @@
+# Exact polynomials in x. Entry i is the numerator of x^i and every
+# coefficient shares the denominator. Normalize after every operation.
+skill poly_normal(cs,d) -> Any {
+  if d == 0 { return null }
+  let length = len(cs)
+  while length > 1 and cs[length-1] == 0 { let length = length-1 }
+  if length > 33 { return null }
+  let divisor = abs(d)
+  for i in range(0,length) { let divisor = qty_gcd(divisor,abs(cs[i])) }
+  if d < 0 { let divisor = 0-divisor }
+  let coeffs = []
+  for i in range(0,length) {
+    let v = cs[i]//divisor
+    if len(str(abs(v))) > 200 { return null }
+    let coeffs = append(coeffs,v)
+  }
+  let den = d//divisor
+  if len(str(den)) > 200 { return null }
+  return [coeffs,den]
+}
+
+skill poly_add(a,b,sign) -> Any {
+  let cs = []
+  for i in range(0,max(len(a[0]),len(b[0]))) {
+    let v = 0
+    if i < len(a[0]) { let v = a[0][i]*b[1] }
+    if i < len(b[0]) { let v = v+sign*b[0][i]*a[1] }
+    let cs = append(cs,v)
+  }
+  return poly_normal(cs,a[1]*b[1])
+}
+
+skill poly_mul(a,b) -> Any {
+  let count = len(a[0])+len(b[0])-1
+  if count > 33 { return null }
+  let cs = []
+  for k in range(0,count) {
+    let v = 0
+    for i in range(max(0,k-len(b[0])+1),min(k+1,len(a[0]))) {
+      let v = v+a[0][i]*b[0][k-i]
+    }
+    let cs = append(cs,v)
+  }
+  return poly_normal(cs,a[1]*b[1])
+}
+
+skill poly_apply(op,a,b) -> Any {
+  if op == "+" { return poly_add(a,b,1) }
+  if op == "-" { return poly_add(a,b,-1) }
+  if op == "*" { return poly_mul(a,b) }
+  if len(b[0]) != 1 { return null }
+  if op == "/" {
+    let inv = poly_normal([b[1]],b[0][0])
+    if inv == null { return null }
+    return poly_mul(a,inv)
+  }
+  if b[1] != 1 or b[0][0] < 0 or b[0][0] > 32 { return null }
+  let result = [[1],1]
+  for i in range(0,b[0][0]) {
+    let result = poly_mul(result,a)
+    if result == null { return null }
+  }
+  return result
+}
+
+skill poly_tokens(text) -> Any {
+  if len(text) > 512 { return null }
+  let tokens = []
+  let word = ""
+  let kind = ""
+  for ch in chars(text ++ " ") {
+    let incoming = if contains("0123456789",ch) { "number" } else if contains("abcdefghijklmnopqrstuvwxyz_",ch) { "name" } else { "" }
+    if incoming != kind or incoming == "" {
+      if word != "" {
+        if len(word) > 128 { return null }
+        let tokens = append(tokens,word)
+        let word = ""
+      }
+    }
+    let kind = incoming
+    if kind != "" { let word = word ++ ch continue }
+    if ch == " " or ch == "\t" { continue }
+    if not contains("+-*/^()",ch) { return null }
+    let tokens = append(tokens,ch)
+  }
+  if len(tokens) > 128 { return null }
+  return tokens
+}
+
+# Precedence climbing, with right-associative powers binding before unary minus.
+skill poly_read(tokens,pos,precedence,functions) -> Any {
+  if pos >= len(tokens) { return null }
+  let token = tokens[pos]
+  let pos = pos+1
+  let value = null
+  let steps = []
+  if token == "(" or token == "-" or token == "+" {
+    let level = if token == "(" { 0 } else { 3 }
+    let child = poly_read(tokens,pos,level,functions)
+    if child == null { return null }
+    let value = child[0]
+    let steps = child[2]
+    let pos = child[1]
+    if token == "(" {
+      if pos >= len(tokens) or tokens[pos] != ")" { return null }
+      let pos = pos+1
+    }
+    if token == "-" { let value = poly_mul(value,[[-1],1]) }
+  } else if token == "x" { let value = [[0,1],1] }
+  else if functions[token] != null {
+    if pos >= len(tokens) or tokens[pos] != "(" { return null }
+    let child = poly_read(tokens,pos+1,0,functions)
+    if child == null or child[1] >= len(tokens) or tokens[child[1]] != ")" { return null }
+    let law = functions[token][0]
+    if law == null { return null }
+    let value = poly_at(law,child[0])
+    if value == null { return null }
+    let pos = child[1]+1
+    let steps = append(child[2],token ++ "(" ++ poly_show(child[0]) ++ ") = " ++ poly_show(value))
+  }
+  else {
+    let n = hm_number(token)
+    if n == null { return null }
+    let value = [[n],1]
+  }
+  while pos < len(tokens) {
+    let op = tokens[pos]
+    let implicit = op == "x" or op == "(" or functions[op] != null
+    if implicit { let op = "*" }
+    let level = if op == "^" { 3 } else if op == "*" or op == "/" { 2 } else if op == "+" or op == "-" { 1 } else { -1 }
+    if level < precedence { break }
+    let next = if implicit { pos } else { pos+1 }
+    let minimum = if op == "^" { level } else { level+1 }
+    let right = poly_read(tokens,next,minimum,functions)
+    if right == null { return null }
+    let left = value
+    let value = poly_apply(op,left,right[0])
+    if value == null { return null }
+    let steps = steps ++ right[2]
+    let steps = append(steps,"(" ++ poly_show(left) ++ ") " ++ op ++ " (" ++ poly_show(right[0]) ++ ") = " ++ poly_show(value))
+    let pos = right[1]
+  }
+  return [value,pos,steps]
+}
+
+skill poly_parse(s,functions) -> Any {
+  let tokens = poly_tokens(trim(s))
+  if tokens == null { return null }
+  let result = poly_read(tokens,0,0,functions)
+  if result == null or result[1] != len(tokens) { return null }
+  return [result[0],result[2]]
+}
+
+skill poly_show(p) -> Any {
+  let result = ""
+  for j in range(0,len(p[0])) {
+    let i = len(p[0])-j-1
+    let n = p[0][i]
+    if n == 0 { continue }
+    let frac = qty_times([abs(n),p[1]],1,1)
+    let term = qty_show(frac)
+    if i > 0 {
+      if term == "1" { let term = "" }
+      let term = term ++ "x"
+      if i > 1 { let term = term ++ "^" ++ str(i) }
+    }
+    if result != "" { let result = result ++ if n < 0 { " - " } else { " + " } }
+    else if n < 0 { let result = "-" }
+    let result = result ++ term
+  }
+  return if result == "" { "0" } else { result }
+}
+
+# Horner evaluation also accepts a polynomial argument for composition.
+skill poly_at(p,input) -> Any {
+  let value = [[0],1]
+  for j in range(0,len(p[0])) {
+    let i = len(p[0])-1-j
+    let value = poly_mul(value,input)
+    if value == null { return null }
+    let value = poly_add(value,[[p[0][i]],p[1]],1)
+    if value == null { return null }
+  }
+  return value
+}
+
+skill poly_derivative(p) -> Any {
+  let cs = []
+  for i in range(1,len(p[0])) { let cs = append(cs,i*p[0][i]) }
+  if len(cs) == 0 { let cs = [0] }
+  return poly_normal(cs,p[1])
+}
+
+skill poly_integral(p) -> Any {
+  let scale = 1
+  for i in range(1,len(p[0])+1) { let scale = (scale//qty_gcd(scale,i))*i }
+  let cs = [0]
+  for i in range(0,len(p[0])) { let cs = append(cs,p[0][i]*(scale//(i+1))) }
+  return poly_normal(cs,scale*p[1])
+}
+
+# Integer Newton iteration returns floor(sqrt(n)) without floating-point rounding.
+skill poly_isqrt(n) -> Any {
+  if n <= 1 { return n }
+  let root = n
+  let next = (root+1)//2
+  while next < root {
+    let root = next
+    let next = (root+n//root)//2
+  }
+  return root
+}
+
+skill poly_quadratic(diff) -> Any {
+  let a = diff[0][2]
+  let b = diff[0][1]
+  let c = diff[0][0]
+  if a < 0 { let a = 0-a let b = 0-b let c = 0-c }
+  let disc = b*b-4*a*c
+  let why = "After clearing the denominator, b^2 - 4ac = " ++ str(disc) ++ "."
+  if disc < 0 { return ["No real solution.",why] }
+  let root = poly_isqrt(disc)
+  if root*root != disc {
+    let answer = "x = (" ++ str(0-b) ++ " +/- sqrt(" ++ str(disc) ++ ")) / " ++ str(2*a)
+    return [answer,why ++ " Substitute in the quadratic formula."]
+  }
+  let lo = poly_normal([0-b-root],2*a)
+  let hi = poly_normal([0-b+root],2*a)
+  if lo == null or hi == null { return null }
+  let answer = "x = " ++ poly_show(lo)
+  if lo != hi { let answer = answer ++ " or x = " ++ poly_show(hi) }
+  return [answer,why ++ " Its square root is " ++ str(root) ++ ". Substitute in the quadratic formula."]
+}
+
+# The expression parser still owns validity. Only claim an ordinary "what
+# is" question when its argument looks mathematical; leave factual questions
+# and learned list-word questions to their existing handlers.
+skill poly_request(text) -> Any {
+  for pair in [["what is the derivative of ","differentiate "],["what's the derivative of ","differentiate "],
+               ["what is the integral of ","integrate "],["what's the integral of ","integrate "],
+               ["what is ","calculate "],["what's ","calculate "]] {
+    if slice(text,0,len(pair[0])) != pair[0] { continue }
+    let rest = trim(slice(text,len(pair[0]),len(text)))
+    if rest == "" { return text }
+    if pair[1] == "calculate " {
+      let first = slice(rest,0,1)
+      if not contains("0123456789(-+",first) and rest != "x" and not contains(rest,"(") { return text }
+      if poly_tokens(rest) == null { return text }
+    }
+    return pair[1] ++ rest
+  }
+  return text
+}
+
+skill chat_polynomial(st,text) -> Any {
+  let text = poly_request(text)
+  let action = null
+  let expr = ""
+  for prefix in ["calculate ","simplify ","differentiate ","integrate ","solve ","verify identity "] {
+    if slice(text,0,len(prefix)) == prefix {
+      let action = trim(prefix)
+      let expr = trim(slice(text,len(prefix),len(text)))
+      break
+    }
+  }
+  if action == null { return null }
+  let error = ["I can work with polynomials in x, rational coefficients, degree up to 32 and bounded whole-number powers. Use a nonzero constant divisor.",st,false]
+  let sides = split(expr,"=")
+  let equation = action == "solve" or action == "verify identity"
+  if equation and len(sides) != 2 { return ["Give both sides of an equation with =.",st,false] }
+  if not equation and len(sides) != 1 { return error }
+  let functions = {}
+  let sources = []
+  for side in sides {
+    let tokens = poly_tokens(side)
+    if tokens == null { return error }
+    for tok in tokens {
+      if tok == "x" or not contains("abcdefghijklmnopqrstuvwxyz_",slice(tok,0,1)) { continue }
+      if len(keys(functions)) == 0 { let functions = qty_functions() }
+      let entry = functions[tok]
+      if entry == null { return ["I have no observed relationship named " ++ tok ++ ".",st,false] }
+      if entry[0] == null {
+        let reply = entry[1]
+        if slice(reply,0,9) != "Ambiguous" { let reply = "The observations do not yet establish a checked law for " ++ tok ++ "." }
+        return [reply,st,false]
+      }
+      if not contains(sources,entry[1]) { let sources = append(sources,entry[1]) }
+    }
+  }
+  let left = poly_parse(sides[0],functions)
+  if left == null { return error }
+  let p = left[0]
+  let answer = poly_show(p)
+  let reason = "Collecting like powers of x gives " ++ answer ++ "."
+  if len(left[1]) > 0 { let reason = join(left[1],"\n") ++ "." }
+  if action == "differentiate" {
+    let deriv = poly_derivative(p)
+    if deriv == null { return error }
+    let answer = poly_show(deriv)
+    let reason = reason ++ " Each term a*x^n contributes n*a*x^(n-1); constants contribute zero."
+  }
+  if action == "integrate" {
+    let integral = poly_integral(p)
+    if integral == null { return error }
+    let answer = poly_show(integral) ++ " + C"
+    let reason = reason ++ " Raise each power by one and divide its coefficient by the new exponent. Differentiating the result gives " ++ poly_show(poly_derivative(integral)) ++ "."
+  }
+  if equation {
+    let rhs = poly_parse(sides[1],functions)
+    if rhs == null { return error }
+    let diff = poly_add(p,rhs[0],-1)
+    if diff == null { return error }
+    let reason = "Subtracting the right side from the left and collecting terms gives " ++ poly_show(diff) ++ "."
+    if action == "verify identity" {
+      let answer = if diff == [[0],1] { "The identity holds for all real x." } else { "The expressions are not identical." }
+    } else if len(diff[0]) == 1 {
+      let answer = if diff[0][0] == 0 { "Every real x is a solution." } else { "No solution." }
+    } else if len(diff[0]) == 2 {
+      let root = poly_normal([0-diff[0][0]],diff[0][1])
+      let answer = "x = " ++ poly_show(root)
+      let reason = reason ++ " Set this expression to zero and isolate x."
+    } else if len(diff[0]) == 3 {
+      let result = poly_quadratic(diff)
+      if result == null { return error }
+      let answer = result[0]
+      let reason = reason ++ " " ++ result[1]
+    } else {
+      let answer = "The reduced equation is " ++ poly_show(diff) ++ " = 0. This solver currently isolates x in linear and quadratic equations."
+    }
+  }
+  if len(sources) > 0 {
+    let basis = join(sources,"\n")
+    let reason = basis ++ "\n" ++ reason
+    let answer = answer ++ "\n" ++ basis
+  }
+  return [answer,put(put(st,"number_reason",reason),"program_result",answer),false]
+}

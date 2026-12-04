@@ -1,0 +1,200 @@
+# Keep the words as constraints, and bind each integer by position.
+# Preserve punctuation, signs and units; decline unsupported token forms.
+skill demo_frame(text) -> Any {
+  let words = []
+  let args = []
+  for word in split(text) {
+    let n = hm_number(word)
+    if n != null and n >= 0 {
+      if len(args) == 3 { return null }
+      let word = ["@a","@b","@c"][len(args)]
+      let args = append(args,n)
+    } else if not hm_word(word) { return null }
+    let words = append(words,word)
+  }
+  if len(args) < 2 or len(words) <= len(args) { return null }
+  return [join(words," "),args]
+}
+
+skill demo_template(expr,args) -> Any {
+  let tokens = poly_tokens(expr)
+  if tokens == null or len(tokens) > 31 { return null }
+  let code = []
+  let used = []
+  for tok in tokens {
+    if contains(["(",")","+","-","*","/"],tok) { let code = append(code,tok) continue }
+    let n = hm_number(tok)
+    if n == null { return null }
+    let slot = null
+    for i in range(0,len(args)) {
+      if args[i] == n {
+        if slot != null { return null }
+        let slot = ["a","b","c"][i]
+      }
+    }
+    if slot == null { return null }
+    if not contains(used,slot) { let used = append(used,slot) }
+    let code = append(code,slot)
+  }
+  if len(used) != len(args) { return null }
+  return join(code," ")
+}
+
+skill demo_value(code,args,order) -> Any {
+  let expr = []
+  for tok in split(code) {
+    let i = {"a":0,"b":1,"c":2}[tok]
+    if i != null {
+      if i >= len(order) { return null }
+      let expr = append(expr,str(args[order[i]]))
+    } else if contains(["(",")","+","-","*","/"],tok) { let expr = append(expr,tok) }
+    else { return null }
+  }
+  let parsed = poly_parse(join(expr," "),{})
+  return if parsed == null { null } else { poly_show(parsed[0]) }
+}
+
+# Re-evaluate every candidate against the target's examples before applying
+# it. A new conflicting observation can therefore withdraw an old transfer.
+skill demo_candidates(rows,frame) -> Any {
+  let pattern = frame[0]
+  let args = frame[1]
+  let observations = {}
+  let formulas = {}
+  for row in rows {
+    if len(row) != 5 or row[4] != "end" or not contains(["formula","answer"],row[0]) { continue }
+    let input = demo_frame(row[1])
+    if input == null or len(input[1]) != len(args) { continue }
+    let name = input[0]
+    let ex = [input[1],row[3]]
+    let seen = observations[name]
+    if seen == null { let seen = [] }
+    if not contains(seen,ex) { let observations = put(observations,name,append(seen,ex)) }
+    if row[0] == "formula" {
+      let codes = formulas[name]
+      if codes == null { let codes = [] }
+      if not contains(codes,row[2]) { let formulas = put(formulas,name,append(codes,row[2])) }
+    }
+  }
+  let examples = observations[pattern]
+  if examples == null { return null }
+  let direct = formulas[pattern]
+  if direct == null { let direct = [] }
+  let library = []
+  for name in keys(observations) {
+    let codes = formulas[name]
+    if codes == null {
+      if len(args) != 2 or len(observations[name]) < 2 { continue }
+      let codes = ["a + b","a - b","b - a","a * b","a / b","b / a"]
+    }
+    let valid = []
+    for code in codes {
+      let fits = true
+      for ex in observations[name] {
+        if demo_value(code,ex[0],[0,1,2]) != ex[1] { let fits = false break }
+      }
+      if fits { let valid = append(valid,code) }
+    }
+    # Do not export an ambiguous induction to another wording.
+    if len(valid) == 1 and not contains(library,valid[0]) { let library = append(library,valid[0]) }
+  }
+  let orders = if len(args) == 2 { [[0,1],[1,0]] } else { [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]] }
+  if len(direct) > 0 { let library = direct let orders = [orders[0]] }
+  let candidates = []
+  for code in library {
+    for order in orders {
+      let fits = true
+      for ex in examples { if demo_value(code,ex[0],order) != ex[1] { let fits = false break } }
+      if fits { let candidates = append(candidates,[code,order]) }
+    }
+  }
+  return candidates
+}
+
+skill demo_outputs(candidates,args) -> Any {
+  let outputs = []
+  for candidate in candidates {
+    let value = demo_value(candidate[0],args,candidate[1])
+    if not contains(outputs,value) { let outputs = append(outputs,value) }
+  }
+  return outputs
+}
+
+skill demo_fill(pattern,args) -> Any {
+  let words = []
+  for word in split(pattern) {
+    let i = {"@a":0,"@b":1,"@c":2}[word]
+    let words = append(words,if i == null { word } else { str(args[i]) })
+  }
+  return join(words," ")
+}
+
+skill chat_demonstration(st,text) -> Any {
+  let probe = st["demo_probe"]
+  if probe != null and hm_number(text) != null {
+    let path = chat_data("demonstrations.txt")
+    if not rt_append_file(path,"\nanswer|" ++ probe[0] ++ "||" ++ text ++ "|end\n") { return ["Could not save the demonstration.",st,false] }
+    let text = probe[1]
+    let st = put(st,"demo_probe",null)
+  } else if probe != null {
+    if text == "cancel" { return ["Question cancelled.",put(st,"demo_probe",null),false] }
+    if text == "what do you need" { return ["What is the answer to: " ++ probe[0] ++ "?",st,false] }
+    let st = put(st,"demo_probe",null)
+  }
+  let teaching = slice(text,0,8) == "example:"
+  let prompt = text
+  let answer = ""
+  if teaching {
+    let pair = split(slice(text,8,len(text))," => ")
+    if len(pair) != 2 { return ["Use Example: QUESTION => calculation or observed answer.",st,false] }
+    let prompt = trim(pair[0])
+    let answer = trim(pair[1])
+  }
+  if ends(prompt,"?") { let prompt = trim(slice(prompt,0,len(prompt)-1)) }
+  let frame = demo_frame(prompt)
+  if frame == null {
+    return if teaching { ["Use words and two or three space-separated nonnegative integers.",st,false] } else { null }
+  }
+  let path = chat_data("demonstrations.txt")
+  if teaching {
+    let code = ""
+    let kind = "answer"
+    if hm_number(answer) == null {
+      let kind = "formula"
+      let code = demo_template(answer,frame[1])
+      if code == null { return ["Show arithmetic with each input, using distinct input values.",st,false] }
+      let answer = demo_value(code,frame[1],[0,1,2])
+      if answer == null { return ["That calculation is undefined.",st,false] }
+    }
+    if not rt_append_file(path,"\n" ++ join([kind,prompt,code,answer,"end"],"|") ++ "\n") { return ["Could not save the demonstration.",st,false] }
+    return ["Recorded the example with result " ++ answer ++ ".",st,false]
+  }
+  let data = read_file(path)
+  if data == null { return null }
+  let cache = st["demo_cache"]
+  if cache == null or cache[0] != data { let cache = [data,{}] }
+  let candidates = cache[1][frame[0]]
+  if candidates == null {
+    let rows = []
+    for line in split(data,"\n") { let rows = append(rows,split(line,"|")) }
+    let candidates = demo_candidates(rows,frame)
+    if candidates == null { return null }
+    let st = put(st,"demo_cache",[data,put(cache[1],frame[0],candidates)])
+  }
+  let outputs = demo_outputs(candidates,frame[1])
+  if len(outputs) == 0 { return ["My learned calculations do not fit all the examples.",st,false] }
+  if len(outputs) == 1 {
+    return [if outputs[0] == null { "The learned calculation is undefined for these inputs." } else { outputs[0] },st,false]
+  }
+  for values in [[11,2,3],[7,4,2],[17,5,3]] {
+    let args = slice(values,0,len(frame[1]))
+    let alternatives = demo_outputs(candidates,args)
+    if len(alternatives) < 2 or contains(alternatives,null) { continue }
+    let usable = true
+    for value in alternatives { if hm_number(value) == null { let usable = false } }
+    if not usable { continue }
+    let question = demo_fill(frame[0],args)
+    return ["Two or more calculations fit. What is the answer to: " ++ question ++ "?",put(st,"demo_probe",[question,prompt]),false]
+  }
+  return ["I need another worked example to distinguish the possible calculations.",st,false]
+}

@@ -1,0 +1,79 @@
+# Bind the three quantities by their roles. Keep the operation as an open
+# phrase so a clarification can teach what to do with those quantities.
+skill sharing_frame(text) -> Any {
+  let clauses = split(text,". ")
+  if len(clauses) < 2 or len(clauses) > 3 { return null }
+  let first = split(clauses[0])
+  let total = null
+  let reserved = null
+  let item = null
+  let rest = clauses[len(clauses)-1]
+  if len(clauses) == 2 {
+    if len(first) != 8 or not contains(["i","we"],first[0]) or first[1] != "put" or first[3] != "of" or not contains(["my","our","the"],first[4]) or first[7] != "aside" { return null }
+    let reserved = qty_spoken(first[2])
+    let total = qty_spoken(first[5])
+    let item = first[6]
+  } else {
+    if len(first) != 4 or not contains(["i","we"],first[0]) or first[1] != "have" { return null }
+    let middle = split(clauses[1])
+    if len(middle) != 3 or middle[0] != "set" or middle[2] != "aside" { return null }
+    let total = qty_spoken(first[2])
+    let item = first[3]
+    let reserved = qty_spoken(middle[1])
+  }
+  if total == null or reserved == null or not hm_word(item) or reserved > total { return null }
+  let parts = split(rest,", ")
+  if len(parts) != 2 { return null }
+  let ws = split(parts[0])
+  if len(ws) < 4 or ws[0] != "if" { return null }
+  let people = qty_spoken(ws[1])
+  if people == null or people < 1 or not hm_word(ws[2]) { return null }
+  let tail = parts[1]
+  if tail != "how many each" and tail != "how many " ++ item ++ " does each " ++ singular(ws[2]) ++ " receive" { return null }
+  let words = slice(ws,3,len(ws))
+  for word in words { if not hm_word(word) { return null } }
+  return [join(words," "),{"total":total,"reserved":reserved,"people":people}]
+}
+
+# A lesson is arithmetic data. Resolve named roles before using Pi's
+# existing exact evaluator. Check the expression before saving the lesson.
+skill sharing_calculation(st,frame,formula) -> Any {
+  let tokens = poly_tokens(formula)
+  if tokens == null or len(tokens) == 0 { return null }
+  let values = []
+  for token in tokens {
+    let n = frame[1][token]
+    if n != null { let values = append(values,str(n)) }
+    else if contains(["(",")","+","-","*","/"],token) { let values = append(values,token) }
+    else { return null }
+  }
+  let expression = join(values," ")
+  if poly_parse(expression,{}) == null { return null }
+  return chat_polynomial(st,"calculate " ++ expression)
+}
+
+skill chat_sharing(st,text) -> Any {
+  let frame = st["sharing_question"]
+  let prefix = "it means "
+  if frame != null and slice(text,0,len(prefix)) == prefix {
+    let formula = trim(slice(text,len(prefix),len(text)))
+    if contains(["divide what is left by the number of people","divide what's left by the number of people"],formula) {
+      let formula = "(total - reserved) / people"
+    }
+    let result = sharing_calculation(st,frame,formula)
+    if result == null { return ["Give an arithmetic expression using total, reserved, or people.",st,false] }
+    let record = frame[0] ++ " => sharing " ++ formula
+    if not rt_append_file(chat_data("chat_language.txt"),"\n" ++ record ++ "\n") { return ["Could not save the language example.",st,false] }
+    return [result[0],put(result[1],"sharing_question",null),false]
+  }
+  if frame != null and text == "cancel" { return ["Question cancelled.",put(st,"sharing_question",null),false] }
+  let frame = sharing_frame(text)
+  if frame == null { return null }
+  let meaning = chat_meaning(frame[0])
+  if meaning != null and slice(meaning,0,8) == "sharing " {
+    let result = sharing_calculation(st,frame,slice(meaning,8,len(meaning)))
+    if result != null { return [result[0],put(result[1],"sharing_question",null),false] }
+  }
+  let question = "What does '" ++ frame[0] ++ "' mean here? Reply 'it means' followed by a calculation using total, reserved, or people."
+  return [question,put(st,"sharing_question",frame),false]
+}

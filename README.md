@@ -46,6 +46,29 @@ A direct reading enters the same observation memory that planning and estimation
 consult on later turns and after restart. Adding a supported instrument file
 makes it discoverable on the next request.
 
+## Learning from numeric demonstrations
+
+Give Pi a new wording and an observed answer in chat:
+
+```text
+Example: tile a 7 by 3 rectangle => 21
+Example: tile a 4 by 8 rectangle => 32
+Example: connect 2 racks of 5 channels => 10
+connect 3 racks of 8 channels?
+```
+
+Pi compares addition, subtraction, multiplication and division in both operand
+orders where relevant. It can reuse a rule on new wording once an example
+supports the transfer. When compatible calculations disagree, Pi can ask
+a question with different inputs and use your answer to finish the original
+request. The demonstration history is saved with the profile.
+
+For a compound rule, supply a worked example such as
+`Example: from 43 tokens reserve 7 then share among 3 players => (43-7)/3`.
+Use two or three separate nonnegative integer inputs. A worked formula must
+use distinct input values so Pi can bind each value to its position. Future
+questions keep the demonstrated wording and may change the numbers.
+
 ## Reasoning about events in conversation
 
 Tell Pi `We have 18 screws. Seven more were promised. How many can we use now?`

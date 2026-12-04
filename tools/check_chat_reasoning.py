@@ -363,6 +363,57 @@ def inventory(binary, root, rng):
     return len(cases) + len(cases2) + 25
 
 
+def sharing(binary, root, rng):
+    phrase = "split the rest equally"
+    prompt = f"I put 7 of my 43 tokens aside. If 3 friends {phrase}, how many tokens does each friend receive?"
+    learned = chat(binary, root, [prompt, "It means total / (people - people).",
+                                  "It means divide what's left by the number of people."])
+    assert learned[0].startswith("What does 'split the rest equally' mean")
+    assert learned[1].startswith("Give an arithmetic expression") and learned[2] == "12"
+    for item, group in [("cards", "players"), ("apples", "neighbors"), ("pins", "teams")]:
+        total, reserved, people = rng.randint(35, 80), rng.randint(2, 9), rng.randint(2, 7)
+        task = f"We have {total} {item}. Set {reserved} aside. If {people} {group} {phrase}, how many each?"
+        assert chat(binary, root, [task]) == [str(Fraction(total - reserved, people))]
+    other = prompt.replace(phrase, "use the reserve only")
+    assert chat(binary, root, [other, "It means reserved / people."])[-1] == "7/3"
+    assert chat(binary, root, [prompt, other]) == ["12", "7/3"]
+    return 9
+
+
+def demonstrations(binary, root, rng):
+    # No target formula is supplied; the audio and print examples place
+    # the same three quantities in different positions.
+    audio = "across {} tracks distribute {} seconds keeping {} seconds spare"
+    print_job = "reserve {} sheets from {} sheets for {} printers"
+    source = "Example: from 43 tokens reserve 7 for later then share among 3 players => (43-7)/3"
+    chat(binary, root, [source])
+    cold = chat(binary, root, [audio.format(7, 89, 5)])
+    assert cold != ["12"]
+    require(chat(binary, root, ["Example: " + audio.format(4, 53, 5) + " => 12"]), "Recorded the example with result 12.")
+    require(chat(binary, root, ["Example: " + print_job.format(7, 47, 5) + " => 8"]), "Recorded the example with result 8.")
+    tasks, expected = [], []
+    for _ in range(16):
+        n, spare, k = rng.randrange(45, 90), rng.randrange(2, 10), rng.randrange(2, 8)
+        tasks.extend([audio.format(k, n, spare), print_job.format(spare, n, k)])
+        expected.extend([str(Fraction(n-spare, k))] * 2)
+    assert chat(binary, root, tasks) == expected
+    # Infer two rules from output-only demonstrations in source domains.
+    # No operation name or arithmetic expression is supplied.
+    prompts = ["Example: join 8 plums with 3 plums => 11",
+               "Example: join 9 plums with 2 plums => 11",
+               "Example: tile a 7 by 3 rectangle => 21",
+               "Example: tile a 4 by 8 rectangle => 32",
+               "Example: combine 2 racks with 2 channels => 4",
+               "combine 6 racks with 4 channels", "22"]
+    lines = chat(binary, root, prompts)
+    require(lines, "Two or more calculations fit. What is the answer to: combine 11 racks with 2 channels?")
+    assert lines[-1] == "24"
+    assert chat(binary, root, ["combine 8 racks with 3 channels"]) == ["24"]
+    chat(binary, root, ["Example: " + audio.format(4, 53, 5) + " => 15"])
+    assert chat(binary, root, [tasks[0],tasks[1]]) == ["My learned calculations do not fit all the examples.",expected[1]]
+    return len(tasks) + 6
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -373,7 +424,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "out").mkdir()
-        for check in (polynomials, sensors, estimates, instruments, arguments, sourced_answers, probabilities, shared_evidence, shared_instruments, inventory):
+        for check in (polynomials, sensors, estimates, instruments, arguments, sourced_answers, probabilities, shared_evidence, shared_instruments, inventory, sharing, demonstrations):
             count = check(binary, root, rng)
             print(f"{check.__name__}: {count} cases passed", flush=True)
 

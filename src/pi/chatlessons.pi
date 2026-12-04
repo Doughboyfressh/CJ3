@@ -5,6 +5,8 @@ import "quantities.pi"
 import "measurements.pi"
 import "quantityenglish.pi"
 import "inventory.pi"
+import "sharing.pi"
+import "demonstrations.pi"
 import "quantitygoals.pi"
 import "polynomials.pi"
 import "arguments.pi"
@@ -93,12 +95,18 @@ skill chat_saved_probe() -> Any {
 skill chat_handle(st,line) -> Any {
   let text = lower(trim(line))
   if ends(text,".") or ends(text,"?") { let text = trim(slice(text,0,len(text)-1)) }
+  if st["demo_probe"] != null {
+    if text == "cancel" or text == "what do you need" or hm_number(text) != null { return chat_demonstration(st,text) }
+    let st = put(st,"demo_probe",null)
+  }
   if st["stock_await_number"] {
     let st = put(st,"stock_await_number",false)
     if qty_spoken(text) != null { return stock_clarify(st,"the starting count was " ++ text) }
   }
   if text == "what do you need" {
     let questions = []
+    let share = st["sharing_question"]
+    if share != null { let questions = append(questions,"What calculation does '" ++ share[0] ++ "' describe?") }
     let pending = stock_history()[1]
     let id = stock_pending_check(st,pending)
     if id != null {
@@ -149,10 +157,14 @@ skill chat_handle(st,line) -> Any {
     let note = if st["neuron_unsaved"] { " Some feedback is session-only." } else { "" }
     return ["Shared surprise estimate: " ++ str(value) ++ "/1024." ++ note,st,false]
   }
+  let demo = chat_demonstration(st,text)
+  if demo != null { return demo }
   let probability = chat_probability(st,text)
   if probability != null { return probability }
   let hypothesis = chat_hypothesis(st,text)
   if hypothesis != null { return hypothesis }
+  let sharing = chat_sharing(st,text)
+  if sharing != null { return sharing }
   let stock = chat_inventory(st,text)
   if stock != null { return stock }
   let estimate = chat_quantities(st,text)

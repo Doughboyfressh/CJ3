@@ -93,8 +93,18 @@ skill chat_saved_probe() -> Any {
 skill chat_handle(st,line) -> Any {
   let text = lower(trim(line))
   if ends(text,".") or ends(text,"?") { let text = trim(slice(text,0,len(text)-1)) }
+  if st["stock_await_number"] {
+    let st = put(st,"stock_await_number",false)
+    if qty_spoken(text) != null { return stock_clarify(st,"the starting count was " ++ text) }
+  }
   if text == "what do you need" {
     let questions = []
+    let pending = stock_history()[1]
+    let id = stock_pending_check(st,pending)
+    if id != null {
+      let st = put(st,"stock_check",id)
+      let questions = append(questions,stock_check_question(pending[id]))
+    }
     let probe = st["stock_probe"]
     if probe != null and st[probe[0]][probe[1]][0] == null { let questions = append(questions,"How many " ++ probe[1] ++ " are on hand after that event?") }
     let lesson = st["lesson_probe"]
@@ -105,7 +115,7 @@ skill chat_handle(st,line) -> Any {
     if st["qty_objective"] != null { let questions = append(questions,"I need a relationship from " ++ st["qty_objective"][0] ++ " to " ++ st["qty_objective"][5] ++ ".") }
     if st["qty_pending_unit"] != null { let questions = append(questions,"How many " ++ st["qty_pending_unit"] ++ " should I use?") }
     if len(questions) == 0 { return ["There is no pending goal observation.",st,false] }
-    return [join(questions,"\n"),st,false]
+    return [join(questions,"\n"),put(st,"stock_await_number",id != null and len(questions) == 1),false]
   }
   let why_number = text == "how did you get that number"
   let why_either = contains(["why","why will that work","why does that work","how did you get that"],text)

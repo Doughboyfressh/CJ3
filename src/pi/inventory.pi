@@ -20,24 +20,114 @@ skill stock_reply(st,book,unit,entry) -> Any {
   return [str(entry[0]) ++ " " ++ label ++ " available.",st,false,true]
 }
 
-# Transfer a word's effect only after observations at two different amounts
-# agree. Preserve contradictory observations so a later run also abstains.
+# The number of items moved, the observed end count and a checked starting
+# count constrain the effect. 2 records evidence outside the three hypotheses.
+skill stock_sign(before,amount,after) -> Any {
+  let delta = after-before
+  if delta == amount { return 1 }
+  if delta == 0 { return 0 }
+  return if delta == 0-amount { -1 } else { 2 }
+}
+
+skill stock_record(fields) -> Any {
+  return rt_append_file(chat_data("stock_effects.txt"),"\n" ++ join(fields,"|") ++ "|end\n")
+}
+
+# A check is addressed by its line in the append-only journal. A later
+# baseline belongs to that particular prediction, including across restarts.
+skill stock_history() -> Any {
+  let data = read_file(chat_data("stock_effects.txt"))
+  let rows = if data == null { [] } else { split(data,"\n") }
+  let checks = {}
+  let baselines = {}
+  let lessons = []
+  for i in range(0,len(rows)) {
+    let f = split(rows[i],"|")
+    if len(f) < 4 or f[len(f)-1] != "end" or not hm_word(f[0]) { continue }
+    if len(f) == 8 and f[1] == "check" and hm_word(f[2]) {
+      let values = []
+      for j in range(3,7) {
+        let n = hm_number(f[j])
+        if n == null and not (j == 5 and f[j] == "?") { break }
+        let values = append(values,n)
+      }
+      if len(values) != 4 or values[0] <= 0 or values[1] < 0 or values[3] < 0 { continue }
+      let checks = put(checks,str(i),{"verb":f[0],"unit":f[2],"amount":values[0],"start":values[1],"predicted":values[2],"observed":values[3]})
+    } else if len(f) == 5 and f[1] == "baseline" {
+      let c = checks[f[2]]
+      let n = hm_number(f[3])
+      if c == null or c["verb"] != f[0] or n == null or n < 0 { continue }
+      let previous = baselines[f[2]]
+      # Two incompatible confirmations cannot establish the starting count.
+      if previous != null and previous != n { let n = -1 }
+      let baselines = put(baselines,f[2],n)
+    } else if len(f) == 4 {
+      let n = hm_number(f[1])
+      let sign = hm_number(f[2])
+      if n != null and n > 0 and sign != null { let lessons = append(lessons,[f[0],n,sign]) }
+    }
+  }
+  let pending = {}
+  for id in keys(checks) {
+    let c = checks[id]
+    let before = baselines[id]
+    if before == null {
+      let pending = put(pending,id,c)
+      if c["predicted"] != null and c["predicted"] != c["observed"] {
+        let lessons = append(lessons,[c["verb"],c["amount"],2])
+      }
+    } else {
+      let effect = if before < 0 { 2 } else { stock_sign(before,c["amount"],c["observed"]) }
+      let lessons = append(lessons,[c["verb"],c["amount"],effect])
+    }
+  }
+  return [lessons,pending]
+}
+
 skill stock_effect(verb) -> Any {
-  let history = read_file(chat_data("stock_effects.txt"))
-  if history == null { return null }
   let amounts = {}
   let effect = null
-  for row in split(history,"\n") {
-    let fields = split(row,"|")
-    if len(fields) != 4 or fields[0] != verb or fields[3] != "end" { continue }
-    let n = hm_number(fields[1])
-    let sign = hm_number(fields[2])
-    if n == null or n <= 0 or sign == null { continue }
+  for sample in stock_history()[0] {
+    if sample[0] != verb { continue }
+    let sign = sample[2]
     if sign < -1 or sign > 1 or (effect != null and sign != effect) { return null }
     let effect = sign
-    let amounts = put(amounts,fields[1],true)
+    let amounts = put(amounts,str(sample[1]),true)
   }
   return if len(keys(amounts)) >= 2 { effect } else { null }
+}
+
+skill stock_check_question(c) -> Any {
+  return "How many " ++ c["unit"] ++ " were on hand immediately before " ++ str(c["amount"]) ++ " were " ++ c["verb"] ++ "?"
+}
+
+skill stock_pending_check(st,pending) -> Any {
+  let id = st["stock_check"]
+  if id != null and pending[id] != null { return id }
+  let ids = keys(pending)
+  return if len(ids) == 0 { null } else { ids[0] }
+}
+
+skill stock_clarify(st,text) -> Any {
+  let prefix = "the starting count was "
+  if slice(text,0,len(prefix)) != prefix { return null }
+  let id = st["stock_check"]
+  let pending = stock_history()[1]
+  if id == null {
+    let ids = keys(pending)
+    if len(ids) == 0 { return ["There is no outstanding event to check.",st,false] }
+    if len(ids) != 1 { return ["Ask 'What do you need?' to select an outstanding event first.",st,false] }
+    let id = ids[0]
+  }
+  let c = pending[id]
+  if c == null { return ["That event has already been checked.",put(st,"stock_check",null),false] }
+  let n = qty_spoken(slice(text,len(prefix),len(text)))
+  if n == null { return ["Give the starting count as a nonnegative whole number.",st,false] }
+  if not stock_record([c["verb"],"baseline",id,str(n)]) { return ["Could not save the checked starting count.",st,false] }
+  let why = "Starting at " ++ str(n) ++ " and ending at " ++ str(c["observed"]) ++ " gives a change of " ++ str(c["observed"]-n) ++ "."
+  let effect = stock_effect(c["verb"])
+  let verdict = if effect == null { "I will ask for an observed count before relying on '" ++ c["verb"] ++ "'." } else { "The checked counts support using '" ++ c["verb"] ++ "' again." }
+  return [why ++ " " ++ verdict,put(put(st,"stock_check",null),"number_reason",why),false]
 }
 
 skill stock_turn(st,text) -> Any {
@@ -132,15 +222,34 @@ skill stock_apply(st,book,unit,action,n,verb,text) -> Any {
     let probe = st["stock_probe"]
     let reason = "You reported " ++ str(n) ++ " " ++ unit ++ " on hand."
     if probe != null and probe[0] == owner and probe[1] == unit {
-      let delta = n-probe[2]
-      let sign = if delta == 0 { 0 } else { if delta > 0 { 1 } else { -1 } }
-      # 2 marks evidence outside the additive/no-change hypotheses.
-      if delta != sign*probe[3] { let sign = 2 }
-      let row = probe[4] ++ "|" ++ str(probe[3]) ++ "|" ++ str(sign) ++ "|end"
-      if not rt_append_file(chat_data("stock_effects.txt"),"\n" ++ row ++ "\n") { return ["Could not save that event observation.",st,false] }
-      if probe[5] != null {
-        let surprise = if n == probe[5] { 0 } else { 1 }
-        let st = neuron_observe(st,surprise)
+      let mismatch = probe[5] != null and n != probe[5]
+      # An inferred starting count cannot serve as independent evidence
+      # for a second word, even when its final prediction happens to fit.
+      let check_start = mismatch or probe[6]
+      let prediction = if probe[5] == null { "?" } else { str(probe[5]) }
+      let fields = if check_start {
+        [probe[4],"check",unit,str(probe[3]),str(probe[2]),prediction,str(n)]
+      } else { [probe[4],str(probe[3]),str(stock_sign(probe[2],probe[3],n))] }
+      if not stock_record(fields) { return ["Could not save that event observation.",st,false] }
+      if probe[5] != null { let st = neuron_observe(st,if mismatch { 1 } else { 0 }) }
+      if check_start {
+        let pending = stock_history()[1]
+        let selected = null
+        for id in keys(pending) {
+          let c = pending[id]
+          if c["verb"] != probe[4] or c["unit"] != unit or c["start"] != probe[2] or c["amount"] != probe[3] or c["observed"] != n or c["predicted"] != probe[5] { continue }
+          if selected == null or int(id) > int(selected) { let selected = id }
+        }
+        if selected != null {
+          let c = pending[selected]
+          let st = put(st,"stock_check",selected)
+          let reason = "I started from " ++ str(probe[2]) ++ " and predicted " ++ str(probe[5]) ++ " using '" ++ probe[4] ++ "'. You observed " ++ str(n) ++ "."
+          if probe[6] {
+            let reason = "The starting count of " ++ str(probe[2]) ++ " was inferred. You observed " ++ str(n) ++ " afterward."
+          }
+          let result = stock_reply(put(st,"stock_probe",null),book,unit,[n,entry[1],reason])
+          return [result[0] ++ "\n" ++ reason ++ " " ++ stock_check_question(c),put(result[1],"stock_await_number",true),false]
+        }
       }
       let st = put(st,"stock_probe",null)
     }
@@ -151,6 +260,7 @@ skill stock_apply(st,book,unit,action,n,verb,text) -> Any {
   let before = entry[0]
   let pending = entry[1]
   let after = before
+  let inferred = entry[3] == true
   let probe = st["stock_probe"]
   if probe != null and probe[0] == owner and probe[1] == unit { let st = put(st,"stock_probe",null) }
   let reason = text ++ "."
@@ -161,12 +271,13 @@ skill stock_apply(st,book,unit,action,n,verb,text) -> Any {
     let effect = stock_effect(verb)
     if n == 0 { return null }
     let predicted = if effect == null { null } else { before+effect*n }
-    let st = put(st,"stock_probe",[owner,unit,before,n,verb,predicted])
+    let st = put(st,"stock_probe",[owner,unit,before,n,verb,predicted,inferred])
     if effect == null {
       let book = put(book,unit,[null,pending,""])
       return ["How many " ++ unit ++ " are on hand after that event?",put(put(st,owner,book),"stock_focus",unit),false]
     }
     let after = predicted
+    let inferred = true
     let reason = "Earlier observations of '" ++ verb ++ "' imply a change of " ++ str(effect*n) ++ " from " ++ str(before) ++ "."
   } else {
     # Quantities of the same item are fungible. Match receipts against
@@ -188,13 +299,15 @@ skill stock_apply(st,book,unit,action,n,verb,text) -> Any {
     let book = put(book,unit,[null,pending,""])
     return ["That event would imply a negative count. What is the observed count?",put(st,owner,book),false]
   }
-  return stock_reply(st,book,unit,[after,pending,reason])
+  return stock_reply(st,book,unit,[after,pending,reason,inferred])
 }
 
 skill chat_inventory(st,text) -> Any {
   # Interpret compound reports on a temporary state. Only accept the whole
   # message when every clause is recognized. Learning observations are
   # committed on single turns so failed compound parses cannot teach a rule.
+  let clarification = stock_clarify(st,text)
+  if clarification != null { return clarification }
   let clauses = split(text,". ")
   if len(clauses) == 1 and not contains(text," and get ") { return stock_turn(st,text) }
   if st["stock_probe"] != null { return null }

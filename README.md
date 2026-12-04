@@ -59,6 +59,11 @@ After `Two screws were daxed`, report 20. In a new conversation, Pi can use
 those observations to predict what happens when four batteries are daxed.
 It considers three effects: add the stated quantity, subtract it, or leave
 the count unchanged. Conflicting observations withdraw the prediction.
+After a discrepancy, Pi shows the starting count, prediction and observed
+outcome, then asks you to check the starting count. Reply with a number.
+After restarting, ask `What do you need?` to resume that check. A corrected
+starting count can restore the rule. Pi also asks for confirmation when one
+prediction supplied the starting count for another lesson.
 Current stock belongs to the conversation. Verb observations persist in the profile.
 
 ## Estimates from counts and observations

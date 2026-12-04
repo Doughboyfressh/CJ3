@@ -1,0 +1,218 @@
+# Inventory is a model of reported events in the current conversation. The
+# speaker's own stock and a group's stock are separate. Each entry keeps the
+# observed count, outstanding deliveries, and the evidence for its last update.
+skill stock_amount(text,focus) -> Any {
+  let words = split(text)
+  if len(words) < 2 or len(words) > 3 { return null }
+  let n = qty_spoken(join(slice(words,0,len(words)-1)," "))
+  let unit = words[len(words)-1]
+  if n == null or not hm_word(unit) { return null }
+  if unit == "more" { let unit = focus }
+  if unit == null or contains(closed(),unit) or qty_spoken(unit) != null or contains(["hundred","thousand","million"],unit) { return null }
+  return [n,unit]
+}
+
+skill stock_reply(st,book,unit,entry) -> Any {
+  let book = put(book,unit,entry)
+  let st = put(put(st,st["stock_owner"],book),"stock_focus",unit)
+  let st = put(st,"number_reason",entry[2])
+  let label = if entry[0] == 1 { singular(unit) } else { unit }
+  return [str(entry[0]) ++ " " ++ label ++ " available.",st,false,true]
+}
+
+# Transfer a word's effect only after observations at two different amounts
+# agree. Preserve contradictory observations so a later run also abstains.
+skill stock_effect(verb) -> Any {
+  let history = read_file(chat_data("stock_effects.txt"))
+  if history == null { return null }
+  let amounts = {}
+  let effect = null
+  for row in split(history,"\n") {
+    let fields = split(row,"|")
+    if len(fields) != 4 or fields[0] != verb or fields[3] != "end" { continue }
+    let n = hm_number(fields[1])
+    let sign = hm_number(fields[2])
+    if n == null or n <= 0 or sign == null { continue }
+    if sign < -1 or sign > 1 or (effect != null and sign != effect) { return null }
+    let effect = sign
+    let amounts = put(amounts,fields[1],true)
+  }
+  return if len(keys(amounts)) >= 2 { effect } else { null }
+}
+
+skill stock_turn(st,text) -> Any {
+  let owner = st["stock_owner"]
+  let focus = st["stock_focus"]
+  let words = split(text)
+  if len(words) < 2 { return null }
+  let subject = words[0]
+  if slice(text,0,9) == "how many " {
+    if ends(text,"can i use now") or ends(text,"do i have now") or ends(text,"do i have") { let subject = "i" }
+    if ends(text,"can we use now") or ends(text,"do we have now") or ends(text,"do we have") { let subject = "we" }
+  }
+  if subject == "i" or subject == "we" {
+    let selected = if subject == "i" { "personal_stock" } else { "group_stock" }
+    if owner != selected { let focus = null }
+    let owner = selected
+  }
+  for prefix in ["using my inventory, how many ","using our inventory, how many "] {
+    if slice(text,0,len(prefix)) != prefix { continue }
+    let target = qty_unit(split(slice(text,len(prefix),len(text))))
+    if target == null { return null }
+    let name = if prefix == "using my inventory, how many " { "personal_stock" } else { "group_stock" }
+    let inventory = st[name]
+    if inventory == null { return ["Give a starting inventory count first.",st,false] }
+    let counts = {}
+    for item in keys(inventory) {
+      if inventory[item][0] != null { let counts = put(counts,item,inventory[item][0]) }
+    }
+    let estimate = qty_estimate(put(st,"qty_counts",counts),target)
+    return [estimate[0],put(st,"number_reason",estimate[1]),false]
+  }
+  if owner == null { return null }
+  let st = put(st,"stock_owner",owner)
+  let book = st[owner]
+  if book == null { let book = {} }
+  let action = null
+  let amount = null
+  let verb = null
+  if words[0] == "i" or words[0] == "we" {
+    let start = if words[1] == "now" { 2 } else { 1 }
+    if start+1 >= len(words) { return null }
+    let action = {"have":"count","had":"count","get":"add","got":"add","received":"add","expect":"promise","expected":"promise"}[words[start]]
+    if action == null { return null }
+    let amount = stock_amount(join(slice(words,start+1,len(words))," "),focus)
+  } else if contains(["they arrived","they just arrived","they were canceled","they were cancelled"],text) {
+    let candidates = []
+    for item in keys(book) { if len(book[item][1]) > 0 { let candidates = append(candidates,item) } }
+    if len(candidates) == 0 { return ["There is no outstanding delivery to settle.",st,false] }
+    if len(candidates) > 1 { return ["Which delivery? Name the quantity and item.",st,false] }
+    let unit = candidates[0]
+    let pending = book[unit][1]
+    if len(pending) != 1 { return ["Which delivery? Name the quantity and item.",st,false] }
+    let amount = [pending[0],unit]
+    let action = if ends(text,"arrived") { "arrive" } else { "cancel" }
+  } else if slice(text,0,9) == "how many " {
+    let tail = slice(text,9,len(text))
+    let who = if owner == "personal_stock" { "i" } else { "we" }
+    let unit = null
+    for ending in ["can " ++ who ++ " use now","do " ++ who ++ " have now","do " ++ who ++ " have"] {
+      if tail == ending { let unit = focus }
+      if ends(tail," " ++ ending) { let unit = slice(tail,0,len(tail)-len(ending)-1) }
+    }
+    if unit == null { return null }
+    if not hm_word(unit) { return null }
+    let unit = qty_unit_at([unit],0,keys(book))
+    if unit == null { return null }
+    if book[unit][0] == null { return ["I need a fresh count of " ++ unit ++ " after the last event.",st,false] }
+    return stock_reply(st,book,unit,book[unit])
+  } else {
+    if len(words) < 3 { return null }
+    let verb = words[len(words)-1]
+    let end = len(words)-1
+    if words[end-1] == "were" or words[end-1] == "was" { let end = end-1 }
+    let amount = stock_amount(join(slice(words,0,end)," "),focus)
+    if amount == null or qty_unit_at([amount[1]],0,keys(book)) == null { return null }
+    let action = {"promised":"promise","expected":"promise","arrived":"arrive","cancelled":"cancel","canceled":"cancel"}[verb]
+    if action == null {
+      if end == len(words)-1 or not hm_word(verb) { return null }
+      let action = "observe"
+    }
+  }
+  if amount == null { return null }
+  let unit = qty_unit_at([amount[1]],0,keys(book))
+  if unit == null { let unit = amount[1] }
+  return stock_apply(st,book,unit,action,amount[0],verb,text)
+}
+
+skill stock_apply(st,book,unit,action,n,verb,text) -> Any {
+  let owner = st["stock_owner"]
+  let entry = book[unit]
+  if action == "count" {
+    let probe = st["stock_probe"]
+    let reason = "You reported " ++ str(n) ++ " " ++ unit ++ " on hand."
+    if probe != null and probe[0] == owner and probe[1] == unit {
+      let delta = n-probe[2]
+      let sign = if delta == 0 { 0 } else { if delta > 0 { 1 } else { -1 } }
+      # 2 marks evidence outside the additive/no-change hypotheses.
+      if delta != sign*probe[3] { let sign = 2 }
+      let row = probe[4] ++ "|" ++ str(probe[3]) ++ "|" ++ str(sign) ++ "|end"
+      if not rt_append_file(chat_data("stock_effects.txt"),"\n" ++ row ++ "\n") { return ["Could not save that event observation.",st,false] }
+      if probe[5] != null {
+        let surprise = if n == probe[5] { 0 } else { 1 }
+        let st = neuron_observe(st,surprise)
+      }
+      let st = put(st,"stock_probe",null)
+    }
+    let pending = if entry == null { [] } else { entry[1] }
+    return stock_reply(st,book,unit,[n,pending,reason])
+  }
+  if entry == null or entry[0] == null { return ["How many " ++ unit ++ " were on hand before that event?",st,false] }
+  let before = entry[0]
+  let pending = entry[1]
+  let after = before
+  let probe = st["stock_probe"]
+  if probe != null and probe[0] == owner and probe[1] == unit { let st = put(st,"stock_probe",null) }
+  let reason = text ++ "."
+  if action == "promise" {
+    let pending = append(pending,n)
+    let reason = str(n) ++ " " ++ unit ++ " were expected. The available count stayed at " ++ str(before) ++ "."
+  } else if action == "observe" {
+    let effect = stock_effect(verb)
+    if n == 0 { return null }
+    let predicted = if effect == null { null } else { before+effect*n }
+    let st = put(st,"stock_probe",[owner,unit,before,n,verb,predicted])
+    if effect == null {
+      let book = put(book,unit,[null,pending,""])
+      return ["How many " ++ unit ++ " are on hand after that event?",put(put(st,owner,book),"stock_focus",unit),false]
+    }
+    let after = predicted
+    let reason = "Earlier observations of '" ++ verb ++ "' imply a change of " ++ str(effect*n) ++ " from " ++ str(before) ++ "."
+  } else {
+    # Quantities of the same item are fungible. Match receipts against
+    # outstanding quantities in order, retaining any unreceived balance.
+    let unapplied = n
+    let remaining = []
+    for due in pending {
+      if unapplied >= due { let unapplied = unapplied-due }
+      else { let remaining = append(remaining,due-unapplied) let unapplied = 0 }
+    }
+    if action == "cancel" and unapplied > 0 { return ["That exceeds the outstanding quantity.",st,false] }
+    let pending = remaining
+    if action != "cancel" {
+      let after = before+n
+      let reason = str(before) ++ " on hand plus " ++ str(n) ++ " received gives " ++ str(after) ++ " " ++ unit ++ "."
+    } else { let reason = "The delivery was canceled. The available count stayed at " ++ str(before) ++ "." }
+  }
+  if after < 0 {
+    let book = put(book,unit,[null,pending,""])
+    return ["That event would imply a negative count. What is the observed count?",put(st,owner,book),false]
+  }
+  return stock_reply(st,book,unit,[after,pending,reason])
+}
+
+skill chat_inventory(st,text) -> Any {
+  # Interpret compound reports on a temporary state. Only accept the whole
+  # message when every clause is recognized. Learning observations are
+  # committed on single turns so failed compound parses cannot teach a rule.
+  let clauses = split(text,". ")
+  if len(clauses) == 1 and not contains(text," and get ") { return stock_turn(st,text) }
+  if st["stock_probe"] != null { return null }
+  let result = null
+  for clause in clauses {
+    let parts = split(clause," and get ")
+    if len(parts) > 2 { return null }
+    for i in range(0,len(parts)) {
+      let phrase = trim(parts[i])
+      if i > 0 {
+        if st["stock_owner"] == null { return null }
+        let who = if st["stock_owner"] == "personal_stock" { "i" } else { "we" }
+        let phrase = who ++ " get " ++ phrase
+      }
+      let result = stock_turn(st,phrase)
+      if result == null or len(result) != 4 or result[1]["stock_probe"] != null { return null }
+      let st = result[1]
+    }
+  }
+  return result
+}

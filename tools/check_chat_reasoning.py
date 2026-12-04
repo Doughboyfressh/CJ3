@@ -290,6 +290,49 @@ def shared_instruments(binary, root, rng):
     return 2
 
 
+def inventory(binary, root, rng):
+    verb = rng.choice(["daxed", "pelled", "zorped"])
+    cases = [
+        ("I have eighteen screws and get seven more. How many screws do I have now?", "25 screws available."),
+        ("We have 18 screws. Seven more were promised. How many can we use now?", "18 screws available."),
+        ("How many screws do I have?", "25 screws available."),
+        ("How many screws do we have?", "18 screws available."),
+        ("Why?", "7 screws were expected. The available count stayed at 18."),
+        ("3 screws arrived.", "21 screws available."),
+        ("They just arrived.", "25 screws available."),
+        ("They just arrived.", "There is no outstanding delivery to settle."),
+        ("We expect two more.", "25 screws available."),
+        ("They were canceled.", "25 screws available."),
+        ("We have two crates.", "2 crates available."),
+        ("We expect five crates.", "2 crates available."),
+        ("We expect four screws.", "25 screws available."),
+        ("They arrived.", "Which delivery? Name the quantity and item."),
+        ("Four screws were canceled.", "25 screws available."),
+        ("They just arrived.", "7 crates available."),
+        ("Assume 3 pins per 1 screws.", "Assumption recorded."),
+        ("Using our inventory, how many pins?", "Estimated 75 pins from the assumptions."),
+        (f"2 screws were {verb}.", "How many screws are on hand after that event?"),
+        ("How many screws do we have?", "I need a fresh count of screws after the last event."),
+        ("What do you need?", "How many screws are on hand after that event?"),
+        ("We now have 23 screws.", "23 screws available."),
+        (f"4 screws were {verb}.", "How many screws are on hand after that event?"),
+        ("We now have 19 screws.", "19 screws available."),
+    ]
+    assert chat(binary, root, [p for p, _ in cases]) == [answer for _, answer in cases]
+    # Another process, item, owner and quantity. Contradict the inferred
+    # effect and verify that the resulting uncertainty survives a restart.
+    cases2 = [
+        ("I have twelve batteries.", "12 batteries available."),
+        (f"Three batteries were {verb}.", "9 batteries available."),
+        ("I now have fifteen batteries.", "15 batteries available."),
+    ]
+    assert chat(binary, root, [p for p, _ in cases2]) == [answer for _, answer in cases2]
+    assert (root / "out/chat_neuron.log").read_text().splitlines()[-1] == "1"
+    require(chat(binary, root, ["I have 30 bolts.", f"Six bolts were {verb}."]),
+            "How many bolts are on hand after that event?")
+    return len(cases) + len(cases2) + 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -300,7 +343,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "out").mkdir()
-        for check in (polynomials, sensors, estimates, instruments, arguments, sourced_answers, probabilities, shared_evidence, shared_instruments):
+        for check in (polynomials, sensors, estimates, instruments, arguments, sourced_answers, probabilities, shared_evidence, shared_instruments, inventory):
             count = check(binary, root, rng)
             print(f"{check.__name__}: {count} cases passed", flush=True)
 

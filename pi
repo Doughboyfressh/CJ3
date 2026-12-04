@@ -13,7 +13,10 @@ root = Path(__file__).resolve().parent
 os.chdir(root)
 windows = os.name == "nt"
 binary = root / "out" / ("pi-chat.exe" if windows else "pi-chat")
-if not binary.is_file():
+chat_sources = [root / "examples/native/chat.pi", root / "examples/native/chatentry.pi",
+                *(root / "src/pi").glob("*.pi")]
+if not binary.is_file() or any(source.stat().st_mtime_ns > binary.stat().st_mtime_ns
+                               for source in chat_sources):
     build = ["cmd", "/c", "build.cmd"] if windows else ["sh", "build.sh"]
     subprocess.run([*build, "examples/native/chat.pi", str(binary.relative_to(root))], check=True)
 
@@ -25,7 +28,7 @@ if not (profile / "active").is_file():
         legacy = root / "out"
         for pattern in ("chat_facts.txt", "chat_questions.txt", "chat_lessons.txt",
                         "chat_language.txt", "chat_curve_*.txt", "chat_neuron.log",
-                        "brain_memory.txt", "research.kb", "quantity_observations.txt", "attributed_facts.txt", "sensor_*.txt", "measurement_*.txt", "probes_*.txt", "cohort_groups.txt"):
+                        "brain_memory.txt", "research.kb", "quantity_observations.txt", "stock_effects.txt", "attributed_facts.txt", "sensor_*.txt", "measurement_*.txt", "probes_*.txt", "cohort_groups.txt"):
             for source in legacy.glob(pattern):
                 shutil.copy2(source, staged / source.name)
         (staged / "active").write_text("1\n")

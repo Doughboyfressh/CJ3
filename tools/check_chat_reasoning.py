@@ -290,6 +290,79 @@ def shared_instruments(binary, root, rng):
     return 2
 
 
+def inventory(binary, root, rng):
+    verb = rng.choice(["daxed", "pelled", "zorped"])
+    cases = [
+        ("I have eighteen screws and get seven more. How many screws do I have now?", "25 screws available."),
+        ("We have 18 screws. Seven more were promised. How many can we use now?", "18 screws available."),
+        ("How many screws do I have?", "25 screws available."),
+        ("How many screws do we have?", "18 screws available."),
+        ("Why?", "7 screws were expected. The available count stayed at 18."),
+        ("3 screws arrived.", "21 screws available."),
+        ("They just arrived.", "25 screws available."),
+        ("They just arrived.", "There is no outstanding delivery to settle."),
+        ("We expect two more.", "25 screws available."),
+        ("They were canceled.", "25 screws available."),
+        ("We have two crates.", "2 crates available."),
+        ("We expect five crates.", "2 crates available."),
+        ("We expect four screws.", "25 screws available."),
+        ("They arrived.", "Which delivery? Name the quantity and item."),
+        ("Four screws were canceled.", "25 screws available."),
+        ("They just arrived.", "7 crates available."),
+        ("Assume 3 pins per 1 screws.", "Assumption recorded."),
+        ("Using our inventory, how many pins?", "Estimated 75 pins from the assumptions."),
+        (f"2 screws were {verb}.", "How many screws are on hand after that event?"),
+        ("How many screws do we have?", "I need a fresh count of screws after the last event."),
+        ("What do you need?", "How many screws are on hand after that event?"),
+        ("We now have 23 screws.", "23 screws available."),
+        (f"4 screws were {verb}.", "How many screws are on hand after that event?"),
+        ("We now have 19 screws.", "19 screws available."),
+    ]
+    assert chat(binary, root, [p for p, _ in cases]) == [answer for _, answer in cases]
+    # Another process, item, owner and quantity. Contradict the inferred
+    # effect and verify that the resulting uncertainty survives a restart.
+    cases2 = [
+        ("I have twelve batteries.", "12 batteries available."),
+        (f"Three batteries were {verb}.", "9 batteries available."),
+        ("I now have fifteen batteries.", "15 batteries available."),
+    ]
+    expected = [answer for _, answer in cases2]
+    question = f"How many batteries were on hand immediately before 3 were {verb}?"
+    expected.append(f"I started from 12 and predicted 9 using '{verb}'. You observed 15. " + question)
+    assert chat(binary, root, [p for p, _ in cases2]) == expected
+    assert (root / "out/chat_neuron.log").read_text().splitlines()[-1] == "1"
+    require(chat(binary, root, ["I have 30 bolts.", f"Six bolts were {verb}."]),
+            "How many bolts are on hand after that event?")
+    # The correction concerns an earlier count. Its confirmation should
+    # recover the transferable rule without changing today's stock.
+    lines = chat(binary, root, ["I have 40 washers.", "What do you need?", "eighteen",
+                                "How many washers do I have?", f"Six washers were {verb}."])
+    assert lines == ["40 washers available.", question,
+                     f"Starting at 18 and ending at 15 gives a change of -3. The checked counts support using '{verb}' again.",
+                     "40 washers available.", "34 washers available."]
+    # If the original starting count is confirmed, the discrepancy remains.
+    lines = chat(binary, root, ["We have 20 coins.", f"Five coins were {verb}.",
+                                "We now have 25 coins.", "The starting count was 20."])
+    require(lines, f"Starting at 20 and ending at 25 gives a change of 5. I will ask for an observed count before relying on '{verb}'.")
+    lines = chat(binary, root, ["What do you need?", "We have 10 pins.", f"Two pins were {verb}."])
+    assert lines == ["There is no pending goal observation.", "10 pins available.",
+                     "How many pins are on hand after that event?"]
+    # An inferred count is unsuitable as training evidence for a new verb.
+    # The legacy journal format must still work, and a torn record is ignored.
+    journal = root / "out/stock_effects.txt"
+    with journal.open("a") as stream:
+        stream.write("\nlifted|2|1|end\nlifted|4|1|end\nlifted|check|pins|3")
+    lines = chat(binary, root, ["We have 10 pins.", "Two pins were lifted.",
+                                "Three pins were nudged.", "We now have 15 pins."])
+    require(lines, "The starting count of 12 was inferred. You observed 15 afterward. How many pins were on hand immediately before 3 were nudged?")
+    lines = chat(binary, root, ["We have 6 pins.", "Two pins were nudged.", "We now have 8 pins.",
+                                "Four pins were nudged."])
+    assert lines[-1] == "How many pins are on hand after that event?"
+    lines = chat(binary, root, ["What do you need?", "12", "I have 9 washers.", "Six washers were nudged."])
+    assert lines[-1] == "15 washers available."
+    return len(cases) + len(cases2) + 25
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -300,7 +373,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "out").mkdir()
-        for check in (polynomials, sensors, estimates, instruments, arguments, sourced_answers, probabilities, shared_evidence, shared_instruments):
+        for check in (polynomials, sensors, estimates, instruments, arguments, sourced_answers, probabilities, shared_evidence, shared_instruments, inventory):
             count = check(binary, root, rng)
             print(f"{check.__name__}: {count} cases passed", flush=True)
 

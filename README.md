@@ -24,7 +24,7 @@ On this branch, you can teach Heed a word and use it in a new calculation. The r
 
 Run `./pi` for a conversation or `./pi ask "QUESTION"` for one turn.
 On Windows use `pi.cmd`. The launcher uses Python 3 and builds the native
-chat program on first use. Calling the launcher by its full path from another
+chat program on first use or after its dialogue sources change. Calling the launcher by its full path from another
 directory uses the same checkout and profile. Both modes can teach and save
 lessons. Each invocation starts a fresh conversation with the saved knowledge.
 
@@ -45,6 +45,26 @@ tables, with their input controls or units and their output. For example,
 A direct reading enters the same observation memory that planning and estimation
 consult on later turns and after restart. Adding a supported instrument file
 makes it discoverable on the next request.
+
+## Reasoning about events in conversation
+
+Tell Pi `We have 18 screws. Seven more were promised. How many can we use now?`
+Pi reports 18. Say `They just arrived` and it reports 25. Ask `Why?` for
+the calculation. Given `Assume 2 washers per 1 screws`, asking
+`Using our inventory, how many washers?` uses the available screws.
+
+Pi can also infer how an unfamiliar verb changes a count. After
+`Three screws were daxed`, report the new total with `We now have 22 screws`.
+After `Two screws were daxed`, report 20. In a new conversation, Pi can use
+those observations to predict what happens when four batteries are daxed.
+It considers three effects: add the stated quantity, subtract it, or leave
+the count unchanged. Conflicting observations withdraw the prediction.
+After a discrepancy, Pi shows the starting count, prediction and observed
+outcome, then asks you to check the starting count. Reply with a number.
+After restarting, ask `What do you need?` to resume that check. A corrected
+starting count can restore the rule. Pi also asks for confirmation when one
+prediction supplied the starting count for another lesson.
+Current stock belongs to the conversation. Verb observations persist in the profile.
 
 ## Estimates from counts and observations
 

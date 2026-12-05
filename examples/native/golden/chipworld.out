@@ -1,0 +1,23 @@
+variant mvf32-g1-r32-s1 cycles 8768 bytes 280576 exact 256/256 rc 0
+variant mvf32-g1-r16-s1 cycles 9280 bytes 296960 exact 256/256 rc 0
+variant mvf32-g1-r8-s1 cycles 10304 bytes 329728 exact 256/256 rc 0
+variant mvf32-g2-r32-s1 cycles 4672 bytes 149504 exact 256/256 rc 0
+variant mvf32-g2-r16-s1 cycles 5184 bytes 165888 exact 256/256 rc 0
+variant mvf32-g2-r8-s1 cycles 6208 bytes 198656 exact 256/256 rc 0
+variant mvf32-g4-r32-s1 cycles 2624 bytes 83968 exact 256/256 rc 0
+variant mvf32-g4-r16-s1 cycles 3136 bytes 100352 exact 256/256 rc 0
+variant mvf32-g4-r8-s1 cycles 4160 bytes 133120 exact 256/256 rc 0
+variant mvf32-g8-r32-s1 cycles 1600 bytes 51200 exact 256/256 rc 0
+variant mvf32-g8-r16-s1 cycles 2112 bytes 67584 exact 256/256 rc 0
+variant mvf32-g8-r8-s1 cycles 3136 bytes 100352 exact 256/256 rc 0
+variant mvf32-g8-r32-s2 cycles 1664 bytes 53248 exact 1/256 rc 0
+variant mvf32-g8-r32-s4 cycles 1792 bytes 57344 exact 1/256 rc 0
+variant mvq8-g1-r32-s1-q127 cycles 2752 bytes 88064 exact 0/256 rc 0
+variant mvq8-g8-r32-s1-q127 cycles 848 bytes 27136 exact 0/256 rc 0
+variant mvq8-g1-r32-s1-q128 cycles 2752 bytes 88064 exact 0/256 rc 0
+variant mvq8-g8-r32-s1-q128 cycles 848 bytes 27136 exact 0/256 rc 0
+variant mvq8-g8-r32-s2-q127 cycles 912 bytes 29184 exact 0/256 rc 0
+reference mvf32-g1-r32-s1 cycles 8768 bytes 280576
+choice mvf32-g8-r32-s1 cycles 1600 bytes 51200
+exact-variants 12/19
+0

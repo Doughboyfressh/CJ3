@@ -161,10 +161,12 @@ skill hd_tasks(domain, unseen) -> Any {
   if unseen {
     if domain == "lists" { return unseen_lists() }
     if domain == "text" { return unseen_text() }
+    if domain == "time" { return unseen_time() }
     return unseen_grids()
   }
   if domain == "lists" { return list_tasks() }
   if domain == "text" { return text_tasks() }
+  if domain == "time" { return time_tasks() }
   return grid_tasks()
 }
 

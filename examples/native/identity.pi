@@ -2,13 +2,13 @@
 #   body     -- Pi reads its own source: every module, what it is for (its header comment), how many skills it
 #               defines; its memories and stores (line counts); the machine it runs on
 #   values   -- the rules Pi lives by, and a check of a proposed action against them
-#   history  -- its diary (NEXT.md: what it learned, when, what failed) and its self-checks over time (out\self.mem)
+#   history  -- its self-checks over time (out\self.mem); there is no diary file, so diary lookups report none
 #   voice    -- one consistent way of speaking: the answer first, honest about failure, careful with its hands,
 #               numbers for claims, curious about what is next
 # Imported by self.pi.
 
 skill SRC_DIR() -> Any { return "examples\\native" }
-skill DIARY() -> Any { return "NEXT.md" }
+skill DIARY() -> Any { return "" }
 
 skill lines_of(path) -> Any {
   let t = read_file(path)

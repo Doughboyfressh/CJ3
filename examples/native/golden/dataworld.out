@@ -1,0 +1,7 @@
+dataworld dataset examples/native/data/w4a
+pages_read 7/12 rows_read 224 bytes_read 2248
+fits 1 candidates 512 confirmation_streak 3
+grouping group 1 when modulo (a + b + c) % 4 == 1
+rule modulo 7 4 1
+train_errors 0/224
+0

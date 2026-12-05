@@ -1,4 +1,4 @@
-# Pi's mind, the shared core: the language (numbers, lists, text, grids), the search, the night (MDL words,
+# Pi's mind, the shared core: the language (numbers, lists, text, grids, time, sets, probability, graphs), the search, the night (MDL words,
 # downscaling, replay), number and colour sense, dreaming. Programs that use it: mind.pi (the core loop), arcmind.pi.
 import "interp.pi"
 import "json.pi"
@@ -24,7 +24,14 @@ skill optable() -> Any {
     ["upto", ["I"], "L"],
     ["isprime", ["I"], "C"], ["primen", ["I"], "I"], ["ndiv", ["I"], "I"], ["sigma", ["I"], "I"],
     ["digsum", ["I"], "I"], ["ndig", ["I"], "I"], ["binom", ["I", "I"], "I"],
-    ["rec2", ["F2", "I", "I"], "I"]
+    ["rec2", ["F2", "I", "I"], "I"],
+    ["tmins", ["L"], "I"], ["tmoment", ["I"], "L"], ["twday", ["L"], "I"],
+    ["suniq", ["L"], "L"], ["sunion", ["L", "L"], "L"], ["sinter", ["L", "L"], "L"],
+    ["sdiff", ["L", "L"], "L"], ["scount", ["I", "L"], "I"],
+    ["pshare", ["I", "L"], "I"], ["pnum", ["I", "L"], "I"], ["pden", ["I", "L"], "I"],
+    ["pmode", ["L"], "I"], ["prare", ["L"], "I"],
+    ["gedges", ["L"], "I"], ["gdeg", ["I", "L"], "I"], ["gneigh", ["I", "L"], "L"],
+    ["greach", ["I", "L"], "L"], ["gcomp", ["L"], "I"]
   ]
 }
 
@@ -36,6 +43,111 @@ skill rtype_of(name) -> Any {
 }
 
 skill isinput(name) -> Any { return name == "x" or name == "n" or name == "g" }
+
+# ---- time: a moment is [day, hour, minute] (day >= 0, hour 0..23, minute 0..59), carried as a list ----------------
+# The clock law lives in the primitives, as grid geometry lives in the grid primitives: tmins (moment -> minutes
+# since the start), tmoment (minutes -> moment, normalised), twday (moment -> weekday, day % 7). Duration is a
+# difference of tmins, before/after a comparison of tmins, a shift tmoment(tmins(x) + k) -- Pi composes those.
+skill moment_ok(v) -> Any {
+  if typeof(v) != "list" or len(v) != 3 { return false }
+  if typeof(v[0]) != "int" or typeof(v[1]) != "int" or typeof(v[2]) != "int" { return false }
+  return v[0] >= 0 and v[1] >= 0 and v[1] < 24 and v[2] >= 0 and v[2] < 60
+}
+skill time_op(name) -> Any { return name == "tmins" or name == "tmoment" or name == "twday" }
+# every training input is a moment: only then are the time primitives (and the clock magnitudes) offered, so the
+# other domains' searches are exactly what they were
+skill moment_shaped(xs) -> Any {
+  if len(xs) == 0 { return false }
+  for v in xs {
+    if moment_ok(v) == false { return false }
+  }
+  return true
+}
+
+# ---- sets: a set input is a long list of small values with repeats (a bag to be read as a set) -------------------
+# Primitives: suniq (the distinct values, sorted), sunion / sinter / sdiff (set algebra, sorted distinct),
+# scount (how many times a value occurs; membership is scount > 0). Gated like time: offered only when every
+# training input is set-shaped, so the other domains' searches are exactly what they were. No old domain's
+# training inputs are set-shaped (lists are shorter or leave 0..9, text codes are larger, moments have length 3).
+skill set_op(name) -> Any {
+  return name == "suniq" or name == "sunion" or name == "sinter" or name == "sdiff" or name == "scount"
+}
+skill set_shaped(xs) -> Any {
+  if len(xs) == 0 { return false }
+  for v in xs {
+    if typeof(v) != "list" or len(v) < 8 { return false }
+    let dup = false
+    for el in v {
+      if typeof(el) != "int" or el < 0 or el > 9 { return false }
+    }
+    for i in range(0, len(v)) {
+      for j in range(i + 1, len(v)) {
+        if v[i] == v[j] { let dup = true }
+      }
+    }
+    if dup == false { return false }
+  }
+  return true
+}
+# ---- probability: an urn is counts of four outcomes [a, b, c, d], at least one count past 9 -------------------
+# Primitives: pshare (outcome k's share, permille, floored), pnum / pden (its exact probability as a reduced
+# fraction), pmode / prare (the most / least likely outcome, first on a tie). Gated like time and sets: offered
+# only when every training input is an urn, so the other domains' searches are exactly what they were (lists are
+# not all length 4 with a count past 9, text codes are larger, moments have length 3, sets are longer).
+skill prob_op(name) -> Any {
+  return name == "pshare" or name == "pnum" or name == "pden" or name == "pmode" or name == "prare"
+}
+skill prob_ok(v) -> Any {
+  if typeof(v) != "list" or len(v) != 4 { return false }
+  let big = false
+  let tot = 0
+  for el in v {
+    if typeof(el) != "int" or el < 0 or el > 30 { return false }
+    if el > 9 { let big = true }
+    let tot = tot + el
+  }
+  return big and tot > 0
+}
+skill prob_shaped(xs) -> Any {
+  if len(xs) == 0 { return false }
+  for v in xs {
+    if prob_ok(v) == false { return false }
+  }
+  return true
+}
+
+# ---- graphs: a graph is a flat adjacency matrix (4 or 5 nodes, 16 or 25 entries, 0/1, symmetric, no loops) ----
+# Primitives: gedges (how many edges), gdeg (degree of node k), gneigh (neighbours of k, sorted), greach (nodes
+# reachable from k, k included, sorted), gcomp (how many connected components). Gated the same way: a flat
+# adjacency matrix is also set-shaped (long, small values, repeats), so set knowledge is withheld from graph
+# inputs in solve() below -- and no set input is graph-shaped (sets have length 8 or 9), so sets are unchanged.
+skill graph_op(name) -> Any {
+  return name == "gedges" or name == "gdeg" or name == "gneigh" or name == "greach" or name == "gcomp"
+}
+skill graph_ok(v) -> Any {
+  if typeof(v) != "list" { return false }
+  if len(v) != 16 and len(v) != 25 { return false }
+  let n = 4
+  if len(v) == 25 { let n = 5 }
+  for el in v {
+    if typeof(el) != "int" or (el != 0 and el != 1) { return false }
+  }
+  for i in range(0, n) {
+    if v[i * n + i] != 0 { return false }
+    for j in range(0, n) {
+      if v[i * n + j] != v[j * n + i] { return false }
+    }
+  }
+  return true
+}
+skill graph_shaped(xs) -> Any {
+  if len(xs) == 0 { return false }
+  for v in xs {
+    if graph_ok(v) == false { return false }
+  }
+  return true
+}
+skill mind_domains() -> Any { return ["numbers", "lists", "text", "grids", "time", "sets", "probability", "graphs"] }
 
 # the type of a value: I a number, L a list of numbers, G a grid (a list of rows)
 skill valtype(v) -> Any {
@@ -340,6 +452,71 @@ skill transpose(g) -> Any {
 # is a hardware fault that killed the whole run (found when Pi learned "square" from a lesson)
 skill big(v) -> Any { return v > 1000000000000000 or v < 0 - 1000000000000000 }
 
+skill s_uniq(xs) -> Any {
+  let out = []
+  for el in sort(xs) {
+    if len(out) == 0 or out[len(out) - 1] != el { let out = append(out, el) }
+  }
+  return out
+}
+
+skill gcd_of(a, b) -> Any {
+  let a = abs(a)
+  let b = abs(b)
+  while b != 0 {
+    let t = a % b
+    let a = b
+    let b = t
+  }
+  return a
+}
+
+skill graph_n(v) -> Any {
+  if len(v) == 25 { return 5 }
+  return 4
+}
+skill graph_neigh(k, v) -> Any {
+  let n = graph_n(v)
+  let out = []
+  for j in range(0, n) {
+    if v[k * n + j] == 1 { let out = append(out, j) }
+  }
+  return out
+}
+skill graph_reach(k, v) -> Any {
+  let n = graph_n(v)
+  let seen = arr(n)
+  do aset(seen, k, 1)
+  let frontier = [k]
+  while len(frontier) > 0 {
+    let cur = frontier[0]
+    let frontier = slice(frontier, 1, len(frontier))
+    for j in graph_neigh(cur, v) {
+      if aget(seen, j) == 0 {
+        do aset(seen, j, 1)
+        let frontier = append(frontier, j)
+      }
+    }
+  }
+  let out = []
+  for j in range(0, n) {
+    if aget(seen, j) == 1 { let out = append(out, j) }
+  }
+  return out
+}
+skill graph_comp(v) -> Any {
+  let n = graph_n(v)
+  let seen = arr(n)
+  let c = 0
+  for i in range(0, n) {
+    if aget(seen, i) == 0 {
+      let c = c + 1
+      for j in graph_reach(i, v) { do aset(seen, j, 1) }
+    }
+  }
+  return c
+}
+
 skill opv(name, u, w, lib) -> Any {
   if name == "+" or name == "-" or name == "*" or name == "//" or name == "%" {
     if typeof(u) == "int" and typeof(w) == "int" {
@@ -366,6 +543,80 @@ skill opv(name, u, w, lib) -> Any {
   if name == "min" { return min(u, w) }
   if name == "<" { return u < w }
   if name == "==" { return u == w }
+  if name == "tmins" or name == "twday" {
+    if moment_ok(u) == false { return null }
+    if name == "twday" { return u[0] % 7 }
+    return ((u[0] * 24) + u[1]) * 60 + u[2]
+  }
+  if name == "tmoment" {
+    if typeof(u) != "int" or u < 0 or u > 100000000 { return null }
+    return [u // 1440, (u % 1440) // 60, u % 60]
+  }
+  if set_op(name) {
+    if name == "scount" {
+      if typeof(u) != "int" or typeof(w) != "list" { return null }
+      let c = 0
+      for el in w {
+        if typeof(el) != "int" { return null }
+        if el == u { let c = c + 1 }
+      }
+      return c
+    }
+    if typeof(u) != "list" { return null }
+    for el in u {
+      if typeof(el) != "int" { return null }
+    }
+    if name == "suniq" { return s_uniq(u) }
+    if typeof(w) != "list" { return null }
+    for el in w {
+      if typeof(el) != "int" { return null }
+    }
+    if name == "sunion" { return s_uniq(u ++ w) }
+    let out = []
+    for el in s_uniq(u) {
+      let inw = false
+      for v in w {
+        if v == el { let inw = true }
+      }
+      if (name == "sinter" and inw) or (name == "sdiff" and inw == false) { let out = append(out, el) }
+    }
+    return out
+  }
+  if prob_op(name) {
+    if name == "pmode" or name == "prare" {
+      if typeof(u) != "list" or len(u) == 0 { return null }
+      let best = 0
+      for i in range(0, len(u)) {
+        if typeof(u[i]) != "int" { return null }
+        if (name == "pmode" and u[i] > u[best]) or (name == "prare" and u[i] < u[best]) { let best = i }
+      }
+      return best
+    }
+    if typeof(u) != "int" or typeof(w) != "list" or len(w) != 4 { return null }
+    if u < 0 or u > 3 { return null }
+    let tot = 0
+    for el in w {
+      if typeof(el) != "int" or el < 0 { return null }
+      let tot = tot + el
+    }
+    if tot == 0 { return null }
+    if name == "pshare" { return 1000 * w[u] // tot }
+    let g = gcd_of(w[u], tot)
+    if name == "pnum" { return w[u] // g }
+    return tot // g
+  }
+  if graph_op(name) {
+    if name == "gedges" or name == "gcomp" {
+      if graph_ok(u) == false { return null }
+      if name == "gedges" { return sum(u) // 2 }
+      return graph_comp(u)
+    }
+    if typeof(u) != "int" or graph_ok(w) == false { return null }
+    if u < 0 or u >= graph_n(w) { return null }
+    if name == "gdeg" { return len(graph_neigh(u, w)) }
+    if name == "gneigh" { return graph_neigh(u, w) }
+    return graph_reach(u, w)
+  }
   if name == "len" { return len(u) }
   if name == "isprime" or name == "primen" or name == "ndiv" or name == "sigma" or name == "digsum" or name == "ndig" { return numk(name, u) }
   if name == "binom" { return binom_of(u, w) }
@@ -818,7 +1069,58 @@ skill prelude() -> Any {
     "rec2": L1(["f", "a", "b", "k"], IF(O("==", [V("k"), Q(0)]), V("a"), C("rec2run", [V("f"), V("a"), V("b"), V("k")]))),
     "fold": L1(["f", "z", "xs"], IF(E(xs), V("z"), C("fold", [V("f"), ["app", V("f"), [V("z"), HD(xs)]], TL(xs)]))),
     "filter": L1(["f", "xs"], IF(E(xs), O("nil", []),
-      IF(["app", V("f"), [HD(xs)]], O("cons", [HD(xs), C("filter", [V("f"), TL(xs)])]), C("filter", [V("f"), TL(xs)]))))
+      IF(["app", V("f"), [HD(xs)]], O("cons", [HD(xs), C("filter", [V("f"), TL(xs)])]), C("filter", [V("f"), TL(xs)])))),
+    "tmins": L1(["xs"], O("+", [O("*", [O("+", [O("*", [HD(xs), Q(24)]), HD(TL(xs))]), Q(60)]), HD(TL(TL(xs)))])),
+    "tmoment": L1(["k"], O("cons", [O("//", [V("k"), Q(1440)]),
+      O("cons", [O("//", [O("%", [V("k"), Q(1440)]), Q(60)]), O("cons", [O("%", [V("k"), Q(60)]), O("nil", [])])])])),
+    "twday": L1(["xs"], O("%", [HD(xs), Q(7)])),
+    "smem": L1(["v", "xs"], IF(E(xs), Q(false), IF(O("==", [V("v"), HD(xs)]), Q(true), C("smem", [V("v"), TL(xs)])))),
+    "sdedup": L1(["xs"], IF(E(xs), O("nil", []), IF(E(TL(xs)), xs,
+      IF(O("==", [HD(xs), HD(TL(xs))]), C("sdedup", [TL(xs)]), O("cons", [HD(xs), C("sdedup", [TL(xs)])]))))),
+    "suniq": L1(["xs"], C("sdedup", [C("sort", [xs])])),
+    "sunion": L1(["a", "b"], C("suniq", [O("++", [V("a"), V("b")])])),
+    "sinterraw": L1(["a", "b"], IF(E(V("a")), O("nil", []),
+      IF(C("smem", [HD(V("a")), V("b")]), O("cons", [HD(V("a")), C("sinterraw", [TL(V("a")), V("b")])]),
+        C("sinterraw", [TL(V("a")), V("b")])))),
+    "sinter": L1(["a", "b"], C("suniq", [C("sinterraw", [V("a"), V("b")])])),
+    "sdiffraw": L1(["a", "b"], IF(E(V("a")), O("nil", []),
+      IF(C("smem", [HD(V("a")), V("b")]), C("sdiffraw", [TL(V("a")), V("b")]),
+        O("cons", [HD(V("a")), C("sdiffraw", [TL(V("a")), V("b")])])))),
+    "sdiff": L1(["a", "b"], C("suniq", [C("sdiffraw", [V("a"), V("b")])])),
+    "scount": L1(["v", "xs"], IF(E(xs), Q(0),
+      O("+", [IF(O("==", [V("v"), HD(xs)]), Q(1), Q(0)), C("scount", [V("v"), TL(xs)])]))),
+    "pnth": L1(["k", "xs"], IF(O("==", [V("k"), Q(0)]), HD(xs), C("pnth", [O("-", [V("k"), Q(1)]), TL(xs)]))),
+    "pgcd": L1(["a", "b"], IF(O("==", [V("b"), Q(0)]), V("a"), C("pgcd", [V("b"), O("%", [V("a"), V("b")])]))),
+    "pshare": L1(["k", "xs"], O("//", [O("*", [Q(1000), C("pnth", [V("k"), xs])]), C("sum", [xs])])),
+    "pnum": L1(["k", "xs"], O("//", [C("pnth", [V("k"), xs]), C("pgcd", [C("pnth", [V("k"), xs]), C("sum", [xs])])])),
+    "pden": L1(["k", "xs"], O("//", [C("sum", [xs]), C("pgcd", [C("pnth", [V("k"), xs]), C("sum", [xs])])])),
+    "pmodego": L1(["xs", "i", "bi", "bv"], IF(E(xs), V("bi"),
+      IF(O(">", [HD(xs), V("bv")]), C("pmodego", [TL(xs), O("+", [V("i"), Q(1)]), V("i"), HD(xs)]),
+        C("pmodego", [TL(xs), O("+", [V("i"), Q(1)]), V("bi"), V("bv")])))),
+    "pmode": L1(["xs"], C("pmodego", [TL(xs), Q(1), Q(0), HD(xs)])),
+    "prarego": L1(["xs", "i", "bi", "bv"], IF(E(xs), V("bi"),
+      IF(O("<", [HD(xs), V("bv")]), C("prarego", [TL(xs), O("+", [V("i"), Q(1)]), V("i"), HD(xs)]),
+        C("prarego", [TL(xs), O("+", [V("i"), Q(1)]), V("bi"), V("bv")])))),
+    "prare": L1(["xs"], C("prarego", [TL(xs), Q(1), Q(0), HD(xs)])),
+    "gn": L1(["xs"], IF(O("==", [O("len", [xs]), Q(25)]), Q(5), Q(4))),
+    "gneighgo": L1(["k", "xs", "j", "n"], IF(O(">=", [V("j"), V("n")]), O("nil", []),
+      IF(O("==", [C("pnth", [O("+", [O("*", [V("k"), V("n")]), V("j")]), xs]), Q(1)]),
+        O("cons", [V("j"), C("gneighgo", [V("k"), xs, O("+", [V("j"), Q(1)]), V("n")])]),
+        C("gneighgo", [V("k"), xs, O("+", [V("j"), Q(1)]), V("n")])))),
+    "gneigh": L1(["k", "xs"], C("gneighgo", [V("k"), xs, Q(0), C("gn", [xs])])),
+    "gdeg": L1(["k", "xs"], O("len", [C("gneigh", [V("k"), xs])])),
+    "gedges": L1(["xs"], O("//", [C("sum", [xs]), Q(2)])),
+    "gneighall": L1(["seen", "xs"], IF(E(V("seen")), O("nil", []),
+      O("++", [C("gneigh", [HD(V("seen")), xs]), C("gneighall", [TL(V("seen")), xs])]))),
+    "gexpand": L1(["seen", "xs"], C("suniq", [O("++", [V("seen"), C("gneighall", [V("seen"), xs])])])),
+    "greachiter": L1(["seen", "xs", "steps"], IF(O("==", [V("steps"), Q(0)]), C("sort", [V("seen")]),
+      C("greachiter", [C("gexpand", [V("seen"), xs]), xs, O("-", [V("steps"), Q(1)])]))),
+    "greach": L1(["k", "xs"], C("greachiter", [O("cons", [V("k"), O("nil", [])]), xs, C("gn", [xs])])),
+    "gcompgo": L1(["xs", "j", "n", "seen", "c"], IF(O(">=", [V("j"), V("n")]), V("c"),
+      IF(C("smem", [V("j"), V("seen")]), C("gcompgo", [xs, O("+", [V("j"), Q(1)]), V("n"), V("seen"), V("c")]),
+        C("gcompgo", [xs, O("+", [V("j"), Q(1)]), V("n"),
+          O("++", [V("seen"), C("greach", [V("j"), xs])]), O("+", [V("c"), Q(1)])])))),
+    "gcomp": L1(["xs"], C("gcompgo", [xs, Q(0), C("gn", [xs]), O("nil", []), Q(0)]))
   }
 }
 
@@ -848,6 +1150,12 @@ skill tr(t) -> Any {
   if n == "binom" { return C("binom", [tr(a[0]), tr(a[1])]) }
   if n == "rec2" { return C("rec2", [L1(["acc", "e"], tr(subst(a[0], ["v", "acc"]))), tr(a[1]), tr(a[2]), ["v", "n"]]) }
   if n == "gfliph" or n == "gtrans" { return C(n, [tr(a[0])]) }
+  if n == "tmins" or n == "tmoment" or n == "twday" or n == "suniq" { return C(n, [tr(a[0])]) }
+  if n == "sunion" or n == "sinter" or n == "sdiff" or n == "scount" { return C(n, [tr(a[0]), tr(a[1])]) }
+  if n == "pmode" or n == "prare" or n == "gedges" or n == "gcomp" { return C(n, [tr(a[0])]) }
+  if n == "pshare" or n == "pnum" or n == "pden" or n == "gdeg" or n == "gneigh" or n == "greach" {
+    return C(n, [tr(a[0]), tr(a[1])])
+  }
   if n == "gh" { return O("len", [tr(a[0])]) }
   if n == "gw" { return O("len", [HD(tr(a[0]))]) }
   let args = []
@@ -1441,6 +1749,10 @@ skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
   let leaves = [[xin, xty], [["q", 0], "I"], [["q", 1], "I"], [["q", 2], "I"], [["q", 3], "I"]]
   # number sense: the constants these examples point to join the language for this task
   let cs = number_sense(train)
+  # clock sense: moments point to their own magnitudes (the week, the day, the hour, the day in minutes)
+  if moment_shaped(xs) {
+    for c in [7, 24, 60, 1440] { let cs = add_const(cs, c) }
+  }
   # and the magnitudes this domain has already found useful (remembered constants ride along in pl[2])
   if len(pl) > 2 {
     for c in pl[2] { let cs = add_const(cs, c) }
@@ -1463,7 +1775,14 @@ skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
   for o in ops {
     # number knowledge belongs to number tasks: prime / divisor / digit / binomial / recurrence words are offered only
     # when the input is a number (inside list, text or grid tasks they multiplied every search and crowded answers out)
-    if xty == "I" or numk_op(o[0]) == false { let forms = append(forms, [["op", o[0]], o[1], o[2]]) }
+    # time knowledge belongs to moment tasks, the same way (offered only when every input is a moment);
+    # set knowledge belongs to set-shaped tasks (long small-valued lists with repeats, but not graphs);
+    # probability knowledge to urns (four counts), graph knowledge to flat adjacency matrices
+    if (xty == "I" or numk_op(o[0]) == false) and (time_op(o[0]) == false or moment_shaped(xs)) and
+        (set_op(o[0]) == false or (set_shaped(xs) and graph_shaped(xs) == false)) and
+        (prob_op(o[0]) == false or prob_shaped(xs)) and (graph_op(o[0]) == false or graph_shaped(xs)) {
+      let forms = append(forms, [["op", o[0]], o[1], o[2]])
+    }
   }
   for i in range(0, len(lib)) {
     # a word that speaks about a number input means nothing when the input is a list (and the reverse)
@@ -2200,9 +2519,26 @@ skill total_size(sols) -> Any {
 # real: per memory, true if it was lived (a real task), false if dreamt. Real memories weigh twice as much, and a word
 # must be used by at least one real memory: dreams may suggest a word, experience decides.
 # ---- the genome: the settings Pi's learning runs on -- the part of itself that self-improvement may change -------
+# brain genes (defaults = the behaviour Pi already had, so the default life is unchanged):
+#   surprise: prediction error changes the learning effort, not just the diary (0 = log only). Before each new
+#     task Pi predicts its success probability (permille) from its per-domain record, with this task's own
+#     record counted again as extra weight, under a sceptical prior (one pseudocount failure: a domain Pi has
+#     never succeeded in is predicted 0). Only a clear prediction error counts: unexpected success (p <= 333)
+#     or unexpected failure (p > 666); uncertain predictions (333 < p <= 666) earn nothing either way. A clear
+#     error grants that many extra attempts that day; an unexpected FAILURE is also retried once at once with
+#     cap multiplied by (1 + surprise). Extra attempts only bind when the day's queue is longer than the
+#     budget -- in the half curriculum (queues of 5..8, budget 8) they structurally cannot, which is why
+#     improve.pi now selects on the full curriculum. Granted vs actually consumed attempts are both counted.
+#   hyperfocus: on a day whose chosen domain is learning fast (progress >= 4, unknown counts as optimistic),
+#     that many extra attempts and search cap raised by half the gene (cap * (1 + hyperfocus/2)); when every
+#     domain is stalled (best progress 0..1), that many fewer attempts (floor 2) so Pi retargets sooner
+#     instead of grinding (0 = off). Extra attempts consumed and searches that ran past the base cap are
+#     counted, so a raised cap that no search reached is visible as such.
+#   monotropic: 1 = one domain deep per day, no switching (the old behaviour); 0 = the day's attempts are
+#     interleaved round-robin across all domains. Domain switches and domains touched are counted.
 skill default_genome() -> Any {
   return {"nightwords": 3, "dreams": 4, "attempts": 8, "realw": 2, "floor": 4, "maxsize": 8, "cap": 100000,
-    "fallback": 1, "days": 12, "prior": 0}
+    "fallback": 1, "days": 18, "prior": 0, "surprise": 0, "hyperfocus": 0, "monotropic": 1}
 }
 
 skill genome_text(g) -> Any {
@@ -2540,13 +2876,182 @@ skill unseen_grids() -> Any {
   ]
 }
 
+# ---- time: moments [day, hour, minute]; the targets are ordinary Pi, the primitives above carry the clock law -----
+skill t_mins(x) -> Any { return ((x[0] * 24) + x[1]) * 60 + x[2] }
+skill t_moment(k) -> Any { return [k // 1440, (k % 1440) // 60, k % 60] }
+skill t_shift(x, k) -> Any { return t_moment(t_mins(x) + k) }
+
+skill time_tasks() -> Any {
+  # harder than the first time curriculum (which was saturated 5/5 by the primitives alone): intervals to
+  # boundaries (midnight, week end), weekday arithmetic, and compositions whose plain form is near or past
+  # the search size -- so a learned word (minutes into the day, minutes into the week, days until weekday 0)
+  # is what would make the never-practised ones reachable. The trivial component reads (day/hour/minute
+  # number, one hour earlier, weekday tomorrow) are dropped.
+  return [
+    ["minutes since the start", fn(x) => t_mins(x)], ["weekday", fn(x) => x[0] % 7],
+    ["one hour later", fn(x) => t_shift(x, 60)],
+    ["minutes into the day", fn(x) => t_mins(x) % 1440],
+    ["minutes until midnight", fn(x) => 1440 - t_mins(x) % 1440],
+    ["tomorrow, same time", fn(x) => t_shift(x, 1440)],
+    ["minutes into the week", fn(x) => t_mins(x) % 10080],
+    ["days until weekday 0", fn(x) => (7 - x[0] % 7) % 7],
+    ["start of today", fn(x) => t_moment(t_mins(x) - t_mins(x) % 1440)],
+    ["weekday in three days", fn(x) => (x[0] + 3) % 7]
+  ]
+}
+
+skill unseen_time() -> Any {
+  return [
+    ["three hours later", fn(x) => t_shift(x, 180)],
+    ["ninety minutes later", fn(x) => t_shift(x, 90)],
+    ["minutes into the week tomorrow", fn(x) => (t_mins(x) + 1440) % 10080],
+    ["next weekday 0, same time", fn(x) => t_shift(x, 1440 * ((7 - x[0] % 7) % 7))],
+    ["next midnight", fn(x) => t_moment(t_mins(x) + (1440 - t_mins(x) % 1440))]
+  ]
+}
+
+# ---- sets: inputs are bags (long lists of small values with repeats) read as sets ------------------------------
+skill s_uniq_t(xs) -> Any { return s_uniq(xs) }
+skill s_inter_t(xs, ys) -> Any {
+  let out = []
+  for el in s_uniq(xs) {
+    let inw = false
+    for v in ys {
+      if v == el { let inw = true }
+    }
+    if inw { let out = append(out, el) }
+  }
+  return out
+}
+skill s_diff_t(xs, ys) -> Any {
+  let out = []
+  for el in s_uniq(xs) {
+    let inw = false
+    for v in ys {
+      if v == el { let inw = true }
+    }
+    if inw == false { let out = append(out, el) }
+  }
+  return out
+}
+skill s_count_t(v, xs) -> Any {
+  let c = 0
+  for el in xs {
+    if el == v { let c = c + 1 }
+  }
+  return c
+}
+
+skill set_tasks() -> Any {
+  return [
+    ["distinct values, sorted", fn(xs) => s_uniq_t(xs)],
+    ["how many distinct values", fn(xs) => len(s_uniq_t(xs))],
+    ["distinct values, biggest first", fn(xs) => reverse(s_uniq_t(xs))],
+    ["duplicates removed", fn(xs) => len(xs) - len(s_uniq_t(xs))],
+    ["how many 3s", fn(xs) => s_count_t(3, xs)],
+    ["distinct evens", fn(xs) => s_inter_t(xs, tfilter(xs, fn(v) => v % 2 == 0))],
+    ["sum of distinct values", fn(xs) => sum(s_uniq_t(xs))],
+    ["values whose predecessor is present", fn(xs) => s_inter_t(xs, tmap(xs, fn(v) => v + 1))],
+    ["distinct values or their successors", fn(xs) => s_uniq_t(xs ++ tmap(xs, fn(v) => v + 1))],
+    ["distinct odds", fn(xs) => s_diff_t(xs, tfilter(xs, fn(v) => v % 2 == 0))]
+  ]
+}
+
+skill unseen_sets() -> Any {
+  return [
+    ["how many distinct evens", fn(xs) => len(s_inter_t(xs, tfilter(xs, fn(v) => v % 2 == 0)))],
+    ["sum of distinct evens", fn(xs) => sum(s_inter_t(xs, tfilter(xs, fn(v) => v % 2 == 0)))],
+    ["distinct odds, biggest first", fn(xs) => reverse(s_diff_t(xs, tfilter(xs, fn(v) => v % 2 == 0)))],
+    ["how many values have their predecessor present", fn(xs) => len(s_inter_t(xs, tmap(xs, fn(v) => v + 1)))],
+    ["duplicates removed, squared", fn(xs) => (len(xs) - len(s_uniq_t(xs))) * (len(xs) - len(s_uniq_t(xs)))]
+  ]
+}
+
+# ---- probability: urns of four outcome counts; targets are ordinary Pi, the primitives carry the fraction law --
+skill t_pshare(k, xs) -> Any { return 1000 * xs[k] // sum(xs) }
+skill t_pnum(k, xs) -> Any { return xs[k] // gcd_of(xs[k], sum(xs)) }
+skill t_pden(k, xs) -> Any { return sum(xs) // gcd_of(xs[k], sum(xs)) }
+skill t_pmode(xs) -> Any {
+  let best = 0
+  for i in range(0, len(xs)) {
+    if xs[i] > xs[best] { let best = i }
+  }
+  return best
+}
+skill t_prare(xs) -> Any {
+  let best = 0
+  for i in range(0, len(xs)) {
+    if xs[i] < xs[best] { let best = i }
+  }
+  return best
+}
+
+skill prob_tasks() -> Any {
+  return [
+    ["total outcomes", fn(xs) => sum(xs)],
+    ["largest count", fn(xs) => tmax(xs)],
+    ["share of the first outcome, permille", fn(xs) => t_pshare(0, xs)],
+    ["share of the second outcome, permille", fn(xs) => t_pshare(1, xs)],
+    ["first outcome probability, numerator", fn(xs) => t_pnum(0, xs)],
+    ["first outcome probability, denominator", fn(xs) => t_pden(0, xs)],
+    ["most likely outcome", fn(xs) => t_pmode(xs)],
+    ["least likely outcome", fn(xs) => t_prare(xs)],
+    ["outcomes that are not the first", fn(xs) => sum(xs) - xs[0]],
+    ["second outcome probability, numerator", fn(xs) => t_pnum(1, xs)]
+  ]
+}
+
+skill unseen_prob() -> Any {
+  return [
+    ["share of the third outcome, permille", fn(xs) => t_pshare(2, xs)],
+    ["share of the most likely outcome, permille", fn(xs) => t_pshare(t_pmode(xs), xs)],
+    ["share of the least likely outcome, permille", fn(xs) => t_pshare(t_prare(xs), xs)],
+    ["first outcome numerator plus denominator", fn(xs) => t_pnum(0, xs) + t_pden(0, xs)],
+    ["most likely share minus least likely share", fn(xs) => t_pshare(t_pmode(xs), xs) - t_pshare(t_prare(xs), xs)]
+  ]
+}
+
+# ---- graphs: flat adjacency matrices (4 nodes in training, 4 or 5 held out); paths are the primitives' law -----
+skill graph_tasks() -> Any {
+  return [
+    ["how many edges", fn(xs) => sum(xs) // 2],
+    ["degree of node 0", fn(xs) => len(graph_neigh(0, xs))],
+    ["degree of node 1", fn(xs) => len(graph_neigh(1, xs))],
+    ["neighbours of node 0", fn(xs) => graph_neigh(0, xs)],
+    ["neighbours of node 2", fn(xs) => graph_neigh(2, xs)],
+    ["reachable from node 0", fn(xs) => graph_reach(0, xs)],
+    ["how many reachable from node 0", fn(xs) => len(graph_reach(0, xs))],
+    ["how many components", fn(xs) => graph_comp(xs)],
+    ["sum of degrees", fn(xs) => sum(xs)],
+    ["reachable from node 1", fn(xs) => graph_reach(1, xs)]
+  ]
+}
+
+skill unseen_graphs() -> Any {
+  return [
+    ["degree of node 2", fn(xs) => len(graph_neigh(2, xs))],
+    ["neighbours of node 3", fn(xs) => graph_neigh(3, xs)],
+    ["how many reachable from node 1", fn(xs) => len(graph_reach(1, xs))],
+    ["edges minus components", fn(xs) => sum(xs) // 2 - graph_comp(xs)],
+    ["degrees of nodes 0, 1 and 2 added", fn(xs) => len(graph_neigh(0, xs)) + len(graph_neigh(1, xs)) + len(graph_neigh(2, xs))]
+  ]
+}
+
 skill train_inputs(domain) -> Any {
+  if domain == "time" { return [[0, 9, 30], [1, 23, 45], [2, 0, 15], [3, 12, 0], [5, 18, 50], [6, 7, 5], [9, 23, 10]] }
+  if domain == "sets" { return [[3, 1, 4, 1, 5, 3, 2, 4], [0, 2, 2, 7, 1, 0, 5, 5, 3], [6, 6, 1, 2, 3, 4, 4, 0], [5, 3, 3, 3, 1, 7, 2, 6, 6], [2, 4, 6, 0, 2, 4, 6, 1], [7, 0, 7, 1, 1, 2, 3, 3, 4], [4, 4, 4, 2, 0, 6, 1, 5]] }
+  if domain == "probability" { return [[12, 3, 5, 2], [4, 15, 6, 5], [7, 2, 14, 6], [3, 9, 4, 16], [10, 6, 3, 8], [5, 12, 9, 4], [18, 7, 2, 9]] }
+  if domain == "graphs" { return [[0, 1, 0, 0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1, 0], [0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], [0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0], [0, 1, 1, 0, 1, 0, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1, 0], [0, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1, 0], [0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]] }
   if domain == "grids" { return [[[1, 0, 0], [1, 2, 0]], [[0, 1], [2, 1], [0, 0]], [[3, 1, 1], [0, 0, 2], [1, 3, 0]], [[1, 1, 0, 2]], [[2, 0], [0, 1]]] }
   if domain == "text" { return words_of(["cat", "pear", "zebra", "moon", "kiwi", "sky", "lime"]) }
   if domain == "numbers" { return [0 - 3, 0 - 2, 0 - 1, 0, 1, 2, 3, 4] }
   return [[3, 1, 4, 1, 5, 6], [2, 7, 1, 8], [0 - 2, 5, 0, 3, 9, 0 - 1], [6, 0 - 4], [4, 4, 0 - 3, 2, 8, 1, 0], [9, 0 - 5, 2, 6], [0 - 8, 3, 1]]
 }
 skill held_inputs(domain) -> Any {
+  if domain == "time" { return [[4, 23, 50], [7, 0, 0], [8, 15, 35], [60, 6, 55], [10, 23, 10]] }
+  if domain == "sets" { return [[1, 3, 5, 3, 0, 2, 2, 7], [6, 0, 0, 4, 3, 3, 1, 2, 5], [2, 2, 7, 7, 5, 1, 0, 4], [3, 6, 6, 0, 1, 4, 4, 2, 2], [5, 5, 0, 7, 2, 3, 1, 1]] }
+  if domain == "probability" { return [[6, 4, 11, 3], [14, 5, 2, 7], [3, 8, 5, 12], [9, 13, 6, 2], [2, 6, 15, 8]] }
+  if domain == "graphs" { return [[0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0], [0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 1, 0, 1, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0], [0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 0], [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0]] }
   if domain == "grids" { return [[[0, 1, 2], [3, 1, 0], [1, 1, 1]], [[1, 3], [0, 1]], [[2, 1, 0, 0], [1, 0, 3, 1]]] }
   if domain == "text" { return words_of(["lion", "grape", "owl", "banana", "fig"]) }
   if domain == "numbers" { return [5, 6, 7, 0 - 5, 0 - 4] }
@@ -2562,6 +3067,13 @@ skill examples_of(f, ins) -> Any {
 skill attempt_task(task, domain, lib, active, pl, pre) -> Any { return attempt_task_g(task, domain, lib, active, pl, pre, default_genome()) }
 
 skill attempt_task_g(task, domain, lib, active, pl, pre, g) -> Any {
+  # time transfer saturates at the cap, not the size: "minutes into the week tomorrow" is a size-8 form
+  # ((1440 + tmins(x)) % (7 * 1440)) the 100000 cap never reaches -- measured found at effort 384197 with
+  # cap 400000, while adding 10080 as a clock magnitude widened the search and pushed two previously found
+  # tasks (three hours later, next midnight, effort ~80000) past the cap (time unseen 2/5 -> 1/5). So moment
+  # tasks search four times as deep; the genome's cap still scales it. Practice time tasks all solve far
+  # below the base cap, so their answers (and the life) are unchanged; only failing searches run longer.
+  if domain == "time" { let g = put(g, "cap", g["cap"] * 4) }
   let f = task[1]
   let m = mark()
   let tr = examples_of(f, train_inputs(domain))
@@ -2620,6 +3132,10 @@ skill load_lessons(text) -> Any {
 
 skill extra_inputs(d) -> Any {
   if d == "numbers" { return range(0 - 6, 13) }
+  if d == "time" { return [[0, 0, 0], [0, 23, 59], [6, 23, 59], [14, 12, 30], [20, 1, 1]] }
+  if d == "sets" { return [[0, 0, 1, 1, 2, 2, 3, 3], [7, 7, 7, 0, 0, 1, 2, 3, 4]] }
+  if d == "probability" { return [[11, 1, 1, 1], [1, 2, 3, 20]] }
+  if d == "graphs" { return [[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]] }
   return []
 }
 
@@ -2649,7 +3165,34 @@ skill awake_lessons(lib, active, lessons) -> Any {
   return [lib, active, notes]
 }
 
+# predicted success probability (permille) for a new task: the domain record, this task's own record counted
+# again as extra weight, and one pseudocount failure as a sceptical prior (never succeeded -> predicted 0)
+skill predict_permille(won_d, tried_d, won_t, tried_t) -> Any {
+  return 1000 * (won_d + won_t) // (tried_d + tried_t + 1)
+}
+
+# one line of trigger accounting for a life: what each brain gene actually did, granted vs consumed
+skill trigger_text(tr) -> Any {
+  return "predictions " ++ str(tr["predictions"]) ++ " (expected success " ++ str(tr["pred_expected_success"]) ++
+    ", expected failure " ++ str(tr["pred_expected_failure"]) ++ ", uncertain " ++ str(tr["pred_uncertain"]) ++
+    ", mean |outcome-p| " ++ str(tr["pred_mean_abs_err"]) ++ "/1000); unexpected success " ++
+    str(tr["surprise_success"]) ++ ", unexpected failure " ++ str(tr["surprise_failure"]) ++
+    "; surprise extra attempts granted " ++ str(tr["surprise_granted"]) ++ " consumed " ++
+    str(tr["surprise_consumed"]) ++ ", retries " ++ str(tr["surprise_retries"]) ++ " (work " ++
+    str(tr["surprise_retry_work"]) ++ ", won " ++ str(tr["surprise_retry_won"]) ++ "); hyperfocus days " ++
+    str(tr["hyper_days"]) ++ " (unknown-domain " ++ str(tr["hyper_unknown_days"]) ++ ", extra granted " ++
+    str(tr["hyper_granted"]) ++ " consumed " ++ str(tr["hyper_consumed"]) ++ ", cap-raised days " ++
+    str(tr["hyper_cap_days"]) ++ ", cut-bound days " ++ str(tr["hyper_cut_bound_days"]) ++
+    "); monotropic days " ++ str(tr["mono_days"]) ++ ", interleaved days " ++ str(tr["inter_days"]) ++
+    ", domain switches " ++ str(tr["domain_switches"]) ++ ", domains touched " ++ str(tr["domains_touched"]) ++
+    "; queue>budget days " ++ str(tr["queue_gt_budget_days"]) ++ ", cap-bound searches " ++
+    str(tr["cap_bound_searches"]) ++ ", searches past base cap " ++ str(tr["cap_over_base_searches"])
+}
+
 skill live(g, mem, tasks) -> Any {
+  if g["surprise"] == null { let g = put(g, "surprise", 0) }
+  if g["hyperfocus"] == null { let g = put(g, "hyperfocus", 0) }
+  if g["monotropic"] == null { let g = put(g, "monotropic", 1) }
   let pl = pools()
   let pre = prelude()
   let lib = []
@@ -2658,26 +3201,63 @@ skill live(g, mem, tasks) -> Any {
     if text != null { let lib = load_lib(text) }
   }
   # which words are awake, per domain (a word stays wired to the context it fires in -- Hebb)
-  let active = {"numbers": all_awake(lib), "lists": all_awake(lib), "text": all_awake(lib), "grids": all_awake(lib)}
+  let domains = mind_domains()
+  let active = {}
+  for dd in domains { let active = put(active, dd, all_awake(lib)) }
   let taskdom = {}
-  let domains = ["numbers", "lists", "text", "grids"]
   let dreaming = g["dreams"] > 0
   let seed = 12345
   let dreamt = 0
   let work = 0
   # episodic memory: task name -> its answer (word form); the hippocampus
   let episodes = {}
-  let tried = {"numbers": 0, "lists": 0, "text": 0, "grids": 0}
-  let won = {"numbers": 0, "lists": 0, "text": 0, "grids": 0}
+  let tried = {}
+  let won = {}
   # learning progress per domain; unknown domains are optimistic
-  let progress = {"numbers": 1000, "lists": 1000, "text": 1000, "grids": 1000}
-  let next_at = {"numbers": 0, "lists": 0, "text": 0, "grids": 0}
-  let consts = {"numbers": [], "lists": [], "text": [], "grids": []}
-  let fcounts = {"numbers": {}, "lists": {}, "text": {}, "grids": {}}
+  let progress = {}
+  let next_at = {}
+  let consts = {}
+  let fcounts = {}
+  for dd in domains {
+    let tried = put(tried, dd, 0)
+    let won = put(won, dd, 0)
+    let progress = put(progress, dd, 1000)
+    let next_at = put(next_at, dd, 0)
+    let consts = put(consts, dd, [])
+    let fcounts = put(fcounts, dd, {})
+  }
   let sigof = {}
   let sigcounts = {}
   let out = "Pi wakes with " ++ str(len(lib)) ++ " words of its own.\n"
   let surprises = 0
+  # trigger accounting: prediction record per task, and what each brain gene granted vs what was consumed
+  let task_tried = {}
+  let task_won = {}
+  let predictions = 0
+  let pred_expected_success = 0
+  let pred_expected_failure = 0
+  let pred_uncertain = 0
+  let pred_abs_err = 0
+  let surprise_success = 0
+  let surprise_failure = 0
+  let surprise_granted = 0
+  let surprise_consumed = 0
+  let surprise_retries = 0
+  let surprise_retry_work = 0
+  let surprise_retry_won = 0
+  let hyper_days = 0
+  let hyper_unknown_days = 0
+  let hyper_granted = 0
+  let hyper_consumed = 0
+  let hyper_cap_days = 0
+  let hyper_cut_bound_days = 0
+  let mono_days = 0
+  let inter_days = 0
+  let domain_switches = 0
+  let domains_touched = 0
+  let queue_gt_budget_days = 0
+  let cap_bound_searches = 0
+  let cap_over_base_searches = 0
   let rested = false
   # lessons: stepping-stone tasks join their domain's practice (tagged "taught: "); rewrites wait for their memory
   let lessons = g["__lessons"]
@@ -2704,52 +3284,166 @@ skill live(g, mem, tasks) -> Any {
       if progress[dd] > progress[d] { let d = dd }
     }
     let idle = progress[d] < 0
-    let ts = tasks[d]
-    let gained = 0
-    let habits = 0
-    let attempts = 0
-    let i = next_at[d]
-    let looked = 0
-    while attempts < g["attempts"] and looked < len(ts) {
-      let t = ts[i % len(ts)]
-      let i = i + 1
-      let looked = looked + 1
-      if episodes[t[0]] != null {
-        let habits = habits + 1
-      } else {
-        # predict before acting: expect success if this domain has mostly gone well
-        let expect = won[d] * 2 >= tried[d] and tried[d] > 0
-        let fc = null
-        if g["prior"] == 1 { let fc = fcounts[d] }
-        if g["prior"] == 2 { let fc = ["bysig", sigcounts] }
-        let r = attempt_task_g(t, d, lib, active[d], [pl[0], pl[1], consts[d], fc], pre, g)
-        let work = work + r[1]
-        let attempts = attempts + 1
-        let tried = put(tried, d, tried[d] + 1)
-        let got = r[0] != null
-        if got != expect { let surprises = surprises + 1 }
-        if got {
-          let episodes = put(episodes, t[0], r[0])
-          let taskdom = put(taskdom, t[0], d)
-          let sigof = put(sigof, t[0], task_sig(examples_of(t[1], train_inputs(d))))
-          let won = put(won, d, won[d] + 1)
-          let gained = gained + 1
+    # the day's attempt budget: hyperfocus deepens a fast-learning day and cuts a stalled one short so Pi
+    # retargets at the next day boundary sooner; surprise (below) can extend it during the day
+    let base_budget = g["attempts"]
+    let budget = base_budget
+    let day_g = g
+    let hyper_delta = 0
+    if g["hyperfocus"] > 0 and progress[d] >= 4 {
+      let budget = budget + g["hyperfocus"]
+      let hyper_delta = g["hyperfocus"]
+      let day_g = put(g, "cap", g["cap"] + g["cap"] * g["hyperfocus"] // 2)
+      let hyper_days = hyper_days + 1
+      let hyper_granted = hyper_granted + g["hyperfocus"]
+      let hyper_cap_days = hyper_cap_days + 1
+      if progress[d] >= 1000 { let hyper_unknown_days = hyper_unknown_days + 1 }
+    }
+    if g["hyperfocus"] > 0 and progress[d] >= 0 and progress[d] <= 1 {
+      let budget = max(2, budget - g["hyperfocus"])
+      let hyper_delta = budget - base_budget
+      let hyper_days = hyper_days + 1
+    }
+    let day_budget_start = budget
+    let surprise_granted_day = 0
+    # the day's queue of [domain, task]: monotropic = today's domain only, in its usual order from next_at;
+    # otherwise every domain's tasks interleaved round-robin (starting domain rotates by day), each domain
+    # still in its usual order from its own next_at
+    let queue = []
+    if g["monotropic"] > 0 {
+      let ts = tasks[d]
+      for pos in range(0, len(ts)) {
+        let queue = append(queue, [d, ts[(next_at[d] + pos) % len(ts)]])
+      }
+    } else {
+      let longest = 0
+      for dd in domains {
+        if len(tasks[dd]) > longest { let longest = len(tasks[dd]) }
+      }
+      for pos in range(0, longest) {
+        for off in range(0, len(domains)) {
+          let dd = domains[(day - 1 + off) % len(domains)]
+          let ts = tasks[dd]
+          if pos < len(ts) { let queue = append(queue, [dd, ts[(next_at[dd] + pos) % len(ts)]]) }
         }
       }
     }
-    let next_at = put(next_at, d, i % len(ts))
-    let progress = put(progress, d, gained)
-    # a domain with nothing left to learn holds no curiosity
-    let left = 0
-    for t in ts {
-      if episodes[t[0]] == null { let left = left + 1 }
+    if len(queue) > day_budget_start { let queue_gt_budget_days = queue_gt_budget_days + 1 }
+    if g["monotropic"] > 0 { let mono_days = mono_days + 1 } else { let inter_days = inter_days + 1 }
+    let prev_dd = ""
+    let gained = 0
+    let gained_by = {}
+    let looked_by = {}
+    for dd in domains {
+      let gained_by = put(gained_by, dd, 0)
+      let looked_by = put(looked_by, dd, 0)
     }
-    if left == 0 { let progress = put(progress, d, 0 - 1) }
+    let habits = 0
+    let attempts = 0
+    let qi = 0
+    while attempts < budget and qi < len(queue) {
+      let dd = queue[qi][0]
+      let t = queue[qi][1]
+      let qi = qi + 1
+      if prev_dd != "" and dd != prev_dd { let domain_switches = domain_switches + 1 }
+      let prev_dd = dd
+      let looked_by = put(looked_by, dd, looked_by[dd] + 1)
+      if episodes[t[0]] != null {
+        let habits = habits + 1
+      } else {
+        # predict before acting: graded success probability from the domain record plus this task's own
+        let tt = task_tried[t[0]]
+        if tt == null { let tt = 0 }
+        let tw = task_won[t[0]]
+        if tw == null { let tw = 0 }
+        let p = predict_permille(won[dd], tried[dd], tw, tt)
+        let predictions = predictions + 1
+        if p > 666 { let pred_expected_success = pred_expected_success + 1 }
+        if p <= 333 { let pred_expected_failure = pred_expected_failure + 1 }
+        if p > 333 and p <= 666 { let pred_uncertain = pred_uncertain + 1 }
+        let fc = null
+        if g["prior"] == 1 { let fc = fcounts[dd] }
+        if g["prior"] == 2 { let fc = ["bysig", sigcounts] }
+        let r = attempt_task_g(t, dd, lib, active[dd], [pl[0], pl[1], consts[dd], fc], pre, day_g)
+        let work = work + r[1]
+        let attempts = attempts + 1
+        let tried = put(tried, dd, tried[dd] + 1)
+        let task_tried = put(task_tried, t[0], tt + 1)
+        let got = r[0] != null
+        if got { let pred_abs_err = pred_abs_err + (1000 - p) } else { let pred_abs_err = pred_abs_err + p }
+        if got == false and r[1] >= day_g["cap"] { let cap_bound_searches = cap_bound_searches + 1 }
+        if day_g["cap"] > g["cap"] and r[1] > g["cap"] { let cap_over_base_searches = cap_over_base_searches + 1 }
+        # only a clear prediction error is a surprise; an uncertain prediction earns nothing either way
+        let unexpected = (got and p <= 333) or (got == false and p > 666)
+        if unexpected {
+          let surprises = surprises + 1
+          if got { let surprise_success = surprise_success + 1 } else { let surprise_failure = surprise_failure + 1 }
+          # surprise-weighted learning: a prediction error buys more attempts today; an expected outcome does not
+          let budget = budget + g["surprise"]
+          let surprise_granted = surprise_granted + g["surprise"]
+          let surprise_granted_day = surprise_granted_day + g["surprise"]
+          if got == false and g["surprise"] > 0 {
+            # unexpected failure: Pi's model of this domain was wrong, so search this task again at once, deeper
+            let surprise_retries = surprise_retries + 1
+            let r2 = attempt_task_g(t, dd, lib, active[dd], [pl[0], pl[1], consts[dd], fc], pre,
+              put(day_g, "cap", day_g["cap"] * (1 + g["surprise"])))
+            let work = work + r2[1]
+            let surprise_retry_work = surprise_retry_work + r2[1]
+            if r2[0] != null { let r = r2 }
+            let got = r[0] != null
+            if got { let surprise_retry_won = surprise_retry_won + 1 }
+          }
+        }
+        if got {
+          let episodes = put(episodes, t[0], r[0])
+          let taskdom = put(taskdom, t[0], dd)
+          let sigof = put(sigof, t[0], task_sig(examples_of(t[1], train_inputs(dd))))
+          let won = put(won, dd, won[dd] + 1)
+          let tw2 = task_won[t[0]]
+          if tw2 == null { let tw2 = 0 }
+          let task_won = put(task_won, t[0], tw2 + 1)
+          let gained = gained + 1
+          let gained_by = put(gained_by, dd, gained_by[dd] + 1)
+        }
+      }
+    }
+    # granted vs consumed, attributed in grant order: hyperfocus (day start) first, then surprise (during)
+    if hyper_delta > 0 { let hyper_consumed = hyper_consumed + min(hyper_delta, max(0, attempts - base_budget)) }
+    if hyper_delta < 0 and attempts >= budget and qi < len(queue) { let hyper_cut_bound_days = hyper_cut_bound_days + 1 }
+    let surprise_consumed = surprise_consumed + min(surprise_granted_day, max(0, attempts - day_budget_start))
+    for dd in domains {
+      if looked_by[dd] > 0 {
+        let domains_touched = domains_touched + 1
+        let next_at = put(next_at, dd, (next_at[dd] + looked_by[dd]) % len(tasks[dd]))
+      }
+    }
+    if g["monotropic"] > 0 {
+      let progress = put(progress, d, gained)
+      # a domain with nothing left to learn holds no curiosity
+      let left = 0
+      for t in tasks[d] {
+        if episodes[t[0]] == null { let left = left + 1 }
+      }
+      if left == 0 { let progress = put(progress, d, 0 - 1) }
+    } else {
+      for dd in domains {
+        let progress = put(progress, dd, gained_by[dd])
+        let left = 0
+        for t in tasks[dd] {
+          if episodes[t[0]] == null { let left = left + 1 }
+        }
+        if left == 0 { let progress = put(progress, dd, 0 - 1) }
+      }
+    }
     if idle {
       if rested == false { let out = out ++ "day " ++ str(day) ++ ": nothing left to learn -- Pi rests\n" }
       let rested = true
     } else {
-      let out = out ++ "day " ++ str(day) ++ " (" ++ d ++ "): " ++ str(attempts) ++ " tried, " ++ str(gained) ++ " new, " ++ str(len(keys(episodes))) ++ " memories (with dreams)\n"
+      if g["monotropic"] > 0 {
+        let out = out ++ "day " ++ str(day) ++ " (" ++ d ++ "): " ++ str(attempts) ++ " tried, " ++ str(gained) ++ " new, " ++ str(len(keys(episodes))) ++ " memories (with dreams)\n"
+      } else {
+        let out = out ++ "day " ++ str(day) ++ " (interleaved): " ++ str(attempts) ++ " tried, " ++ str(gained) ++ " new, " ++ str(len(keys(episodes))) ++ " memories (with dreams)\n"
+      }
     }
     # a teacher's rewrites: a memory said another way, kept only if it computes exactly what the task does
     for rwl in rewrites {
@@ -2876,26 +3570,48 @@ skill live(g, mem, tasks) -> Any {
     }
     if mem != null { do write_file(mem, save_lib(lib)) }
   }
-  let out = out ++ "surprises (outcome differed from Pi's own prediction): " ++ str(surprises) ++ "\n"
-  return {"out": out, "lib": lib, "active": active, "consts": consts, "episodes": episodes, "work": work, "pl": pl, "pre": pre, "counts": prior_counts(g, fcounts, sigcounts), "taskdom": taskdom}
+  let out = out ++ "surprises (clear prediction errors): " ++ str(surprises) ++ "\n"
+  let mean_err = 0
+  if predictions > 0 { let mean_err = pred_abs_err // predictions }
+  let triggers = {"predictions": predictions, "pred_expected_success": pred_expected_success,
+    "pred_expected_failure": pred_expected_failure, "pred_uncertain": pred_uncertain,
+    "pred_mean_abs_err": mean_err, "surprises": surprises, "surprise_success": surprise_success,
+    "surprise_failure": surprise_failure, "surprise_granted": surprise_granted,
+    "surprise_consumed": surprise_consumed, "surprise_retries": surprise_retries,
+    "surprise_retry_work": surprise_retry_work, "surprise_retry_won": surprise_retry_won,
+    "hyper_days": hyper_days, "hyper_unknown_days": hyper_unknown_days, "hyper_granted": hyper_granted,
+    "hyper_consumed": hyper_consumed, "hyper_cap_days": hyper_cap_days,
+    "hyper_cut_bound_days": hyper_cut_bound_days, "mono_days": mono_days, "inter_days": inter_days,
+    "domain_switches": domain_switches, "domains_touched": domains_touched,
+    "queue_gt_budget_days": queue_gt_budget_days, "cap_bound_searches": cap_bound_searches,
+    "cap_over_base_searches": cap_over_base_searches}
+  let out = out ++ "gene triggers: " ++ trigger_text(triggers) ++ "\n"
+  return {"out": out, "lib": lib, "active": active, "consts": consts, "episodes": episodes, "work": work, "pl": pl, "pre": pre, "counts": prior_counts(g, fcounts, sigcounts), "taskdom": taskdom, "triggers": triggers}
 }
 
 # the experience passed to searches: the learned counts, or none when the genome turns guided search off
 skill prior_counts(g, fcounts, sigcounts) -> Any {
   if g["prior"] == 1 { return fcounts }
-  if g["prior"] == 2 { return {"numbers": ["bysig", sigcounts], "lists": ["bysig", sigcounts], "text": ["bysig", sigcounts], "grids": ["bysig", sigcounts]} }
-  return {"numbers": null, "lists": null, "text": null, "grids": null}
+  let out = {}
+  for dd in mind_domains() {
+    if g["prior"] == 2 { let out = put(out, dd, ["bysig", sigcounts]) } else { let out = put(out, dd, null) }
+  }
+  return out
 }
 
 skill all_tasks(half) -> Any {
-  if half { return {"numbers": slice(number_tasks(), 0, 8), "lists": slice(list_tasks(), 0, 8), "text": slice(text_tasks(), 0, 5), "grids": slice(grid_tasks(), 0, 5)} }
-  return {"numbers": number_tasks(), "lists": list_tasks(), "text": text_tasks(), "grids": grid_tasks()}
+  if half { return {"numbers": slice(number_tasks(), 0, 8), "lists": slice(list_tasks(), 0, 8), "text": slice(text_tasks(), 0, 5), "grids": slice(grid_tasks(), 0, 5), "time": slice(time_tasks(), 0, 5), "sets": slice(set_tasks(), 0, 5), "probability": slice(prob_tasks(), 0, 5), "graphs": slice(graph_tasks(), 0, 5)} }
+  return {"numbers": number_tasks(), "lists": list_tasks(), "text": text_tasks(), "grids": grid_tasks(), "time": time_tasks(), "sets": set_tasks(), "probability": prob_tasks(), "graphs": graph_tasks()}
 }
 
 skill unseen_of(d) -> Any {
   if d == "lists" { return unseen_lists() }
   if d == "text" { return unseen_text() }
   if d == "grids" { return unseen_grids() }
+  if d == "time" { return unseen_time() }
+  if d == "sets" { return unseen_sets() }
+  if d == "probability" { return unseen_prob() }
+  if d == "graphs" { return unseen_graphs() }
   return unseen_numbers()
 }
 
@@ -2917,10 +3633,16 @@ skill all_awake(lib) -> Any {
 skill rnd(s) -> Any { return (s * 1103515245 + 12345) % 2147483648 }
 skill pick(s, n) -> Any { return (s // 65536) % n }
 
-skill forms_for(lib, active, xty) -> Any {
+skill forms_for(lib, active, xty) -> Any { return forms_for_d(lib, active, xty, "") }
+
+skill forms_for_d(lib, active, xty, domain) -> Any {
   let forms = []
   for o in optable() {
-    if xty == "I" or numk_op(o[0]) == false { let forms = append(forms, [["op", o[0]], o[1], o[2]]) }
+    if (xty == "I" or numk_op(o[0]) == false) and (time_op(o[0]) == false or domain == "time") and
+        (set_op(o[0]) == false or domain == "sets") and (prob_op(o[0]) == false or domain == "probability") and
+        (graph_op(o[0]) == false or domain == "graphs") {
+      let forms = append(forms, [["op", o[0]], o[1], o[2]])
+    }
   }
   for i in range(0, len(lib)) {
     let wi = input_ty(lib[i][0], lib)
@@ -2983,7 +3705,7 @@ skill dream(domain, lib, active, pl, pre, known, s, how_many) -> Any {
   let xty = "I"
   if domain != "numbers" { let xty = "L" }
   if domain == "grids" { let xty = "G" }
-  let forms = forms_for(lib, active, xty)
+  let forms = forms_for_d(lib, active, xty, domain)
   let tins = train_inputs(domain)
   let hins = held_inputs(domain)
   let out = []

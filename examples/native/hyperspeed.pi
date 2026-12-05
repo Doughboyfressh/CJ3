@@ -1,0 +1,155 @@
+# Hyper-speed test harness (design ~/workspace/pi-hyperspeed-design.md, test section): serial Pi vs population Pi,
+# same locked tasks, equal compute. Equal compute = the same 4 candidate evaluations per arm (population genomes 0-3 below,
+# index 0 = starting; the brain-gene subset), each evaluation = one bounded life (full curriculum all_tasks(false),
+# days capped at 4 for every genome so the serial arm finishes in reasonable time) + the same validation set
+# (even-position never-practised + own_exam(1)). Serial arm runs the 4 evaluations one at a time; population
+# arm runs the same 4 in parallel, max 4 at a time (host cores). Only execution differs: same genomes, same
+# curriculum, same validation, same selection rule (population.pi's, below). The locked test (odd-position
+# never-practised) is not constructed in "val" mode; it is run once, after selection, for winner and starting
+# genome only, and is never used for selection or tuning. This tests mechanism 1 (population by default) only;
+# predict-before-search, router-first, continuous night, chip optimisation and learning-progress allocation
+# are not implemented as a combined system and are not claimed here. Writes/deploys no genome.
+#
+#   out/hyperspeed list            genomes and indices (no life lived)
+#   out/hyperspeed val <index>     one bounded life, validation score
+#   out/hyperspeed locked <index>  one bounded life, locked score (winner and starting only, after selection)
+#
+# Selection rule, declared before any life runs (population.pi/improve.pi rule, unchanged): eligible only with
+# no loss vs starting on validation solved AND practice learned; beats starting only with strict gain in solved
+# or learned, or same with at least 10% less effort; winner ranks solved desc, learned desc, effort asc; if
+# none beats starting, winner IS starting.
+import "mindcore.pi"
+
+# never-practised tasks, split: even positions validate (selection), odd positions are the locked test
+skill split_unseen(locked) -> Any {
+  let out = []
+  for d in mind_domains() {
+    let us = unseen_of(d)
+    for i in range(0, len(us)) {
+      if (i % 2 == 1) == locked { let out = append(out, [d, us[i]]) }
+    }
+  }
+  return out
+}
+
+# Pi's own exam: random programs of its basic language (no learned words), of known size 5..9, turned into tasks by
+# running them; capacity a narrower or shallower search would lose shows up here, so the exam can steer selection
+skill own_exam(per_domain) -> Any {
+  let pl = pools()
+  let out = []
+  let s = 777
+  for d in mind_domains() {
+    let xty = "I"
+    if d != "numbers" { let xty = "L" }
+    if d == "grids" { let xty = "G" }
+    let forms = forms_for_d([], [], xty, d)
+    let got = 0
+    let tries = 0
+    let seen = {}
+    while got < per_domain and tries < 400 {
+      let tries = tries + 1
+      let s = rnd(s)
+      let ty = xty
+      if pick(s, 3) == 0 { let ty = "I" }
+      let gr = gen(ty, 4, s, forms, xty, pl)
+      let s = gr[1]
+      let t = gr[0]
+      if t != null {
+        let sz = tsize(t)
+        let ok = sz >= 5 and sz <= 9 and seen[ser(t)] == null
+        if ok {
+          # it must run on every input, and not be constant or the input itself
+          let outs = []
+          for v in train_inputs(d) ++ held_inputs(d) {
+            let y = sev(t, null, v, null, [])
+            if y == null { let ok = false } else { let outs = append(outs, y) }
+          }
+          if ok {
+            let same = true
+            for y in outs {
+              if y != outs[0] { let same = false }
+            }
+            if same { let ok = false }
+          }
+        }
+        if ok {
+          let tree = t
+          let seen = put(seen, ser(t), true)
+          let out = append(out, [d, ["exam: " ++ ser(t), fn(v) => sev(tree, null, v, null, [])]])
+          let got = got + 1
+        }
+      }
+    }
+  }
+  return out
+}
+
+# a whole life on the FULL curriculum with genome g, then the given never-practised tasks
+# -> [solved, effort, practice learned, gene triggers]. The full curriculum is the life Pi actually lives
+# (mind.pi's default); the half curriculum's queues (5..8 tasks) never exceed the 8-attempt budget, so
+# extra-attempt genes (surprise, hyperfocus) were structurally inert there and selection could not see them.
+# Full queues are 18/23/10/10/10, so granted attempts can actually be consumed -- and the trigger counts
+# printed for every evaluation show whether they were.
+skill evaluate(g, set) -> Any {
+  let m = mark()
+  let life = live(g, null, all_tasks(false))
+  let solved = 0
+  let work = life["work"]
+  for dt in set {
+    let d = dt[0]
+    let r = attempt_task_g(dt[1], d, life["lib"], life["active"][d], [life["pl"][0], life["pl"][1], life["consts"][d], life["counts"][d]], life["pre"], g)
+    let work = work + r[1]
+    if r[0] != null { let solved = solved + 1 }
+  }
+  # also: how many practice tasks this life learned (its own experience -- fair to use while selecting)
+  let learned = 0
+  for k in keys(life["episodes"]) {
+    if slice(k, 0, 6) != "dream:" { let learned = learned + 1 }
+  }
+  return release(m, [solved, work, learned, life["triggers"]])
+}
+
+# the population: index 0 is the starting (default) genome; the rest vary existing genes within improve.pi's
+# gene_values() ranges -- the three brain genes singly and combined, plus nightwords, dreams and maxsize
+skill population_names() -> Any {
+  return ["starting", "surprise2", "hyperfocus4", "monotropic0", "brain-combo", "nightwords5", "dreams8", "maxsize7"]
+}
+
+skill population_genomes() -> Any {
+  let g = put(default_genome(), "days", 4)
+  return [g,
+    put(g, "surprise", 2),
+    put(g, "hyperfocus", 4),
+    put(g, "monotropic", 0),
+    put(put(put(g, "surprise", 2), "hyperfocus", 4), "monotropic", 0),
+    put(g, "nightwords", 5),
+    put(g, "dreams", 8),
+    put(g, "maxsize", 7)]
+}
+
+skill main() -> Any {
+  let names = population_names()
+  let genomes = population_genomes()
+  let mode = arg(1)
+  if mode == null or mode == "list" {
+    let out = "hyperspeed population of " ++ str(len(genomes)) ++ " genomes (index 0 = starting):\n"
+    for i in range(0, len(genomes)) {
+      let out = out ++ "  " ++ str(i) ++ " " ++ names[i] ++ ": " ++ join(split(genome_text(genomes[i]), "\n"), ", ") ++ "\n"
+    }
+    return out ++ "usage: hyperspeed val <index> | hyperspeed locked <index>"
+  }
+  let idx = num(arg(2))
+  let g = put(genomes[idx], "days", 4)
+  if mode == "val" {
+    # validation only: the locked set is not constructed in this mode
+    let val = split_unseen(false) ++ own_exam(1)
+    let sc = evaluate(g, val)
+    return "HYPVAL index=" ++ str(idx) ++ " name=" ++ names[idx] ++ " solved=" ++ str(sc[0]) ++ " total=" ++ str(len(val)) ++ " effort=" ++ str(sc[1]) ++ " learned=" ++ str(sc[2]) ++ "\n  genome: " ++ join(split(genome_text(g), "\n"), ", ") ++ "\n  triggers: " ++ trigger_text(sc[3])
+  }
+  if mode == "locked" {
+    let locked = split_unseen(true)
+    let sc = evaluate(g, locked)
+    return "HYPLOCKED index=" ++ str(idx) ++ " name=" ++ names[idx] ++ " solved=" ++ str(sc[0]) ++ " total=" ++ str(len(locked)) ++ " effort=" ++ str(sc[1]) ++ " learned=" ++ str(sc[2]) ++ "\n  genome: " ++ join(split(genome_text(g), "\n"), ", ") ++ "\n  triggers: " ++ trigger_text(sc[3])
+  }
+  return "usage: hyperspeed list | population val <index> | population locked <index>"
+}

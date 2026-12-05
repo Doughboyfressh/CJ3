@@ -1,0 +1,240 @@
+# primworld: failure-driven primitive invention experiment (local, separable).
+#
+# The existing dataworld rule space (constant, threshold, interval,
+# subset-sum modulo, conjunction, small-integer linear threshold) is the
+# old search; it is run separately, unchanged, on the same dataset.
+# This program is what Pi does after that search fails: it searches a
+# generic candidate-primitive grammar -- compositions Pi must select
+# itself, by minimum description length -- over rows of four integer
+# features a b c d with a 0/1 label, in the same manifest/page format
+# as dataworld. No dataset, law, or parameter is named in this source;
+# the dataset directory is an argument and every page is read.
+#
+# Candidate grammar (the mechanism; the selection is Pi's):
+#   kind 0, value aggregator over the row, then a comparison:
+#     agg 0 sum, 1 max, 2 min, 3 range, 4 distinct count,
+#         5 middle-two sum (sum - min - max)
+#   kind 1, count-where: count how often a predicate holds over a scope,
+#     then compare the count:
+#     scope 0 single features, 1 unordered pairs i<j, 2 ordered pairs i!=j
+#     single predicates: 0 x>=t, 1 x<=t, 2 x==t, 3 x!=t   (t in 0..9)
+#     pair predicates:   0 x<y, 1 x>y, 2 x==y, 3 x!=y, 4 x>=y, 5 x<=y,
+#                        6 x+y>=t, 7 x+y<=t (t in 0..18),
+#                        8 |x-y|>=t, 9 |x-y|<=t (t in 0..9)
+#   comparison: 0 value>=K, 1 value<=K, 2 value==K, K over the full
+#   range the value can take (plus one past the end).
+#
+# Selection is MDL: description length in bits =
+#   model_bits + N * H(errors/N)
+# where H is binary entropy (the cost of saying which rows the rule
+# gets wrong) and model_bits is the stated code length of the
+# candidate: aggregator 3 bits, scope 2, predicate 2 (single) or 4
+# (pair), t 4 bits (single) or 5 (pair, only when the predicate uses
+# it), comparison 2, K 3-6 bits by range. Ties keep the earlier
+# candidate in enumeration order. Raw labels cost N bits.
+
+skill pw_pad3(n) -> Any {
+  if n < 10 { return "00" ++ str(n) }
+  if n < 100 { return "0" ++ str(n) }
+  return str(n)
+}
+
+skill pw_parse_rows(text) -> Any {
+  let rows = []
+  for line in split(text, "\n") {
+    let fields = split(trim(line))
+    if len(fields) == 5 {
+      let rows = append(rows, [int(fields[0]), int(fields[1]), int(fields[2]),
+        int(fields[3]), int(fields[4])])
+    }
+  }
+  return rows
+}
+
+skill pw_agg(row, agg) -> Any {
+  let total = row[0] + row[1] + row[2] + row[3]
+  if agg == 0 { return total }
+  let hi = max(row[0], row[1], row[2], row[3])
+  let lo = min(row[0], row[1], row[2], row[3])
+  if agg == 1 { return hi }
+  if agg == 2 { return lo }
+  if agg == 3 { return hi - lo }
+  if agg == 4 {
+    let n = 0
+    for i in range(0, 4) {
+      let seen = 0
+      for j in range(0, i) {
+        if row[j] == row[i] { let seen = 1 }
+      }
+      if seen == 0 { let n = n + 1 }
+    }
+    return n
+  }
+  return total - hi - lo
+}
+
+skill pw_single_holds(x, pred, t) -> Any {
+  if pred == 0 { return x >= t }
+  if pred == 1 { return x <= t }
+  if pred == 2 { return x == t }
+  return x != t
+}
+
+skill pw_pair_holds(x, y, pred, t) -> Any {
+  if pred == 0 { return x < y }
+  if pred == 1 { return x > y }
+  if pred == 2 { return x == y }
+  if pred == 3 { return x != y }
+  if pred == 4 { return x >= y }
+  if pred == 5 { return x <= y }
+  if pred == 6 { return x + y >= t }
+  if pred == 7 { return x + y <= t }
+  if pred == 8 { return abs(x - y) >= t }
+  return abs(x - y) <= t
+}
+
+skill pw_count(row, scope, pred, t) -> Any {
+  let n = 0
+  if scope == 0 {
+    for i in range(0, 4) {
+      if pw_single_holds(row[i], pred, t) { let n = n + 1 }
+    }
+    return n
+  }
+  for i in range(0, 4) {
+    for j in range(0, 4) {
+      if scope == 1 and j <= i { continue }
+      if scope == 2 and j == i { continue }
+      if pw_pair_holds(row[i], row[j], pred, t) { let n = n + 1 }
+    }
+  }
+  return n
+}
+
+skill pw_entropy_bits(errors, n) -> Any {
+  if errors == 0 or errors == n { return 0.0 }
+  let p = errors * 1.0 / n
+  return n * (0.0 - p * log2(p) - (1.0 - p) * log2(1.0 - p))
+}
+
+# Try every comparison/K for one value-per-row list. State is
+# [best_candidate, best_errors, best_dl, candidates_tried]; a candidate
+# is [kind, scope_or_agg, pred, t, comparison, K, model_bits].
+skill pw_consider(state, rows, values, kind, scope_or_agg, pred, t, model_bits, kmax) -> Any {
+  let best = state[0]
+  let best_errors = state[1]
+  let best_dl = state[2]
+  let tried = state[3]
+  for comp in range(0, 3) {
+    for k in range(0, kmax + 1) {
+      let errors = 0
+      for i in range(0, len(rows)) {
+        let pred_label = 0
+        if comp == 0 and values[i] >= k { let pred_label = 1 }
+        if comp == 1 and values[i] <= k { let pred_label = 1 }
+        if comp == 2 and values[i] == k { let pred_label = 1 }
+        if pred_label != rows[i][4] { let errors = errors + 1 }
+      }
+      let tried = tried + 1
+      let dl = model_bits + pw_entropy_bits(errors, len(rows))
+      if best == null or dl < best_dl - 0.000000001 {
+        let best = [kind, scope_or_agg, pred, t, comp, k, model_bits]
+        let best_errors = errors
+        let best_dl = dl
+      }
+    }
+  }
+  return [best, best_errors, best_dl, tried]
+}
+
+skill pw_search(rows) -> Any {
+  let state = [null, len(rows) + 1, 0.0, 0]
+  # kind 0: value aggregators. K range and K code length by aggregator.
+  let agg_kmax = [37, 10, 10, 10, 5, 19]
+  let agg_kbits = [6, 4, 4, 4, 3, 5]
+  for agg in range(0, 6) {
+    let values = []
+    for row in rows { let values = append(values, pw_agg(row, agg)) }
+    let state = pw_consider(state, rows, values, 0, agg, 0, 0,
+      3 + 2 + agg_kbits[agg], agg_kmax[agg])
+  }
+  # kind 1, scope 0: count of single features satisfying a predicate.
+  for pred in range(0, 4) {
+    for t in range(0, 10) {
+      let values = []
+      for row in rows { let values = append(values, pw_count(row, 0, pred, t)) }
+      let state = pw_consider(state, rows, values, 1, 0, pred, t,
+        2 + 2 + 4 + 2 + 3, 5)
+    }
+  }
+  # kind 1, scopes 1 and 2: count of pairs satisfying a predicate.
+  for scope in range(1, 3) {
+    let kmax = 7
+    let kbits = 3
+    if scope == 2 { let kmax = 13 let kbits = 4 }
+    for pred in range(0, 10) {
+      let tmax = 0
+      let tbits = 0
+      if pred == 6 or pred == 7 { let tmax = 18 let tbits = 5 }
+      if pred == 8 or pred == 9 { let tmax = 9 let tbits = 5 }
+      for t in range(0, tmax + 1) {
+        let values = []
+        for row in rows { let values = append(values, pw_count(row, scope, pred, t)) }
+        let state = pw_consider(state, rows, values, 1, scope, pred, t,
+          2 + 4 + tbits + 2 + kbits, kmax)
+      }
+    }
+  }
+  return state
+}
+
+skill pw_comp_text(comp) -> Any {
+  if comp == 0 { return ">=" }
+  if comp == 1 { return "<=" }
+  return "=="
+}
+
+skill pw_text(cand) -> Any {
+  let tail = " " ++ pw_comp_text(cand[4]) ++ " " ++ str(cand[5])
+  if cand[0] == 0 {
+    let names = ["sum", "max", "min", "range", "distinct-count", "middle-two-sum"]
+    return names[cand[1]] ++ "(a,b,c,d)" ++ tail
+  }
+  if cand[1] == 0 {
+    let ops = [">= ", "<= ", "== ", "!= "]
+    return "count of features x with x " ++ ops[cand[2]] ++ str(cand[3]) ++ tail
+  }
+  let scope = "unordered pairs i<j"
+  if cand[1] == 2 { let scope = "ordered pairs i!=j" }
+  let rel = ["x<y", "x>y", "x==y", "x!=y", "x>=y", "x<=y",
+    "x+y>=t", "x+y<=t", "|x-y|>=t", "|x-y|<=t"]
+  let what = rel[cand[2]]
+  if cand[2] >= 6 { let what = what ++ " with t=" ++ str(cand[3]) }
+  return "count of " ++ scope ++ " with " ++ what ++ tail
+}
+
+skill main() -> Any {
+  let dir = arg(1)
+  if dir == null { let dir = "examples/native/data/w4a" }
+  let manifest = read_file(dir ++ "/manifest.txt")
+  if manifest == null { fail("primworld: cannot read manifest in " ++ dir) }
+  let head = split(trim(manifest))
+  let pages = int(head[0])
+  let rows = []
+  for page in range(0, pages) {
+    let text = read_file(dir ++ "/page-" ++ pw_pad3(page) ++ ".txt")
+    if text == null { fail("primworld: cannot read page " ++ str(page)) }
+    for row in pw_parse_rows(text) { let rows = append(rows, row) }
+  }
+  let found = pw_search(rows)
+  let cand = found[0]
+  print("primworld dataset " ++ dir)
+  print("rows_read " ++ str(len(rows)) ++ " candidates " ++ str(found[3]))
+  print("selected_primitive " ++ pw_text(cand))
+  print("prim " ++ str(cand[0]) ++ " " ++ str(cand[1]) ++ " " ++ str(cand[2])
+    ++ " " ++ str(cand[3]) ++ " " ++ str(cand[4]) ++ " " ++ str(cand[5]))
+  print("train_errors " ++ str(found[1]) ++ "/" ++ str(len(rows)))
+  print("model_bits " ++ str(cand[6]) ++ " description_length_bits " ++ str(found[2])
+    ++ " raw_label_bits " ++ str(len(rows)))
+  return 0
+}

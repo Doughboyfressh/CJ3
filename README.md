@@ -529,7 +529,6 @@ of request/rule pairs, and how many each policy resolves with one reply.
 | `build.sh`, `test.sh` | build and test on Linux |
 | `LANGUAGE.md` | the full language — syntax, words, modules, and how it runs |
 | `BRAIN.md` | the brain's design — the learning principles behind Pi's core loop |
-| `NEXT.md` | the running engineering log |
 
 The older `.pi` files directly in `examples/` predate the self-hosted compiler and don't all build yet; the
 working code lives under `examples/native/`. See `LANGUAGE.md` for the details.

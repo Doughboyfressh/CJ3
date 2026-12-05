@@ -1,0 +1,360 @@
+# dataworld: W4, the reading world (pi-bigger-world-design.md section 4 W4, step 5).
+#
+# One generated dataset with a hidden grouping, stored as pages (the modeled
+# vSSD: a manifest plus page files of 32 rows, staged into memory a page at a
+# time). Each row is four integer features a b c d and a group label 0/1.
+# Pi is never told the grouping law. It reads pages in order, fits a grouping
+# rule by searching a general rule space (constant, single-feature threshold
+# or interval, subset-sum modulo, interval-and-threshold conjunction, and
+# small-integer linear thresholds), keeping the rule with the fewest errors
+# on the rows read so far, simplest first on a tie (MDL). After the first
+# fit, each new page is a test the current rule has not seen: if the rule
+# predicts the whole page, that page is a confirmation; if it errs, Pi
+# refits on every row read. Pi stops reading after three consecutive
+# confirmation pages, so pages read is a measured cost, not a fixed cost.
+# The rule it prints is then scored by a separate scorer on reserved rows
+# that are not in this dataset directory at all.
+#
+#   dataworld [DATASET_DIR]    default examples/native/data/w4a
+#
+# Rule encoding (fixed 9 slots): [type, p1, p2, p3, p4, p5, p6, complexity, 0]
+#   0 const:      p1 = label
+#   1 threshold:  p1 = feature, p2 = direction (1: >=, 0: <=), p3 = bound
+#   2 interval:   p1 = feature, p2 = lo, p3 = hi
+#   3 modulo:     p1 = feature mask, p2 = modulus, p3 = residue
+#   4 conjunction:p1 = feature, p2 = lo, p3 = hi, p4 = feature,
+#                 p5 = direction, p6 = bound
+#   5 linear:     p1..p4 = weights, p5 = threshold (group 1 when sum >= p5)
+
+skill dw_predict(rule, row) -> Any {
+  let kind = rule[0]
+  if kind == 0 { return rule[1] }
+  if kind == 1 {
+    if rule[2] == 1 {
+      if row[rule[1]] >= rule[3] { return 1 }
+      return 0
+    }
+    if row[rule[1]] <= rule[3] { return 1 }
+    return 0
+  }
+  if kind == 2 {
+    if row[rule[1]] >= rule[2] and row[rule[1]] <= rule[3] { return 1 }
+    return 0
+  }
+  if kind == 3 {
+    let total = 0
+    let bits = [1, 2, 4, 8]
+    for i in range(0, 4) {
+      if (rule[1] // bits[i]) % 2 == 1 { let total = total + row[i] }
+    }
+    if total % rule[2] == rule[3] { return 1 }
+    return 0
+  }
+  if kind == 4 {
+    if row[rule[1]] < rule[2] or row[rule[1]] > rule[3] { return 0 }
+    if rule[5] == 1 {
+      if row[rule[4]] >= rule[6] { return 1 }
+      return 0
+    }
+    if row[rule[4]] <= rule[6] { return 1 }
+    return 0
+  }
+  let score = rule[1] * row[0] + rule[2] * row[1] + rule[3] * row[2] + rule[4] * row[3]
+  if score >= rule[5] { return 1 }
+  return 0
+}
+
+# Errors on rows, stopping as soon as the count passes limit (the caller
+# only needs to know the candidate cannot win).
+skill dw_errors(rule, rows, limit) -> Any {
+  let errors = 0
+  for row in rows {
+    if dw_predict(rule, row) != row[4] {
+      let errors = errors + 1
+      if errors > limit { return errors }
+    }
+  }
+  return errors
+}
+
+skill dw_popcount(mask) -> Any {
+  let n = 0
+  let bits = [1, 2, 4, 8]
+  for i in range(0, 4) {
+    if (mask // bits[i]) % 2 == 1 { let n = n + 1 }
+  }
+  return n
+}
+
+# Best threshold for one linear weight vector: scan every threshold between
+# the smallest and largest score. Among thresholds with the fewest errors,
+# take the middle of the optimal range. Returns [errors, threshold].
+skill dw_linear_best(rows, w, limit) -> Any {
+  let scores = []
+  let lo = null
+  let hi = null
+  for row in rows {
+    let s = w[0] * row[0] + w[1] * row[1] + w[2] * row[2] + w[3] * row[3]
+    let scores = append(scores, s)
+    if lo == null or s < lo { let lo = s }
+    if hi == null or s > hi { let hi = s }
+  }
+  let best_errors = len(rows) + 1
+  let best_lo_t = lo
+  let best_hi_t = lo
+  let t = lo
+  while t <= hi + 1 {
+    let errors = 0
+    let i = 0
+    while i < len(rows) {
+      let pred = 0
+      if scores[i] >= t { let pred = 1 }
+      if pred != rows[i][4] { let errors = errors + 1 }
+      if errors > limit and errors > best_errors { let i = len(rows) }
+      let i = i + 1
+    }
+    if errors < best_errors {
+      let best_errors = errors
+      let best_lo_t = t
+      let best_hi_t = t
+    } else {
+      if errors == best_errors { let best_hi_t = t }
+    }
+    let t = t + 1
+  }
+  return [best_errors, (best_lo_t + best_hi_t) // 2]
+}
+
+# Search the whole rule space on rows. Returns [rule, errors, candidates].
+# A candidate replaces the best only with strictly fewer errors, or the same
+# errors at strictly lower complexity, so enumeration order breaks final ties.
+skill dw_search(rows) -> Any {
+  let best = [0, 0, 0, 0, 0, 0, 0, 1, 0]
+  let best_errors = dw_errors(best, rows, len(rows))
+  let candidates = 1
+  # constant 1
+  let rule = [0, 1, 0, 0, 0, 0, 0, 1, 0]
+  let candidates = candidates + 1
+  let e = dw_errors(rule, rows, best_errors)
+  if e < best_errors { let best = rule let best_errors = e }
+  # single-feature thresholds, complexity 3
+  for feat in range(0, 4) {
+    for dir in range(0, 2) {
+      for bound in range(0, 10) {
+        let rule = [1, feat, dir, bound, 0, 0, 0, 3, 0]
+        let candidates = candidates + 1
+        let e = dw_errors(rule, rows, best_errors)
+        if e < best_errors or (e == best_errors and 3 < best[7]) {
+          let best = rule let best_errors = e
+        }
+      }
+    }
+  }
+  # single-feature intervals, complexity 4
+  for feat in range(0, 4) {
+    for lo in range(0, 10) {
+      for hi in range(lo, 10) {
+        let rule = [2, feat, lo, hi, 0, 0, 0, 4, 0]
+        let candidates = candidates + 1
+        let e = dw_errors(rule, rows, best_errors)
+        if e < best_errors or (e == best_errors and 4 < best[7]) {
+          let best = rule let best_errors = e
+        }
+      }
+    }
+  }
+  # subset-sum modulo, complexity 3 + subset size
+  for mask in range(1, 16) {
+    let complexity = 3 + dw_popcount(mask)
+    for modulus in range(2, 6) {
+      for residue in range(0, modulus) {
+        let rule = [3, mask, modulus, residue, 0, 0, 0, complexity, 0]
+        let candidates = candidates + 1
+        let e = dw_errors(rule, rows, best_errors)
+        if e < best_errors or (e == best_errors and complexity < best[7]) {
+          let best = rule let best_errors = e
+        }
+      }
+    }
+  }
+  # small-integer linear thresholds, by number of nonzero weights,
+  # complexity 3 + 2 per nonzero weight. Once a perfect rule exists at some
+  # complexity, heavier weight vectors cannot win and are skipped.
+  for nz in range(2, 5) {
+    let complexity = 3 + 2 * nz
+    if best_errors == 0 and complexity >= best[7] { continue }
+    for w0 in range(-2, 3) {
+      for w1 in range(-2, 3) {
+        for w2 in range(-2, 3) {
+          for w3 in range(-2, 3) {
+            let w = [w0, w1, w2, w3]
+            let count = 0
+            for v in w { if v != 0 { let count = count + 1 } }
+            if count != nz { continue }
+            let candidates = candidates + 1
+            let limit = best_errors
+            if complexity >= best[7] { let limit = best_errors - 1 }
+            let found = dw_linear_best(rows, w, limit)
+            let e = found[0]
+            if e < best_errors or (e == best_errors and complexity < best[7]) {
+              let best = [5, w0, w1, w2, w3, found[1], 0, complexity, 0]
+              let best_errors = e
+            }
+          }
+        }
+      }
+    }
+  }
+  # interval-and-threshold conjunctions, complexity 7. Skipped entirely
+  # when a perfect rule of complexity 7 or less already exists.
+  if best_errors > 0 or best[7] > 7 {
+    for f1 in range(0, 4) {
+      for lo in range(0, 10) {
+        for hi in range(lo, 10) {
+          for f2 in range(0, 4) {
+            if f2 == f1 { continue }
+            for dir in range(0, 2) {
+              for bound in range(0, 10) {
+                let rule = [4, f1, lo, hi, f2, dir, bound, 7, 0]
+                let candidates = candidates + 1
+                let limit = best_errors
+                if 7 >= best[7] { let limit = best_errors - 1 }
+                let e = dw_errors(rule, rows, limit)
+                if e < best_errors or (e == best_errors and 7 < best[7]) {
+                  let best = rule let best_errors = e
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return [best, best_errors, candidates]
+}
+
+skill dw_rule_text(rule) -> Any {
+  let names = ["a", "b", "c", "d"]
+  let kind = rule[0]
+  if kind == 0 { return "const " ++ str(rule[1]) }
+  if kind == 1 {
+    let op = "<="
+    if rule[2] == 1 { let op = ">=" }
+    return "threshold " ++ names[rule[1]] ++ " " ++ op ++ " " ++ str(rule[3])
+  }
+  if kind == 2 {
+    return "interval " ++ str(rule[2]) ++ " <= " ++ names[rule[1]] ++ " <= " ++ str(rule[3])
+  }
+  if kind == 3 {
+    let parts = []
+    let bits = [1, 2, 4, 8]
+    for i in range(0, 4) {
+      if (rule[1] // bits[i]) % 2 == 1 { let parts = append(parts, names[i]) }
+    }
+    return "modulo (" ++ join(parts, " + ") ++ ") % " ++ str(rule[2]) ++ " == " ++ str(rule[3])
+  }
+  if kind == 4 {
+    let op = "<="
+    if rule[5] == 1 { let op = ">=" }
+    return "conjunction " ++ str(rule[2]) ++ " <= " ++ names[rule[1]] ++ " <= " ++ str(rule[3])
+      ++ " and " ++ names[rule[4]] ++ " " ++ op ++ " " ++ str(rule[6])
+  }
+  return "linear " ++ str(rule[1]) ++ "*a + " ++ str(rule[2]) ++ "*b + "
+    ++ str(rule[3]) ++ "*c + " ++ str(rule[4]) ++ "*d >= " ++ str(rule[5])
+}
+
+# Machine-readable rule line for the separate scorer.
+skill dw_rule_line(rule) -> Any {
+  let kind = rule[0]
+  if kind == 0 { return "rule const " ++ str(rule[1]) }
+  if kind == 1 { return "rule threshold " ++ str(rule[1]) ++ " " ++ str(rule[2]) ++ " " ++ str(rule[3]) }
+  if kind == 2 { return "rule interval " ++ str(rule[1]) ++ " " ++ str(rule[2]) ++ " " ++ str(rule[3]) }
+  if kind == 3 { return "rule modulo " ++ str(rule[1]) ++ " " ++ str(rule[2]) ++ " " ++ str(rule[3]) }
+  if kind == 4 {
+    return "rule conjunction " ++ str(rule[1]) ++ " " ++ str(rule[2]) ++ " " ++ str(rule[3])
+      ++ " " ++ str(rule[4]) ++ " " ++ str(rule[5]) ++ " " ++ str(rule[6])
+  }
+  return "rule linear " ++ str(rule[1]) ++ " " ++ str(rule[2]) ++ " " ++ str(rule[3])
+    ++ " " ++ str(rule[4]) ++ " " ++ str(rule[5])
+}
+
+skill dw_pad3(n) -> Any {
+  if n < 10 { return "00" ++ str(n) }
+  if n < 100 { return "0" ++ str(n) }
+  return str(n)
+}
+
+skill dw_parse_rows(text) -> Any {
+  let rows = []
+  for line in split(text, "\n") {
+    let fields = split(trim(line))
+    if len(fields) == 5 {
+      let rows = append(rows, [int(fields[0]), int(fields[1]), int(fields[2]),
+        int(fields[3]), int(fields[4])])
+    }
+  }
+  return rows
+}
+
+skill main() -> Any {
+  let dir = arg(1)
+  if dir == null { let dir = "examples/native/data/w4a" }
+  let manifest = read_file(dir ++ "/manifest.txt")
+  if manifest == null { fail("dataworld: cannot read manifest in " ++ dir) }
+  let head = split(trim(manifest))
+  let pages = int(head[0])
+  let rows = []
+  let rule = null
+  let streak = 0
+  let fits = 0
+  let candidates = 0
+  let bytes_read = len(manifest)
+  let pages_read = 0
+  for page in range(0, pages) {
+    let text = read_file(dir ++ "/page-" ++ dw_pad3(page) ++ ".txt")
+    if text == null { fail("dataworld: cannot read page " ++ str(page)) }
+    let bytes_read = bytes_read + len(text)
+    let page_rows = dw_parse_rows(text)
+    let pages_read = page + 1
+    if rule == null {
+      for row in page_rows { let rows = append(rows, row) }
+      if len(rows) >= 128 {
+        let found = dw_search(rows)
+        let rule = found[0]
+        let candidates = candidates + found[2]
+        let fits = fits + 1
+        let streak = 0
+      }
+    } else {
+      # This page is unseen by the current rule: a free confirmation test.
+      let page_errors = dw_errors(rule, page_rows, len(page_rows))
+      for row in page_rows { let rows = append(rows, row) }
+      if page_errors == 0 {
+        let streak = streak + 1
+        if streak >= 3 { break }
+      } else {
+        let found = dw_search(rows)
+        let rule = found[0]
+        let candidates = candidates + found[2]
+        let fits = fits + 1
+        let streak = 0
+      }
+    }
+  }
+  if rule == null {
+    let found = dw_search(rows)
+    let rule = found[0]
+    let candidates = candidates + found[2]
+    let fits = fits + 1
+  }
+  let train_errors = dw_errors(rule, rows, len(rows))
+  print("dataworld dataset " ++ dir)
+  print("pages_read " ++ str(pages_read) ++ "/" ++ str(pages)
+    ++ " rows_read " ++ str(len(rows)) ++ " bytes_read " ++ str(bytes_read))
+  print("fits " ++ str(fits) ++ " candidates " ++ str(candidates)
+    ++ " confirmation_streak " ++ str(streak))
+  print("grouping group 1 when " ++ dw_rule_text(rule))
+  print(dw_rule_line(rule))
+  print("train_errors " ++ str(train_errors) ++ "/" ++ str(len(rows)))
+  return 0
+}

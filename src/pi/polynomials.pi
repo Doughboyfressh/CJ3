@@ -152,6 +152,9 @@ skill poly_parse(s,functions) -> Any {
 }
 
 skill poly_show(p) -> Any {
+  if len(p) == 4 {
+    return poly_show(p[2]) ++ " for x < " ++ str(p[1]) ++ "; " ++ poly_show(p[3]) ++ " for x >= " ++ str(p[1])
+  }
   let result = ""
   for j in range(0,len(p[0])) {
     let i = len(p[0])-j-1
@@ -171,8 +174,15 @@ skill poly_show(p) -> Any {
   return if result == "" { "0" } else { result }
 }
 
-# Horner evaluation also accepts a polynomial argument for composition.
+# Horner evaluation also accepts a polynomial argument for composition. A
+# piecewise law ["piecewise",b,left,right] can only be evaluated at a
+# constant input, which selects the piece; a varying input has no one piece.
 skill poly_at(p,input) -> Any {
+  if len(p) == 4 {
+    if len(input[0]) != 1 { return null }
+    if input[0][0] < p[1]*input[1] { return poly_at(p[2],input) }
+    return poly_at(p[3],input)
+  }
   let value = [[0],1]
   for j in range(0,len(p[0])) {
     let i = len(p[0])-1-j
@@ -185,6 +195,12 @@ skill poly_at(p,input) -> Any {
 }
 
 skill poly_derivative(p) -> Any {
+  if len(p) == 4 {
+    let dl = poly_derivative(p[2])
+    let dr = poly_derivative(p[3])
+    if dl == null or dr == null { return null }
+    return ["piecewise",p[1],dl,dr]
+  }
   let cs = []
   for i in range(1,len(p[0])) { let cs = append(cs,i*p[0][i]) }
   if len(cs) == 0 { let cs = [0] }

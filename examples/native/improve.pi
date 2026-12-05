@@ -14,7 +14,7 @@ import "mindcore.pi"
 # never-practised tasks, split: even positions validate (selection), odd positions are the locked test
 skill split_unseen(locked) -> Any {
   let out = []
-  for d in ["numbers", "lists", "text", "grids"] {
+  for d in mind_domains() {
     let us = unseen_of(d)
     for i in range(0, len(us)) {
       if (i % 2 == 1) == locked { let out = append(out, [d, us[i]]) }
@@ -29,11 +29,11 @@ skill own_exam(per_domain) -> Any {
   let pl = pools()
   let out = []
   let s = 777
-  for d in ["numbers", "lists", "text", "grids"] {
+  for d in mind_domains() {
     let xty = "I"
     if d != "numbers" { let xty = "L" }
     if d == "grids" { let xty = "G" }
-    let forms = forms_for([], [], xty)
+    let forms = forms_for_d([], [], xty, d)
     let got = 0
     let tries = 0
     let seen = {}
@@ -75,10 +75,15 @@ skill own_exam(per_domain) -> Any {
   return out
 }
 
-# a whole life on the (half) curriculum with genome g, then the given never-practised tasks; -> [solved, effort]
+# a whole life on the FULL curriculum with genome g, then the given never-practised tasks
+# -> [solved, effort, practice learned, gene triggers]. The full curriculum is the life Pi actually lives
+# (mind.pi's default); the half curriculum's queues (5..8 tasks) never exceed the 8-attempt budget, so
+# extra-attempt genes (surprise, hyperfocus) were structurally inert there and selection could not see them.
+# Full queues are 18/23/10/10/10, so granted attempts can actually be consumed -- and the trigger counts
+# printed for every evaluation show whether they were.
 skill evaluate(g, set) -> Any {
   let m = mark()
-  let life = live(g, null, all_tasks(true))
+  let life = live(g, null, all_tasks(false))
   let solved = 0
   let work = life["work"]
   for dt in set {
@@ -92,14 +97,15 @@ skill evaluate(g, set) -> Any {
   for k in keys(life["episodes"]) {
     if slice(k, 0, 6) != "dream:" { let learned = learned + 1 }
   }
-  return release(m, [solved, work, learned])
+  return release(m, [solved, work, learned, life["triggers"]])
 }
 
 # the settings and the values each may take
 skill gene_values() -> Any {
   return {"nightwords": [1, 2, 3, 4, 5, 6], "dreams": [0, 2, 4, 6, 8], "attempts": [4, 6, 8, 10, 12],
     "realw": [1, 2, 3, 4], "floor": [0, 2, 4, 6, 8], "maxsize": [6, 7, 8, 9],
-    "cap": [30000, 50000, 75000, 100000, 150000], "fallback": [0, 1], "days": [6, 8, 10, 12, 16], "prior": [0, 1, 2]}
+    "cap": [30000, 50000, 75000, 100000, 150000], "fallback": [0, 1], "days": [6, 8, 10, 12, 16, 18, 20], "prior": [0, 1, 2],
+    "surprise": [0, 1, 2], "hyperfocus": [0, 2, 4], "monotropic": [0, 1]}
 }
 
 skill index_of(xs, v) -> Any {
@@ -137,7 +143,8 @@ skill main() -> Any {
   let best = start
   let bs = evaluate(best, val)
   let out = "Pi starts from:  " ++ join(split(genome_text(start), "\n"), ", ") ++ "\n"
-  let out = out ++ "validation: " ++ str(bs[0]) ++ " of " ++ str(len(val)) ++ " never-practised tasks, effort " ++ str(bs[1]) ++ "\n\n"
+  let out = out ++ "validation: " ++ str(bs[0]) ++ " of " ++ str(len(val)) ++ " never-practised tasks, effort " ++ str(bs[1]) ++ ", practice learned " ++ str(bs[2]) ++ "\n"
+  let out = out ++ "  triggers: " ++ trigger_text(bs[3]) ++ "\n\n"
   do print(out)
   let seed = 4242
   let kept = 0
@@ -155,7 +162,7 @@ skill main() -> Any {
       # effort -- and lost a locked-test task)
       let noloss = sc[0] >= bs[0] and sc[2] >= bs[2]
       let better = noloss and (sc[0] > bs[0] or sc[2] > bs[2] or sc[1] * 10 <= bs[1] * 9)
-      let line = "round " ++ str(round) ++ ": " ++ mu[1] ++ " -> " ++ str(sc[0]) ++ " of " ++ str(len(val)) ++ ", effort " ++ str(sc[1])
+      let line = "round " ++ str(round) ++ ": " ++ mu[1] ++ " -> " ++ str(sc[0]) ++ " of " ++ str(len(val)) ++ ", effort " ++ str(sc[1]) ++ ", practice learned " ++ str(sc[2]) ++ "\n  triggers: " ++ trigger_text(sc[3])
       if better {
         let best = mu[0]
         let bs = sc
@@ -173,8 +180,8 @@ skill main() -> Any {
   let t1 = evaluate(best, locked)
   let out = out ++ "\nkept " ++ str(kept) ++ " changes. Pi is now:  " ++ join(split(genome_text(best), "\n"), ", ") ++ "\n"
   let out = out ++ "LOCKED TEST (" ++ str(len(locked)) ++ " never-practised tasks, never used in selection):\n"
-  let out = out ++ "  starting genome: " ++ str(t0[0]) ++ " solved, effort " ++ str(t0[1]) ++ "\n"
-  let out = out ++ "  improved genome: " ++ str(t1[0]) ++ " solved, effort " ++ str(t1[1]) ++ "\n"
+  let out = out ++ "  starting genome: " ++ str(t0[0]) ++ " solved, effort " ++ str(t0[1]) ++ ", practice learned " ++ str(t0[2]) ++ "\n  triggers: " ++ trigger_text(t0[3]) ++ "\n"
+  let out = out ++ "  improved genome: " ++ str(t1[0]) ++ " solved, effort " ++ str(t1[1]) ++ ", practice learned " ++ str(t1[2]) ++ "\n  triggers: " ++ trigger_text(t1[3]) ++ "\n"
   # the deployment gate (one look, after selection): an improvement that does worse on the locked test is not deployed
   if t1[0] < t0[0] {
     do write_file(path, genome_text(start))

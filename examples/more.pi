@@ -36,5 +36,5 @@ skill save(name, text) -> Any {
 }
 
 skill escape() -> Any {
-  return read_file("../../NEXT.md")
+  return read_file("../../README.md")
 }

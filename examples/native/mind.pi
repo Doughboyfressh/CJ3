@@ -1,6 +1,6 @@
 # Pi's core learning loop, built on how the brain learns (see BRAIN.md).
 #
-# ONE language for every domain (numbers, lists, text, grids): integers I, lists L, grids G, element functions F,
+# ONE language for every domain (numbers, lists, text, grids, time, sets, probability, graphs): integers I, lists L, grids G, element functions F,
 # element tests P. The input is `n` (a number), `x` (a list) or `g` (a grid); `e` is a list element.
 #
 #   DAY   (waking)  curiosity picks the domain where learning is improving fastest (learning progress, Oudeyer);
@@ -32,7 +32,7 @@ skill main() -> Any {
   let episodes = life["episodes"]
   let pl = life["pl"]
   let pre = life["pre"]
-  let domains = ["numbers", "lists", "text", "grids"]
+  let domains = mind_domains()
   let out = out ++ "\nwhat Pi knows, in its own words:\n"
   for d in domains {
     for t in tasks[d] {
@@ -46,6 +46,11 @@ skill main() -> Any {
   let tot1 = 0
   let totn = 0
   for d in domains {
+    let d0 = 0
+    let d1 = 0
+    let dn = 0
+    let dw0 = 0
+    let dw1 = 0
     for t in unseen_of(d) {
       let r0 = attempt_task_g(t, d, [], [], pl, pre, g)
       let r1 = attempt_task_g(t, d, lib, active[d], [pl[0], pl[1], consts[d], life["counts"][d]], pre, g)
@@ -60,8 +65,15 @@ skill main() -> Any {
         let tot1 = tot1 + 1
       }
       let totn = totn + 1
+      let dn = dn + 1
+      let dw0 = dw0 + r0[1]
+      let dw1 = dw1 + r1[1]
+      if r0[0] != null { let d0 = d0 + 1 }
+      if r1[0] != null { let d1 = d1 + 1 }
       let out = out ++ "  " ++ t[0] ++ ":  without: " ++ a ++ "   with: " ++ b ++ "\n"
     }
+    let out = out ++ "  [" ++ d ++ "] never practised without " ++ str(d0) ++ "/" ++ str(dn) ++
+      " (effort " ++ str(dw0) ++ "), with " ++ str(d1) ++ "/" ++ str(dn) ++ " (effort " ++ str(dw1) ++ ")\n"
   }
   return out ++ "never practised -- without Pi's words: " ++ str(tot0) ++ " of " ++ str(totn) ++ ", with them: " ++ str(tot1) ++ " of " ++ str(totn)
 }

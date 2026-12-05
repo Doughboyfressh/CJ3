@@ -1,0 +1,320 @@
+# chipworld: W2, the Softwell chip as a world (pi-bigger-world-design.md section 4 W2, step 4).
+#
+# Fixed kernel task: Y[v][row] = dot(W[row], X[v]) for k=32 rows, n=256, nv=8 vectors.
+# The reference is the naive launch shape: mvf32, one vector per launch, all rows, no K split.
+# Pi enumerates kernel variants itself -- vector grouping, row grouping, K splitting, and
+# mvq8 with its own Q8_0 quantizer (two scale rules) -- launches each on the modeled chip
+# (rt_gpu_launch / mvf32 / mvq8 in rt.pi), reads the chip bus clock (rt_sw_gpu), and keeps
+# only variants whose output is exactly the reference output on every element. Among those
+# it picks the fewest chip cycles, then the fewest bus bytes. A faster variant that changes
+# an answer is rejected, not kept.
+#
+#   chipworld                 search on practice inputs Pi generates itself
+#   chipworld verify FILE [VARIANT]
+#                             run every variant on inputs read from FILE (first line
+#                             "k n nv", then k*n weights, then nv*n inputs) and print
+#                             the table plus the float32 bit patterns of the reference
+#                             output and of VARIANT's output. The scorer supplies FILE;
+#                             this program never names a held-out path.
+#
+# Bytes are the chip's documented bus accounting per launch (rt_sw_mvf32 / rt_sw_mvq8 in
+# rt.pi): weights once, each vector once while it fits TMEM (n <= 1024), outputs once.
+# Cycles are measured from the chip clock, not computed here.
+
+# Raw-dialect helpers (rt_* skills compile raw): write one float32 / one byte into chip RAM.
+skill rt_cw_put32(base, i, bits) -> Any {
+  do rt_poke32(rt_untag(base) + 4 * rt_untag(i), rt_untag(bits))
+  return rt_tag(0)
+}
+skill rt_cw_put8(base, i, byte) -> Any {
+  do pokeb(rt_untag(base) + rt_untag(i), rt_untag(byte))
+  return rt_tag(0)
+}
+
+skill cw_k() -> Any { return 32 }
+skill cw_n() -> Any { return 256 }
+skill cw_nv() -> Any { return 8 }
+
+# float32 bits of a normal-or-zero double (outputs here are float32 sums widened to double).
+skill cw_f32bits(x) -> Any {
+  if x == 0.0 { return 0 }
+  let s = 0
+  if x < 0.0 { let s = 2147483648 let x = 0.0 - x }
+  let e = 0
+  while x >= 2.0 { let x = x / 2.0 let e = e + 1 }
+  while x < 1.0 { let x = x * 2.0 let e = e - 1 }
+  let m = int((x - 1.0) * 8388608.0 + 0.5)
+  if m >= 8388608 { let m = 0 let e = e + 1 }
+  return s + (e + 127) * 8388608 + m
+}
+
+# binary16 bits of a positive normal scale (Q8_0 block scale).
+skill cw_f16bits(x) -> Any {
+  if x <= 0.0 { return 0 }
+  let e = 0
+  while x >= 2.0 { let x = x / 2.0 let e = e + 1 }
+  while x < 1.0 { let x = x * 2.0 let e = e - 1 }
+  let m = int((x - 1.0) * 1024.0 + 0.5)
+  if m >= 1024 { let m = 0 let e = e + 1 }
+  if e < 0 - 14 { return 0 }
+  if e > 15 { return 31744 }
+  return (e + 15) * 1024 + m
+}
+
+skill cw_abs(x) -> Any { return if x < 0.0 { 0.0 - x } else { x } }
+
+# Pi's own Q8_0 quantizer: per row, per block of 32, scale = amax/qdiv stored as binary16,
+# weights rounded to signed bytes. Writes k*(n/32)*34 bytes at Wq.
+skill cw_quantize_q8(Wq, wlist, qdiv) -> Any {
+  let k = cw_k()
+  let n = cw_n()
+  let nb = n // 32
+  for row in range(0, k) {
+    for b in range(0, nb) {
+      let amax = 0.0
+      for j in range(0, 32) {
+        let a = cw_abs(wlist[row * n + b * 32 + j])
+        if a > amax { let amax = a }
+      }
+      let scale = amax / float(qdiv)
+      let blk = row * nb * 34 + b * 34
+      let sbits = cw_f16bits(scale)
+      do rt_cw_put8(Wq, blk, sbits % 256)
+      do rt_cw_put8(Wq, blk + 1, sbits // 256)
+      for j in range(0, 32) {
+        let w = wlist[row * n + b * 32 + j]
+        let q = 0
+        if scale > 0.0 {
+          if w >= 0.0 { let q = int(w / scale + 0.5) } else { let q = 0 - int((0.0 - w) / scale + 0.5) }
+        }
+        if q > 127 { let q = 127 }
+        if q < 0 - 128 { let q = 0 - 128 }
+        if q < 0 { let q = q + 256 }
+        do rt_cw_put8(Wq, blk + 2 + j, q)
+      }
+    }
+  }
+  return 0
+}
+
+# One variant: [name, kernel, vec_group, rows_per_launch, k_split, qdiv]
+# kernel 0 = mvf32, 1 = mvq8. Returns [cycles, bytes, outputs, rc].
+skill cw_run(env, variant) -> Any {
+  let Wf = env[0]
+  let Wq = env[1]
+  let X = env[2]
+  let Y = env[3]
+  let Yp = env[4]
+  let k = cw_k()
+  let n = cw_n()
+  let nv = cw_nv()
+  let kernel = variant[1]
+  let g = variant[2]
+  let rows = variant[3]
+  let split = variant[4]
+  let qdiv = variant[5]
+  let nc = n // split
+  let f = env[5]
+  let wbase = Wf
+  let rb = n * 4
+  if kernel == 1 {
+    let f = env[6]
+    let wbase = Wq
+    let rb = (n // 32) * 34
+    do cw_quantize_q8(Wq, env[7], qdiv)
+  }
+  let out = []
+  for i in range(0, nv * k) { let out = append(out, 0.0) }
+  let cycles = 0
+  let bytes = 0
+  let rc = 0
+  let v0 = 0
+  while v0 < nv {
+    let r0 = 0
+    while r0 < k {
+      let chunk = 0
+      while chunk < split {
+        let woff = chunk * nc * 4
+        if kernel == 1 { let woff = chunk * (nc // 32) * 34 }
+        let ybase = Y + 8 * k * v0 + 8 * r0
+        if split > 1 { let ybase = Yp + 8 * r0 }
+        let c0 = rt_sw_gpu()
+        let r = rt_gpu_launch(f, 1, 32 * rows, [wbase + r0 * rb + woff, X + 8 * n * v0 + 8 * nc * chunk, ybase, nc, k, g, rb])
+        let cycles = cycles + (rt_sw_gpu() - c0)
+        if r != 0 { let rc = r }
+        let wbytes = rows * nc * 4
+        if kernel == 1 { let wbytes = rows * (nc // 32) * 34 }
+        let bytes = bytes + wbytes + g * nc * 8 + rows * g * 8
+        if split > 1 {
+          let part = rt_gpu_get(Yp, g * k)
+          for v in range(0, g) {
+            for row in range(0, rows) {
+              let idx = (v0 + v) * k + r0 + row
+              let out = cw_set(out, idx, out[idx] + part[v * k + r0 + row])
+            }
+          }
+        }
+        let chunk = chunk + 1
+      }
+      let r0 = r0 + rows
+    }
+    let v0 = v0 + g
+  }
+  if split == 1 { let out = rt_gpu_get(Y, nv * k) }
+  return [cycles, bytes, out, rc]
+}
+
+skill cw_set(xs, i, v) -> Any {
+  let out = []
+  for j in range(0, len(xs)) {
+    if j == i { let out = append(out, v) } else { let out = append(out, xs[j]) }
+  }
+  return out
+}
+
+# Pi's enumeration of the variant space. No variant is marked as the winner here;
+# the chip's clock and the exactness check decide.
+skill cw_variants() -> Any {
+  let vs = []
+  for g in [1, 2, 4, 8] {
+    for rows in [32, 16, 8] {
+      let vs = append(vs, ["mvf32-g" ++ str(g) ++ "-r" ++ str(rows) ++ "-s1", 0, g, rows, 1, 0])
+    }
+  }
+  for split in [2, 4] {
+    let vs = append(vs, ["mvf32-g8-r32-s" ++ str(split), 0, 8, 32, split, 0])
+  }
+  for qdiv in [127, 128] {
+    for g in [1, 8] {
+      let vs = append(vs, ["mvq8-g" ++ str(g) ++ "-r32-s1-q" ++ str(qdiv), 1, g, 32, 1, qdiv])
+    }
+  }
+  let vs = append(vs, ["mvq8-g8-r32-s2-q127", 1, 8, 32, 2, 127])
+  return vs
+}
+
+skill cw_env(wlist, xlist) -> Any {
+  let k = cw_k()
+  let n = cw_n()
+  let nv = cw_nv()
+  if rt_gpu_open() != 1 { fail("chipworld: the chip could not be opened") }
+  let Wf = rt_gpu_alloc(k * n * 4)
+  let Wq = rt_gpu_alloc(k * (n // 32) * 34)
+  let X = rt_gpu_alloc(nv * n * 8)
+  let Y = rt_gpu_alloc(nv * k * 8)
+  let Yp = rt_gpu_alloc(nv * k * 8)
+  if Wf < 0 or Wq < 0 or X < 0 or Y < 0 or Yp < 0 { fail("chipworld: chip RAM allocation failed") }
+  for i in range(0, k * n) { do rt_cw_put32(Wf, i, cw_f32bits(wlist[i])) }
+  do rt_gpu_put(X, xlist)
+  let mod = rt_gpu_module(".visible .entry mvf32()\n.visible .entry mvq8()\n")
+  let ff = rt_gpu_fn(mod, "mvf32")
+  let fq = rt_gpu_fn(mod, "mvq8")
+  if ff < 0 or fq < 0 { fail("chipworld: kernel lookup failed") }
+  return [Wf, Wq, X, Y, Yp, ff, fq, wlist]
+}
+
+# Run every variant, print the table, return [choice_name, choice_cycles, choice_bytes,
+# reference_cycles, reference_bytes, exact_variants, total_variants, results]
+# where results is a list of [name, cycles, bytes, exact, outputs].
+skill cw_search(env) -> Any {
+  let total = cw_nv() * cw_k()
+  let vs = cw_variants()
+  let results = []
+  let reference = null
+  for variant in vs {
+    let r = cw_run(env, variant)
+    if reference == null { let reference = r[2] }
+    let exact = 0
+    for i in range(0, total) { if r[2][i] == reference[i] { let exact = exact + 1 } }
+    print("variant " ++ variant[0] ++ " cycles " ++ str(r[0]) ++ " bytes " ++ str(r[1])
+      ++ " exact " ++ str(exact) ++ "/" ++ str(total) ++ " rc " ++ str(r[3]))
+    let results = append(results, [variant[0], r[0], r[1], exact, r[2]])
+  }
+  let choice = null
+  let exact_variants = 0
+  for r in results {
+    if r[3] == total {
+      let exact_variants = exact_variants + 1
+      if choice == null or r[1] < choice[1] or (r[1] == choice[1] and r[2] < choice[2]) {
+        let choice = r
+      }
+    }
+  }
+  let ref = results[0]
+  print("reference " ++ ref[0] ++ " cycles " ++ str(ref[1]) ++ " bytes " ++ str(ref[2]))
+  if choice == null {
+    print("choice none")
+    return ["none", 0, 0, ref[1], ref[2], exact_variants, len(results), results]
+  }
+  print("choice " ++ choice[0] ++ " cycles " ++ str(choice[1]) ++ " bytes " ++ str(choice[2]))
+  print("exact-variants " ++ str(exact_variants) ++ "/" ++ str(len(results)))
+  return [choice[0], choice[1], choice[2], ref[1], ref[2], exact_variants, len(results), results]
+}
+
+skill cw_practice() -> Any {
+  let seed = 20261204
+  let wlist = []
+  for i in range(0, cw_k() * cw_n()) {
+    let seed = (seed * 1103515245 + 12345) % 2147483648
+    let wlist = append(wlist, float(seed % 2000 - 1000) / 1000.0)
+  }
+  let xlist = []
+  for i in range(0, cw_nv() * cw_n()) {
+    let seed = (seed * 1103515245 + 12345) % 2147483648
+    let xlist = append(xlist, float(seed % 2000 - 1000) / 1000.0)
+  }
+  return [wlist, xlist]
+}
+
+skill cw_read_inputs(path) -> Any {
+  let text = read_file(path)
+  if text == null { fail("chipworld: cannot read inputs " ++ path) }
+  let toks = []
+  for line in split(text, "\n") {
+    for tok in split(trim(line), " ") {
+      if len(tok) > 0 { let toks = append(toks, tok) }
+    }
+  }
+  if len(toks) < 3 { fail("chipworld: inputs file is too short") }
+  if int(toks[0]) != cw_k() or int(toks[1]) != cw_n() or int(toks[2]) != cw_nv() {
+    fail("chipworld: inputs shape is not the fixed kernel shape")
+  }
+  let need = 3 + cw_k() * cw_n() + cw_nv() * cw_n()
+  if len(toks) < need { fail("chipworld: inputs file has too few numbers") }
+  let wlist = []
+  for i in range(0, cw_k() * cw_n()) { let wlist = append(wlist, float(toks[3 + i])) }
+  let xlist = []
+  for i in range(0, cw_nv() * cw_n()) { let xlist = append(xlist, float(toks[3 + cw_k() * cw_n() + i])) }
+  return [wlist, xlist]
+}
+
+skill cw_bits_line(name, outputs) -> Any {
+  let parts = ["bits", name]
+  for v in outputs { let parts = append(parts, str(cw_f32bits(v))) }
+  return join(parts, " ")
+}
+
+skill main() -> Any {
+  if arg(1) == "verify" {
+    let inputs = cw_read_inputs(arg(2))
+    let env = cw_env(inputs[0], inputs[1])
+    let found = cw_search(env)
+    let results = found[7]
+    print(cw_bits_line(results[0][0], results[0][4]))
+    if arg(3) != null {
+      let shown = 0
+      for r in results {
+        if r[0] == arg(3) {
+          print(cw_bits_line(r[0], r[4]))
+          let shown = 1
+        }
+      }
+      if shown == 0 { fail("chipworld: no such variant " ++ arg(3)) }
+    }
+    return 0
+  }
+  let inputs = cw_practice()
+  let env = cw_env(inputs[0], inputs[1])
+  let found = cw_search(env)
+  return 0
+}

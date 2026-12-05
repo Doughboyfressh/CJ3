@@ -84,8 +84,85 @@ skill qty_models() -> Any {
   return models
 }
 
+# Interpolate the given distinct sizes at the given degree using the first
+# degree+1 of them, then verify every one of them exactly. Returns the law,
+# null when it does not fit, or ["overflow"] past the polynomial limits.
+skill qty_fit(m,sizes,degree) -> Any {
+  let law = [[0],1]
+  for i in range(0,degree+1) {
+    let term = [[m[3][str(sizes[i])]],1]
+    for j in range(0,degree+1) {
+      if i == j { continue }
+      let basis = poly_normal([0-sizes[j],1],sizes[i]-sizes[j])
+      if basis == null { return ["overflow"] }
+      let term = poly_mul(term,basis)
+      if term == null { return ["overflow"] }
+    }
+    let law = poly_add(law,term,1)
+    if law == null { return ["overflow"] }
+  }
+  for x in sizes {
+    if poly_at(law,[[x],1]) != [[m[3][str(x)]],1] { return null }
+  }
+  return law
+}
+
+# Piecewise fallback, tried only when no single law fits: two polynomial
+# pieces of degree at most 3 split at a breakpoint b that is itself a probed
+# setting, the left piece covering x < b and the right piece x >= b. Each
+# piece needs at least one probed point beyond its interpolation points, and
+# the whole fit needs at least two points beyond all its parameters (both
+# pieces' coefficients plus the breakpoint), mirroring the single law's two
+# check points. Simplest first: smallest total degree, then largest smallest
+# per-piece surplus, then smallest largest degree, then smallest breakpoint.
+# A piecewise law is ["piecewise",b,left,right]; poly_show, poly_at, and
+# poly_derivative understand that shape.
+skill qty_piecewise(m,sizes) -> Any {
+  let best = null
+  let best_total = 99
+  let best_surplus = -1
+  let best_max = 99
+  let best_break = null
+  for b in sizes {
+    let left = []
+    let right = []
+    for x in sizes {
+      if x < b { let left = append(left,x) } else { let right = append(right,x) }
+    }
+    if len(left) < 2 or len(right) < 2 { continue }
+    for dl in range(0,4) {
+      if len(left) < dl+2 { break }
+      let pl = qty_fit(m,left,dl)
+      if pl == null { continue }
+      if len(pl) == 1 { continue }
+      for dr in range(0,4) {
+        if len(right) < dr+2 { break }
+        if len(sizes) < dl+dr+5 { continue }
+        let total = dl+dr
+        if total > best_total { continue }
+        let pr = qty_fit(m,right,dr)
+        if pr == null { continue }
+        if len(pr) == 1 { continue }
+        if pr == pl { continue }
+        let surplus = min(len(left)-dl-1,len(right)-dr-1)
+        let biggest = max(dl,dr)
+        let better = total < best_total or surplus > best_surplus or (surplus == best_surplus and (biggest < best_max or (biggest == best_max and b < best_break)))
+        if better {
+          let best = ["piecewise",b,pl,pr]
+          let best_total = total
+          let best_surplus = surplus
+          let best_max = biggest
+          let best_break = b
+        }
+      }
+    }
+  }
+  return best
+}
+
 # Try low-degree laws in increasing complexity. Interpolate using the first
-# d+1 distinct sizes, then verify every remaining observation exactly.
+# d+1 distinct sizes, then verify every remaining observation exactly. Only
+# when no single law of degree at most 3 fits, try a piecewise law.
 skill qty_law(m) -> Any {
   if m == null or not m[5] { return null }
   let sizes = []
@@ -95,27 +172,12 @@ skill qty_law(m) -> Any {
   if m[4] { return poly_normal([0,m[2][0]],m[2][1]) }
   for degree in range(0,4) {
     if len(sizes) < degree+3 { break }
-    let law = [[0],1]
-    for i in range(0,degree+1) {
-      let term = [[m[3][str(sizes[i])]],1]
-      for j in range(0,degree+1) {
-        if i == j { continue }
-        let basis = poly_normal([0-sizes[j],1],sizes[i]-sizes[j])
-        if basis == null { return null }
-        let term = poly_mul(term,basis)
-        if term == null { return null }
-      }
-      let law = poly_add(law,term,1)
-      if law == null { return null }
-    }
-    let fits = true
-    for x in sizes {
-      let predicted = poly_at(law,[[x],1])
-      if predicted != [[m[3][str(x)]],1] { let fits = false break }
-    }
-    if fits { return law }
+    let law = qty_fit(m,sizes,degree)
+    if law == null { continue }
+    if len(law) == 1 { return null }
+    return law
   }
-  return null
+  return qty_piecewise(m,sizes)
 }
 
 # A short function name is available only when its output has one observed
@@ -202,7 +264,7 @@ skill qty_estimate_with(st,target,models) -> Any {
         let output = poly_at(law,[[known[unit][0]],known[unit][1]])
         if output == null or output[0][0] < 0 { continue }
         let next = [output[0][0],output[1]]
-        let variable = len(law[0]) > 1
+        let variable = len(law) == 4 or len(law[0]) > 1
         let line = "For x = " ++ qty_show(known[unit]) ++ " " ++ unit ++ ", " ++ poly_show(law) ++ " gives " ++ qty_show(next) ++ " " ++ dest ++ "."
       } else {
         let next = qty_times(known[unit],e[2],e[3])

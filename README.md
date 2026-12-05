@@ -517,13 +517,20 @@ Run `./build.sh examples/native/inquiry.pi` and `out/inquiry compare` to compare
 the two question policies. It prints the number of ambiguous requests, the number
 of request/rule pairs, and how many each policy resolves with one reply.
 
-## Layout
+## Layout — one structure
+
+Pi is one structure: a core, organs around it, worlds it lives in, and tools.
+Nothing else is core.
 
 | Path | What |
 |---|---|
-| `examples/pic.pi` | the compiler (compiles itself) |
-| `examples/native/` | the live code: runtime, GPU engine, brain, tools, path tracer, autograd, neural models |
+| `src/pi/` | **the core** — shared modules: `mindcore.pi` (Mind: episodes, word library, genome, day/night loop), Heed learner, Tongue library, `interp.pi` verifier, chat and domain modules |
+| `examples/pic.pi` | compiler organ (compiles itself); `seed/` holds bootstrap fixpoints |
+| `examples/native/` | **the catalog** — every runnable program and native library; `rt.pi` is the runtime organ, one-line shims re-export `src/pi/` modules by bare name, `list programs` in chat enumerates mains. Worlds live here too: chip, data, population, primitive invention, instruments |
+| `examples/native/golden/` | golden programs and memory checks (`test.sh`/`test.cmd`) |
+| `examples/native/benches/`, `measurements/`, `data/` | instrument and dataset files beside their worlds |
 | `softwell/` | the software machine: one clock, CPU, 64 KB RAM, SSD, and the GPU. No physical chip |
+| `tools/` | Python tools: repair/memory (live), refinement checks, world generators and scorers (locked-law side, never Pi-visible) |
 | `seed/pic.exe`, `seed/pic` | the bootstrap compilers for Windows and Linux (self-reproducing fixpoints) |
 | `build.cmd`, `test.cmd` | build and test on Windows |
 | `build.sh`, `test.sh` | build and test on Linux |
@@ -531,7 +538,7 @@ of request/rule pairs, and how many each policy resolves with one reply.
 | `BRAIN.md` | the brain's design — the learning principles behind Pi's core loop |
 
 The older `.pi` files directly in `examples/` predate the self-hosted compiler and don't all build yet; the
-working code lives under `examples/native/`. See `LANGUAGE.md` for the details.
+working code lives in `src/pi/` and `examples/native/`. See `LANGUAGE.md` for the details.
 
 ## Local data
 

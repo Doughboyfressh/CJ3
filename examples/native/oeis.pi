@@ -400,7 +400,8 @@ skill main() -> Any {
     while going and night < 6 {
       let real = []
       for e in episodes { let real = append(real, true) }
-      let l = learn_g(lib, episodes, 12, real, 2, 4)
+      # doms null: single-domain sequences, the effort-gate probe does not apply
+      let l = learn_g(lib, episodes, 12, real, 2, 4, null, null)
       let lib = l[0]
       let replayed = l[1]
       for wi in range(0, len(lib)) {
@@ -480,7 +481,8 @@ skill main() -> Any {
     for e in episodes { let real = append(real, true) }
     # more experience, more words in a night: one per 15 new memories, between 3 and 12 (mass lessons arrive at once)
     let most = min(12, max(3, got // 15))
-    let l = learn_g(lib, episodes, most, real, 2, 4)
+    # doms null: single-domain sequences, the effort-gate probe does not apply
+    let l = learn_g(lib, episodes, most, real, 2, 4, null, null)
     let lib = l[0]
     let replayed = l[1]
     for wi in range(0, len(lib)) {

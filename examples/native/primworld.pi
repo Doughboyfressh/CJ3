@@ -5,7 +5,7 @@
 # old search; it is run separately, unchanged, on the same dataset.
 # This program is what Pi does after that search fails: it searches a
 # generic candidate-primitive grammar -- compositions Pi must select
-# itself, by minimum description length -- over rows of four integer
+# itself, by exact fit first (see Selection below) -- over rows of four integer
 # features a b c d with a 0/1 label, in the same manifest/page format
 # as dataworld. No dataset, law, or parameter is named in this source;
 # the dataset directory is an argument and every page is read.
@@ -24,14 +24,17 @@
 #   comparison: 0 value>=K, 1 value<=K, 2 value==K, K over the full
 #   range the value can take (plus one past the end).
 #
-# Selection is MDL: description length in bits =
+# Selection is exact fit first, description length only as a tiebreak (no reward):
+# only a candidate that fits every row (errors == 0) is eligible at all; among those,
+# the shortest description length wins. Description length in bits =
 #   model_bits + N * H(errors/N)
 # where H is binary entropy (the cost of saying which rows the rule
 # gets wrong) and model_bits is the stated code length of the
 # candidate: aggregator 3 bits, scope 2, predicate 2 (single) or 4
 # (pair), t 4 bits (single) or 5 (pair, only when the predicate uses
 # it), comparison 2, K 3-6 bits by range. Ties keep the earlier
-# candidate in enumeration order. Raw labels cost N bits.
+# candidate in enumeration order. Raw labels cost N bits. A short description
+# that mislabels even one row loses to a longer one that fits exactly.
 
 skill pw_pad3(n) -> Any {
   if n < 10 { return "00" ++ str(n) }
@@ -137,7 +140,11 @@ skill pw_consider(state, rows, values, kind, scope_or_agg, pred, t, model_bits, 
       }
       let tried = tried + 1
       let dl = model_bits + pw_entropy_bits(errors, len(rows))
-      if best == null or dl < best_dl - 0.000000001 {
+      # no-reward selection: exact fit first. Only a candidate that fits every row
+      # (errors == 0) is eligible at all; among those, shorter description length
+      # is only a tiebreak, never the objective. A short description that mislabels
+      # even one row loses to a longer one that fits exactly.
+      if errors == 0 and (best == null or dl < best_dl - 0.000000001) {
         let best = [kind, scope_or_agg, pred, t, comp, k, model_bits]
         let best_errors = errors
         let best_dl = dl
@@ -228,6 +235,7 @@ skill main() -> Any {
   }
   let found = pw_search(rows)
   let cand = found[0]
+  if cand == null { fail("primworld: no candidate fits every row exactly") }
   print("primworld dataset " ++ dir)
   print("rows_read " ++ str(len(rows)) ++ " candidates " ++ str(found[3]))
   print("selected_primitive " ++ pw_text(cand))

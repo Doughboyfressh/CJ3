@@ -2519,21 +2519,28 @@ skill total_size(sols) -> Any {
 # real: per memory, true if it was lived (a real task), false if dreamt. Real memories weigh twice as much, and a word
 # must be used by at least one real memory: dreams may suggest a word, experience decides.
 # ---- the genome: the settings Pi's learning runs on -- the part of itself that self-improvement may change -------
-# brain genes (defaults = the behaviour Pi already had, so the default life is unchanged):
-#   surprise: prediction error changes the learning effort, not just the diary (0 = log only). Before each new
-#     task Pi predicts its success probability (permille) from its per-domain record, with this task's own
-#     record counted again as extra weight, under a sceptical prior (one pseudocount failure: a domain Pi has
-#     never succeeded in is predicted 0). Only a clear prediction error counts: unexpected success (p <= 333)
-#     or unexpected failure (p > 666); uncertain predictions (333 < p <= 666) earn nothing either way. A clear
-#     error grants that many extra attempts that day; an unexpected FAILURE is also retried once at once with
-#     cap multiplied by (1 + surprise). Extra attempts only bind when the day's queue is longer than the
-#     budget -- in the half curriculum (queues of 5..8, budget 8) they structurally cannot, which is why
-#     improve.pi now selects on the full curriculum. Granted vs actually consumed attempts are both counted.
-#   hyperfocus: on a day whose chosen domain is learning fast (progress >= 4, unknown counts as optimistic),
-#     that many extra attempts and search cap raised by half the gene (cap * (1 + hyperfocus/2)); when every
-#     domain is stalled (best progress 0..1), that many fewer attempts (floor 2) so Pi retargets sooner
-#     instead of grinding (0 = off). Extra attempts consumed and searches that ran past the base cap are
-#     counted, so a raised cap that no search reached is visible as such.
+# brain genes (defaults = the behaviour Pi already had, so the default life is unchanged).
+# NO-REWARD (2026-12-05): no gene below buys anything with a score. Prediction error, learning
+# progress and description-length saving are measurements Pi reports, never payments it earns:
+# they classify or are recorded, and no amount of them buys attempts, cap, or a word. The
+# `surprise`, `hyperfocus` and `lp` keys are still parsed (genome files may set them) but are
+# inert: they change nothing about what Pi does. Focus comes from the queue order, words from
+# exact-verification gates, and the day's domain from gated rotation (see live()).
+#   surprise: before each new task Pi predicts its success probability (permille) from its
+#     per-domain record, with this task's own record counted again as extra weight, under a
+#     sceptical prior (one pseudocount failure: a domain Pi has never succeeded in is predicted
+#     0). Only a clear prediction error counts: unexpected success (p <= 333) or unexpected
+#     failure (p > 666); uncertain predictions (333 < p <= 666) are only counted. A clear error
+#     classifies the task and nothing more: an unexpected FAILURE marks it a near-miss, which
+#     gets at most ONE retry at the normal cap in the next rotation cycle. No extra attempts,
+#     no multiplied cap, ever. Granted attempts are therefore always 0.
+#   hyperfocus: inert. The day's budget is always the genome's base attempts and the search
+#     cap is always the genome's cap; a fast-learning day buys nothing. Focus comes from the
+#     queue: monotropic stays on one domain until its queue is done or the budget ends.
+#     Granted attempts and cap-raised days are therefore always 0.
+#   lp: inert. The smoothed gain rate per domain is still computed and recorded (a measurement
+#     of how fast a domain was yielding exact solves), but it never picks the day's domain:
+#     gated rotation does (next domain in fixed order that still has unsolved practice tasks).
 #   monotropic: 1 = one domain deep per day, no switching (the old behaviour); 0 = the day's attempts are
 #     interleaved round-robin across all domains. Domain switches and domains touched are counted.
 skill default_genome() -> Any {
@@ -2569,11 +2576,82 @@ skill weighted_size(sols, real, rwt) -> Any {
   return s
 }
 
-skill learn(lib, sols, most, real) -> Any { return learn_g(lib, sols, most, real, 2, 4) }
+skill learn(lib, sols, most, real) -> Any { return learn_g(lib, sols, most, real, 2, 4, null, null) }
 
-# rwt: how much a real memory outweighs a dream; floor: what a near-primitive word (size <= 3) must save
-skill learn_g(lib, sols, most, real, rwt, wfloor) -> Any {
+# effort probe (no reward): does this candidate word help or hurt real search?
+# Re-solve held-out probe tasks -- practice tasks not yet attempted, in the word's use
+# domains -- with and without the word. Keep only if solves(with) >= solves(without)
+# AND effort(with) <= effort(without). Any solve loss or effort increase rejects it.
+# The probe never uses the locked 15 (a fixed file, never a practice task) and never
+# tasks already practised (the word was learned from those). A probe task that is later
+# never practised can enter the evaluation set; the locked test stays the untainted
+# judge. K = 3 probe tasks per domain, fixed, in curriculum order -- recorded here,
+# not tuned after seeing results. Returns [keep, solves_with, solves_without,
+# effort_with, effort_without, n_probe]. If no probe task exists the check is vacuous
+# and the word is kept on MDL + real use alone.
+# probe: {"tasks": tasks, "tried": task_tried, "active": active, "pl": pl,
+#         "pre": pre, "g": g, "consts": consts, "fcounts": fcounts, "sigcounts": sigcounts}
+skill effort_probe(lib, word, use_doms, probe) -> Any {
+  let tasks = probe["tasks"]
+  let tried = probe["tried"]
+  let active = probe["active"]
+  let pl = probe["pl"]
+  let pre = probe["pre"]
+  let g = probe["g"]
+  let consts = probe["consts"]
+  let fcounts = probe["fcounts"]
+  let sigcounts = probe["sigcounts"]
+  let doms = keys(use_doms)
+  if len(doms) == 0 { let doms = keys(tasks) }
+  let doms = sort(doms)
+  let probes = []
+  for dd in doms {
+    let n = 0
+    for t in tasks[dd] {
+      if n < 3 and tried[t[0]] == null {
+        let probes = append(probes, [dd, t])
+        let n = n + 1
+      }
+    }
+  }
+  if len(probes) == 0 { return [true, 0, 0, 0, 0, 0] }
+  let lib_w = append(lib, word)
+  let sw = 0
+  let s0 = 0
+  let ew = 0
+  let e0 = 0
+  for p in probes {
+    let dd = p[0]
+    let t = p[1]
+    let fc = null
+    if g["prior"] == 1 { let fc = fcounts[dd] }
+    if g["prior"] == 2 { let fc = ["bysig", sigcounts] }
+    let pl_dd = [pl[0], pl[1], consts[dd], fc]
+    let act_w = append(active[dd], true)
+    let aw = attempt_task_g(t, dd, lib_w, act_w, pl_dd, pre, g)
+    let a0 = attempt_task_g(t, dd, lib, active[dd], pl_dd, pre, g)
+    if aw[0] != null { let sw = sw + 1 }
+    if a0[0] != null { let s0 = s0 + 1 }
+    let ew = ew + aw[1]
+    let e0 = e0 + a0[1]
+  }
+  let keep = sw >= s0 and ew <= e0
+  return [keep, sw, s0, ew, e0, len(probes)]
+}
+
+# rwt: how much a real memory outweighs a dream; floor: what a near-primitive word (size <= 3) must save;
+# doms: domain label per memory, parallel to sols ("" where unknown), or null when no labels exist.
+# A word is kept only if it passes the effort gate (no reward): a real memory uses it (a real
+# memory is an exactly-verified solution, so the word proved itself by solving something, even
+# in a single domain), it saves description above the floor, AND it does not slow held-out
+# search -- re-solving probe tasks with the word must solve at least as many at no more
+# effort (see effort_probe). Any solve loss or effort increase rejects it. doms feeds the
+# probe (which domains' tasks to test), not a gate: the two-domain requirement is gone, it
+# threw out single-domain words doing real work (keep-positives). probe: null (no probe,
+# keep on MDL + real use, as other callers do) or the bundle effort_probe expects.
+skill learn_g(lib, sols, most, real, rwt, wfloor, doms, probe) -> Any {
   let added = []
+  let rejected = []
   for step in range(0, most) {
     let base = weighted_size(sols, real, rwt)
     let best = null
@@ -2582,7 +2660,7 @@ skill learn_g(lib, sols, most, real, rwt, wfloor) -> Any {
     let sm = mark()
     for f in candidates(sols, lib) {
       let idx = len(lib)
-      # a trial rewrite of every memory is scratch work: only three numbers survive it (the region is freed)
+      # a trial rewrite of every memory is scratch work: only four numbers survive it (the region is freed)
       let tm = mark()
       let uses = 0
       let ureal = 0
@@ -2592,7 +2670,9 @@ skill learn_g(lib, sols, most, real, rwt, wfloor) -> Any {
         let r = rw(t, idx, f[0])
         if r != t {
           let uses = uses + 1
-          if real[i] { let ureal = ureal + 1 }
+          if real[i] {
+            let ureal = ureal + 1
+          }
         }
         if real[i] { let after = after + rwt * tsize(r) } else { let after = after + tsize(r) }
       }
@@ -2604,6 +2684,15 @@ skill learn_g(lib, sols, most, real, rwt, wfloor) -> Any {
       # primitive does, so it must save at least 3 to be worth having (measured: (1 + a), map(a, x) flooded searches)
       let floor = 0
       if tsize(f[0]) <= 3 { let floor = wfloor }
+      # candidate selection (no reward): a word is a candidate only if a real, exactly-verified
+      # solution uses it, and it saves description above the floor. Saving alone never keeps a
+      # word, and a word must be used by at least two memories with at least one real use. The
+      # two-domain requirement is gone: it threw out the keep-positives word and cost lists
+      # 11/11 -> 9/11 with effort 111,542 -> 824,256. The third condition -- the word must not
+      # slow held-out search -- is checked on the winner below (effort_probe), not here: a
+      # single-domain word can compress training while slowing real search (time words once
+      # raised effort 1,344,515 -> 2,338,830), and only a measured probe can tell it apart
+      # from a word doing real work.
       if uses >= 2 and ureal >= 1 and base - after > bestgain and base - after > floor {
         let best = f
         let bestgain = base - after
@@ -2613,6 +2702,26 @@ skill learn_g(lib, sols, most, real, rwt, wfloor) -> Any {
     let best = kept[0]
     let bestgain = kept[1]
     if best != null {
+      # effort probe (no reward): the MDL-best word must not slow held-out search.
+      # Only the winner is probed (one probe per word learned, never one per candidate);
+      # a rejected winner stops the night's learning, since the same winner would be
+      # picked again with the library unchanged.
+      if probe != null {
+        let bestdoms = {}
+        if doms != null {
+          let widx = len(lib)
+          for i in range(0, len(sols)) {
+            if real[i] and doms[i] != "" {
+              if rw(sols[i], widx, best[0]) != sols[i] { let bestdoms = put(bestdoms, doms[i], true) }
+            }
+          }
+        }
+        let pr = effort_probe(lib, best, bestdoms, probe)
+        if pr[0] == false {
+          let rejected = append(rejected, [best[0], pr[1], pr[2], pr[3], pr[4], pr[5]])
+          break
+        }
+      }
       let idx = len(lib)
       let lib = append(lib, best)
       let ns = []
@@ -2621,7 +2730,7 @@ skill learn_g(lib, sols, most, real, rwt, wfloor) -> Any {
       let added = append(added, [idx, bestgain])
     }
   }
-  return [lib, sols, added]
+  return [lib, sols, added, rejected]
 }
 
 # downscaling: how often each word is used by the episodes (and by other words that are used)
@@ -2706,6 +2815,38 @@ skill save_lib(lib) -> Any {
     let lines = append(lines, line)
   }
   return join(lines, "\n")
+}
+
+# ---- persistent episodes: a life's memories as JSON lines, one per memory ----
+#   [name, tree, domain, tried, won, age, retrieved]
+# Names and trees contain no quotes, so json_text's unescaped strings round-trip
+# (the same assumption save_lib already makes for structured words).
+skill save_episodes(episodes, taskdom, task_tried, task_won, age, retrieved) -> Any {
+  let lines = []
+  for nm in keys(episodes) {
+    let tt = task_tried[nm]
+    if tt == null { let tt = 0 }
+    let tw = task_won[nm]
+    if tw == null { let tw = 0 }
+    let ag = age[nm]
+    if ag == null { let ag = 0 }
+    let rt = retrieved[nm]
+    if rt == null { let rt = 0 }
+    let dd = taskdom[nm]
+    if dd == null { let dd = "" }
+    let lines = append(lines, json_text([nm, episodes[nm], dd, tt, tw, ag, rt]))
+  }
+  return join(lines, "\n")
+}
+
+skill load_episodes(text) -> Any {
+  let out = []
+  if text == null { return out }
+  for line in split(text, "\n") {
+    let line = trim(line)
+    if line != "" { let out = append(out, json_parse(line)) }
+  }
+  return out
 }
 
 # ---- the world: tasks in two domains (targets are ordinary Pi) ------------------------------------------------------
@@ -3193,6 +3334,8 @@ skill live(g, mem, tasks) -> Any {
   if g["surprise"] == null { let g = put(g, "surprise", 0) }
   if g["hyperfocus"] == null { let g = put(g, "hyperfocus", 0) }
   if g["monotropic"] == null { let g = put(g, "monotropic", 1) }
+  if g["lp"] == null { let g = put(g, "lp", 0) }
+  if g["retrieval"] == null { let g = put(g, "retrieval", 0) }
   let pl = pools()
   let pre = prelude()
   let lib = []
@@ -3211,10 +3354,13 @@ skill live(g, mem, tasks) -> Any {
   let work = 0
   # episodic memory: task name -> its answer (word form); the hippocampus
   let episodes = {}
+  let episode_age = {}
+  let episode_retrieved = {}
   let tried = {}
   let won = {}
   # learning progress per domain; unknown domains are optimistic
   let progress = {}
+  let lp = {}
   let next_at = {}
   let consts = {}
   let fcounts = {}
@@ -3222,6 +3368,7 @@ skill live(g, mem, tasks) -> Any {
     let tried = put(tried, dd, 0)
     let won = put(won, dd, 0)
     let progress = put(progress, dd, 1000)
+    let lp = put(lp, dd, 1000)
     let next_at = put(next_at, dd, 0)
     let consts = put(consts, dd, [])
     let fcounts = put(fcounts, dd, {})
@@ -3258,6 +3405,9 @@ skill live(g, mem, tasks) -> Any {
   let queue_gt_budget_days = 0
   let cap_bound_searches = 0
   let cap_over_base_searches = 0
+  let retrieval_tried = 0
+  let retrieval_won = 0
+  let retrieval_failed = 0
   let rested = false
   # lessons: stepping-stone tasks join their domain's practice (tagged "taught: "); rewrites wait for their memory
   let lessons = g["__lessons"]
@@ -3277,39 +3427,83 @@ skill live(g, mem, tasks) -> Any {
   let applied = {}
   let taught_rewrites = 0
   let taught_seen = 0
-  for day in range(1, g["days"] + 1) {
-    # curiosity: the domain whose learning is improving fastest
-    let d = domains[0]
-    for dd in domains {
-      if progress[dd] > progress[d] { let d = dd }
+  # a continuing life: episodes (and their records) from the previous life, so
+  # predictions, surprise and learning progress start from lived experience
+  if g["__epi_in"] != null {
+    let etext = read_file(g["__epi_in"])
+    if etext != null {
+      let saved = load_episodes(etext)
+      for rec in saved {
+        let nm = rec[0]
+        let episodes = put(episodes, nm, rec[1])
+        let taskdom = put(taskdom, nm, rec[2])
+        let task_tried = put(task_tried, nm, rec[3])
+        let task_won = put(task_won, nm, rec[4])
+        let episode_age = put(episode_age, nm, rec[5])
+        let episode_retrieved = put(episode_retrieved, nm, rec[6])
+        let dd = rec[2]
+        if dd != "" {
+          let tried = put(tried, dd, tried[dd] + rec[3])
+          let won = put(won, dd, won[dd] + rec[4])
+          let tk = find_task(tasks[dd], nm)
+          if tk != null { let sigof = put(sigof, nm, task_sig(examples_of(tk[1], train_inputs(dd)))) }
+        }
+      }
+      let out = out ++ "Pi wakes remembering " ++ str(len(saved)) ++ " episodes from a past life.\n"
     }
-    let idle = progress[d] < 0
-    # the day's attempt budget: hyperfocus deepens a fast-learning day and cuts a stalled one short so Pi
-    # retargets at the next day boundary sooner; surprise (below) can extend it during the day
+  }
+  # gated rotation: the fixed order in which domains take their turns. A domain is
+  # never picked because a score went up.
+  let rot = 0
+  # near-misses waiting for their one retry, as [domain, task] pairs, and the names
+  # that have already had that retry (at most one retry per task, ever)
+  let nearmiss = []
+  let nm_done = {}
+  for day in range(1, g["days"] + 1) {
+    # the day's domain: the next domain in fixed rotation order that still has
+    # unsolved practice tasks. Learning progress and raw gain are measurements
+    # only (updated at the end of the day for the record) and never steer the
+    # day. The `lp` genome key is parsed for compatibility but is inert.
+    let d = ""
+    let off = 0
+    while d == "" and off < len(domains) {
+      let dd = domains[(rot + off) % len(domains)]
+      let left = 0
+      for t in tasks[dd] {
+        if episodes[t[0]] == null { let left = left + 1 }
+      }
+      if left > 0 {
+        let d = dd
+        let rot = (rot + off + 1) % len(domains)
+      }
+      let off = off + 1
+    }
+    # a pending near-miss retry is work too: the day is not idle while one waits
+    let idle = d == "" and len(nearmiss) == 0
+    # on a rest day d is only a placeholder (the queue is all habits); nothing is attempted
+    if d == "" { let d = domains[0] }
+    # the day's attempt budget is always the genome's base attempts, and the search
+    # cap is always the genome's cap: no progress scalar ever buys or cuts attempts
+    # (the `hyperfocus` genome key is inert). Focus comes from the queue order --
+    # monotropic stays on one domain until its queue is done or the budget ends.
     let base_budget = g["attempts"]
     let budget = base_budget
     let day_g = g
     let hyper_delta = 0
-    if g["hyperfocus"] > 0 and progress[d] >= 4 {
-      let budget = budget + g["hyperfocus"]
-      let hyper_delta = g["hyperfocus"]
-      let day_g = put(g, "cap", g["cap"] + g["cap"] * g["hyperfocus"] // 2)
-      let hyper_days = hyper_days + 1
-      let hyper_granted = hyper_granted + g["hyperfocus"]
-      let hyper_cap_days = hyper_cap_days + 1
-      if progress[d] >= 1000 { let hyper_unknown_days = hyper_unknown_days + 1 }
-    }
-    if g["hyperfocus"] > 0 and progress[d] >= 0 and progress[d] <= 1 {
-      let budget = max(2, budget - g["hyperfocus"])
-      let hyper_delta = budget - base_budget
-      let hyper_days = hyper_days + 1
-    }
     let day_budget_start = budget
     let surprise_granted_day = 0
     # the day's queue of [domain, task]: monotropic = today's domain only, in its usual order from next_at;
     # otherwise every domain's tasks interleaved round-robin (starting domain rotates by day), each domain
     # still in its usual order from its own next_at
+    # near-miss retries go first, at the head of today's queue, at the normal cap and
+    # inside the normal budget: they are work, not extra work
     let queue = []
+    let retry_today = {}
+    for nm in nearmiss {
+      let queue = append(queue, nm)
+      let retry_today = put(retry_today, nm[1][0], true)
+    }
+    let nearmiss = []
     if g["monotropic"] > 0 {
       let ts = tasks[d]
       for pos in range(0, len(ts)) {
@@ -3373,26 +3567,26 @@ skill live(g, mem, tasks) -> Any {
         if got { let pred_abs_err = pred_abs_err + (1000 - p) } else { let pred_abs_err = pred_abs_err + p }
         if got == false and r[1] >= day_g["cap"] { let cap_bound_searches = cap_bound_searches + 1 }
         if day_g["cap"] > g["cap"] and r[1] > g["cap"] { let cap_over_base_searches = cap_over_base_searches + 1 }
-        # only a clear prediction error is a surprise; an uncertain prediction earns nothing either way
+        # a clear prediction error is a surprise, and a surprise is a classification,
+        # not a payment: it earns no extra attempts and no deeper search. An unexpected
+        # FAILURE marks the task a near-miss: at most ONE retry, at the normal cap, in
+        # the next rotation cycle. An unexpected success is only counted. The `surprise`
+        # genome key is parsed for compatibility but is inert: granted attempts are 0.
         let unexpected = (got and p <= 333) or (got == false and p > 666)
         if unexpected {
           let surprises = surprises + 1
           if got { let surprise_success = surprise_success + 1 } else { let surprise_failure = surprise_failure + 1 }
-          # surprise-weighted learning: a prediction error buys more attempts today; an expected outcome does not
-          let budget = budget + g["surprise"]
-          let surprise_granted = surprise_granted + g["surprise"]
-          let surprise_granted_day = surprise_granted_day + g["surprise"]
-          if got == false and g["surprise"] > 0 {
-            # unexpected failure: Pi's model of this domain was wrong, so search this task again at once, deeper
-            let surprise_retries = surprise_retries + 1
-            let r2 = attempt_task_g(t, dd, lib, active[dd], [pl[0], pl[1], consts[dd], fc], pre,
-              put(day_g, "cap", day_g["cap"] * (1 + g["surprise"])))
-            let work = work + r2[1]
-            let surprise_retry_work = surprise_retry_work + r2[1]
-            if r2[0] != null { let r = r2 }
-            let got = r[0] != null
-            if got { let surprise_retry_won = surprise_retry_won + 1 }
+          if got == false and nm_done[t[0]] == null {
+            let nearmiss = append(nearmiss, [dd, t])
+            let nm_done = put(nm_done, t[0], true)
           }
+        }
+        # a retry attempted today, at the normal cap inside the normal budget, is counted
+        # here so the capped-retry path is visible as a measurement
+        if retry_today[t[0]] != null {
+          let surprise_retries = surprise_retries + 1
+          let surprise_retry_work = surprise_retry_work + r[1]
+          if got { let surprise_retry_won = surprise_retry_won + 1 }
         }
         if got {
           let episodes = put(episodes, t[0], r[0])
@@ -3433,6 +3627,16 @@ skill live(g, mem, tasks) -> Any {
           if episodes[t[0]] == null { let left = left + 1 }
         }
         if left == 0 { let progress = put(progress, dd, 0 - 1) }
+      }
+    }
+    # learning progress: the smoothed gain rate per domain (gained per looked-at
+    # task, permille). Untouched domains keep their optimistic starting value.
+    # A measurement only, recorded for the record: nothing allocates on it.
+    if g["lp"] == 1 {
+      for dd in domains {
+        if looked_by[dd] > 0 {
+          let lp = put(lp, dd, (lp[dd] * 3 + (gained_by[dd] * 1000 // looked_by[dd])) // 4)
+        }
       }
     }
     if idle {
@@ -3480,6 +3684,13 @@ skill live(g, mem, tasks) -> Any {
     for k in names { let sols = append(sols, episodes[k]) }
     let real = []
     for k in names { let real = append(real, slice(k, 0, 6) != "dream:") }
+    # domain labels, parallel to sols, for the effort word gate (learn_g)
+    let doms = []
+    for k in names {
+      let dd = taskdom[k]
+      if dd == null { let dd = "" }
+      let doms = append(doms, dd)
+    }
     do print("  night " ++ str(day) ++ ": learning from " ++ str(len(sols)) ++ " memories")
     # a night after lessons were accepted may learn two more words, so taught words do not crowd out Pi's own
     let nw = g["nightwords"]
@@ -3487,11 +3698,17 @@ skill live(g, mem, tasks) -> Any {
       let nw = nw + 2
       let taught_seen = taught_rewrites
     }
-    let l = learn_g(lib, sols, nw, real, g["realw"], g["floor"])
+    # effort probe bundle: the night's word gate measures each winning word on held-out
+    # practice tasks (not yet attempted) before keeping it; see effort_probe.
+    let probe = {"tasks": tasks, "tried": task_tried, "active": active, "pl": pl, "pre": pre, "g": g, "consts": consts, "fcounts": fcounts, "sigcounts": sigcounts}
+    let l = learn_g(lib, sols, nw, real, g["realw"], g["floor"], doms, probe)
     let lib = l[0]
     for a in l[2] {
       let w = lib[a[0]]
       let out = out ++ "  night: new word w" ++ str(a[0]) ++ "(a: " ++ w[1] ++ ") -> " ++ w[2] ++ " = " ++ show(w[0]) ++ "   (saves " ++ str(a[1]) ++ ")\n"
+    }
+    for rj in l[3] {
+      let out = out ++ "  night: probe rejects " ++ show(rj[0]) ++ " (solves " ++ str(rj[1]) ++ "/" ++ str(rj[5]) ++ " vs " ++ str(rj[2]) ++ "/" ++ str(rj[5]) ++ ", effort " ++ str(rj[3]) ++ " vs " ++ str(rj[4]) ++ ")\n"
     }
     # replay: every memory is re-expressed with every word Pi has, so a dormant word whose pattern appears again
     # in what Pi knows is strengthened back to awake (downscaling is reversible, as in the brain)
@@ -3568,7 +3785,57 @@ skill live(g, mem, tasks) -> Any {
     for sg in keys(bysig) {
       if len(bysig[sg]) >= 2 { let sigcounts = put(sigcounts, sg, form_counts(bysig[sg])) }
     }
+    # spaced retrieval (reconsolidation): the oldest real memories are re-solved
+    # with tonight's library. Success rewrites the memory in its current form
+    # and resets its age; failure is counted and the memory is retried after a
+    # day of practice. Retrieval is night work and its effort is counted.
+    if g["retrieval"] > 0 {
+      let retried = {}
+      for round in range(0, g["retrieval"]) {
+        let best = ""
+        let bestage = 1
+        for nm in keys(episodes) {
+          if retried[nm] == null and slice(nm, 0, 6) != "dream:" and taskdom[nm] != null {
+            let ag = episode_age[nm]
+            if ag == null { let ag = 0 }
+            if ag >= 2 and ag > bestage {
+              let tk = find_task(tasks[taskdom[nm]], nm)
+              if tk != null { let best = nm }
+              if tk != null { let bestage = ag }
+            }
+          }
+        }
+        if best != "" {
+          let retried = put(retried, best, true)
+          let dd = taskdom[best]
+          let tk = find_task(tasks[dd], best)
+          let fc = null
+          if g["prior"] == 1 { let fc = fcounts[dd] }
+          if g["prior"] == 2 { let fc = ["bysig", sigcounts] }
+          let rr = attempt_task_g(tk, dd, lib, active[dd], [pl[0], pl[1], consts[dd], fc], pre, g)
+          let work = work + rr[1]
+          let retrieval_tried = retrieval_tried + 1
+          if rr[0] != null {
+            let episodes = put(episodes, best, rr[0])
+            let rt = episode_retrieved[best]
+            if rt == null { let rt = 0 }
+            let episode_retrieved = put(episode_retrieved, best, rt + 1)
+            let episode_age = put(episode_age, best, 0)
+            let retrieval_won = retrieval_won + 1
+          } else {
+            let episode_age = put(episode_age, best, 0)
+            let retrieval_failed = retrieval_failed + 1
+          }
+        }
+      }
+    }
+    # every memory ages one night (retrieved memories were just reset to 0)
+    for nm in keys(episodes) {
+      let ag = episode_age[nm]
+      if ag == null { let episode_age = put(episode_age, nm, 0) } else { let episode_age = put(episode_age, nm, ag + 1) }
+    }
     if mem != null { do write_file(mem, save_lib(lib)) }
+    if g["__epi_out"] != null { do write_file(g["__epi_out"], save_episodes(episodes, taskdom, task_tried, task_won, episode_age, episode_retrieved)) }
   }
   let out = out ++ "surprises (clear prediction errors): " ++ str(surprises) ++ "\n"
   let mean_err = 0
@@ -3584,7 +3851,9 @@ skill live(g, mem, tasks) -> Any {
     "hyper_cut_bound_days": hyper_cut_bound_days, "mono_days": mono_days, "inter_days": inter_days,
     "domain_switches": domain_switches, "domains_touched": domains_touched,
     "queue_gt_budget_days": queue_gt_budget_days, "cap_bound_searches": cap_bound_searches,
-    "cap_over_base_searches": cap_over_base_searches}
+    "cap_over_base_searches": cap_over_base_searches,
+    "retrieval_tried": retrieval_tried, "retrieval_won": retrieval_won,
+    "retrieval_failed": retrieval_failed}
   let out = out ++ "gene triggers: " ++ trigger_text(triggers) ++ "\n"
   return {"out": out, "lib": lib, "active": active, "consts": consts, "episodes": episodes, "work": work, "pl": pl, "pre": pre, "counts": prior_counts(g, fcounts, sigcounts), "taskdom": taskdom, "triggers": triggers}
 }

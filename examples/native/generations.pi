@@ -158,7 +158,14 @@ skill main() -> Any {
       for k in names { let sols = append(sols, episodes[k]) }
       let real = []
       for k in names { let real = append(real, slice(k, 0, 6) != "dream:") }
-      let l = learn_g(lib, sols, g["nightwords"], real, g["realw"], g["floor"])
+      # domain labels, parallel to sols, for the effort word gate (learn_g)
+      let doms = []
+      for k in names {
+        let dd = taskdom[k]
+        if dd == null { let dd = "" }
+        let doms = append(doms, dd)
+      }
+      let l = learn_g(lib, sols, g["nightwords"], real, g["realw"], g["floor"], doms, null)
       let lib = l[0]
       let neww = []
       for a in l[2] { let neww = append(neww, "w" ++ str(a[0]) ++ " = " ++ show(lib[a[0]][0])) }

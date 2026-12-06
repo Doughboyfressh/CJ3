@@ -8,8 +8,8 @@ contested each is, and what each means for Pi's core loop. Sources are listed at
 | 1 | **Child as hacker / language of thought** (Rule, Tenenbaum, Piantadosi 2020; Ullman & Tenenbaum 2020) | Concepts are programs in a compositional mental language; learning is program induction. | YES: Pi *is* a language; induce/learn/listlearn find the smallest program that explains examples. | One language across all domains (numbers, lists, ...) instead of one program per domain. |
 | 2 | **Complementary learning systems** (McClelland, McNaughton, O'Reilly 1995; review 2011; supported) | Hippocampus stores episodes fast and separately; neocortex slowly extracts shared structure by *interleaved* replay, which avoids catastrophic forgetting. | Partly: words are learned from solved tasks. | Episodic memory of every solved task, verbatim; "night" consolidation over ALL episodes at once (interleaved), never only the latest. |
 | 3 | **Sleep: synaptic homeostasis** (Tononi & Cirelli; downscaling keeps strong, removes weak; partly contested) | Waking strengthens synapses; sleep scales them down, pruning weak ones and sharpening signal-to-noise. | No: words, once learned, stay forever. | Night downscaling: words no memory uses any more go dormant (out of the search), so the vocabulary stays sharp and the search narrow. |
-| 4 | **Learning progress / curiosity** (Oudeyer et al. "progress niches"; IMGEP; Gopnik's exploring child) | Curiosity goes where learning is *improving fastest*: not the mastered, not the hopeless. | Partly (curious.pi greedy cover). | Each day Pi spends its effort on the domain whose solve rate rose most (optimistic for untried). |
-| 5 | **Reward / information prediction error** (Schultz; information as reward, Bromberg-Martin, Shohamy) | Dopamine signals the gap between expected and received outcome; learning is driven by that error; information itself is rewarding. | No explicit expectation. | Pi predicts per task whether it will solve it; the surprise (solved when not expected, or the reverse) is logged and steers the curriculum. |
+| 4 | **Learning progress / curiosity** (Oudeyer et al. "progress niches"; IMGEP; Gopnik's exploring child) | Curiosity goes where learning is *improving fastest*: not the mastered, not the hopeless. | Partly (curious.pi greedy cover). | Each day Pi takes the next domain in fixed rotation order that still has unsolved practice tasks; a domain with nothing left to learn is skipped. Learning progress is recorded as a measurement only and never steers the day. |
+| 5 | **Prediction error as measurement, not reward** (Schultz; Bromberg-Martin, Shohamy) | Dopamine signals the gap between expected and received outcome; the gap is information about the model, not a payment for it. | No explicit expectation. | Pi predicts per task whether it will solve it; the surprise (solved when not expected, or the reverse) is logged and classifies the task: an unexpected failure marks a near-miss, which gets at most one retry at the normal cap. It buys nothing and steers nothing. |
 | 6 | **Habits vs planning, arbitrated by uncertainty** (Daw, Niv, Dayan 2005; Keramati 2011) | Fast cached habits when reliable; slow model-based planning when uncertain; actions chunk into sequences. | Words are chunks. | Habit first: a task already in episodic memory is answered from memory (no search); only new tasks pay for planning. |
 | 7 | **Predictive processing / free energy** (Rao & Ballard 1999; Friston 2009/2010; generality contested) | Perception is prediction; hierarchical prediction errors, weighted by precision, update the model; action also reduces error. | Every learned program is checked by prediction on unseen inputs (interp.pi). | Keep: nothing counts until it predicts held-out data. |
 | 8 | **Working memory is small** (PFC; ~4 items; Miller, Engle) | Executive control holds a few rules; capacity limits what can be combined at once. | Search depth is bounded by size. | Keep the search shallow; depth comes from words, not from a bigger search. |
@@ -19,10 +19,13 @@ contested each is, and what each means for Pi's core loop. Sources are listed at
 | 12 | **Cortical columns / reference frames** (Hawkins; contested, not established) | Many similar modules each model whole objects in their own frame and vote. | No. | Not adopted: evidence too weak. |
 
 ## The core loop that follows (mind.pi)
-Day: pick the domain with the most learning progress -> answer known tasks from episodic memory (habit) -> search the rest
-in the current language (plan) -> every answer must predict unseen examples -> store episodes; log surprise.
-Night: replay ALL episodes interleaved -> learn the words that shorten them most (MDL) -> downscale: words nothing uses
-go dormant -> save the language. Repeat. Measure on tasks never practised, with and without the words.
+Day: take the next domain in fixed rotation order that still has unsolved practice tasks (gated rotation; learning
+progress is recorded, never followed) -> answer known tasks from episodic memory (habit) -> search the rest
+in the current language (plan) -> every answer must predict unseen examples -> store episodes; log surprise as a
+measurement (an unexpected failure marks a near-miss, retried once at the normal cap in the next cycle).
+Night: replay ALL episodes interleaved -> learn words that pass the effort gate (used by a real exactly-verified
+solution, saves description, and does not slow held-out search) -> downscale: words nothing uses go dormant -> save the language.
+Repeat. Measure on tasks never practised, with and without the words.
 
 ## Sources
 - Rule, Tenenbaum, Piantadosi (2020) The Child as Hacker - https://pmc.ncbi.nlm.nih.gov/articles/pmid/33012688

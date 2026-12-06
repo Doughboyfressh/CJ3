@@ -3,14 +3,17 @@
 # ONE language for every domain (numbers, lists, text, grids, time, sets, probability, graphs): integers I, lists L, grids G, element functions F,
 # element tests P. The input is `n` (a number), `x` (a list) or `g` (a grid); `e` is a list element.
 #
-#   DAY   (waking)  curiosity picks the domain where learning is improving fastest (learning progress, Oudeyer);
-#                   a task already in episodic memory is answered from memory (habit, no search); new tasks are
-#                   searched in the current language (planning); an answer counts only if it predicts examples it
-#                   never saw (predictive processing), run by interp.pi; Pi predicts each outcome first and logs
-#                   its surprise (prediction error, dopamine-like).
-#   NIGHT (sleep)   all episodes are replayed together, interleaved (complementary learning systems): the words that
-#                   shorten everything Pi knows the most are added (minimum description length); then downscaling:
-#                   words no memory uses any more go dormant and leave the search (synaptic homeostasis); dreams.
+#   DAY   (waking)  gated rotation picks the next domain in fixed order that still has unsolved practice tasks
+#                   (learning progress is recorded as a measurement only, never followed); a task already in
+#                   episodic memory is answered from memory (habit, no search); new tasks are searched in the
+#                   current language (planning); an answer counts only if it predicts examples it never saw
+#                   (predictive processing), run by interp.pi; Pi predicts each outcome first and logs its
+#                   surprise as a measurement (an unexpected failure marks a near-miss, retried once at the
+#                   normal cap in the next cycle).
+#   NIGHT (sleep)   all episodes are replayed together, interleaved (complementary learning systems): words are
+#                   added only if they pass the effort gate (used by a real exactly-verified solution, save
+#                   description, and do not slow held-out search); then downscaling: words no memory uses any more go dormant and
+#                   leave the search (synaptic homeostasis); dreams.
 #
 # The life itself is live() in mindcore.pi, run on a genome (the settings Pi's learning uses; improve.pi changes them).
 #

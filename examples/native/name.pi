@@ -134,7 +134,8 @@ skill main() -> Any {
     let trees_ok = oks == 6
     if found == 6 {
       let real = [true, true, true, true, true, true]
-      let learned = learn_g(lib, sols, 1, real, 2, 4)
+      let learned = learn_g(lib, sols, 1, real, 2, 4, null, null)
+      # doms null: six naming trees carry no domain labels, so the effort-gate probe does not apply
       let gain = learned[2][0][1]
       let named = learned[0][len(lib)]
       let name_ok = named[0] == body

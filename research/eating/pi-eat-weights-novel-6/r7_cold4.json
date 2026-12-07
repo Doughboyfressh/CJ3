@@ -1,0 +1,29 @@
+{
+ "augmentation": {
+  "n_new": 580,
+  "n_total": 2622,
+  "rule": "step-10 runs, starts 610..960 (by10-pattern k 61..96) + arbitrary starts 470..960; verification prompts (by10 k 0..60, nextnum a 0..61) excluded"
+ },
+ "augmented_hundreds_heldout": 1.0,
+ "by10_oracle_augmented": {
+  "decoded_last_correct": 58,
+  "n": 61,
+  "acc": 0.9508,
+  "per_digit": {
+   "ones": 1.0,
+   "tens": 1.0,
+   "hundreds": 0.9508
+  },
+  "failed_k": [
+   39,
+   47,
+   52
+  ]
+ },
+ "by10_cold_synthesis_augmented": {
+  "found": null,
+  "tried": 795813,
+  "distinct": 19231
+ },
+ "wall_s": 496.4
+}

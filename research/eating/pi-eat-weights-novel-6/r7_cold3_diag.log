@@ -1,0 +1,8 @@
+[transformers] `torch_dtype` is deprecated! Use `dtype` instead!
+Loading weights:   0%|          | 0/272 [00:00<?, ?it/s]Loading weights: 100%|██████████| 272/272 [00:00<00:00, 4601.60it/s]
+k=47 prompt='470 480 490 500' true_last=500 hundreds true=5 decoded=4 ones_dec=0 tens_dec=0
+k=49 prompt='490 500 510 520' true_last=520 hundreds true=5 decoded=6 ones_dec=0 tens_dec=2
+k=52 prompt='520 530 540 550' true_last=550 hundreds true=5 decoded=4 ones_dec=0 tens_dec=5
+k=56 prompt='560 570 580 590' true_last=590 hundreds true=5 decoded=3 ones_dec=0 tens_dec=9
+k=57 prompt='570 580 590 600' true_last=600 hundreds true=6 decoded=4 ones_dec=0 tens_dec=0
+total hundreds errors: 5

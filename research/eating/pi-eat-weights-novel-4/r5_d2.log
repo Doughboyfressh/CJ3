@@ -1,0 +1,12 @@
+[warm] donor_grok loaded: d=128 heads=4 saved test_acc=1.0
+[warm] H (20000, 128)
+[warm] probe s-from-H held-out 1.0000
+[warm] oracle fresh-20k acc 1.0000
+[warm] program: {'program': '((a + b) % 113)', 'nodes': 5, 'candidates_tried': 20763} tried 20763 in 1s
+[warm] verify vs donor all pairs: 1.0000; vs truth: 1.0000
+[bump] hidden (20000, 227)
+[bump] donor acc on 20k pairs: 1.0000
+[bump] probe h-from-hidden held-out 0.8652; s-from-hidden 0.9645
+[bump] p1 (a,b)->oracle h: None tried 2123181
+[bump] p2 (oracle h)->donor y: None tried 1327368
+[d2] DONE wall 190s

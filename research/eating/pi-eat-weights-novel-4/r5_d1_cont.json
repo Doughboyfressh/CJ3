@@ -1,0 +1,14 @@
+{
+  "continued_test_acc_best_observed": 0.99995,
+  "reached_1.0_at_step": null,
+  "steps_run": 250,
+  "stopped_early": true,
+  "stop_reason": "bounded attempt ended by operator at step 250: model had recovered to its starting accuracy (0.99995, 1 error) and showed no sign of reaching 1.0 within the remaining ~1250 steps (~25 min); the truth-based verification in r5_d1.json already gives a complete account, so the continuation's marginal value did not justify the wall time",
+  "trajectory": [
+    {"step": 0, "test_acc": 0.99995, "errors": 1},
+    {"step": 1, "test_acc": 0.39755, "errors": 12049, "loss": 0.0955},
+    {"step": 250, "test_acc": 0.99995, "errors": 1, "loss": 0.0599}
+  ],
+  "finding": "A single AdamW step at lr 1e-3 catastrophically perturbs the grokked donor (0.99995 -> 0.39755); the model re-groks within 250 steps. The grokked solution is a sharp, fragile minimum. A lower-lr continuation (e.g. 1e-4) might nudge to 1.0 without the transient, but was not attempted.",
+  "wall_s": 299
+}

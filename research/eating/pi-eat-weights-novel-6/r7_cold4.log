@@ -1,0 +1,8 @@
+orig training points: 2042
+[transformers] `torch_dtype` is deprecated! Use `dtype` instead!
+Loading weights:   0%|          | 0/272 [00:00<?, ?it/s]Loading weights: 100%|██████████| 272/272 [00:00<00:00, 12395.70it/s]
+augmentation points: 580 lasts range: 502 990
+augmented hundreds probe heldout: 1.0000
+by10 oracle (augmented): 0.9508196721311475 failed_k: [39, 47, 52]
+by10 cold synthesis (augmented): None tried 795813
+wall_s 496.4

@@ -1,0 +1,41 @@
+{
+  "tree_sweep": {
+    "7": {
+      "leaves": 7,
+      "depth": 4,
+      "heldout_acc": 0.063,
+      "n_features_used": 6,
+      "wall_s": 0.614234209060669
+    },
+    "15": {
+      "leaves": 15,
+      "depth": 9,
+      "heldout_acc": 0.1244,
+      "n_features_used": 11,
+      "wall_s": 0.797905683517456
+    },
+    "31": {
+      "leaves": 31,
+      "depth": 11,
+      "heldout_acc": 0.2196,
+      "n_features_used": 22,
+      "wall_s": 1.414470911026001
+    },
+    "63": {
+      "leaves": 63,
+      "depth": 13,
+      "heldout_acc": 0.4187,
+      "n_features_used": 29,
+      "wall_s": 2.463092565536499
+    },
+    "127": {
+      "leaves": 127,
+      "depth": 17,
+      "heldout_acc": 0.8218,
+      "n_features_used": 40,
+      "wall_s": 5.570831298828125
+    }
+  },
+  "tree_fresh20k_acc_127": 0.82425,
+  "wall_s": 13.58763575553894
+}

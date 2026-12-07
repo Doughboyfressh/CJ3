@@ -1,0 +1,42 @@
+{
+ "tag": "bin128",
+ "H": 128,
+ "replication_vs_donor": 1.0,
+ "donor_test_acc": 0.0,
+ "r2_U_sig8": {
+  "median": 0.13951664380818796,
+  "mean": 0.14634079874457398,
+  "frac_gt_0.99": 0.0
+ },
+ "r2_V_sig8": {
+  "median": 0.14132977139530511,
+  "mean": 0.14497498061753478,
+  "frac_gt_0.99": 0.0
+ },
+ "r2_W2_sig8": {
+  "median": 0.14074639755170038,
+  "mean": 0.14579473304133783,
+  "frac_gt_0.99": 0.0
+ },
+ "compressed_argmax_vs_donor_sig8": 0.013705067336559296,
+ "compressed_constants_sig8": 6769,
+ "r2_U_all56": {
+  "median": 1.0,
+  "mean": 1.0,
+  "frac_gt_0.99": 1.0
+ },
+ "r2_V_all56": {
+  "median": 1.0,
+  "mean": 1.0,
+  "frac_gt_0.99": 1.0
+ },
+ "r2_W2_all56": {
+  "median": 1.0,
+  "mean": 1.0,
+  "frac_gt_0.99": 1.0
+ },
+ "compressed_argmax_vs_donor_all56": 1.0,
+ "compressed_constants_all56": 43633,
+ "full_constants": 43633,
+ "lookup_entries": 12769
+}

@@ -1,0 +1,246 @@
+{
+  "A1_embedding_fourier": {
+    "top_freqs": [
+      21,
+      19,
+      41,
+      52,
+      23,
+      31,
+      27,
+      10
+    ],
+    "top_energies_frac": [
+      0.0223,
+      0.0215,
+      0.0209,
+      0.0209,
+      0.0203,
+      0.02,
+      0.0197,
+      0.0195
+    ],
+    "null_max_frac": 0.0234,
+    "null_mean_max_frac": 0.0189,
+    "signal_freqs_above_null": [],
+    "signal_energy_frac": 0.0,
+    "dc_frac": 0.0154
+  },
+  "A2_svd_vs_mp": {
+    "tok": {
+      "shape": [
+        114,
+        128
+      ],
+      "mp_edge": 0.909,
+      "top_sv": 0.886,
+      "n_above_mp_edge": 0,
+      "energy_frac_above_edge": 0.0,
+      "random_max_sv": 0.928,
+      "top5_sv": [
+        0.886,
+        0.857,
+        0.847,
+        0.836,
+        0.815
+      ]
+    },
+    "pos": {
+      "shape": [
+        3,
+        128
+      ],
+      "mp_edge": 0.212,
+      "top_sv": 0.2,
+      "n_above_mp_edge": 0,
+      "energy_frac_above_edge": 0.0,
+      "random_max_sv": 0.208,
+      "top5_sv": [
+        0.2,
+        0.181,
+        0.17
+      ]
+    },
+    "in_proj": {
+      "shape": [
+        384,
+        128
+      ],
+      "mp_edge": 2.062,
+      "top_sv": 2.049,
+      "n_above_mp_edge": 0,
+      "energy_frac_above_edge": 0.0,
+      "random_max_sv": 2.044,
+      "top5_sv": [
+        2.049,
+        2.031,
+        2.011,
+        1.962,
+        1.937
+      ]
+    },
+    "out_proj": {
+      "shape": [
+        128,
+        128
+      ],
+      "mp_edge": 0.336,
+      "top_sv": 0.324,
+      "n_above_mp_edge": 0,
+      "energy_frac_above_edge": 0.0,
+      "random_max_sv": 0.339,
+      "top5_sv": [
+        0.324,
+        0.32,
+        0.312,
+        0.307,
+        0.304
+      ]
+    },
+    "mlp_up": {
+      "shape": [
+        512,
+        128
+      ],
+      "mp_edge": 1.2,
+      "top_sv": 1.206,
+      "n_above_mp_edge": 1,
+      "energy_frac_above_edge": 0.0177,
+      "random_max_sv": 1.199,
+      "top5_sv": [
+        1.206,
+        1.183,
+        1.165,
+        1.156,
+        1.142
+      ]
+    },
+    "mlp_down": {
+      "shape": [
+        128,
+        512
+      ],
+      "mp_edge": 0.821,
+      "top_sv": 0.826,
+      "n_above_mp_edge": 1,
+      "energy_frac_above_edge": 0.0178,
+      "random_max_sv": 0.824,
+      "top5_sv": [
+        0.826,
+        0.808,
+        0.796,
+        0.791,
+        0.779
+      ]
+    },
+    "out": {
+      "shape": [
+        113,
+        128
+      ],
+      "mp_edge": 3.07,
+      "top_sv": 2.987,
+      "n_above_mp_edge": 0,
+      "energy_frac_above_edge": 0.0,
+      "random_max_sv": 3.141,
+      "top5_sv": [
+        2.987,
+        2.898,
+        2.862,
+        2.82,
+        2.75
+      ]
+    }
+  },
+  "A3_mlp_key_value": {
+    "n_neurons": 512,
+    "signal_freqs": [],
+    "note": "no signal frequencies in A1; A3 abstains (no basis)",
+    "match_frac_key_freq_eq_value_freq": null,
+    "match_frac_shuffled_pairing": null,
+    "match_frac_random_weights": null,
+    "mean_key_fourier_subspace_frac": null,
+    "mean_value_fourier_subspace_frac": null,
+    "mean_key_dominant_freq_energy_frac": null,
+    "mean_value_dominant_freq_energy_frac": null
+  },
+  "A4_attention_circuits": {
+    "ov_diag_energy_frac": 0.0081,
+    "ov_diag_energy_frac_random_null_max": 0.0113,
+    "ov_diag_per_freq": {
+      "14": 0.0007,
+      "33": 0.0006,
+      "55": 0.0005,
+      "32": 0.0004,
+      "41": 0.0004,
+      "15": 0.0003,
+      "9": 0.0003,
+      "47": 0.0003,
+      "52": 0.0003,
+      "8": 0.0002
+    },
+    "qk_per_head": [
+      {
+        "head": 0,
+        "pos": 0,
+        "top_freq": 39,
+        "top_frac": 0.1023
+      },
+      {
+        "head": 0,
+        "pos": 1,
+        "top_freq": 39,
+        "top_frac": 0.1023
+      },
+      {
+        "head": 1,
+        "pos": 0,
+        "top_freq": 6,
+        "top_frac": 0.0643
+      },
+      {
+        "head": 1,
+        "pos": 1,
+        "top_freq": 6,
+        "top_frac": 0.0643
+      },
+      {
+        "head": 2,
+        "pos": 0,
+        "top_freq": 27,
+        "top_frac": 0.0648
+      },
+      {
+        "head": 2,
+        "pos": 1,
+        "top_freq": 27,
+        "top_frac": 0.0648
+      },
+      {
+        "head": 3,
+        "pos": 0,
+        "top_freq": 12,
+        "top_frac": 0.1038
+      },
+      {
+        "head": 3,
+        "pos": 1,
+        "top_freq": 12,
+        "top_frac": 0.1038
+      }
+    ]
+  },
+  "programs": {
+    "F": [],
+    "T0_unit": {
+      "freqs": [],
+      "amps": {}
+    },
+    "T1_ov": {
+      "freqs": [],
+      "amps": {}
+    }
+  },
+  "transform": "random",
+  "wall_s": 0.5
+}

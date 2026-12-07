@@ -1,0 +1,76 @@
+[
+  {
+    "arm": "heed",
+    "effort": 70,
+    "tree": [
+      "op",
+      "+",
+      [
+        [
+          "q",
+          2
+        ],
+        [
+          "op",
+          "last",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "(2 + last(x))",
+    "full_correct": 62
+  },
+  {
+    "arm": "import",
+    "effort": 63,
+    "tree": [
+      "op",
+      "+",
+      [
+        [
+          "q",
+          1
+        ],
+        [
+          "w",
+          1,
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "(1 + w1(x))",
+    "full_correct": 62
+  },
+  {
+    "arm": "both",
+    "effort": 68,
+    "tree": [
+      "w",
+      1,
+      [
+        [
+          "w",
+          0,
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "w1(w0(x))",
+    "full_correct": 62
+  }
+]

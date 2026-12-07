@@ -1,0 +1,20 @@
+{
+ "grok": {
+  "tag": "grok",
+  "constant_mask_argmax_vs_donor": 0.017150912433862686,
+  "donor_modal_token": 0,
+  "donor_modal_frac": 0.008849557489156723
+ },
+ "random": {
+  "tag": "random",
+  "constant_mask_argmax_vs_donor": 0.9271673560142517,
+  "donor_modal_token": 32,
+  "donor_modal_frac": 0.6241679191589355
+ },
+ "shuffled": {
+  "tag": "shuffled",
+  "constant_mask_argmax_vs_donor": 0.9743127822875977,
+  "donor_modal_token": 90,
+  "donor_modal_frac": 0.894901692867279
+ }
+}

@@ -1,0 +1,91 @@
+{
+  "donor_test_acc_fresh20k": 0.99985,
+  "donor_errors_fresh20k": 3,
+  "probes": {
+    "s_from_H1": {
+      "heldout_acc": 1.0,
+      "n_train": 16000,
+      "n_test": 4000
+    },
+    "a_from_H1": {
+      "heldout_acc": 0.5522500276565552,
+      "n_train": 16000,
+      "n_test": 4000
+    },
+    "b_from_H1": {
+      "heldout_acc": 0.5504999756813049,
+      "n_train": 16000,
+      "n_test": 4000
+    },
+    "c_from_H1": {
+      "heldout_acc": 0.01075000036507845,
+      "n_train": 16000,
+      "n_test": 4000
+    },
+    "y_from_H2": {
+      "heldout_acc": 1.0,
+      "n_train": 16000,
+      "n_test": 4000
+    }
+  },
+  "capacity_sweep": {
+    "4": 0.6702499985694885,
+    "8": 0.9984999895095825,
+    "16": 1.0,
+    "32": 1.0,
+    "64": 1.0,
+    "128": 1.0
+  },
+  "oracle_fresh20k_acc": 1.0,
+  "oracle_induction_agreement": 1.0,
+  "oracle_induction_n": 2000,
+  "p1": {
+    "found": {
+      "program": "((a + b) % 113)",
+      "nodes": 5,
+      "candidates_tried": 20763
+    },
+    "candidates_tried": 20763,
+    "distinct_signatures": 2309,
+    "wall_s": 0.7818970680236816
+  },
+  "p2": {
+    "found": {
+      "program": "((s + c) % 113)",
+      "nodes": 5,
+      "candidates_tried": 20763
+    },
+    "candidates_tried": 20763,
+    "distinct_signatures": 2300,
+    "wall_s": 0.5819883346557617
+  },
+  "verification": {
+    "p1_vs_true_s_all_pairs": 1.0,
+    "p1_all_pairs_n": 12769,
+    "composed_vs_truth": 1.0,
+    "composed_vs_truth_n_wrong": 0,
+    "composed_vs_truth_wrong_sample": [],
+    "composed_vs_donor": 0.9998925772248469,
+    "donor_vs_truth_all": 0.9998925772248469,
+    "donor_errors_all_triples": 155,
+    "disagreement_eq_donor_error": true,
+    "composed_agrees_with_truth_where_donor_wrong": true
+  },
+  "flat_warm_control": {
+    "found": {
+      "program": "((a + (b + c)) % 113)",
+      "nodes": 7,
+      "candidates_tried": 2912540
+    },
+    "candidates_tried": 2912540,
+    "distinct_signatures": 144579,
+    "wall_s": 190.41635131835938,
+    "sizes": [
+      1,
+      3,
+      5,
+      7
+    ]
+  },
+  "wall_s": 653.4844098091125
+}

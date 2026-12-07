@@ -1,0 +1,7 @@
+[null:random] probe held-out 0.0117 (chance 0.0088)
+[null:random] synthesis from oracle: found=None tried 2123181 in 68s
+[null:random] flat warm: found=None tried 3232410 in 68s
+[null:shuffled] probe held-out 0.0065 (chance 0.0088)
+[null:shuffled] synthesis from oracle: found={'program': '(113 - (5 * 5))', 'nodes': 5, 'candidates_tried': 8990} tried 8990 in 0s
+[null:shuffled-targets] probe held-out 0.0115 (chance 0.0088); synthesis found=None tried 2123181
+[d3] DONE wall 235s

@@ -1,0 +1,234 @@
+{
+ "probe_dataset": {
+  "n": 2042,
+  "steps": "1/2/5/10 mixed",
+  "excluded_verify_prompts": 123
+ },
+ "capture_s": 176.0,
+ "probes": {
+  "L0": {
+   "last_ones": {
+    "heldout_acc": 1.0,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "last_tens": {
+    "heldout_acc": 0.5134,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "last_hundreds": {
+    "heldout_acc": 0.8729,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "next_ones": {
+    "heldout_acc": 0.5844,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "next_tens": {
+    "heldout_acc": 0.4328,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "next_hundreds": {
+    "heldout_acc": 0.8166,
+    "n_train": 1633,
+    "n_test": 409
+   }
+  },
+  "L5": {
+   "last_ones": {
+    "heldout_acc": 1.0,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "last_tens": {
+    "heldout_acc": 1.0,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "last_hundreds": {
+    "heldout_acc": 1.0,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "next_ones": {
+    "heldout_acc": 0.9218,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "next_tens": {
+    "heldout_acc": 0.9487,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "next_hundreds": {
+    "heldout_acc": 0.9951,
+    "n_train": 1633,
+    "n_test": 409
+   }
+  },
+  "L10": {
+   "last_ones": {
+    "heldout_acc": 1.0,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "last_tens": {
+    "heldout_acc": 1.0,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "last_hundreds": {
+    "heldout_acc": 1.0,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "next_ones": {
+    "heldout_acc": 0.9756,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "next_tens": {
+    "heldout_acc": 0.9731,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "next_hundreds": {
+    "heldout_acc": 0.9976,
+    "n_train": 1633,
+    "n_test": 409
+   }
+  },
+  "L15": {
+   "last_ones": {
+    "heldout_acc": 1.0,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "last_tens": {
+    "heldout_acc": 1.0,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "last_hundreds": {
+    "heldout_acc": 0.9976,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "next_ones": {
+    "heldout_acc": 0.9804,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "next_tens": {
+    "heldout_acc": 0.9584,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "next_hundreds": {
+    "heldout_acc": 0.9951,
+    "n_train": 1633,
+    "n_test": 409
+   }
+  },
+  "L20": {
+   "last_ones": {
+    "heldout_acc": 1.0,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "last_tens": {
+    "heldout_acc": 1.0,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "last_hundreds": {
+    "heldout_acc": 1.0,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "next_ones": {
+    "heldout_acc": 0.9976,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "next_tens": {
+    "heldout_acc": 0.978,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "next_hundreds": {
+    "heldout_acc": 0.9976,
+    "n_train": 1633,
+    "n_test": 409
+   }
+  },
+  "L25": {
+   "last_ones": {
+    "heldout_acc": 1.0,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "last_tens": {
+    "heldout_acc": 1.0,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "last_hundreds": {
+    "heldout_acc": 1.0,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "next_ones": {
+    "heldout_acc": 0.9878,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "next_tens": {
+    "heldout_acc": 0.9535,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "next_hundreds": {
+    "heldout_acc": 0.9927,
+    "n_train": 1633,
+    "n_test": 409
+   }
+  },
+  "L29": {
+   "last_ones": {
+    "heldout_acc": 1.0,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "last_tens": {
+    "heldout_acc": 1.0,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "last_hundreds": {
+    "heldout_acc": 0.9976,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "next_ones": {
+    "heldout_acc": 0.978,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "next_tens": {
+    "heldout_acc": 0.9413,
+    "n_train": 1633,
+    "n_test": 409
+   },
+   "next_hundreds": {
+    "heldout_acc": 1.0,
+    "n_train": 1633,
+    "n_test": 409
+   }
+  }
+ }
+}

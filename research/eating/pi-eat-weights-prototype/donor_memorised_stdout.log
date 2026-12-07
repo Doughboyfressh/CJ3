@@ -1,0 +1,8 @@
+step 1 loss 4.9049 train 0.0091 test 0.0085 elapsed 1s
+step 250 loss 1.6653 train 0.6778 test 0.0010 elapsed 21s
+step 500 loss 0.0591 train 0.9961 test 0.0039 elapsed 41s
+step 750 loss 0.0161 train 0.9990 test 0.0041 elapsed 61s
+step 1000 loss 0.0070 train 1.0000 test 0.0044 elapsed 80s
+STOP: train acc 1.0000 >= 0.999 at step 1000
+FINAL train 1.0000 test 0.0044 best_test 0.0085 steps 1000 wall 81s
+saved donor_memorised.pt

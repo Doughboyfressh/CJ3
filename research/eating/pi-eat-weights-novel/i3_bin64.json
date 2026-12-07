@@ -1,0 +1,42 @@
+{
+ "tag": "bin64",
+ "H": 64,
+ "replication_vs_donor": 1.0,
+ "donor_test_acc": 0.00011186933988938108,
+ "r2_U_sig8": {
+  "median": 0.14721128159645447,
+  "mean": 0.1539853389957807,
+  "frac_gt_0.99": 0.0
+ },
+ "r2_V_sig8": {
+  "median": 0.1382243422676913,
+  "mean": 0.14191738715578345,
+  "frac_gt_0.99": 0.0
+ },
+ "r2_W2_sig8": {
+  "median": 0.14356242234263827,
+  "mean": 0.14961573245716972,
+  "frac_gt_0.99": 0.0
+ },
+ "compressed_argmax_vs_donor_sig8": 0.01080742385238409,
+ "compressed_constants_sig8": 3441,
+ "r2_U_all56": {
+  "median": 1.0,
+  "mean": 1.0,
+  "frac_gt_0.99": 1.0
+ },
+ "r2_V_all56": {
+  "median": 1.0,
+  "mean": 1.0,
+  "frac_gt_0.99": 1.0
+ },
+ "r2_W2_all56": {
+  "median": 1.0,
+  "mean": 1.0,
+  "frac_gt_0.99": 1.0
+ },
+ "compressed_argmax_vs_donor_all56": 1.0,
+ "compressed_constants_all56": 21873,
+ "full_constants": 21873,
+ "lookup_entries": 12769
+}

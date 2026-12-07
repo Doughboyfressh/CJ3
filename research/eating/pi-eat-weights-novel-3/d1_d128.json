@@ -1,0 +1,22 @@
+{
+  "s1": {
+    "test_acc": 1.0,
+    "steps": 15000,
+    "grok_step": 5500
+  },
+  "s2": {
+    "test_acc": 0.9999499917030334,
+    "grok_step": 1000
+  },
+  "control_random_L1": {
+    "test_acc": 0.013650000095367432,
+    "grok_step": null,
+    "steps": 5000
+  },
+  "decode_intermediate": {
+    "R2_s_fourier8": 0.005109350308477548,
+    "R2_c_fourier8": 0.000894062866700001,
+    "R2_a_fourier8": 0.00988145562980563,
+    "R2_b_fourier8": 0.009505757343624969
+  }
+}

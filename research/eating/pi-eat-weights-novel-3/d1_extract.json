@@ -1,0 +1,44 @@
+{
+  "donor_test_acc": 0.9999499917030334,
+  "decode_forward": {
+    "R2_forward_Fourier8(s)_from_H1": 0.15524534850901586,
+    "R2_forward_Fourier8(c)_from_H1": 0.0650929970905535,
+    "R2_forward_Fourier8(a)_from_H1": 0.2625957027223699,
+    "R2_forward_Fourier8(b)_from_H1": 0.26296991918486157
+  },
+  "layer2_z_separable": {
+    "terms": 33,
+    "R2_median": 0.002161133129830739,
+    "R2_mean": 0.002285503332213978,
+    "coefs": 16896
+  },
+  "layer2_z_tensorproduct": {
+    "terms": 289,
+    "R2_median": 0.014305642870515056,
+    "R2_mean": 0.014354764538547917,
+    "coefs": 147968
+  },
+  "layer2_staged_argmax_separable": 0.01505,
+  "layer2_staged_argmax_tensor": 0.01555,
+  "layer2_z_separable_abc": {
+    "terms": 49,
+    "R2_median": 0.003390944055992773,
+    "R2_mean": 0.0035488465184275956,
+    "coefs": 25088
+  },
+  "decode_forward56": {
+    "R2_forward_Fourier56(s)_from_H1": 0.18368877597259514,
+    "R2_forward_Fourier56(a)_from_H1": 0.2175406685142455,
+    "R2_forward_Fourier56(b)_from_H1": 0.21755363093390756
+  },
+  "decode_y_from_H2": 0.08629413431505244,
+  "size": {
+    "z_fit_coefs_separable": 16896,
+    "z_fit_coefs_tensor": 147968,
+    "exact_downstream_consts": 80881,
+    "total_separable": 97777,
+    "total_tensor": 228849,
+    "behaviour_table_entries": 1442897
+  },
+  "wall_s": 28.97629714012146
+}

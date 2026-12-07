@@ -1,0 +1,70 @@
+{
+  "donor": "/home/hatch/workspace/pi-eat-weights-prototype/donor_grok.pt",
+  "head_ablation_match": [
+    0.9094,
+    0.8881,
+    0.9998,
+    0.9813
+  ],
+  "no_attention_match": 0.008849557489156723,
+  "single_unit": {
+    "n_units": 512,
+    "mean_drop": 0.0002,
+    "max_drop": 0.0445,
+    "n_units_drop_gt_0.01": 3,
+    "n_units_drop_gt_0.10": 0,
+    "n_units_drop_eq_0": 502,
+    "median_drop": 0.0
+  },
+  "greedy_curve": [
+    {
+      "frac_removed": 0.0,
+      "n_removed": 0,
+      "units_kept": 512,
+      "match": 1.0
+    },
+    {
+      "frac_removed": 0.1,
+      "n_removed": 51,
+      "units_kept": 461,
+      "match": 0.9971
+    },
+    {
+      "frac_removed": 0.25,
+      "n_removed": 128,
+      "units_kept": 384,
+      "match": 0.6049
+    },
+    {
+      "frac_removed": 0.5,
+      "n_removed": 256,
+      "units_kept": 256,
+      "match": 0.1605
+    },
+    {
+      "frac_removed": 0.75,
+      "n_removed": 384,
+      "units_kept": 128,
+      "match": 0.0489
+    },
+    {
+      "frac_removed": 0.9,
+      "n_removed": 460,
+      "units_kept": 52,
+      "match": 0.0327
+    },
+    {
+      "frac_removed": 0.95,
+      "n_removed": 486,
+      "units_kept": 26,
+      "match": 0.0276
+    },
+    {
+      "frac_removed": 0.99,
+      "n_removed": 506,
+      "units_kept": 6,
+      "match": 0.0211
+    }
+  ],
+  "wall_s": 77.4
+}

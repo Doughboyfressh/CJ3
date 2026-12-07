@@ -1,0 +1,23 @@
+[d1] donor_s2 loaded: d=128 saved test_acc=0.9999
+[d1] donor fresh-20k acc 0.9999 errors 3
+[d1] H1 (20000, 128) H2 (20000, 128) extracted in 7s
+[probe] s_from_H1: held-out 1.0000 (n_test 4000)
+[probe] a_from_H1: held-out 0.5523 (n_test 4000)
+[probe] b_from_H1: held-out 0.5505 (n_test 4000)
+[probe] c_from_H1: held-out 0.0108 (n_test 4000)
+[probe] y_from_H2: held-out 1.0000 (n_test 4000)
+[sweep] s-from-H1 hidden 4: held-out 0.6702
+[sweep] s-from-H1 hidden 8: held-out 0.9985
+[sweep] s-from-H1 hidden 16: held-out 1.0000
+[sweep] s-from-H1 hidden 32: held-out 1.0000
+[sweep] s-from-H1 hidden 64: held-out 1.0000
+[sweep] s-from-H1 hidden 128: held-out 1.0000
+[oracle] fresh-20k decode acc 1.0000
+[oracle] induction-set agreement vs true s: 1.0000
+[synth] p1: {'program': '((a + b) % 113)', 'nodes': 5, 'candidates_tried': 20763} tried 20763 in 1s
+[synth] p2: {'program': '((s + c) % 113)', 'nodes': 5, 'candidates_tried': 20763} tried 20763 in 1s
+[verify] p1 vs true s on all 12,769 pairs: 1.0000
+[verify] composed vs TRUE function on all triples: 1.000000 wrong 0
+[verify] composed vs donor: 0.999893; donor vs truth: 0.999893; donor errors 155; disagreement==donor-error: True
+[flat] flat warm (a,b,c)->donor y, sizes<=7: found={'program': '((a + (b + c)) % 113)', 'nodes': 7, 'candidates_tried': 2912540} tried 2912540 in 190s
+[d1] DONE wall 653s

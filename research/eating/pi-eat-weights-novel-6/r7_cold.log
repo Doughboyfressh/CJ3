@@ -1,0 +1,51 @@
+probe dataset n = 2042
+[transformers] `torch_dtype` is deprecated! Use `dtype` instead!
+Loading weights:   0%|          | 0/272 [00:00<?, ?it/s]Loading weights:  58%|█████▊    | 157/272 [00:00<00:00, 1569.19it/s]Loading weights: 100%|██████████| 272/272 [00:00<00:00, 1572.15it/s]
+capture batch 0/63
+capture batch 20/63
+capture batch 40/63
+capture batch 60/63
+capture done 176.0 s
+L0 last_ones: 1.0000
+L0 last_tens: 0.5134
+L0 last_hundreds: 0.8729
+L0 next_ones: 0.5844
+L0 next_tens: 0.4328
+L0 next_hundreds: 0.8166
+L5 last_ones: 1.0000
+L5 last_tens: 1.0000
+L5 last_hundreds: 1.0000
+L5 next_ones: 0.9218
+L5 next_tens: 0.9487
+L5 next_hundreds: 0.9951
+L10 last_ones: 1.0000
+L10 last_tens: 1.0000
+L10 last_hundreds: 1.0000
+L10 next_ones: 0.9756
+L10 next_tens: 0.9731
+L10 next_hundreds: 0.9976
+L15 last_ones: 1.0000
+L15 last_tens: 1.0000
+L15 last_hundreds: 0.9976
+L15 next_ones: 0.9804
+L15 next_tens: 0.9584
+L15 next_hundreds: 0.9951
+L20 last_ones: 1.0000
+L20 last_tens: 1.0000
+L20 last_hundreds: 1.0000
+L20 next_ones: 0.9976
+L20 next_tens: 0.9780
+L20 next_hundreds: 0.9976
+L25 last_ones: 1.0000
+L25 last_tens: 1.0000
+L25 last_hundreds: 1.0000
+L25 next_ones: 0.9878
+L25 next_tens: 0.9535
+L25 next_hundreds: 0.9927
+L29 last_ones: 1.0000
+L29 last_tens: 1.0000
+L29 last_hundreds: 0.9976
+L29 next_ones: 0.9780
+L29 next_tens: 0.9413
+L29 next_hundreds: 1.0000
+probes done 740.5 s

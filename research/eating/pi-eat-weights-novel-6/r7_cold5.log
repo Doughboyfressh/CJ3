@@ -1,0 +1,11 @@
+[transformers] `torch_dtype` is deprecated! Use `dtype` instead!
+Loading weights:   0%|          | 0/272 [00:00<?, ?it/s]Loading weights:  18%|█▊        | 49/272 [00:00<00:00, 438.92it/s]Loading weights:  34%|███▍      | 93/272 [00:00<00:00, 254.78it/s]Loading weights:  45%|████▌     | 123/272 [00:00<00:00, 245.45it/s]Loading weights:  55%|█████▌    | 150/272 [00:00<00:00, 203.06it/s]Loading weights:  67%|██████▋   | 182/272 [00:00<00:00, 224.01it/s]Loading weights:  76%|███████▌  | 206/272 [00:00<00:00, 179.85it/s]Loading weights:  85%|████████▌ | 232/272 [00:01<00:00, 187.74it/s]Loading weights:  94%|█████████▍| 257/272 [00:01<00:00, 201.03it/s]Loading weights: 100%|██████████| 272/272 [00:01<00:00, 226.36it/s]
+L10 ones heldout: 1.0000
+L10 tens heldout: 1.0000
+L10 hundreds heldout: 1.0000
+L10 oracle: 0.9672131147540983 failed_k=[47, 49] synthesis=None
+L20 ones heldout: 1.0000
+L20 tens heldout: 1.0000
+L20 hundreds heldout: 1.0000
+L20 oracle: 0.9180327868852459 failed_k=[15, 34, 35, 37, 44] synthesis=None
+wall_s 183.4

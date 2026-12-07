@@ -1,0 +1,17 @@
+step 1 loss 5.1754 elapsed 0s | train<=50: tok 0.006 seq 0.000 | mid51-100: tok 0.005 seq 0.000 | long101-150: tok 0.007 seq 0.000
+step 500 loss 1.5424 elapsed 44s | train<=50: tok 0.037 seq 0.000 | mid51-100: tok 0.013 seq 0.000 | long101-150: tok 0.008 seq 0.000
+step 1000 loss 2.3940 elapsed 90s | train<=50: tok 0.063 seq 0.031 | mid51-100: tok 0.013 seq 0.000 | long101-150: tok 0.008 seq 0.000
+step 1500 loss 1.8673 elapsed 138s | train<=50: tok 0.240 seq 0.031 | mid51-100: tok 0.043 seq 0.000 | long101-150: tok 0.026 seq 0.000
+step 2000 loss 1.0552 elapsed 181s | train<=50: tok 0.911 seq 0.750 | mid51-100: tok 0.414 seq 0.000 | long101-150: tok 0.237 seq 0.000
+step 2500 loss 0.6315 elapsed 237s | train<=50: tok 0.968 seq 0.812 | mid51-100: tok 0.534 seq 0.000 | long101-150: tok 0.276 seq 0.000
+step 3000 loss 0.6002 elapsed 290s | train<=50: tok 0.988 seq 0.844 | mid51-100: tok 0.561 seq 0.000 | long101-150: tok 0.293 seq 0.000
+step 3500 loss 0.8883 elapsed 336s | train<=50: tok 0.999 seq 0.969 | mid51-100: tok 0.573 seq 0.000 | long101-150: tok 0.321 seq 0.000
+step 4000 loss 0.7858 elapsed 416s | train<=50: tok 0.995 seq 0.938 | mid51-100: tok 0.546 seq 0.000 | long101-150: tok 0.342 seq 0.000
+step 4500 loss 0.6846 elapsed 466s | train<=50: tok 1.000 seq 1.000 | mid51-100: tok 0.616 seq 0.000 | long101-150: tok 0.353 seq 0.000
+step 5000 loss 0.9011 elapsed 515s | train<=50: tok 1.000 seq 1.000 | mid51-100: tok 0.592 seq 0.000 | long101-150: tok 0.369 seq 0.000
+step 5500 loss 0.6239 elapsed 564s | train<=50: tok 1.000 seq 1.000 | mid51-100: tok 0.587 seq 0.000 | long101-150: tok 0.355 seq 0.000
+step 6000 loss 0.6258 elapsed 610s | train<=50: tok 1.000 seq 1.000 | mid51-100: tok 0.551 seq 0.000 | long101-150: tok 0.343 seq 0.000
+step 6500 loss 0.6855 elapsed 673s | train<=50: tok 1.000 seq 1.000 | mid51-100: tok 0.632 seq 0.000 | long101-150: tok 0.331 seq 0.000
+WALL CAP reached at step 6950
+FINAL: train<=50: tok 1.000 seq 1.000 | mid51-100: tok 0.559 seq 0.000 | long101-150: tok 0.340 seq 0.000
+saved donor_copy_masked.pt wall 721s

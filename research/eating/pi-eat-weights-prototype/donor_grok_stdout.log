@@ -1,0 +1,15 @@
+step 1 loss 4.9049 train 0.0089 test 0.0085 elapsed 1s
+step 500 loss 0.2875 train 0.9930 test 0.0047 elapsed 40s
+step 1000 loss 0.1448 train 0.9997 test 0.0068 elapsed 79s
+step 1500 loss 0.0880 train 1.0000 test 0.0075 elapsed 121s
+step 2000 loss 0.0497 train 1.0000 test 0.0102 elapsed 160s
+step 2500 loss 0.1411 train 0.9987 test 0.0144 elapsed 198s
+step 3000 loss 1.3594 train 0.8198 test 0.0128 elapsed 237s
+step 3500 loss 0.0691 train 1.0000 test 0.0436 elapsed 277s
+step 4000 loss 0.0675 train 1.0000 test 0.1072 elapsed 316s
+step 4500 loss 0.0561 train 1.0000 test 0.3395 elapsed 355s
+step 5000 loss 0.0332 train 1.0000 test 0.9917 elapsed 395s
+step 5500 loss 0.0306 train 1.0000 test 1.0000 elapsed 434s
+GROKKED: test acc 1.0000 at step 5500
+FINAL train 1.0000 test 1.0000 best_test 1.0000 steps 5500 wall 435s
+saved donor_grok.pt

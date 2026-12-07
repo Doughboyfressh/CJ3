@@ -1,0 +1,38 @@
+[
+  {
+    "arm": "heed",
+    "effort": 60641,
+    "tree": null,
+    "formula": null,
+    "full_correct": null
+  },
+  {
+    "arm": "import",
+    "effort": 63749,
+    "tree": null,
+    "formula": null,
+    "full_correct": null
+  },
+  {
+    "arm": "both",
+    "effort": 203,
+    "tree": [
+      "w",
+      1,
+      [
+        [
+          "w",
+          0,
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "w1(w0(x))",
+    "full_correct": 1000
+  }
+]

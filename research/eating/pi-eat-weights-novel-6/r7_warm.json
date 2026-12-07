@@ -1,0 +1,46 @@
+{
+ "by10": {
+  "domain": "k in 0..60 (61 prompts), prompt '10k 10k+10 10k+20 10k+30' -> 10k+40",
+  "model_acc_probe3": "300/300",
+  "search_last": {
+   "found": {
+    "program": "(last + (5 + 5))",
+    "nodes": 5,
+    "candidates_tried": 116
+   },
+   "tried": 116,
+   "distinct": 51
+  },
+  "search_k": {
+   "found": {
+    "program": "(2 * (5 * (k + 4)))",
+    "nodes": 7,
+    "candidates_tried": 307135
+   },
+   "tried": 307135,
+   "distinct": 12688
+  }
+ },
+ "nextnum_le61": {
+  "domain": "a in 0..61 (62 prompts), prompt 'a a+1 a+2 a+3' -> a+4",
+  "model_acc_probe3_fresh": "300/300",
+  "search": {
+   "found": {
+    "program": "(a + 4)",
+    "nodes": 3,
+    "candidates_tried": 7
+   },
+   "tried": 7,
+   "distinct": 6
+  }
+ },
+ "null_shuffled_outputs": {
+  "found": null,
+  "tried": 547869
+ },
+ "null_shuffled_outputs_nextnum": {
+  "found": null,
+  "tried": 547869
+ },
+ "wall_s": 26.3
+}

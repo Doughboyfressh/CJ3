@@ -1,0 +1,23 @@
+{
+  "n_sample": 2000,
+  "source_invariance": {
+    "agree_and_equal_p2": 2000,
+    "all_variants_agree": 2000,
+    "distinct_outputs_per_combo": {
+      "1": 2000
+    },
+    "fraction_agree": 1.0,
+    "fraction_agree_and_equal_p2": 1.0
+  },
+  "target_ab_invariance": {
+    "agree_and_equal_p2": 1991,
+    "all_variants_agree": 1991,
+    "distinct_outputs_per_combo": {
+      "1": 1991,
+      "2": 9
+    },
+    "fraction_agree": 0.9955,
+    "fraction_agree_and_equal_p2": 0.9955
+  },
+  "wall_s": 13.970444917678833
+}

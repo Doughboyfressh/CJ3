@@ -1,0 +1,10 @@
+baselines: {'last_ones': 0.1121, 'last_tens': 0.1151, 'last_hundreds': 0.406, 'next_ones': 0.117, 'next_tens': 0.1161, 'next_hundreds': 0.4074}
+L5 retrain hundreds: heldout 1.0000 (n_train 1633, n_test 409)
+[transformers] `torch_dtype` is deprecated! Use `dtype` instead!
+Loading weights:   0%|          | 0/272 [00:00<?, ?it/s]Loading weights:  48%|████▊     | 130/272 [00:00<00:00, 326.15it/s]Loading weights:  60%|█████▉    | 163/272 [00:00<00:00, 182.73it/s]Loading weights:  68%|██████▊   | 184/272 [00:01<00:00, 132.89it/s]Loading weights:  81%|████████  | 220/272 [00:01<00:00, 166.49it/s]Loading weights:  89%|████████▉ | 242/272 [00:01<00:00, 158.03it/s]Loading weights: 100%|██████████| 272/272 [00:01<00:00, 193.67it/s]
+by10 oracle last acc: 0.9180327868852459
+by10 cold synthesis: None tried 795813
+nextnum oracle last acc: 1.0
+nextnum cold synthesis: {'program': '(last + 1)', 'nodes': 3, 'candidates_tried': 4} tried 4
+verify vs model: 62 /62; vs truth: 62 /62
+wall_s 296.8

@@ -1,0 +1,17 @@
+{
+  "tag": "grok",
+  "donor": "donor_grok.pt",
+  "arch": "transformer",
+  "p": 113,
+  "donor_acc_vs_truth": 1.0,
+  "n_pairs": 12769,
+  "n_train_probes": 2000,
+  "n_heldout": 10769,
+  "candidates_tried": 2672,
+  "best_train_match": 1.0,
+  "wall_s": 5.8,
+  "winner": "((a + b) % 113)",
+  "winner_nodes": 5,
+  "heldout_match": 1.0,
+  "lookup_entries": 12769
+}

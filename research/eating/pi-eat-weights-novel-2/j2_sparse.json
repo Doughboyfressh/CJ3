@@ -1,0 +1,59 @@
+{
+ "pruned_only": {
+  "256": 0.6149457693099976,
+  "128": 0.2721780836582184,
+  "64": 0.10784204304218292,
+  "32": 0.04530708119273186,
+  "16": 0.02628929354250431
+ },
+ "retrain": {
+  "128": {
+   "steps": 250,
+   "test": 1.0,
+   "best": 1.0
+  },
+  "64": {
+   "steps": 250,
+   "test": 1.0,
+   "best": 1.0
+  },
+  "32": {
+   "steps": 250,
+   "test": 0.9997762441635132,
+   "best": 0.9997762441635132
+  },
+  "16": {
+   "steps": 750,
+   "test": 1.0,
+   "best": 1.0
+  }
+ },
+ "wall_s": 326.03274393081665,
+ "control_random_reinit": {
+  "H": 16,
+  "steps": 5500,
+  "test": 0.952231764793396,
+  "best": 0.952231764793396
+ },
+ "control_shuffled": {
+  "H": 16,
+  "steps": 3000,
+  "test": 0.9964202046394348,
+  "best": 0.9964202046394348
+ },
+ "extraction": {
+  "H": 16,
+  "h1_separable_r2_median": 0.9193468608919853,
+  "h1_tensor_r2_median": 0.9649382212463116,
+  "z_r2_median": 0.9597950184114861,
+  "argmax_zfit_exact_h1": 0.8939619660377502,
+  "argmax_fitted_h1_and_z": 0.6524394750595093,
+  "argmax_fitted_h1_fitted_z": 0.6524394750595093,
+  "consts_zfit_only": 528,
+  "consts_with_fitted_h1": 4752,
+  "consts_total_exact_downstream": 100881,
+  "consts_total_fitted_h1": 21761,
+  "consts_total_fitted_h1_exact_W1": 23297,
+  "lookup": 12769
+ }
+}

@@ -1,0 +1,26 @@
+{
+  "donor": "donor_perm_h256_wd1.pt",
+  "p": 113,
+  "hidden": 256,
+  "donor_vs_pi": 1.0,
+  "derived_full_vs_donor": 1.0,
+  "clean_coverage_frac": 0.0,
+  "clean_vs_donor_covered": null,
+  "clean_vs_donor_overall": 0.0,
+  "clean_vs_pi_covered": null,
+  "n_clean_units": 0,
+  "clean_units_voting_correctly": null,
+  "shuffled_derived_vs_shuffled_donor": 1.0,
+  "true_derived_vs_shuffled_donor": 0.008849557489156723,
+  "shuffled_donor_vs_pi": 0.008849557489156723,
+  "true_clean_vs_shuffled_donor_covered": null,
+  "random_null": {
+    "n_clean": 0,
+    "clean_coverage_frac": 0.0,
+    "keyset_size_median": 57.0,
+    "keyset_size_mean": 57.1484375,
+    "keyset_size_frac_singleton": 0.0,
+    "keyset_size_frac_gt_half": 0.55078125
+  },
+  "wall_s": 0.0
+}

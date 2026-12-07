@@ -1,0 +1,7 @@
+[transformers] `torch_dtype` is deprecated! Use `dtype` instead!
+by10 clean: {'program': '(last + 10)', 'nodes': 3, 'candidates_tried': 9} tried 9
+Loading weights:   0%|          | 0/272 [00:00<?, ?it/s]Loading weights:  12%|█▏        | 32/272 [00:00<00:00, 244.26it/s]Loading weights:  21%|██▏       | 58/272 [00:00<00:00, 217.35it/s]Loading weights:  36%|███▋      | 99/272 [00:00<00:00, 260.83it/s]Loading weights:  46%|████▋     | 126/272 [00:00<00:00, 220.53it/s]Loading weights:  65%|██████▍   | 176/272 [00:00<00:00, 288.84it/s]Loading weights:  76%|███████▌  | 207/272 [00:00<00:00, 256.22it/s]Loading weights:  91%|█████████ | 247/272 [00:00<00:00, 286.97it/s]Loading weights: 100%|██████████| 272/272 [00:00<00:00, 279.21it/s]
+by10 fresh model: 61 /61
+nextnum fresh model: 62 /62
+null shuffled model: None tried 547869 parseable 22
+wall_s 39.5

@@ -1,0 +1,68 @@
+{
+  "continued_train": {
+    "final_test": {
+      "S0": 1.0,
+      "S1": 1.0,
+      "S2": 1.0,
+      "S3": 1.0
+    },
+    "steps": 1000,
+    "done_at": 1000
+  },
+  "S0": {
+    "found": {
+      "program": "a",
+      "nodes": 1,
+      "candidates_tried": 1,
+      "held_out_match": 1.0,
+      "held_out_n": 10769
+    },
+    "candidates_tried": 1
+  },
+  "S1": {
+    "found": {
+      "program": "b",
+      "nodes": 1,
+      "candidates_tried": 2,
+      "held_out_match": 1.0,
+      "held_out_n": 10769
+    },
+    "candidates_tried": 2
+  },
+  "S2": {
+    "found": {
+      "program": "((a + b) % 113)",
+      "nodes": 5,
+      "candidates_tried": 20763,
+      "held_out_match": 1.0,
+      "held_out_n": 10769
+    },
+    "candidates_tried": 20763
+  },
+  "S3": {
+    "table": {
+      "0": 10,
+      "1": 87,
+      "2": 73,
+      "3": 49,
+      "4": 48,
+      "5": 97,
+      "6": 9,
+      "7": 78,
+      "8": 22,
+      "9": 10,
+      "10": 59,
+      "11": 110,
+      "12": 83,
+      "13": 86,
+      "14": 81,
+      "15": 88,
+      "16": 57,
+      "17": 14,
+      "18": 94,
+      "19": 50
+    },
+    "table_matches_true_facts": true,
+    "n_entries": 20
+  }
+}

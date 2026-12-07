@@ -1,0 +1,18 @@
+{
+  "tag": "memorised-ontrain",
+  "donor": "donor_memorised.pt",
+  "arch": "transformer",
+  "p": 113,
+  "induce_on": "donor-train",
+  "donor_acc_vs_truth": 0.30299945179732163,
+  "n_pairs": 12769,
+  "n_train_probes": 2000,
+  "n_heldout": 8939,
+  "candidates_tried": 2709,
+  "best_train_match": 1.0,
+  "wall_s": 3.3,
+  "winner": "((a + b) % 113)",
+  "winner_nodes": 5,
+  "heldout_match": 0.004362904127978521,
+  "lookup_entries": 12769
+}

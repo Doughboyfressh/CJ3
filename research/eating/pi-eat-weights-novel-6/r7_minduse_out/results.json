@@ -1,0 +1,612 @@
+[
+  {
+    "task": "reverse",
+    "arm": "none",
+    "effort": 25,
+    "tree": [
+      "op",
+      "head",
+      [
+        [
+          "op",
+          "tail",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "head(tail(x))",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "reverse",
+    "arm": "heed",
+    "effort": 27,
+    "tree": [
+      "op",
+      "head",
+      [
+        [
+          "op",
+          "tail",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "head(tail(x))",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "reverse",
+    "arm": "import",
+    "effort": 26,
+    "tree": [
+      "op",
+      "head",
+      [
+        [
+          "op",
+          "tail",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "head(tail(x))",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "reverse",
+    "arm": "both",
+    "effort": 28,
+    "tree": [
+      "op",
+      "head",
+      [
+        [
+          "op",
+          "tail",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "head(tail(x))",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "reverse",
+    "arm": "wrong_word",
+    "effort": 28,
+    "tree": [
+      "op",
+      "head",
+      [
+        [
+          "op",
+          "tail",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "head(tail(x))",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "sort",
+    "arm": "none",
+    "effort": 54,
+    "tree": [
+      "op",
+      "+",
+      [
+        [
+          "q",
+          1
+        ],
+        [
+          "op",
+          "last",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "(1 + last(x))",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "sort",
+    "arm": "heed",
+    "effort": 32,
+    "tree": [
+      "op",
+      "last",
+      [
+        [
+          "w",
+          0,
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "last(w0(x))",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "sort",
+    "arm": "import",
+    "effort": 16,
+    "tree": [
+      "w",
+      1,
+      [
+        [
+          "v",
+          "x"
+        ]
+      ]
+    ],
+    "formula": "w1(x)",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "sort",
+    "arm": "both",
+    "effort": 17,
+    "tree": [
+      "w",
+      1,
+      [
+        [
+          "v",
+          "x"
+        ]
+      ]
+    ],
+    "formula": "w1(x)",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "sort",
+    "arm": "wrong_word",
+    "effort": 33,
+    "tree": [
+      "op",
+      "last",
+      [
+        [
+          "w",
+          0,
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "last(w0(x))",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "increment",
+    "arm": "none",
+    "effort": 64,
+    "tree": [
+      "op",
+      "+",
+      [
+        [
+          "q",
+          2
+        ],
+        [
+          "op",
+          "last",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "(2 + last(x))",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "increment",
+    "arm": "heed",
+    "effort": 70,
+    "tree": [
+      "op",
+      "+",
+      [
+        [
+          "q",
+          2
+        ],
+        [
+          "op",
+          "last",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "(2 + last(x))",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "increment",
+    "arm": "import",
+    "effort": 63,
+    "tree": [
+      "op",
+      "+",
+      [
+        [
+          "q",
+          1
+        ],
+        [
+          "w",
+          1,
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "(1 + w1(x))",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "increment",
+    "arm": "both",
+    "effort": 68,
+    "tree": [
+      "w",
+      1,
+      [
+        [
+          "w",
+          0,
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "w1(w0(x))",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "increment",
+    "arm": "wrong_word",
+    "effort": 19,
+    "tree": [
+      "w",
+      1,
+      [
+        [
+          "v",
+          "x"
+        ]
+      ]
+    ],
+    "formula": "w1(x)",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "checksum",
+    "arm": "none",
+    "effort": 165,
+    "tree": [
+      "op",
+      "+",
+      [
+        [
+          "op",
+          "sum",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ],
+        [
+          "op",
+          "+",
+          [
+            [
+              "q",
+              1
+            ],
+            [
+              "op",
+              "last",
+              [
+                [
+                  "v",
+                  "x"
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "(sum(x) + (1 + last(x)))",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "checksum",
+    "arm": "heed",
+    "effort": 190,
+    "tree": [
+      "op",
+      "+",
+      [
+        [
+          "op",
+          "sum",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ],
+        [
+          "op",
+          "last",
+          [
+            [
+              "w",
+              0,
+              [
+                [
+                  "v",
+                  "x"
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "(sum(x) + last(w0(x)))",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "checksum",
+    "arm": "import",
+    "effort": 176,
+    "tree": [
+      "op",
+      "+",
+      [
+        [
+          "op",
+          "sum",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ],
+        [
+          "w",
+          1,
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "(sum(x) + w1(x))",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "checksum",
+    "arm": "both",
+    "effort": 201,
+    "tree": [
+      "op",
+      "+",
+      [
+        [
+          "op",
+          "sum",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ],
+        [
+          "w",
+          1,
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "(sum(x) + w1(x))",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "checksum",
+    "arm": "wrong_word",
+    "effort": 206,
+    "tree": [
+      "op",
+      "+",
+      [
+        [
+          "op",
+          "sum",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ],
+        [
+          "op",
+          "last",
+          [
+            [
+              "w",
+              0,
+              [
+                [
+                  "v",
+                  "x"
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "(sum(x) + last(w0(x)))",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "unrelated",
+    "arm": "none",
+    "effort": 4,
+    "tree": [
+      "q",
+      3
+    ],
+    "formula": "3",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "unrelated",
+    "arm": "heed",
+    "effort": 4,
+    "tree": [
+      "q",
+      3
+    ],
+    "formula": "3",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "unrelated",
+    "arm": "import",
+    "effort": 4,
+    "tree": [
+      "q",
+      3
+    ],
+    "formula": "3",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "unrelated",
+    "arm": "both",
+    "effort": 4,
+    "tree": [
+      "q",
+      3
+    ],
+    "formula": "3",
+    "audit_correct": 34,
+    "audit_size": 34
+  },
+  {
+    "task": "unrelated",
+    "arm": "wrong_word",
+    "effort": 4,
+    "tree": [
+      "q",
+      3
+    ],
+    "formula": "3",
+    "audit_correct": 34,
+    "audit_size": 34
+  }
+]

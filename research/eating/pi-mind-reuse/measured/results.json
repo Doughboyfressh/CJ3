@@ -1,0 +1,527 @@
+[
+  {
+    "task": "reverse",
+    "arm": "none",
+    "effort": 1984,
+    "tree": null,
+    "formula": null,
+    "audit_correct": null,
+    "audit_size": 972
+  },
+  {
+    "task": "reverse",
+    "arm": "heed",
+    "effort": 2155,
+    "tree": null,
+    "formula": null,
+    "audit_correct": null,
+    "audit_size": 972
+  },
+  {
+    "task": "reverse",
+    "arm": "import",
+    "effort": 178,
+    "tree": [
+      "w",
+      1,
+      [
+        [
+          "op",
+          "rev",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "w1(rev(x))",
+    "audit_correct": 972,
+    "audit_size": 972
+  },
+  {
+    "task": "reverse",
+    "arm": "both",
+    "effort": 201,
+    "tree": [
+      "w",
+      1,
+      [
+        [
+          "op",
+          "rev",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "w1(rev(x))",
+    "audit_correct": 972,
+    "audit_size": 972
+  },
+  {
+    "task": "reverse",
+    "arm": "wrong_word",
+    "effort": 2395,
+    "tree": null,
+    "formula": null,
+    "audit_correct": null,
+    "audit_size": 972
+  },
+  {
+    "task": "sort",
+    "arm": "none",
+    "effort": 1972,
+    "tree": null,
+    "formula": null,
+    "audit_correct": null,
+    "audit_size": 972
+  },
+  {
+    "task": "sort",
+    "arm": "heed",
+    "effort": 2147,
+    "tree": null,
+    "formula": null,
+    "audit_correct": null,
+    "audit_size": 972
+  },
+  {
+    "task": "sort",
+    "arm": "import",
+    "effort": 179,
+    "tree": [
+      "w",
+      1,
+      [
+        [
+          "op",
+          "sort",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "w1(sort(x))",
+    "audit_correct": 972,
+    "audit_size": 972
+  },
+  {
+    "task": "sort",
+    "arm": "both",
+    "effort": 202,
+    "tree": [
+      "w",
+      1,
+      [
+        [
+          "op",
+          "sort",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "w1(sort(x))",
+    "audit_correct": 972,
+    "audit_size": 972
+  },
+  {
+    "task": "sort",
+    "arm": "wrong_word",
+    "effort": 2421,
+    "tree": null,
+    "formula": null,
+    "audit_correct": null,
+    "audit_size": 972
+  },
+  {
+    "task": "increment",
+    "arm": "none",
+    "effort": 2016,
+    "tree": null,
+    "formula": null,
+    "audit_correct": null,
+    "audit_size": 972
+  },
+  {
+    "task": "increment",
+    "arm": "heed",
+    "effort": 2191,
+    "tree": null,
+    "formula": null,
+    "audit_correct": null,
+    "audit_size": 972
+  },
+  {
+    "task": "increment",
+    "arm": "import",
+    "effort": 2249,
+    "tree": null,
+    "formula": null,
+    "audit_correct": null,
+    "audit_size": 972
+  },
+  {
+    "task": "increment",
+    "arm": "both",
+    "effort": 203,
+    "tree": [
+      "w",
+      1,
+      [
+        [
+          "w",
+          0,
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "w1(w0(x))",
+    "audit_correct": 972,
+    "audit_size": 972
+  },
+  {
+    "task": "increment",
+    "arm": "wrong_word",
+    "effort": 2435,
+    "tree": null,
+    "formula": null,
+    "audit_correct": null,
+    "audit_size": 972
+  },
+  {
+    "task": "checksum",
+    "arm": "none",
+    "effort": 1993,
+    "tree": null,
+    "formula": null,
+    "audit_correct": null,
+    "audit_size": 972
+  },
+  {
+    "task": "checksum",
+    "arm": "heed",
+    "effort": 2168,
+    "tree": null,
+    "formula": null,
+    "audit_correct": null,
+    "audit_size": 972
+  },
+  {
+    "task": "checksum",
+    "arm": "import",
+    "effort": 843,
+    "tree": [
+      "op",
+      "+",
+      [
+        [
+          "op",
+          "sum",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ],
+        [
+          "w",
+          1,
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "(sum(x) + w1(x))",
+    "audit_correct": 972,
+    "audit_size": 972
+  },
+  {
+    "task": "checksum",
+    "arm": "both",
+    "effort": 956,
+    "tree": [
+      "op",
+      "+",
+      [
+        [
+          "op",
+          "sum",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ],
+        [
+          "w",
+          1,
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "(sum(x) + w1(x))",
+    "audit_correct": 972,
+    "audit_size": 972
+  },
+  {
+    "task": "checksum",
+    "arm": "wrong_word",
+    "effort": 2413,
+    "tree": null,
+    "formula": null,
+    "audit_correct": null,
+    "audit_size": 972
+  },
+  {
+    "task": "unrelated",
+    "arm": "none",
+    "effort": 784,
+    "tree": [
+      "op",
+      "+",
+      [
+        [
+          "op",
+          "maxl",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ],
+        [
+          "op",
+          "-",
+          [
+            [
+              "q",
+              0
+            ],
+            [
+              "op",
+              "minl",
+              [
+                [
+                  "v",
+                  "x"
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "(maxl(x) + (0 - minl(x)))",
+    "audit_correct": 972,
+    "audit_size": 972
+  },
+  {
+    "task": "unrelated",
+    "arm": "heed",
+    "effort": 891,
+    "tree": [
+      "op",
+      "+",
+      [
+        [
+          "op",
+          "maxl",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ],
+        [
+          "op",
+          "-",
+          [
+            [
+              "q",
+              0
+            ],
+            [
+              "op",
+              "minl",
+              [
+                [
+                  "v",
+                  "x"
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "(maxl(x) + (0 - minl(x)))",
+    "audit_correct": 972,
+    "audit_size": 972
+  },
+  {
+    "task": "unrelated",
+    "arm": "import",
+    "effort": 867,
+    "tree": [
+      "op",
+      "+",
+      [
+        [
+          "op",
+          "maxl",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ],
+        [
+          "op",
+          "-",
+          [
+            [
+              "q",
+              0
+            ],
+            [
+              "op",
+              "minl",
+              [
+                [
+                  "v",
+                  "x"
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "(maxl(x) + (0 - minl(x)))",
+    "audit_correct": 972,
+    "audit_size": 972
+  },
+  {
+    "task": "unrelated",
+    "arm": "both",
+    "effort": 981,
+    "tree": [
+      "op",
+      "+",
+      [
+        [
+          "op",
+          "maxl",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ],
+        [
+          "op",
+          "-",
+          [
+            [
+              "q",
+              0
+            ],
+            [
+              "op",
+              "minl",
+              [
+                [
+                  "v",
+                  "x"
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "(maxl(x) + (0 - minl(x)))",
+    "audit_correct": 972,
+    "audit_size": 972
+  },
+  {
+    "task": "unrelated",
+    "arm": "wrong_word",
+    "effort": 974,
+    "tree": [
+      "op",
+      "+",
+      [
+        [
+          "op",
+          "maxl",
+          [
+            [
+              "v",
+              "x"
+            ]
+          ]
+        ],
+        [
+          "op",
+          "-",
+          [
+            [
+              "q",
+              0
+            ],
+            [
+              "op",
+              "minl",
+              [
+                [
+                  "v",
+                  "x"
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    ],
+    "formula": "(maxl(x) + (0 - minl(x)))",
+    "audit_correct": 972,
+    "audit_size": 972
+  }
+]

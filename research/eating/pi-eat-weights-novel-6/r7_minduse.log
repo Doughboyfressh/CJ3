@@ -1,0 +1,30 @@
+Heed word: map(e -> (e + 1), a) imported word: if((len(a) == 4), (last(a) + 1), (1 // 0))
+word == law on all 62 domain lists
+reverse none head(tail(x)) 25 34
+reverse heed head(tail(x)) 27 34
+reverse import head(tail(x)) 26 34
+reverse both head(tail(x)) 28 34
+reverse wrong_word head(tail(x)) 28 34
+sort none (1 + last(x)) 54 34
+sort heed last(w0(x)) 32 34
+sort import w1(x) 16 34
+sort both w1(x) 17 34
+sort wrong_word last(w0(x)) 33 34
+increment none (2 + last(x)) 64 34
+increment heed (2 + last(x)) 70 34
+increment import (1 + w1(x)) 63 34
+increment both w1(w0(x)) 68 34
+increment wrong_word w1(x) 19 34
+checksum none (sum(x) + (1 + last(x))) 165 34
+checksum heed (sum(x) + last(w0(x))) 190 34
+checksum import (sum(x) + w1(x)) 176 34
+checksum both (sum(x) + w1(x)) 201 34
+checksum wrong_word (sum(x) + last(w0(x))) 206 34
+unrelated none 3 4 34
+unrelated heed 3 4 34
+unrelated import 3 4 34
+unrelated both 3 4 34
+unrelated wrong_word 3 4 34
+size 6 heed (2 + last(x)) 70 62
+size 6 import (1 + w1(x)) 63 62
+size 6 both w1(w0(x)) 68 62

@@ -1,0 +1,237 @@
+{
+  "out_row_shuffle": {
+    "a_fidelity_at_destination": {
+      "all": [
+        1441675,
+        1442897,
+        0.9991530927016966
+      ],
+      "nonself": [
+        1428906,
+        1430128,
+        0.9991455310293904
+      ],
+      "starts_on_error": [
+        1416260,
+        1417472,
+        0.9991449566552285
+      ]
+    },
+    "b_fidelity_of_change": {
+      "all": [
+        26102,
+        1442897,
+        0.018089995335772407
+      ],
+      "nonself": [
+        13333,
+        1430128,
+        0.009322941722698947
+      ],
+      "starts_on_error": [
+        13333,
+        1417472,
+        0.009406182273794474
+      ]
+    },
+    "c_task_correctness": {
+      "all": [
+        12775,
+        1442897,
+        0.00885371582309756
+      ],
+      "nonself": [
+        12662,
+        1430128,
+        0.008853752950784825
+      ],
+      "starts_on_error": [
+        12662,
+        1417472,
+        0.008932804316416833
+      ]
+    },
+    "d_miswired_injection": {
+      "all": [
+        12780,
+        1442897,
+        0.008857181073908949
+      ],
+      "nonself": [
+        12667,
+        1430128,
+        0.0088572491413356
+      ]
+    },
+    "n_endpoints": 12769,
+    "n_patches_all": 1442897,
+    "n_patches_nonself": 1430128,
+    "n_starts_on_error_nonself": 1417472,
+    "n_targets": 12769,
+    "patched_output_distribution": {
+      "mode_count": 12822,
+      "mode_value": 14,
+      "n_distinct": 113,
+      "total": 1442897
+    },
+    "unpatched_acc_vs_truth": 0.008849557522123894,
+    "wall_s": 83.71612215042114
+  },
+  "random": {
+    "a_fidelity_at_destination": {
+      "all": [
+        677529,
+        1442897,
+        0.46956158339784476
+      ],
+      "nonself": [
+        671002,
+        1430128,
+        0.46919017039034266
+      ],
+      "starts_on_error": [
+        665543,
+        1417808,
+        0.469416874499227
+      ]
+    },
+    "b_fidelity_of_change": {
+      "all": [
+        13122,
+        1442897,
+        0.00909420422940792
+      ],
+      "nonself": [
+        6595,
+        1430128,
+        0.004611475336473379
+      ],
+      "starts_on_error": [
+        6536,
+        1417808,
+        0.004609933079796418
+      ]
+    },
+    "c_task_correctness": {
+      "all": [
+        12547,
+        1442897,
+        0.008695700386098246
+      ],
+      "nonself": [
+        12436,
+        1430128,
+        0.008695725137889755
+      ],
+      "starts_on_error": [
+        12377,
+        1417808,
+        0.008729672847099183
+      ]
+    },
+    "d_miswired_injection": {
+      "all": [
+        12814,
+        1442897,
+        0.008880744779426391
+      ],
+      "nonself": [
+        12706,
+        1430128,
+        0.008884519427631653
+      ]
+    },
+    "n_endpoints": 12769,
+    "n_patches_all": 1442897,
+    "n_patches_nonself": 1430128,
+    "n_starts_on_error_nonself": 1417808,
+    "n_targets": 12769,
+    "patched_output_distribution": {
+      "mode_count": 804570,
+      "mode_value": 95,
+      "n_distinct": 10,
+      "total": 1442897
+    },
+    "unpatched_acc_vs_truth": 0.008614613517111755,
+    "wall_s": 82.6822292804718
+  },
+  "upstream_shuffle": {
+    "a_fidelity_at_destination": {
+      "all": [
+        1441520,
+        1442897,
+        0.9990456699265436
+      ],
+      "nonself": [
+        1428755,
+        1430128,
+        0.999039946074757
+      ],
+      "starts_on_error": [
+        1416095,
+        1417360,
+        0.9991074956256702
+      ]
+    },
+    "b_fidelity_of_change": {
+      "all": [
+        12769,
+        1442897,
+        0.008849557522123894
+      ],
+      "nonself": [
+        4,
+        1430128,
+        2.7969524406206997e-06
+      ],
+      "starts_on_error": [
+        4,
+        1417360,
+        2.8221482192244736e-06
+      ]
+    },
+    "c_task_correctness": {
+      "all": [
+        12769,
+        1442897,
+        0.008849557522123894
+      ],
+      "nonself": [
+        12655,
+        1430128,
+        0.008848858284013739
+      ],
+      "starts_on_error": [
+        12655,
+        1417360,
+        0.008928571428571428
+      ]
+    },
+    "d_miswired_injection": {
+      "all": [
+        12765,
+        1442897,
+        0.008846785321474784
+      ],
+      "nonself": [
+        12651,
+        1430128,
+        0.008846061331573118
+      ]
+    },
+    "n_endpoints": 12769,
+    "n_patches_all": 1442897,
+    "n_patches_nonself": 1430128,
+    "n_starts_on_error_nonself": 1417360,
+    "n_targets": 12769,
+    "patched_output_distribution": {
+      "mode_count": 1441964,
+      "mode_value": 10,
+      "n_distinct": 5,
+      "total": 1442897
+    },
+    "unpatched_acc_vs_truth": 0.008927872190461273,
+    "wall_s": 83.59700345993042
+  },
+  "wall_s": 250.1155104637146
+}

@@ -1,0 +1,212 @@
+# swsysint: S5 driver — integration. One system, end to end: boot,
+# install a package, run it as a scheduled process, write a diary entry,
+# run a day in the life (chat/dream/eat across a day/night flip), save
+# the image, uninstall; plus a load mode that reloads the saved image in
+# a fresh process and re-proves the package, the diary, and the schedule.
+#   swsysint             default end-to-end + save out/test.swsint
+#   swsysint load IMG    load an image, re-prove package + diary + schedule
+import "swpkg.pi"
+
+# true iff name is in the list.
+skill has_name(xs, name) -> Any {
+  let i = 0
+  while i < len(xs) {
+    if xs[i] == name { return 1 }
+    let i = i + 1
+  }
+  return 0
+}
+
+skill log_reset() -> Any {
+  do rt_sw_poke64(sw_log_index(), 0)
+  return 0
+}
+
+skill log_len() -> Any { return rt_sw_peek64(sw_log_index()) }
+
+skill log_entry(i) -> Any {
+  let base = sw_log_base() + 16 * i
+  return [rt_sw_peek64(base), rt_sw_peek64(base + 8)]
+}
+
+skill log_print(tag) -> Any {
+  let n = log_len()
+  let line = "log " ++ tag ++ " n=" ++ str(n)
+  let i = 0
+  while i < n {
+    let e = log_entry(i)
+    let line = line ++ " [" ++ str(e[0]) ++ "," ++ str(e[1]) ++ "]"
+    let i = i + 1
+  }
+  do print(line)
+  return 0
+}
+
+skill ps_print(tag) -> Any {
+  let ps = sys_ps()
+  let line = "ps " ++ tag
+  let i = 0
+  while i < len(ps) {
+    let p = ps[i]
+    let line = line ++ " " ++ str(p[0]) ++ ":st" ++ str(p[1]) ++ "/steps" ++ str(p[2]) ++ "/last" ++ str(p[5])
+    let i = i + 1
+  }
+  do print(line)
+  return 0
+}
+
+skill run_print(tag, r) -> Any {
+  do print("sched " ++ tag ++ " ticks " ++ str(r[0]) ++ " ran " ++ str(r[1]) ++ " done " ++ str(r[2]) ++ " faulted " ++ str(r[3]))
+  return 0
+}
+
+skill heap_print(tag) -> Any {
+  let s = mm_stat()
+  do print("heap " ++ tag ++ " used " ++ str(s[0]) ++ " peak " ++ str(s[1]) ++ " allocs " ++ str(s[2]) ++ " frees " ++ str(s[3]))
+  return s[0]
+}
+
+# spawn + ready, failing loudly on error. Returns the pid.
+skill spawn_ready(slot, desclen, priority, phase) -> Any {
+  let pid = sys_spawn(slot, desclen, priority, phase)
+  if pid < 0 { do fail("swsysint: spawn failed slot " ++ str(slot)) }
+  if sys_ready(pid) < 0 { do fail("swsysint: ready failed pid " ++ str(pid)) }
+  return pid
+}
+
+# run a package with args, print the result line, return the halt code (or -1).
+skill run_print_pkg(name, args) -> Any {
+  let r = pkg_run(name, args)
+  if r == null { do print("run " ++ name ++ " null") return 0 - 1 }
+  do print("run " ++ name ++ " status " ++ str(r[0]) ++ " steps " ++ str(r[1]) ++ " halt " ++ str(r[2]) ++ " cell " ++ str(r[3]))
+  return r[2]
+}
+
+# the diary bytes: 32 bytes, pattern (i*5+3)%256.
+skill diary_bytes() -> Any {
+  let bytes = []
+  let i = 0
+  while i < 32 {
+    let bytes = bytes ++ [(i * 5 + 3) % 256]
+    let i = i + 1
+  }
+  return bytes
+}
+
+# verify a diary read: 32 bytes, same pattern. Prints "diary read ok"
+# or "diary read BAD". Returns 1 ok, 0 bad.
+skill diary_check(back) -> Any {
+  if back == null { do print("diary read BAD null") return 0 }
+  if len(back) != 32 { do print("diary read BAD len " ++ str(len(back))) return 0 }
+  let i = 0
+  while i < 32 {
+    if back[i] != (i * 5 + 3) % 256 { do print("diary read BAD byte " ++ str(i)) return 0 }
+    let i = i + 1
+  }
+  do print("diary read ok")
+  return 1
+}
+
+# A day in the life: chat (day), dream (night), eat (night) across a
+# day/night flip. The scheduler summary + ps prove each ran in its phase.
+skill day_in_life() -> Any {
+  do log_reset()
+  do sys_load_slot("examples/native/golden/swsched-sched-day.sw", 3)
+  do sys_load_slot("examples/native/golden/swsched-sched-night.sw", 4)
+  do sys_load_slot("examples/native/golden/swsched-sched-eat.sw", 5)
+  let pchat = sys_spawn(3, 0, 10, sw_phase_day())
+  if pchat < 0 { do fail("swsysint: chat spawn failed") }
+  let pdream = sys_spawn(4, 0, 10, sw_phase_night())
+  if pdream < 0 { do fail("swsysint: dream spawn failed") }
+  let peat = sys_spawn(5, 0, 10, sw_phase_night())
+  if peat < 0 { do fail("swsysint: eat spawn failed") }
+  # dream trace args (0-6) and eat args (8-9), written before sys_ready
+  # snapshots them for all three processes.
+  do sw_arg(0, 5)
+  do sw_arg(1, 20)
+  do sw_arg(2, 100)
+  do sw_arg(3, 16)
+  do sw_arg(4, 61)
+  do sw_arg(5, 75)
+  do sw_arg(6, 3)
+  do sw_arg(8, 40)
+  do sw_arg(9, 50)
+  if sys_ready(pdream) < 0 { do fail("swsysint: dream ready failed") }
+  if sys_ready(peat) < 0 { do fail("swsysint: eat ready failed") }
+  if sys_ready(pchat) < 0 { do fail("swsysint: chat ready failed") }
+  do print("chat pid " ++ str(pchat) ++ " dream pid " ++ str(pdream) ++ " eat pid " ++ str(peat))
+  do sys_set_phase(sw_phase_day())
+  let r = sys_run(1000000, 100000)
+  do run_print("day", r)
+  do log_print("day")
+  do ps_print("day")
+  do print("night steps in day phase " ++ str(sys_steps(pdream)) ++ " " ++ str(sys_steps(peat)))
+  do sys_set_phase(sw_phase_night())
+  let r = sys_run(1000000, 100000)
+  do run_print("night", r)
+  do log_print("night")
+  do ps_print("night")
+  do print("day steps after night phase " ++ str(sys_steps(pchat)))
+  do print("dream score " ++ str(rt_sw_peek64(sw_data_base())))
+  do print("eat result " ++ str(rt_sw_peek64(65544)))
+  do sys_kill(pchat)
+  do sys_kill(pdream)
+  do sys_kill(peat)
+  return 0
+}
+
+skill mode_default() -> Any {
+  do sys_boot()
+  do print("boot ok")
+  do print("fs mounted " ++ str(fs_mounted()))
+  let heap0 = heap_print("after boot")
+  # install pkgtest v1 (S3 fixtures), run it as a scheduled process.
+  let r = pkg_install_files("examples/native/golden/swpkg-pkgtest.sw", "examples/native/golden/swpkg-pkgtest.json")
+  do print("install pkgtest " ++ str(r))
+  do print("list " ++ join(pkg_list(), ", "))
+  do print("count " ++ str(pkg_count()))
+  let e = pkg_get("pkgtest")
+  do print("version " ++ str(e[1]) ++ " effort " ++ str(e[7]))
+  let h = run_print_pkg("pkgtest", [3, 4])
+  do print("run pkgtest halt " ++ str(h))
+  # diary entry to the filesystem.
+  do print("diary create " ++ str(fs_create("diary-day1.txt", fs_type_diary())))
+  do print("diary write " ++ str(fs_write("diary-day1.txt", diary_bytes())))
+  do diary_check(fs_read("diary-day1.txt"))
+  do print("fs list " ++ join(fs_list(), ", "))
+  # a day in the life, then the heap must be back to baseline.
+  do day_in_life()
+  let heap1 = heap_print("after kills")
+  do print("heap baseline " ++ str(heap1 - heap0))
+  # save the image, then uninstall (the saved image keeps the package).
+  do print("saved " ++ str(fs_save("out/test.swsint")))
+  let r = pkg_uninstall("pkgtest")
+  do print("uninstall " ++ str(r))
+  do print("list " ++ join(pkg_list(), ", "))
+  do print("count " ++ str(pkg_count()))
+  return 0
+}
+
+skill mode_load() -> Any {
+  let n = rt_sw_ssd_load(arg(2))
+  do print("loaded " ++ str(n))
+  do sys_boot()
+  do print("boot ok")
+  let heap0 = heap_print("after boot")
+  do print("list " ++ join(pkg_list(), ", "))
+  do print("count " ++ str(pkg_count()))
+  let h = run_print_pkg("pkgtest", [3, 4])
+  do print("load run halt " ++ str(h))
+  do print("diary read " ++ str(len(fs_read("diary-day1.txt"))))
+  do diary_check(fs_read("diary-day1.txt"))
+  do print("fs list " ++ join(fs_list(), ", "))
+  do day_in_life()
+  let heap1 = heap_print("after kills")
+  do print("heap baseline " ++ str(heap1 - heap0))
+  return 0
+}
+
+skill main() -> Any {
+  if arg(1) == "load" { return mode_load() }
+  return mode_default()
+}

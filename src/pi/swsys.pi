@@ -1,0 +1,234 @@
+# swsys: the Softwell system layer — scheduler, filesystem, memory manager, package manager.
+# Pi-level API over the machine firmware in rt.pi (pi-system-layer-design.md).
+# All machine state lives in the vRAM system region (sw_sys_base()), never in gaddr
+# (every gaddr slot 0-31 is already used).
+import "swisa.pi"
+
+# ---- control block layout (offsets from sw_sys_ctrl()) ----
+skill sys_cb_magic() -> Any { return 0 }
+skill sys_cb_version() -> Any { return 8 }
+skill sys_cb_phase() -> Any { return 16 }
+skill sys_cb_quantum() -> Any { return 24 }
+skill sys_cb_current() -> Any { return 32 }
+skill sys_cb_ready() -> Any { return 40 }
+skill sys_cb_ticks() -> Any { return 48 }
+skill sys_cb_heap_base() -> Any { return 56 }
+skill sys_cb_heap_limit() -> Any { return 64 }
+skill sys_cb_fs_sb() -> Any { return 72 }
+skill sys_cb_pkg() -> Any { return 80 }
+skill sys_cb_nresv() -> Any { return 88 }
+skill sys_cb_resv() -> Any { return 96 }
+# one reservation = 32 bytes: [base, limit, id, flags]; 8 entries at +96..+352.
+skill sys_magic() -> Any { return 1497584211 }
+skill sys_version() -> Any { return 1 }
+skill sys_phase_day() -> Any { return 1 }
+skill sys_phase_night() -> Any { return 2 }
+skill sys_default_quantum() -> Any { return 100000 }
+
+# read/write one control-block word
+skill sys_cb_get(off) -> Any { return rt_sw_peek64(sw_sys_ctrl() + off) }
+skill sys_cb_put(off, v) -> Any { return rt_sw_poke64(sw_sys_ctrl() + off, v) }
+
+# record one tensor reservation: [base, limit, id, flags] at index i
+skill sys_resv_put(i, base, limit, id) -> Any {
+  let o = sw_sys_ctrl() + sys_cb_resv() + 32 * i
+  do rt_sw_poke64(o, base)
+  do rt_sw_poke64(o + 8, limit)
+  do rt_sw_poke64(o + 16, id)
+  do rt_sw_poke64(o + 24, 0)
+  return 0
+}
+
+# read one reservation field: field 0 base, 1 limit, 2 id
+skill sys_resv_get(i, field) -> Any {
+  return rt_sw_peek64(sw_sys_ctrl() + sys_cb_resv() + 32 * i + 8 * field)
+}
+
+# Boot the system layer. Idempotent: a second call re-reads state, it does not reformat.
+# Returns 0 ok.
+skill sys_boot() -> Any {
+  if sys_cb_get(sys_cb_magic()) == sys_magic() { return 0 }
+  do sys_cb_put(sys_cb_magic(), sys_magic())
+  do sys_cb_put(sys_cb_version(), sys_version())
+  do sys_cb_put(sys_cb_phase(), sys_phase_day())
+  do sys_cb_put(sys_cb_quantum(), sys_default_quantum())
+  do sys_cb_put(sys_cb_current(), 0 - 1)
+  do sys_cb_put(sys_cb_ready(), 0)
+  do sys_cb_put(sys_cb_ticks(), 0)
+  do sys_cb_put(sys_cb_heap_base(), sw_sys_heap_base())
+  do sys_cb_put(sys_cb_heap_limit(), sw_sys_heap_limit())
+  do sys_cb_put(sys_cb_fs_sb(), 0)
+  do sys_cb_put(sys_cb_pkg(), 0)
+  # scheduler: zero the process table, reset current/ready/ticks/last_pid.
+  # First boot only (sys_boot returns early on a second call, so a reboot
+  # never wipes live processes).
+  do rt_sw_sched_init()
+  # tensor reservations (swmodel.pi layout; never move them)
+  do sys_resv_put(0, 2048, 4096, 1)
+  do sys_resv_put(1, 4096, 65536, 2)
+  do sys_resv_put(2, 65536, 113311744, 3)
+  do sys_resv_put(3, 113311744, 113314048, 4)
+  do sys_resv_put(4, 113314048, 127474432, 5)
+  do sys_resv_put(5, 127474432, 134217728, 6)
+  do sys_resv_put(6, 134217728, 228589568, 7)
+  do sys_resv_put(7, 268435456, 269484032, 8)
+  do sys_cb_put(sys_cb_nresv(), 8)
+  # claim the vSSD bump floor: the legacy rt_sw_ssd_alloc must not hand out
+  # pages overlapping the loaded model image (the filesystem owns them).
+  let img = rt_sw_ssd_size()
+  if img > 0 {
+    let pages = (img + 4095) // 4096
+    do rt_sw_ssd_floor(pages)
+  }
+  do mm_init()
+  # filesystem: load the existing superblock, or format a fresh FS.
+  if fs_mounted() == 0 {
+    do fs_format()
+    do rt_sw_pkg_init()
+  } else {
+    if rt_sw_pkg_load() < 0 { do rt_sw_pkg_init() }
+  }
+  do sys_cb_put(sys_cb_fs_sb(), 131403)
+  return 0
+}
+
+# code slot base for slot n (0..7)
+skill sys_slot(n) -> Any { return sw_sys_slots() + n * sw_sys_slot_size() }
+
+# load a .sw file into code slot n. Returns the entry vRAM offset.
+skill sys_load_slot(path, n) -> Any {
+  let bytes = read_file(path)
+  if bytes == null { do fail("swsys: cannot read " ++ path) }
+  let base = rt_sw_code_put_at(bytes, sys_slot(n))
+  if base < 0 { do fail("swsys: bad .sw file " ++ path) }
+  return base + 32
+}
+
+# ---- memory manager (S1) ----
+# The heap is [sw_sys_heap_base(), sw_sys_heap_limit()); metadata at sw_sys_heapmeta().
+# mm_alloc returns a vRAM offset, 0 on failure. mm_free returns 0 ok, -1 on a bad pointer.
+# mm_page_out writes a block to a vSSD swap page and frees the vRAM, returning a swap id;
+# mm_page_in returns the (possibly new) offset with the bytes restored, 0 on failure.
+skill mm_init() -> Any {
+  return rt_sw_mm_init(sw_sys_heapmeta(), sw_sys_heap_base(), sw_sys_heap_limit())
+}
+skill mm_alloc(n) -> Any { return rt_sw_mm_alloc(sw_sys_heapmeta(), n) }
+skill mm_free(p) -> Any { return rt_sw_mm_free(sw_sys_heapmeta(), p) }
+skill mm_page_out(p) -> Any { return rt_sw_mm_page_out(sw_sys_heapmeta(), p) }
+skill mm_page_in(sid) -> Any { return rt_sw_mm_page_in(sw_sys_heapmeta(), sid) }
+# [used, peak, allocs, frees, bump, swap_count]
+skill mm_stat() -> Any {
+  let meta = sw_sys_heapmeta()
+  return [rt_sw_peek64(meta + 16), rt_sw_peek64(meta + 24), rt_sw_peek64(meta + 32), rt_sw_peek64(meta + 40), rt_sw_peek64(meta + 8), rt_sw_peek64(meta + 48)]
+}
+
+# ---- filesystem (S2) ----
+# File types: 1 program, 2 diary, 3 genome, 4 data, 5 certificate.
+skill fs_type_program() -> Any { return 1 }
+skill fs_type_diary() -> Any { return 2 }
+skill fs_type_genome() -> Any { return 3 }
+skill fs_type_data() -> Any { return 4 }
+skill fs_type_cert() -> Any { return 5 }
+skill fs_mounted() -> Any { return rt_sw_fs_mounted() }
+skill fs_format() -> Any { return rt_sw_fs_format() }
+skill fs_create(name, type) -> Any { return rt_sw_fs_create(name, type) }
+skill fs_write(name, bytes) -> Any { return rt_sw_fs_write(name, bytes) }
+skill fs_read(name) -> Any { return rt_sw_fs_read(name) }
+skill fs_list() -> Any { return rt_sw_fs_list() }
+skill fs_delete(name) -> Any { return rt_sw_fs_delete(name) }
+skill fs_stat(name) -> Any { return rt_sw_fs_stat(name) }
+skill fs_save(path) -> Any { return rt_sw_ssd_save(path) }
+
+# ---- scheduler (S4) ----
+# Control-block scheduler field: last_pid (round-robin cursor) at +400,
+# after the verified record (+352..+400). verify_last_status +408 and
+# verify_faults +416 are written by rt_sw_verify (S4 sandbox).
+skill sys_cb_last_pid() -> Any { return 400 }
+
+# A process entry is 512 bytes in the process table (sw_sys_ptab()).
+skill sys_entry(pid) -> Any { return sw_sys_ptab() + pid * sw_sys_ptab_entry() }
+skill sys_e_get(pid, off) -> Any { return rt_sw_peek64(sys_entry(pid) + off) }
+skill sys_e_put(pid, off, v) -> Any { return rt_sw_poke64(sys_entry(pid) + off, v) }
+skill sys_state(pid) -> Any { return sys_e_get(pid, sw_e_state()) }
+skill sys_steps(pid) -> Any { return sys_e_get(pid, sw_e_steps()) }
+skill sys_last_status(pid) -> Any { return sys_e_get(pid, sw_e_last_status()) }
+# The halt code is the process's r1 (regs[1] at entry+8), written back by
+# rt_sw_exec2 — per-process, unlike the shared gaddr(11).
+skill sys_haltcode(pid) -> Any { return sys_e_get(pid, sw_e_regs() + 8) }
+
+# Spawn a process from code slot n (load it first with sys_load_slot).
+# The data partition is the tensor region [2048, 228589568) (shared;
+# processes must use disjoint addresses inside it), the stack is the pid's
+# 4 MiB slice, vSSD is none. The driver allocates the save area
+# (2048 + desclen bytes). Returns the pid, or -1. The caller writes args
+# (sw_args_base) + descriptors (sw_desc_base) to the low region, then
+# calls sys_ready(pid).
+skill sys_spawn_v(slot, desclen, priority, phase, vlo, vhi) -> Any {
+  let save = mm_alloc(2048 + desclen)
+  if save == 0 { return 0 - 1 }
+  let pid = rt_sw_sched_spawn_entry(sys_slot(slot) + 32, [slot, 2048, 228589568 - 2048, save, desclen, priority, phase, vlo, vhi])
+  if pid < 0 {
+    do mm_free(save)
+    return 0 - 1
+  }
+  return pid
+}
+skill sys_spawn(slot, desclen, priority, phase) -> Any {
+  return sys_spawn_v(slot, desclen, priority, phase, 0, 0)
+}
+
+# Spawn the model (layer) process from code slot n: data = the tensor
+# region, vSSD = the model image pages [0, 131403). Returns the pid, -1.
+skill sys_spawn_model(slot, desclen) -> Any {
+  return sys_spawn_v(slot, desclen, 10, sw_phase_day(), 0, 131403)
+}
+
+# Mark a created process ready: snapshot its args + descriptors into its
+# save area. Returns 0 ok, -1 if the pid is not in state 6 (created).
+skill sys_ready(pid) -> Any { return rt_sw_sched_ready(pid) }
+
+# Run the scheduler with total budget (instructions across all processes)
+# and per-process quantum. Returns [ticks, ran, done, faulted].
+skill sys_run(budget, quantum) -> Any {
+  do sys_cb_put(sys_cb_quantum(), quantum)
+  return rt_sw_sched(budget)
+}
+
+# Set the current phase (1 day, 2 night). Returns 0.
+skill sys_set_phase(phase) -> Any {
+  do sys_cb_put(sys_cb_phase(), phase)
+  return 0
+}
+
+# Set the per-process quantum (instructions). Returns 0.
+skill sys_set_quantum(q) -> Any {
+  do sys_cb_put(sys_cb_quantum(), q)
+  return 0
+}
+
+# Kill a process: free its save area (and its data block, if that block is
+# a heap allocation — an opcode-spawned child's 1 MiB data block is; a
+# driver-spawned process's tensor-region data is not), mark the entry free.
+# Returns 0 ok, -1 on a bad pid or an already-free entry.
+skill sys_kill(pid) -> Any {
+  if pid < 0 or pid >= sw_sys_maxproc() { return 0 - 1 }
+  if sys_state(pid) == sw_st_free() { return 0 - 1 }
+  let save = sys_e_get(pid, sw_e_save_base())
+  if save != 0 { do mm_free(save) }
+  let data = sys_e_get(pid, sw_e_data_base())
+  if data >= sw_sys_heap_base() and data < sw_sys_heap_limit() { do mm_free(data) }
+  do sys_e_put(pid, sw_e_state(), sw_st_free())
+  return 0
+}
+
+# Process list: one [pid, state, steps, priority, phase_mask, last_status]
+# per entry (8 entries).
+skill sys_ps() -> Any {
+  let out = []
+  let pid = 0
+  while pid < sw_sys_maxproc() {
+    let out = out ++ [[pid, sys_state(pid), sys_steps(pid), sys_e_get(pid, sw_e_priority()), sys_e_get(pid, sw_e_phase_mask()), sys_last_status(pid)]]
+    let pid = pid + 1
+  }
+  return out
+}

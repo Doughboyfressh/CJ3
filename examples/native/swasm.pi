@@ -23,7 +23,9 @@ skill swasm_ops() -> Any {
     "dma": [32, 1, 1, 0, 1], "matvec": [33, 1, 1, 1, 0], "matmat": [34, 1, 1, 1, 0],
     "rmsnorm": [35, 1, 1, 1, 1], "vadd": [36, 1, 1, 1, 0], "silumul": [37, 1, 1, 1, 0],
     "softmax": [38, 1, 1, 0, 0], "attn": [39, 1, 1, 1, 1], "embed": [40, 1, 1, 1, 0],
-    "rope": [41, 1, 1, 1, 1]}
+    "rope": [41, 1, 1, 1, 1],
+    "verify": [48, 1, 1, 1, 0], "install": [49, 1, 1, 1, 0],
+    "yield": [50, 0, 0, 0, 0], "spawn": [51, 1, 1, 0, 1]}
 }
 
 skill swasm_le32(n) -> Any {
@@ -179,11 +181,12 @@ skill swasm_encode_insn(mn, toks, labels) -> Any {
   return swasm_word_bytes(w)
 }
 
-skill swasm_assemble(src) -> Any {
+skill swasm_assemble(src, base) -> Any {
+  if base == null { let base = swasm_code_base() }
   let lines = split(src, "\n")
   # pass 1: labels
   let labels = {}
-  let addr = swasm_code_base() + swasm_header_size()
+  let addr = base + swasm_header_size()
   for raw in lines {
     let line = swasm_strip(raw)
     if line != "" {
@@ -224,7 +227,7 @@ skill main() -> Any {
     # golden mode: assemble matvec1.s, print the module as hex words
     let src = read_file("examples/native/swasm/matvec1.s")
     if src == null { do fail("swasm: cannot read matvec1.s") }
-    let bytes = swasm_assemble(src)
+    let bytes = swasm_assemble(src, null)
     let i = 0
     while i < len(bytes) {
       let w = swasm_word_at(bytes, i)
@@ -236,7 +239,9 @@ skill main() -> Any {
   if arg(2) == null { do fail("swasm: need an output path") }
   let src = read_file(arg(1))
   if src == null { do fail("swasm: cannot read " ++ arg(1)) }
-  let bytes = swasm_assemble(src)
+  let base = arg(3)
+  if base != null { let base = num(base) }
+  let bytes = swasm_assemble(src, base)
   do write_file(arg(2), bytes)
   do print("swasm: " ++ str(len(bytes)) ++ " bytes, " ++ str((len(bytes) - 32) // 8) ++ " words, entry file offset 32")
   return 0

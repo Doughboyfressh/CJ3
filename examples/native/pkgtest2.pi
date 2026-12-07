@@ -1,0 +1,9 @@
+# pkgtest: the S3 test package, v2. Same as v1, but returns sum + 1000
+# (the cell still holds the sum). Visible behaviour change for upgrade.
+skill main() -> Any {
+  let a = peek(2048)
+  let b = peek(2056)
+  let s = a + b
+  do poke(65536, s)
+  return s + 1000
+}

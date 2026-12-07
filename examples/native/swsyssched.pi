@@ -1,0 +1,474 @@
+# swsyssched: S4 driver — exercise the scheduler: alternation, phase
+# (day/night), sleep/wake, fault, the layer under the scheduler, the
+# VERIFY sandbox (escape attempts), VERIFY/INSTALL opcodes, and the
+# descriptor-switch (clobberer) test.
+#   swsyssched            default: alternation + phase + fault + layer
+#   swsyssched sleep      sleep/wake + partner
+#   swsyssched verify     VERIFY sandbox escape attempts
+#   swsyssched daynight   full day -> night -> day cycle
+#   swsyssched descswitch descriptor switch + clobberer
+#   swsyssched opcodes    VERIFY/INSTALL opcodes
+import "swpkg.pi"
+
+skill log_reset() -> Any {
+  do rt_sw_poke64(sw_log_index(), 0)
+  return 0
+}
+
+skill log_len() -> Any { return rt_sw_peek64(sw_log_index()) }
+
+skill log_entry(i) -> Any {
+  let base = sw_log_base() + 16 * i
+  return [rt_sw_peek64(base), rt_sw_peek64(base + 8)]
+}
+
+skill log_print(tag) -> Any {
+  let n = log_len()
+  let line = "log " ++ tag ++ " n=" ++ str(n)
+  let i = 0
+  while i < n {
+    let e = log_entry(i)
+    let line = line ++ " [" ++ str(e[0]) ++ "," ++ str(e[1]) ++ "]"
+    let i = i + 1
+  }
+  do print(line)
+  return 0
+}
+
+skill ps_print(tag) -> Any {
+  let ps = sys_ps()
+  let line = "ps " ++ tag
+  let i = 0
+  while i < len(ps) {
+    let p = ps[i]
+    let line = line ++ " " ++ str(p[0]) ++ ":st" ++ str(p[1]) ++ "/steps" ++ str(p[2]) ++ "/last" ++ str(p[5])
+    let i = i + 1
+  }
+  do print(line)
+  return 0
+}
+
+skill run_print(tag, r) -> Any {
+  do print("sched " ++ tag ++ " ticks " ++ str(r[0]) ++ " ran " ++ str(r[1]) ++ " done " ++ str(r[2]) ++ " faulted " ++ str(r[3]))
+  return 0
+}
+
+# spawn + ready, failing loudly on error. Returns the pid.
+skill spawn_ready(slot, desclen, priority, phase) -> Any {
+  let pid = sys_spawn(slot, desclen, priority, phase)
+  if pid < 0 { do fail("swsyssched: spawn failed slot " ++ str(slot)) }
+  if sys_ready(pid) < 0 { do fail("swsyssched: ready failed pid " ++ str(pid)) }
+  return pid
+}
+
+# print the first 8 f32 bits of the vector at base.
+skill print_first8(name, base) -> Any {
+  let ys = rt_sw_get_f32s(base, 8)
+  let line = name ++ " "
+  let i = 0
+  while i < 8 {
+    let line = line ++ sw_hex8(sw_f32bits(ys[i])) ++ " "
+    let i = i + 1
+  }
+  do print(line)
+  return 0
+}
+
+# ---- layer setup (identical to swlayer0run.pi, T=4 synthetic) ----
+skill row_desc(idx, base, n) -> Any {
+  let d = sw_desc_base() + 48 * idx
+  do sw_vec(d, base, n)
+  do sw_arg(idx, d)
+  return 0
+}
+
+skill mat_desc(idx, base, rows, cols) -> Any {
+  let d = sw_desc_base() + 48 * idx
+  do sw_desc(d, base, rows, cols, cols, 1)
+  do sw_arg(idx, d)
+  return 0
+}
+
+skill layer_setup() -> Any {
+  let t = 4
+  let toks = [3, 17, 42, 5]
+  let erows = 64
+  let emb = 65536
+  let embn = erows * 576 * 4
+  let ln1b = emb + embn
+  let wqb = ln1b + 2304
+  let wkb = wqb + 1327104
+  let wvb = wkb + 442368
+  let wob = wvb + 442368
+  let ln2b = wob + 1327104
+  let wgb = ln2b + 2304
+  let wub = wgb + 3538944
+  let wdb = wub + 3538944
+  let xb = wdb + 3538944
+  let hb = xb + 2304 * t
+  let qb = hb + 2304 * t
+  let kvb = qb + 2304 * t
+  let ab = kvb + 1536 * t
+  let ob = ab + 2304 * t
+  let h2b = ob + 2304 * t
+  let gb = h2b + 2304 * t
+  let ub = gb + 6144 * t
+  let mb = ub + 6144 * t
+  let db = mb + 6144 * t
+  let yb = db + 2304 * t
+  do rt_sw_fill_lcg(emb, erows * 576, 111)
+  do rt_sw_fill_lcg(ln1b, 576, 112)
+  do rt_sw_fill_lcg(wqb, 576 * 576, 113)
+  do rt_sw_fill_lcg(wkb, 192 * 576, 114)
+  do rt_sw_fill_lcg(wvb, 192 * 576, 115)
+  do rt_sw_fill_lcg(wob, 576 * 576, 116)
+  do rt_sw_fill_lcg(ln2b, 576, 117)
+  do rt_sw_fill_lcg(wgb, 1536 * 576, 118)
+  do rt_sw_fill_lcg(wub, 1536 * 576, 119)
+  do rt_sw_fill_lcg(wdb, 576 * 1536, 120)
+  let i = 0
+  while i < t {
+    do row_desc(0 * t + i, xb + 2304 * i, 576)
+    do row_desc(1 * t + i, hb + 2304 * i, 576)
+    do row_desc(2 * t + i, qb + 2304 * i, 576)
+    do row_desc(3 * t + i, kvb + 768 * i, 192)
+    do row_desc(4 * t + i, kvb + 768 * t + 768 * i, 192)
+    do row_desc(5 * t + i, ab + 2304 * i, 576)
+    do row_desc(6 * t + i, ob + 2304 * i, 576)
+    do row_desc(7 * t + i, h2b + 2304 * i, 576)
+    do row_desc(8 * t + i, gb + 6144 * i, 1536)
+    do row_desc(9 * t + i, ub + 6144 * i, 1536)
+    do row_desc(10 * t + i, mb + 6144 * i, 1536)
+    do row_desc(11 * t + i, db + 2304 * i, 576)
+    do row_desc(12 * t + i, yb + 2304 * i, 576)
+    let i = i + 1
+  }
+  do mat_desc(13 * t + 0, emb, erows, 576)
+  do row_desc(13 * t + 1, ln1b, 576)
+  do mat_desc(13 * t + 2, wqb, 576, 576)
+  do mat_desc(13 * t + 3, wkb, 192, 576)
+  do mat_desc(13 * t + 4, wvb, 192, 576)
+  do mat_desc(13 * t + 5, wob, 576, 576)
+  do row_desc(13 * t + 6, ln2b, 576)
+  do mat_desc(13 * t + 7, wgb, 1536, 576)
+  do mat_desc(13 * t + 8, wub, 1536, 576)
+  do mat_desc(13 * t + 9, wdb, 576, 1536)
+  do mat_desc(13 * t + 10, qb, t, 576)
+  do mat_desc(13 * t + 11, kvb, 2 * t, 192)
+  do mat_desc(13 * t + 12, ab, t, 576)
+  do mat_desc(13 * t + 13, kvb, t, 192)
+  let i = 0
+  while i < t {
+    do rt_sw_poke64(3800 + 8 * i, toks[i])
+    do sw_arg(13 * t + 14 + i, 3800 + 8 * i)
+    let i = i + 1
+  }
+  do rt_sw_poke64(3900, 0)
+  do sw_arg(14 * t + 14, 3900)
+  return [xb, hb, qb, kvb, ab, ob, h2b, gb, ub, mb, db, yb, t]
+}
+
+skill layer_print(bases) -> Any {
+  let xb = bases[0]
+  let hb = bases[1]
+  let qb = bases[2]
+  let kvb = bases[3]
+  let ab = bases[4]
+  let ob = bases[5]
+  let h2b = bases[6]
+  let gb = bases[7]
+  let ub = bases[8]
+  let mb = bases[9]
+  let db = bases[10]
+  let yb = bases[11]
+  let t = bases[12]
+  do print_first8("x", xb)
+  do print_first8("h", hb)
+  do print_first8("q", qb)
+  do print_first8("k", kvb)
+  do print_first8("v", kvb + 768 * t)
+  do print_first8("attn", ab)
+  do print_first8("o", ob)
+  do print_first8("h2", h2b)
+  do print_first8("g", gb)
+  do print_first8("u", ub)
+  do print_first8("m", mb)
+  do print_first8("d", db)
+  do print_first8("y", yb)
+  return 0
+}
+
+# default mode: alternation + phase + fault + layer.
+skill mode_default() -> Any {
+  do sys_boot()
+  do print("boot ok")
+  # alternation: alt-a (slot 1) + alt-b (slot 2), same priority, always.
+  do log_reset()
+  do sys_load_slot("examples/native/golden/swsched-sched-alt-a.sw", 1)
+  do sys_load_slot("examples/native/golden/swsched-sched-alt-b.sw", 2)
+  let pa = spawn_ready(1, 0, 10, sw_phase_always())
+  let pb = spawn_ready(2, 0, 10, sw_phase_always())
+  let r = sys_run(1000000, 100000)
+  do run_print("alt", r)
+  do log_print("alt")
+  do ps_print("alt")
+  do sys_kill(pa)
+  do sys_kill(pb)
+  # day/night: day (slot 3, phase day) + night (slot 4, phase night).
+  # Night args: trace x=[5,20,100], expected e=[16,61,75], multiplier 3.
+  # The args must be written BEFORE sys_ready snapshots them.
+  do log_reset()
+  do sys_load_slot("examples/native/golden/swsched-sched-day.sw", 3)
+  do sys_load_slot("examples/native/golden/swsched-sched-night.sw", 4)
+  let pd = sys_spawn(3, 0, 10, sw_phase_day())
+  if pd < 0 { do fail("swsyssched: day spawn failed") }
+  let pn = sys_spawn(4, 0, 10, sw_phase_night())
+  if pn < 0 { do fail("swsyssched: night spawn failed") }
+  do sw_arg(0, 5)
+  do sw_arg(1, 20)
+  do sw_arg(2, 100)
+  do sw_arg(3, 16)
+  do sw_arg(4, 61)
+  do sw_arg(5, 75)
+  do sw_arg(6, 3)
+  if sys_ready(pn) < 0 { do fail("swsyssched: night ready failed") }
+  if sys_ready(pd) < 0 { do fail("swsyssched: day ready failed") }
+  do sys_set_phase(sw_phase_day())
+  let r = sys_run(1000000, 100000)
+  do run_print("day", r)
+  do log_print("day")
+  do ps_print("day")
+  do print("night steps in day phase " ++ str(sys_steps(pn)))
+  do sys_set_phase(sw_phase_night())
+  let r = sys_run(1000000, 100000)
+  do run_print("night", r)
+  do log_print("night")
+  do ps_print("night")
+  do print("day steps after night phase " ++ str(sys_steps(pd)))
+  do print("night score " ++ str(rt_sw_peek64(sw_data_base())))
+  do sys_kill(pd)
+  do sys_kill(pn)
+  # fault: slot 5, always. Must end faulted (state 4, last status 3).
+  do sys_load_slot("examples/native/golden/swsched-sched-fault.sw", 5)
+  let pf = spawn_ready(5, 0, 10, sw_phase_always())
+  let r = sys_run(1000000, 100000)
+  do run_print("fault", r)
+  do ps_print("fault")
+  do print("fault marker " ++ str(rt_sw_peek64(65544)))
+  do sys_kill(pf)
+  # layer under the scheduler: slot 6, model spawn, desclen 65536.
+  # The phase is still night from the night test; the layer is a day
+  # process, so set the phase back to day first.
+  do sys_set_phase(sw_phase_day())
+  let bases = layer_setup()
+  let entry = sys_load_slot("examples/native/golden/swlayer0-slot6.sw", 6)
+  let pl = sys_spawn_model(6, 65536)
+  if pl < 0 { do fail("swsyssched: layer spawn failed") }
+  if sys_ready(pl) < 0 { do fail("swsyssched: layer ready failed") }
+  let r = sys_run(1000000, 100000)
+  do run_print("layer", r)
+  do print("layer status " ++ str(sys_last_status(pl)) ++ " steps " ++ str(sys_steps(pl)))
+  do layer_print(bases)
+  do sys_kill(pl)
+  return 0
+}
+
+# sleep mode: sleeper (slot 1) + alt-b partner (slot 2).
+skill mode_sleep() -> Any {
+  do sys_boot()
+  do print("boot ok")
+  do log_reset()
+  do sys_load_slot("examples/native/golden/swsched-sched-sleep.sw", 1)
+  do sys_load_slot("examples/native/golden/swsched-sched-alt-b.sw", 2)
+  let ps = spawn_ready(1, 0, 10, sw_phase_always())
+  let pb = spawn_ready(2, 0, 10, sw_phase_always())
+  let r = sys_run(1000000, 100000)
+  do run_print("sleep", r)
+  do log_print("sleep")
+  do ps_print("sleep")
+  do sys_kill(ps)
+  do sys_kill(pb)
+  return 0
+}
+
+# verify mode: one escape program, full partition vs isolated sandbox.
+skill escape_cert(good) -> Any {
+  let halt = 0
+  if good == 0 { let halt = 999 }
+  let man = {"cert": {"cases": [[[], halt, [[65536, 7]]]], "bound": 1000000}}
+  if pkg_build_cert(man, [0, 0, 0, 0, 0, 0, 0, 0]) == 0 { do fail("swsyssched: cert build failed") }
+  return pkg_cert_addr()
+}
+
+skill escape_one(name, slot) -> Any {
+  let entry = sys_load_slot("examples/native/golden/swsched-" ++ name ++ ".sw", slot)
+  # full partition: rt_sw_exec runs the code at entry with the whole vRAM.
+  do rt_sw_poke64(sw_data_base(), 0)
+  do rt_sw_poke64(65544, 0)
+  let st = rt_sw_exec(entry, 1000000)
+  do print("escape " ++ name ++ " full status " ++ str(st) ++ " steps " ++ str(rt_sw_steps()) ++ " halt " ++ str(rt_sw_haltcode()) ++ " cell " ++ str(rt_sw_peek64(sw_data_base())) ++ " marker " ++ str(rt_sw_peek64(65544)))
+  # sandbox: rt_sw_verify runs it isolated. Must fail (0), fault status 3.
+  do rt_sw_poke64(sw_data_base(), 0)
+  do rt_sw_poke64(65544, 0)
+  let cert = escape_cert(1)
+  let v = rt_sw_verify(entry, cert)
+  let lastst = rt_sw_peek64(sw_sys_ctrl() + 408)
+  let faults = rt_sw_peek64(sw_sys_ctrl() + 416)
+  do print("escape " ++ name ++ " verify " ++ str(v) ++ " lastst " ++ str(lastst) ++ " faults " ++ str(faults) ++ " cell " ++ str(rt_sw_peek64(sw_data_base())) ++ " marker " ++ str(rt_sw_peek64(65544)))
+  return 0
+}
+
+skill mode_verify() -> Any {
+  do sys_boot()
+  do print("boot ok")
+  do escape_one("sched-escape-read", 1)
+  do escape_one("sched-escape-dma", 2)
+  # write last: its full-partition run writes to the control-block magic.
+  do escape_one("sched-escape-write", 3)
+  return 0
+}
+
+# daynight mode: full day -> night -> day cycle.
+skill mode_daynight() -> Any {
+  do sys_boot()
+  do print("boot ok")
+  do log_reset()
+  do sys_load_slot("examples/native/golden/swsched-sched-day.sw", 3)
+  do sys_load_slot("examples/native/golden/swsched-sched-night.sw", 4)
+  let pd = sys_spawn(3, 0, 10, sw_phase_day())
+  if pd < 0 { do fail("swsyssched: day spawn failed") }
+  let pn = sys_spawn(4, 0, 10, sw_phase_night())
+  if pn < 0 { do fail("swsyssched: night spawn failed") }
+  do sw_arg(0, 5)
+  do sw_arg(1, 20)
+  do sw_arg(2, 100)
+  do sw_arg(3, 16)
+  do sw_arg(4, 61)
+  do sw_arg(5, 75)
+  do sw_arg(6, 3)
+  if sys_ready(pn) < 0 { do fail("swsyssched: night ready failed") }
+  if sys_ready(pd) < 0 { do fail("swsyssched: day ready failed") }
+  do sys_set_phase(sw_phase_day())
+  let r = sys_run(1000000, 100000)
+  do run_print("cycle-day1", r)
+  do print("day steps " ++ str(sys_steps(pd)) ++ " night steps " ++ str(sys_steps(pn)))
+  do sys_set_phase(sw_phase_night())
+  let r = sys_run(1000000, 100000)
+  do run_print("cycle-night", r)
+  do print("day steps " ++ str(sys_steps(pd)) ++ " night steps " ++ str(sys_steps(pn)))
+  do print("night score " ++ str(rt_sw_peek64(sw_data_base())))
+  do sys_set_phase(sw_phase_day())
+  let r = sys_run(1000000, 100000)
+  do run_print("cycle-day2", r)
+  do print("day steps " ++ str(sys_steps(pd)) ++ " night steps " ++ str(sys_steps(pn)))
+  do ps_print("cycle")
+  do sys_kill(pd)
+  do sys_kill(pn)
+  return 0
+}
+
+# descswitch mode: desc (slot 1) + clobberer (slot 2), same priority.
+skill mode_descswitch() -> Any {
+  do sys_boot()
+  do print("boot ok")
+  # W = identity 2x2 at 131072, x = [3,5] at 131088, Y1 at 131104, Y2 at 131120.
+  do rt_sw_poke32(131072, 1065353216)
+  do rt_sw_poke32(131076, 0)
+  do rt_sw_poke32(131080, 0)
+  do rt_sw_poke32(131084, 1065353216)
+  do rt_sw_poke32(131088, 1077936128)
+  do rt_sw_poke32(131092, 1084227584)
+  do rt_sw_poke32(131104, 0)
+  do rt_sw_poke32(131108, 0)
+  do rt_sw_poke32(131120, 0)
+  do rt_sw_poke32(131124, 0)
+  # descriptors: ydesc at 12288 (base Y1), Wdesc at 12336, xdesc at 12384.
+  do sw_desc(12288, 131104, 2, 1, 1, 1)
+  do sw_desc(12336, 131072, 2, 2, 2, 1)
+  do sw_desc(12384, 131088, 2, 1, 1, 1)
+  # desc args: ydesc, Wdesc, xdesc, Y1, Y2. Written before sys_ready(desc).
+  do sw_arg(0, 12288)
+  do sw_arg(1, 12336)
+  do sw_arg(2, 12384)
+  do sw_arg(3, 131104)
+  do sw_arg(4, 131120)
+  do sys_load_slot("examples/native/golden/swsched-sched-desc.sw", 1)
+  do sys_load_slot("examples/native/golden/swsched-sched-clobber.sw", 2)
+  let pd = sys_spawn(1, 144, 10, sw_phase_always())
+  if pd < 0 { do fail("swsyssched: desc spawn failed") }
+  if sys_ready(pd) < 0 { do fail("swsyssched: desc ready failed") }
+  # clobberer args: desc base 12288, desclen 144.
+  do sw_arg(0, 12288)
+  do sw_arg(1, 144)
+  let pc = sys_spawn(2, 0, 10, sw_phase_always())
+  if pc < 0 { do fail("swsyssched: clobber spawn failed") }
+  if sys_ready(pc) < 0 { do fail("swsyssched: clobber ready failed") }
+  let r = sys_run(1000000, 100000)
+  do run_print("descswitch", r)
+  do ps_print("descswitch")
+  do print("y1 " ++ sw_hex8(rt_sw_peek32(131104)) ++ " " ++ sw_hex8(rt_sw_peek32(131108)))
+  do print("y2 " ++ sw_hex8(rt_sw_peek32(131120)) ++ " " ++ sw_hex8(rt_sw_peek32(131124)))
+  do sys_kill(pd)
+  do sys_kill(pc)
+  return 0
+}
+
+# opcodes mode: VERIFY/INSTALL opcodes via opverify/opinstall processes.
+skill mode_opcodes() -> Any {
+  do sys_boot()
+  do print("boot ok")
+  # good candidate in slot 3.
+  let gentry = sys_load_slot("examples/native/golden/swsched-sched-good.sw", 3)
+  do sys_load_slot("examples/native/golden/swsched-sched-opverify.sw", 1)
+  do sys_load_slot("examples/native/golden/swsched-sched-opinstall.sw", 2)
+  # good cert: no args, halt 0, cell 65536 = 7.
+  let man = {"cert": {"cases": [[[], 0, [[65536, 7]]]], "bound": 1000000}}
+  if pkg_build_cert(man, [0, 0, 0, 0, 0, 0, 0, 0]) == 0 { do fail("swsyssched: good cert failed") }
+  let cert = pkg_cert_addr()
+  # opverify (slot 1) with args [gentry, cert] -> expect 1.
+  do sw_arg(0, gentry)
+  do sw_arg(1, cert)
+  let pv = spawn_ready(1, 0, 10, sw_phase_always())
+  let r = sys_run(1000000, 100000)
+  do run_print("opverify-good", r)
+  do print("opverify good " ++ str(rt_sw_peek64(sw_data_base())))
+  do sys_kill(pv)
+  # opinstall (slot 2) with args [gentry, cert] -> expect 1 (the last
+  # VERIFY passed for this cert).
+  do sw_arg(0, gentry)
+  do sw_arg(1, cert)
+  let pi = spawn_ready(2, 0, 10, sw_phase_always())
+  let r = sys_run(1000000, 100000)
+  do run_print("opinstall-good", r)
+  do print("opinstall good " ++ str(rt_sw_peek64(sw_data_base())))
+  do sys_kill(pi)
+  # bad cert: wrong expected halt.
+  let badman = {"cert": {"cases": [[[], 999, [[65536, 7]]]], "bound": 1000000}}
+  if pkg_build_cert(badman, [0, 0, 0, 0, 0, 0, 0, 0]) == 0 { do fail("swsyssched: bad cert failed") }
+  # opverify with the bad cert -> expect 0.
+  do sw_arg(0, gentry)
+  do sw_arg(1, cert)
+  let pv = spawn_ready(1, 0, 10, sw_phase_always())
+  let r = sys_run(1000000, 100000)
+  do run_print("opverify-bad", r)
+  do print("opverify bad " ++ str(rt_sw_peek64(sw_data_base())))
+  do sys_kill(pv)
+  # opinstall with the bad cert -> expect 0 (the last VERIFY failed).
+  do sw_arg(0, gentry)
+  do sw_arg(1, cert)
+  let pi = spawn_ready(2, 0, 10, sw_phase_always())
+  let r = sys_run(1000000, 100000)
+  do run_print("opinstall-bad", r)
+  do print("opinstall bad " ++ str(rt_sw_peek64(sw_data_base())))
+  do sys_kill(pi)
+  return 0
+}
+
+skill main() -> Any {
+  if arg(1) == "sleep" { return mode_sleep() }
+  if arg(1) == "verify" { return mode_verify() }
+  if arg(1) == "daynight" { return mode_daynight() }
+  if arg(1) == "descswitch" { return mode_descswitch() }
+  if arg(1) == "opcodes" { return mode_opcodes() }
+  return mode_default()
+}

@@ -1,0 +1,65 @@
+{
+  "name": "pkgtest",
+  "version": 2,
+  "description": "S3 test package v2: adds two args, writes the sum to cell 65536, returns sum + 1000.",
+  "cert": {
+    "cases": [
+      [
+        [
+          3,
+          4
+        ],
+        1007,
+        [
+          [
+            65536,
+            7
+          ]
+        ]
+      ],
+      [
+        [
+          0,
+          0
+        ],
+        1000,
+        [
+          [
+            65536,
+            0
+          ]
+        ]
+      ],
+      [
+        [
+          100,
+          200
+        ],
+        1300,
+        [
+          [
+            65536,
+            300
+          ]
+        ]
+      ],
+      [
+        [
+          17,
+          25
+        ],
+        1042,
+        [
+          [
+            65536,
+            42
+          ]
+        ]
+      ]
+    ],
+    "bound": 1000000
+  },
+  "effort": 24,
+  "deps": [],
+  "sha256": "ad1599c24aee2f2f7164ce90c242bd7bbe5082e6ba2ecd4d1f77ff71394a2b91"
+}

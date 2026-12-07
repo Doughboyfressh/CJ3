@@ -7689,32 +7689,41 @@ skill rt_sw_fill_lcg(dstt, nt, seedt) -> Any {
 
 # DMA: copy n bytes from the vSSD buffer (byte offset ssd_off) to vRAM (byte offset
 # dst). 8 bytes at a time; charges ceil(n/32) bus cycles. -> 0, or -1 if out of range.
+# vSSD <-> vRAM block copy. n's bit 31 is the direction: 0 = vSSD -> vRAM
+# (as before), 1 = vRAM -> vSSD (DMA-out, S4). The size is the low 31 bits.
+# -> 0 ok, -1 on a bounds failure (either direction).
 skill rt_sw_dma(dstt, offt, nt) -> Any {
   let dst = rt_untag(dstt)
   let off = rt_untag(offt)
   let n = rt_untag(nt)
-  if off < 0 or n < 0 or off + n > 1073741824 { return rt_tag(0 - 1) }
-  if dst < 0 or dst + n > 536870912 { return rt_tag(0 - 1) }
-  let src = rt_sw_ssd() + off
-  if src == 0 { return rt_tag(0 - 1) }
-  let d = rt_sw_ram() + dst
-  do rt_sw_note((n + 31) // 32)
+  let rev = 0
+  if band(n, 2147483648) != 0 { let rev = 1 }
+  let nb = band(n, 2147483647)
+  if off < 0 or nb < 0 or off + nb > 1073741824 { return rt_tag(0 - 1) }
+  if dst < 0 or dst + nb > 536870912 { return rt_tag(0 - 1) }
+  let ram = rt_sw_ram()
+  let ssd = rt_sw_ssd()
+  if ram == 0 or ssd == 0 { return rt_tag(0 - 1) }
+  let src = ssd + off
+  let d = ram + dst
+  if rev == 1 { let src = ram + dst let d = ssd + off }
+  do rt_sw_note((nb + 31) // 32)
   if rt_jit_ready() == 1 {
     let pb = peek(gaddr(9))
     do poke(pb, d)
     do poke(pb + 8, src)
-    do poke(pb + 16, n)
+    do poke(pb + 16, nb)
     do wcallp(peek(gaddr(12)) + rt_jit_memcpy_off(), pb)
     return rt_tag(0)
   }
-  let words = n // 8
+  let words = nb // 8
   let i = 0
   while i < words {
     do poke(d + 8 * i, peek(src + 8 * i))
     let i = i + 1
   }
   let r = words * 8
-  while r < n {
+  while r < nb {
     do pokeb(d + r, peekb(src + r))
     let r = r + 1
   }
@@ -7743,6 +7752,29 @@ skill rt_sw_code_put(txt) -> Any {
     let r = r + 1
   }
   return rt_tag(4096)
+}
+# Copy a .sw file's bytes into the vRAM code region at an arbitrary base offset
+# (system layer: one resident code slot per process). -> base, or -1.
+skill rt_sw_code_put_at(txt, baset) -> Any {
+  let base = rt_untag(baset)
+  let n = peek(txt + 8)
+  if n < 32 { return rt_tag(0 - 1) }
+  if base < 0 or base + n > 536870912 { return rt_tag(0 - 1) }
+  if peekb(txt + 16) != 83 or peekb(txt + 17) != 87 or peekb(txt + 18) != 48 or peekb(txt + 19) != 49 { return rt_tag(0 - 1) }
+  let dst = rt_sw_ram() + base
+  if dst == 0 { return rt_tag(0 - 1) }
+  let words = n // 8
+  let i = 0
+  while i < words {
+    do poke(dst + 8 * i, peek(txt + 16 + 8 * i))
+    let i = i + 1
+  }
+  let r = words * 8
+  while r < n {
+    do pokeb(dst + r, peekb(txt + 16 + r))
+    let r = r + 1
+  }
+  return rt_tag(base)
 }
 
 # Load a host file straight into the vSSD buffer at offset 0 (chunked ReadFile, so a
@@ -7787,6 +7819,602 @@ skill rt_sw_steps() -> Any { return rt_tag(peek(gaddr(10))) }
 skill rt_sw_haltcode() -> Any { return rt_tag(peek(gaddr(11))) }
 skill rt_sw_ssd_size() -> Any { return rt_tag(peek(gaddr(8))) }
 
+# Set the vSSD bump floor: gaddr(31) = max(current, page). The boot sequence
+# calls this with the loaded image's page count, so the legacy rt_sw_ssd_alloc
+# can no longer hand out pages overlapping the model image. -> new floor.
+skill rt_sw_ssd_floor(paget) -> Any {
+  let p = rt_untag(paget)
+  if p < 0 { let p = 0 }
+  if peek(gaddr(31)) < p { do poke(gaddr(31), p) }
+  return rt_tag(peek(gaddr(31)))
+}
+
+# ---- system layer: memory manager (heap in vRAM, pi-system-layer-design.md §3) ----
+# Metadata at meta (a vRAM offset, sw_sys_heapmeta()): +0 free head, +8 bump,
+# +16 used, +24 peak, +32 allocs, +40 frees, +48 swap count, +56 swap next page,
+# +64 heap base, +72 heap limit, +256 swap table (64 entries x 32 B: page, size, state).
+# Block header, 32 bytes: +0 size (incl header), +8 next, +16 magic, +24 flags (0 used, 1 free).
+# The swap area is vSSD pages [258048, 262144); the filesystem owns [131403, 258048).
+skill rt_sw_mm_magic() -> Any { return 1279542093 }
+
+skill rt_sw_mm_init(metat, baset, limitt) -> Any {
+  let meta = rt_untag(metat)
+  let base = rt_untag(baset)
+  let limit = rt_untag(limitt)
+  let m = rt_sw_ram() + meta
+  if m == 0 { return rt_tag(0 - 1) }
+  do poke(m + 0, 0)
+  do poke(m + 8, base)
+  do poke(m + 16, 0)
+  do poke(m + 24, 0)
+  do poke(m + 32, 0)
+  do poke(m + 40, 0)
+  do poke(m + 48, 0)
+  do poke(m + 56, 258048)
+  do poke(m + 64, base)
+  do poke(m + 72, limit)
+  let i = 0
+  while i < 64 {
+    do poke(m + 256 + 32 * i + 16, 0)
+    let i = i + 1
+  }
+  return rt_tag(0)
+}
+
+# Allocate a raw block (header offset) of `need` bytes (incl header). -> header offset, or 0.
+skill rt_sw_mm_alloc_raw(metat, needt) -> Any {
+  let meta = rt_untag(metat)
+  let need = rt_untag(needt)
+  let m = rt_sw_ram() + meta
+  let ram = rt_sw_ram()
+  let limit = peek(m + 72)
+  let prev = 0
+  let b = peek(m + 0)
+  let guard = 0
+  while b != 0 and guard < 100000 {
+    let sz = peek(ram + b + 0)
+    if peek(ram + b + 16) != rt_sw_mm_magic() { return rt_tag(0) }
+    if sz >= need {
+      let nx = peek(ram + b + 8)
+      if prev == 0 { do poke(m + 0, nx) } else { do poke(ram + prev + 8, nx) }
+      let left = sz - need
+      if left >= 48 {
+        do poke(ram + b + 0, need)
+        let nb = b + need
+        do poke(ram + nb + 0, left)
+        do poke(ram + nb + 8, nx)
+        do poke(ram + nb + 16, rt_sw_mm_magic())
+        do poke(ram + nb + 24, 1)
+        if prev == 0 { do poke(m + 0, nb) } else { do poke(ram + prev + 8, nb) }
+      }
+      do poke(ram + b + 24, 0)
+      do poke(ram + b + 8, 0)
+      do poke(m + 16, peek(m + 16) + peek(ram + b + 0))
+      let used = peek(m + 16)
+      if used > peek(m + 24) { do poke(m + 24, used) }
+      do poke(m + 32, peek(m + 32) + 1)
+      return rt_tag(b)
+    }
+    let prev = b
+    let b = peek(ram + b + 8)
+    let guard = guard + 1
+  }
+  if guard >= 100000 { return rt_tag(0) }
+  let bump = peek(m + 8)
+  if bump + need > limit { return rt_tag(0) }
+  do poke(ram + bump + 0, need)
+  do poke(ram + bump + 8, 0)
+  do poke(ram + bump + 16, rt_sw_mm_magic())
+  do poke(ram + bump + 24, 0)
+  do poke(m + 8, bump + need)
+  do poke(m + 16, peek(m + 16) + need)
+  let used = peek(m + 16)
+  if used > peek(m + 24) { do poke(m + 24, used) }
+  do poke(m + 32, peek(m + 32) + 1)
+  return rt_tag(bump)
+}
+
+skill rt_sw_mm_alloc(metat, nt) -> Any {
+  let n = rt_untag(nt)
+  if n < 1 { let n = 1 }
+  let n = (n + 7) // 8 * 8
+  let b = rt_untag(rt_sw_mm_alloc_raw(metat, rt_tag(n + 32)))
+  if b == 0 { return rt_tag(0) }
+  return rt_tag(b + 32)
+}
+
+skill rt_sw_mm_free(metat, pt) -> Any {
+  let meta = rt_untag(metat)
+  let p = rt_untag(pt)
+  let m = rt_sw_ram() + meta
+  let ram = rt_sw_ram()
+  let base = peek(m + 64)
+  let limit = peek(m + 72)
+  if p < base + 32 or p >= limit { return rt_tag(0 - 1) }
+  let b = p - 32
+  if peek(ram + b + 16) != rt_sw_mm_magic() { return rt_tag(0 - 1) }
+  if peek(ram + b + 24) != 0 { return rt_tag(0 - 1) }
+  let sz = peek(ram + b + 0)
+  if sz < 32 or b + sz > limit { return rt_tag(0 - 1) }
+  do poke(ram + b + 24, 1)
+  do poke(ram + b + 8, peek(m + 0))
+  do poke(m + 0, b)
+  do poke(m + 16, peek(m + 16) - sz)
+  do poke(m + 40, peek(m + 40) + 1)
+  return rt_tag(0)
+}
+
+skill rt_sw_mm_page_out(metat, pt) -> Any {
+  let meta = rt_untag(metat)
+  let p = rt_untag(pt)
+  let m = rt_sw_ram() + meta
+  let ram = rt_sw_ram()
+  let base = peek(m + 64)
+  let limit = peek(m + 72)
+  if p < base + 32 or p >= limit { return rt_tag(0 - 1) }
+  let b = p - 32
+  if peek(ram + b + 16) != rt_sw_mm_magic() { return rt_tag(0 - 1) }
+  if peek(ram + b + 24) != 0 { return rt_tag(0 - 1) }
+  let sz = peek(ram + b + 0)
+  let sid = 0 - 1
+  let i = 0
+  while i < 64 {
+    if peek(m + 256 + 32 * i + 16) == 0 { let sid = i let i = 64 }
+    let i = i + 1
+  }
+  if sid < 0 { return rt_tag(0 - 1) }
+  let page = peek(m + 56)
+  if page >= 262144 { return rt_tag(0 - 1) }
+  let ssd = rt_sw_ssd()
+  if ssd == 0 { return rt_tag(0 - 1) }
+  let words = sz // 8
+  let j = 0
+  while j < words {
+    do poke(ssd + page * 4096 + 8 * j, peek(ram + b + 8 * j))
+    let j = j + 1
+  }
+  do poke(m + 256 + 32 * sid + 0, page)
+  do poke(m + 256 + 32 * sid + 8, sz)
+  do poke(m + 256 + 32 * sid + 16, 1)
+  do poke(m + 48, peek(m + 48) + 1)
+  do poke(m + 56, page + (sz + 4095) // 4096)
+  do poke(ram + b + 24, 1)
+  do poke(ram + b + 8, peek(m + 0))
+  do poke(m + 0, b)
+  do poke(m + 16, peek(m + 16) - sz)
+  do poke(m + 40, peek(m + 40) + 1)
+  return rt_tag(sid)
+}
+
+skill rt_sw_mm_page_in(metat, sidt) -> Any {
+  let meta = rt_untag(metat)
+  let sid = rt_untag(sidt)
+  let m = rt_sw_ram() + meta
+  let ram = rt_sw_ram()
+  if sid < 0 or sid >= 64 { return rt_tag(0) }
+  if peek(m + 256 + 32 * sid + 16) != 1 { return rt_tag(0) }
+  let page = peek(m + 256 + 32 * sid + 0)
+  let sz = peek(m + 256 + 32 * sid + 8)
+  let ssd = rt_sw_ssd()
+  if ssd == 0 { return rt_tag(0) }
+  let b = rt_untag(rt_sw_mm_alloc_raw(metat, rt_tag(sz)))
+  if b == 0 { return rt_tag(0) }
+  let words = (sz - 32) // 8
+  let j = 0
+  while j < words {
+    do poke(ram + b + 32 + 8 * j, peek(ssd + page * 4096 + 32 + 8 * j))
+    let j = j + 1
+  }
+  do poke(m + 256 + 32 * sid + 16, 0)
+  do poke(m + 48, peek(m + 48) - 1)
+  return rt_tag(b + 32)
+}
+
+# ---- system layer: filesystem on vSSD (pi-system-layer-design.md §4) ----
+# vSSD pages: model image [0, 131403); FS [131403, 258048); swap [258048, 262144).
+# FS page 0 (vSSD 131403): superblock. Pages 1-4: bitmap (126645 bits).
+# Page 5: root directory (64 entries x 64 B). Page 6: package file. Pages 7+: data.
+# Superblock words (byte offsets in the page): +0 magic, +4 version, +8 fs_start,
+# +12 total, +16 bitmap_page, +20 root_page, +24 pkg_page, +28 high_water (FS-relative).
+# Directory entry (64 B): +0 name (32 B), +32 type, +48 start_page (FS-relative u32),
+# +52 size (u32), +56 checksum (u32, byte sum mod 2^32).
+# Helpers take PLAIN ints (raw words); the public rt_sw_fs_* skills take tagged
+# Pi values at the boundary. All vSSD access goes through the one 4 KiB page window.
+skill rt_sw_fs_sbpage() -> Any { return 131403 }
+skill rt_sw_fs_magic() -> Any { return 826693459 }
+
+skill rt_sw_fs_rd32(page, off) -> Any {
+  let p = rt_sw_page_at(page * 4096 + off)
+  return rt_peek32(p)
+}
+
+skill rt_sw_fs_wr32(page, off, v) -> Any {
+  let p = rt_sw_page_at(page * 4096 + off)
+  do rt_poke32(p, v)
+  do rt_poke32(rt_sw_ssd() + page * 4096 + off, v)
+  return 0
+}
+
+skill rt_sw_fs_rd8(page, off) -> Any {
+  let p = rt_sw_page_at(page * 4096 + off)
+  return peekb(p)
+}
+
+skill rt_sw_fs_wr8(page, off, v) -> Any {
+  let p = rt_sw_page_at(page * 4096 + off)
+  do pokeb(p, v)
+  do pokeb(rt_sw_ssd() + page * 4096 + off, v)
+  return 0
+}
+
+# superblock word w: 0 magic, 1 version, 2 fs_start, 3 total, 4 bitmap, 5 root, 6 pkg, 7 high_water
+skill rt_sw_fs_sb(w) -> Any { return rt_sw_fs_rd32(rt_sw_fs_sbpage(), w * 4) }
+
+skill rt_sw_fs_sb_put(w, v) -> Any { return rt_sw_fs_wr32(rt_sw_fs_sbpage(), w * 4, v) }
+
+
+skill rt_sw_fs_mounted() -> Any {
+  if rt_sw_fs_sb(0) == rt_sw_fs_magic() { return rt_tag(1) }
+  return rt_tag(0)
+}
+
+# bitmap bit for FS-relative page i (0 = free, 1 = used)
+skill rt_sw_fs_bit(i) -> Any {
+  let byte = rt_sw_fs_rd8(131404 + (i // 8) // 4096, (i // 8) % 4096)
+  return band(shr(byte, i % 8), 1)
+}
+
+skill rt_sw_fs_bit_put(i, v) -> Any {
+  let bi = i // 8
+  let page = 131404 + bi // 4096
+  let off = bi % 4096
+  let b = rt_sw_fs_rd8(page, off)
+  if v == 0 {
+    let b = band(b, bxor(255, shl(1, i % 8)))
+  } else {
+    let b = bor(b, shl(1, i % 8))
+  }
+  do rt_sw_fs_wr8(page, off, b)
+  return 0
+}
+
+# first free contiguous run of npages data pages (FS-relative, >= 7). -> start page, or -1.
+skill rt_sw_fs_find_run(n) -> Any {
+  let total = rt_sw_fs_sb(3)
+  let run_start = 7
+  let run_len = 0
+  let i = 7
+  while i < total {
+    if rt_sw_fs_bit(i) == 1 {
+      let run_len = 0
+      let run_start = i + 1
+    } else {
+      let run_len = run_len + 1
+      if run_len >= n { return run_start }
+    }
+    let i = i + 1
+  }
+  return 0 - 1
+}
+
+skill rt_sw_fs_mark(start, n, used) -> Any {
+  let i = 0
+  while i < n {
+    do rt_sw_fs_bit_put(start + i, used)
+    let i = i + 1
+  }
+  if used == 1 {
+    let hw = rt_sw_fs_sb(7)
+    if start + n > hw { do rt_sw_fs_sb_put(7, start + n) }
+  }
+  return 0
+}
+
+skill rt_sw_fs_format() -> Any {
+  let sb = rt_sw_fs_sbpage()
+  do rt_sw_fs_wr32(sb, 0, rt_sw_fs_magic())
+  do rt_sw_fs_wr32(sb, 4, 1)
+  do rt_sw_fs_wr32(sb, 8, 131403)
+  do rt_sw_fs_wr32(sb, 12, 126645)
+  do rt_sw_fs_wr32(sb, 16, 131404)
+  do rt_sw_fs_wr32(sb, 20, 131408)
+  do rt_sw_fs_wr32(sb, 24, 131409)
+  do rt_sw_fs_wr32(sb, 28, 7)
+  let i = 0
+  while i < 15831 {
+    do rt_sw_fs_wr8(131404 + i // 4096, i % 4096, 0)
+    let i = i + 1
+  }
+  let i = 0
+  while i < 7 {
+    do rt_sw_fs_bit_put(i, 1)
+    let i = i + 1
+  }
+  let i = 0
+  while i < 64 {
+    do rt_sw_fs_wr8(131408, 64 * i + 32, 0)
+    let i = i + 1
+  }
+  return rt_tag(0)
+}
+
+# entry index for name, or -1. namet is a Pi text object (a pointer, used directly).
+skill rt_sw_fs_dir_find(namet) -> Any {
+  let n = peek(namet + 8)
+  if n < 1 or n > 31 { return rt_tag(0 - 1) }
+  let root = rt_sw_fs_sb(5)
+  let i = 0
+  while i < 64 {
+    if rt_sw_fs_rd8(root, 64 * i + 32) != 0 {
+      let match = 1
+      let j = 0
+      while j < n {
+        if rt_sw_fs_rd8(root, 64 * i + j) != peekb(namet + 16 + j) { let match = 0 }
+        let j = j + 1
+      }
+      if match == 1 and rt_sw_fs_rd8(root, 64 * i + n) == 0 { return rt_tag(i) }
+    }
+    let i = i + 1
+  }
+  return rt_tag(0 - 1)
+}
+
+skill rt_sw_fs_dir_free() -> Any {
+  let root = rt_sw_fs_sb(5)
+  let i = 0
+  while i < 64 {
+    if rt_sw_fs_rd8(root, 64 * i + 32) == 0 { return rt_tag(i) }
+    let i = i + 1
+  }
+  return rt_tag(0 - 1)
+}
+
+skill rt_sw_fs_create(namet, typet) -> Any {
+  if rt_untag(rt_sw_fs_dir_find(namet)) >= 0 { return rt_tag(0 - 1) }
+  let idx = rt_untag(rt_sw_fs_dir_free())
+  if idx < 0 { return rt_tag(0 - 1) }
+  let root = rt_sw_fs_sb(5)
+  let n = peek(namet + 8)
+  let j = 0
+  while j < n {
+    do rt_sw_fs_wr8(root, 64 * idx + j, peekb(namet + 16 + j))
+    let j = j + 1
+  }
+  do rt_sw_fs_wr8(root, 64 * idx + n, 0)
+  do rt_sw_fs_wr8(root, 64 * idx + 32, rt_untag(typet))
+  do rt_sw_fs_wr32(root, 64 * idx + 48, 0)
+  do rt_sw_fs_wr32(root, 64 * idx + 52, 0)
+  do rt_sw_fs_wr32(root, 64 * idx + 56, 0)
+  return rt_tag(0)
+}
+
+skill rt_sw_fs_write(namet, bytest) -> Any {
+  let idx = rt_untag(rt_sw_fs_dir_find(namet))
+  if idx < 0 { return rt_tag(0 - 1) }
+  let n = peek(bytest + 8)
+  if n < 0 { return rt_tag(0 - 1) }
+  let npages = (n + 4095) // 4096
+  let root = rt_sw_fs_sb(5)
+  let old_start = rt_sw_fs_rd32(root, 64 * idx + 48)
+  let old_size = rt_sw_fs_rd32(root, 64 * idx + 52)
+  let old_pages = (old_size + 4095) // 4096
+  let start = 0
+  if npages > 0 {
+    let start = rt_sw_fs_find_run(npages)
+    if start < 0 { return rt_tag(0 - 1) }
+    do rt_sw_fs_mark(start, npages, 1)
+  }
+  if old_pages > 0 { do rt_sw_fs_mark(old_start, old_pages, 0) }
+  let sum = 0
+  let i = 0
+  while i < n {
+    let b = rt_untag(peek(bytest + 16 + 8 * i))
+    let page = 131403 + start + i // 4096
+    do rt_sw_fs_wr8(page, i % 4096, b)
+    let sum = (sum + b) % 4294967296
+    let i = i + 1
+  }
+  do rt_sw_fs_wr32(root, 64 * idx + 48, start)
+  do rt_sw_fs_wr32(root, 64 * idx + 52, n)
+  do rt_sw_fs_wr32(root, 64 * idx + 56, sum)
+  return rt_tag(n)
+}
+
+skill rt_sw_fs_read(namet) -> Any {
+  let idx = rt_untag(rt_sw_fs_dir_find(namet))
+  if idx < 0 { return 0 }
+  let root = rt_sw_fs_sb(5)
+  let start = rt_sw_fs_rd32(root, 64 * idx + 48)
+  let n = rt_sw_fs_rd32(root, 64 * idx + 52)
+  let want = rt_sw_fs_rd32(root, 64 * idx + 56)
+  let out = rt_list_new(n)
+  let sum = 0
+  let i = 0
+  while i < n {
+    let b = rt_sw_fs_rd8(131403 + start + i // 4096, i % 4096)
+    do poke(out + 16 + 8 * i, rt_tag(b))
+    let sum = (sum + b) % 4294967296
+    let i = i + 1
+  }
+  if sum != want { return 0 }
+  return out
+}
+
+skill rt_sw_fs_delete(namet) -> Any {
+  let idx = rt_untag(rt_sw_fs_dir_find(namet))
+  if idx < 0 { return rt_tag(0 - 1) }
+  let root = rt_sw_fs_sb(5)
+  let start = rt_sw_fs_rd32(root, 64 * idx + 48)
+  let size = rt_sw_fs_rd32(root, 64 * idx + 52)
+  let pages = (size + 4095) // 4096
+  if pages > 0 { do rt_sw_fs_mark(start, pages, 0) }
+  do rt_sw_fs_wr8(root, 64 * idx + 32, 0)
+  return rt_tag(0)
+}
+
+skill rt_sw_fs_list() -> Any {
+  let root = rt_sw_fs_sb(5)
+  let out = rt_list_new(64)
+  let count = 0
+  let i = 0
+  while i < 64 {
+    if rt_sw_fs_rd8(root, 64 * i + 32) != 0 {
+      let n = 0
+      while n < 32 and rt_sw_fs_rd8(root, 64 * i + n) != 0 { let n = n + 1 }
+      let t = rt_text_new(n)
+      let j = 0
+      while j < n {
+        do pokeb(t + 16 + j, rt_sw_fs_rd8(root, 64 * i + j))
+        let j = j + 1
+      }
+      do poke(out + 16 + 8 * count, t)
+      let count = count + 1
+    }
+    let i = i + 1
+  }
+  let res = rt_list_new(count)
+  let k = 0
+  while k < count {
+    do poke(res + 16 + 8 * k, peek(out + 16 + 8 * k))
+    let k = k + 1
+  }
+  return res
+}
+
+skill rt_sw_fs_stat(namet) -> Any {
+  let idx = rt_untag(rt_sw_fs_dir_find(namet))
+  if idx < 0 { return 0 }
+  let root = rt_sw_fs_sb(5)
+  let out = rt_list_new(4)
+  do poke(out + 16 + 0, rt_tag(rt_sw_fs_rd8(root, 64 * idx + 32)))
+  let size = rt_sw_fs_rd32(root, 64 * idx + 52)
+  do poke(out + 16 + 8, rt_tag(size))
+  do poke(out + 16 + 16, rt_tag((size + 4095) // 4096))
+  do poke(out + 16 + 24, rt_tag(rt_sw_fs_rd32(root, 64 * idx + 56)))
+  return out
+}
+
+# FS start page of a file (for the package table's sw_start/json_start).
+# -> start page, or -1 if the file does not exist.
+skill rt_sw_fs_start(namet) -> Any {
+  let idx = rt_untag(rt_sw_fs_dir_find(namet))
+  if idx < 0 { return rt_tag(0 - 1) }
+  let root = rt_sw_fs_sb(5)
+  return rt_tag(rt_sw_fs_rd32(root, 64 * idx + 48))
+}
+
+# Driver-friendly 32-bit vRAM access (rt_poke32/rt_peek32 take raw
+# addresses; these take vRAM offsets and tagged Pi ints).
+skill rt_sw_poke32(offt, valt) -> Any {
+  do rt_poke32(rt_sw_ram() + rt_untag(offt), rt_untag(valt))
+  return rt_tag(0)
+}
+
+skill rt_sw_peek32(offt) -> Any {
+  return rt_tag(rt_peek32(rt_sw_ram() + rt_untag(offt)))
+}
+
+# Build a Pi text from a list of byte ints (binary-safe: raw bytes,
+# not UTF-8 code points). The driver cannot do this: rt_chr encodes
+# bytes >= 128 as multi-byte UTF-8. -> text.
+skill rt_sw_list_to_text(listt) -> Any {
+  let n = peek(listt + 8)
+  let t = rt_text_new(n)
+  let i = 0
+  while i < n {
+    do pokeb(t + 16 + i, rt_untag(peek(listt + 16 + 8 * i)))
+    let i = i + 1
+  }
+  return t
+}
+
+# Write the vSSD buffer [0, high_water) back to a host file (chunked WriteFile,
+# mirror of rt_sw_ssd_load). high_water = max(image size, FS end). -> bytes written, or -1.
+skill rt_sw_ssd_save(patht) -> Any {
+  let img = peek(gaddr(8))
+  let hw = img
+  let fsend = 0
+  if rt_sw_fs_sb(0) == rt_sw_fs_magic() { let fsend = (131403 + rt_sw_fs_sb(7)) * 4096 }
+  if fsend > hw { let hw = fsend }
+  let h = wcall("CreateFileA", rt_cstr(patht), 1073741824, 0, 0, 2, 128, 0)
+  if h == 0 - 1 { return rt_tag(0 - 1) }
+  let base = rt_sw_ssd()
+  if base == 0 { do wcall("CloseHandle", h) return rt_tag(0 - 1) }
+  let done = 0
+  while done < hw {
+    let want = hw - done
+    if want > 16777216 { let want = 16777216 }
+    do poke(gaddr(2), 0)
+    do wcall("WriteFile", h, base + done, want, gaddr(2), 0)
+    let got = peek(gaddr(2)) % 4294967296
+    if got == 0 { let done = hw }
+    if got != 0 { let done = done + got }
+  }
+  do wcall("CloseHandle", h)
+  return rt_tag(hw)
+}
+
+# ---- system layer: scheduler (S4) - partition checks + vRAM copy ----
+# A partition is 8 u64s at a host pointer: [code_lo, code_hi, data_lo,
+# data_hi, stack_lo, stack_hi, vssd_lo, vssd_hi] (vSSD bounds in pages).
+# The shared low region [0, 69632) is a machine constant: args (2048),
+# code slot 0 (4096), descriptors (12288), and the 4 KiB scratch page at
+# 65536 where S3 packages write their output cell.
+
+# -> 1 iff the whole [addr, addr+n) lies in ONE allowed interval
+# (low / code / data / stack). n == 0 is ok iff addr itself is in range.
+skill rt_sw_part_ok(partt, addrt, nt) -> Any {
+  let part = rt_untag(partt)
+  let addr = rt_untag(addrt)
+  let n = rt_untag(nt)
+  if n < 0 { return rt_tag(0) }
+  let end = addr + n
+  if addr >= 0 and end <= 69632 { return rt_tag(1) }
+  if addr >= peek(part + 0) and end <= peek(part + 8) { return rt_tag(1) }
+  if addr >= peek(part + 16) and end <= peek(part + 24) { return rt_tag(1) }
+  if addr >= peek(part + 32) and end <= peek(part + 40) { return rt_tag(1) }
+  return rt_tag(0)
+}
+
+# -> 1 iff the descriptor struct at daddr (48 B) is addressable AND its
+# buffer [base, base+rows*cols*4) is addressable. The struct is checked
+# BEFORE any of its fields are read, so a wild descriptor address faults
+# instead of segfaulting the host.
+skill rt_sw_desc_ok(partt, ramt, daddrt) -> Any {
+  let part = rt_untag(partt)
+  let ram = rt_untag(ramt)
+  let d = rt_untag(daddrt)
+  if rt_untag(rt_sw_part_ok(partt, rt_tag(d), rt_tag(48))) != 1 { return rt_tag(0) }
+  let base = peek(ram + d)
+  let rows = peek(ram + d + 16)
+  let cols = peek(ram + d + 24)
+  if rows < 0 or cols < 0 or rows > 16777216 or cols > 16777216 { return rt_tag(0) }
+  let nbytes = rows * cols * 4
+  if rt_untag(rt_sw_part_ok(partt, rt_tag(base), rt_tag(nbytes))) != 1 { return rt_tag(0) }
+  return rt_tag(1)
+}
+
+# vRAM -> vRAM byte copy (word loop + byte tail). Offsets are vRAM offsets.
+skill rt_sw_memcpy(dstt, srct, nt) -> Any {
+  let dst = rt_untag(dstt)
+  let src = rt_untag(srct)
+  let n = rt_untag(nt)
+  let ram = rt_sw_ram()
+  if ram == 0 { return rt_tag(0) }
+  let words = n // 8
+  let i = 0
+  while i < words {
+    do poke(ram + dst + 8 * i, peek(ram + src + 8 * i))
+    let i = i + 1
+  }
+  let r = words * 8
+  while r < n {
+    do pokeb(ram + dst + r, peekb(ram + src + r))
+    let r = r + 1
+  }
+  return rt_tag(0)
+}
+
 # The Softwell executor: run machine code at vRAM offset `entry` for at most
 # `budget` instructions. Registers r0..r31 live in a 256-byte array; r0 reads 0.
 # The machine stack lives at the top of vRAM (sp is a vRAM offset, starts at the
@@ -7795,20 +8423,25 @@ skill rt_sw_ssd_size() -> Any { return rt_tag(peek(gaddr(8))) }
 # above; vCPU opcodes 0x0D-0x16 (AND/OR/XOR/SHL/SHR/DIV/MOD/JNZ/SLT/SEQ)
 # landed with M4. Unimplemented opcodes (VERIFY, INSTALL, YIELD, SPAWN)
 # halt with status 2 until their milestone lands them.
-skill rt_sw_exec(entryt, budgett) -> Any {
-  let entry = rt_untag(entryt)
+skill rt_sw_exec_loop(regst, ramt, budgett, pct, spt, partt, outt) -> Any {
+  let regs = rt_untag(regst)
+  let ram = rt_untag(ramt)
   let budget = rt_untag(budgett)
-  let ram = rt_sw_ram()
-  if ram == 0 { return rt_tag(3) }
+  let pc = rt_untag(pct)
+  let sp = rt_untag(spt)
+  let part = rt_untag(partt)
+  let out = rt_untag(outt)
+  if ram == 0 {
+    do poke(out + 0, 3)
+    do poke(out + 8, pc)
+    do poke(out + 16, sp)
+    do poke(out + 24, 0)
+    return rt_tag(3)
+  }
   let ramsize = 536870912
-  let regs = rt_alloc(256)
-  let i = 0
-  while i < 32 { do poke(regs + 8 * i, 0) let i = i + 1 }
+  let steps = 0
   do poke(gaddr(10), 0)
   do poke(gaddr(11), 0)
-  let sp = ramsize
-  let pc = entry
-  let steps = 0
   let status = 0
   let running = 1
   let w = 0
@@ -7824,7 +8457,7 @@ skill rt_sw_exec(entryt, budgett) -> Any {
   while running == 1 {
     if steps >= budget { let status = 1 let running = 0 }
     if running == 1 {
-      if pc < 0 or pc + 8 > ramsize { let status = 3 let running = 0 }
+      if pc < peek(part + 0) or pc + 8 > peek(part + 8) { let status = 3 let running = 0 }
     }
     if running == 1 {
       let w = peek(ram + pc)
@@ -7847,14 +8480,14 @@ skill rt_sw_exec(entryt, budgett) -> Any {
         if op == 2 { if dst != 0 { do poke(regs + 8 * dst, imm) } let handled = 1 }
         if op == 3 {
           let a = peek(regs + 8 * sa) + imm
-          if a < 0 or a + 8 > ramsize { let status = 3 let running = 0 } else {
+          if rt_untag(rt_sw_part_ok(rt_tag(part), rt_tag(a), rt_tag(8))) != 1 { let status = 3 let running = 0 } else {
             if dst != 0 { do poke(regs + 8 * dst, peek(ram + a)) }
           }
           let handled = 1
         }
         if op == 4 {
           let a = peek(regs + 8 * sa) + imm
-          if a < 0 or a + 8 > ramsize { let status = 3 let running = 0 } else {
+          if rt_untag(rt_sw_part_ok(rt_tag(part), rt_tag(a), rt_tag(8))) != 1 { let status = 3 let running = 0 } else {
             do poke(ram + a, peek(regs + 8 * sb))
           }
           let handled = 1
@@ -7866,14 +8499,14 @@ skill rt_sw_exec(entryt, budgett) -> Any {
         if op == 9 { if peek(regs + 8 * sa) == 0 { let next = imm } let handled = 1 }
         if op == 10 {
           let sp = sp - 8
-          if sp < 8192 { let status = 3 let running = 0 } else {
+          if sp < peek(part + 32) { let status = 3 let running = 0 } else {
             do poke(ram + sp, pc + 8)
             let next = imm
           }
           let handled = 1
         }
         if op == 11 {
-          if sp + 8 > ramsize { let status = 3 let running = 0 } else {
+          if sp + 8 > peek(part + 40) { let status = 3 let running = 0 } else {
             let next = peek(ram + sp)
             let sp = sp + 8
           }
@@ -7915,27 +8548,53 @@ skill rt_sw_exec(entryt, budgett) -> Any {
         if op == 32 {
           let d = peek(regs + 8 * dst)
           let o = peek(regs + 8 * sa)
-          # rt_tag(0) is 1: DMA returns 1 on success, -1 on failure.
-          let r = rt_sw_dma(rt_tag(d), rt_tag(o), rt_tag(imm))
-          if r != 1 { let status = 3 let running = 0 }
+          let rev = 0
+          if band(imm, 2147483648) != 0 { let rev = 1 }
+          let nb = band(imm, 2147483647)
+          let ok = 1
+          if nb > 0 {
+            let ok = rt_untag(rt_sw_part_ok(rt_tag(part), rt_tag(d), rt_tag(nb)))
+            if ok == 1 {
+              let vlo = peek(part + 48) * 4096
+              let vhi = peek(part + 56) * 4096
+              if o < vlo or o + nb > vhi { let ok = 0 }
+              if rev == 1 {
+                if o < peek(gaddr(31)) * 4096 { let ok = 0 }
+              }
+            }
+          }
+          if ok != 1 { let status = 3 let running = 0 } else {
+            # rt_tag(0) is 1: DMA returns 1 on success, -1 on failure.
+            let r = rt_sw_dma(rt_tag(d), rt_tag(o), rt_tag(imm))
+            if r != 1 { let status = 3 let running = 0 }
+          }
           let handled = 1
         }
         if op == 33 {
           let yd = peek(regs + 8 * dst)
           let wd = peek(regs + 8 * sa)
           let xd = peek(regs + 8 * sb)
+          let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(yd)))
+          if ok == 1 { let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(wd))) }
+          if ok == 1 { let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(xd))) }
+          if ok != 1 { let status = 3 let running = 0 } else {
           let Y = ram + peek(ram + yd)
           let W = ram + peek(ram + wd)
           let X = ram + peek(ram + xd)
           let M = peek(ram + wd + 16)
           let K = peek(ram + wd + 24)
           do rt_sw_matvec_f32(rt_tag(W), rt_tag(X), rt_tag(Y), rt_tag(M), rt_tag(K))
+          }
           let handled = 1
         }
         if op == 34 {
           let cd = peek(regs + 8 * dst)
           let ad = peek(regs + 8 * sa)
           let bd = peek(regs + 8 * sb)
+          let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(cd)))
+          if ok == 1 { let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(ad))) }
+          if ok == 1 { let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(bd))) }
+          if ok != 1 { let status = 3 let running = 0 } else {
           let C = ram + peek(ram + cd)
           let A = ram + peek(ram + ad)
           let B = ram + peek(ram + bd)
@@ -7943,54 +8602,78 @@ skill rt_sw_exec(entryt, budgett) -> Any {
           let K = peek(ram + ad + 24)
           let N = peek(ram + bd + 24)
           do rt_sw_matmat_f32(rt_tag(A), rt_tag(B), rt_tag(C), rt_tag(M), rt_tag(K), rt_tag(N))
+          }
           let handled = 1
         }
         if op == 35 {
           let yd = peek(regs + 8 * dst)
           let xd = peek(regs + 8 * sa)
           let wd = peek(regs + 8 * sb)
+          let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(yd)))
+          if ok == 1 { let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(xd))) }
+          if ok == 1 { let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(wd))) }
+          if ok != 1 { let status = 3 let running = 0 } else {
           let Y = ram + peek(ram + yd)
           let X = ram + peek(ram + xd)
           let W = ram + peek(ram + wd)
           let n = peek(ram + xd + 16)
           do rt_sw_rmsn_f32(rt_tag(X), rt_tag(W), rt_tag(Y), rt_tag(n), rt_tag(imm))
+          }
           let handled = 1
         }
         if op == 36 {
           let yd = peek(regs + 8 * dst)
           let ad = peek(regs + 8 * sa)
           let bd = peek(regs + 8 * sb)
+          let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(yd)))
+          if ok == 1 { let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(ad))) }
+          if ok == 1 { let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(bd))) }
+          if ok != 1 { let status = 3 let running = 0 } else {
           let Y = ram + peek(ram + yd)
           let A = ram + peek(ram + ad)
           let B = ram + peek(ram + bd)
           let n = peek(ram + ad + 16)
           do rt_sw_vadd_f32(rt_tag(A), rt_tag(B), rt_tag(Y), rt_tag(n))
+          }
           let handled = 1
         }
         if op == 37 {
           let yd = peek(regs + 8 * dst)
           let gd = peek(regs + 8 * sa)
           let ud = peek(regs + 8 * sb)
+          let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(yd)))
+          if ok == 1 { let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(gd))) }
+          if ok == 1 { let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(ud))) }
+          if ok != 1 { let status = 3 let running = 0 } else {
           let Y = ram + peek(ram + yd)
           let G = ram + peek(ram + gd)
           let U = ram + peek(ram + ud)
           let n = peek(ram + gd + 16)
           do rt_sw_silumul_f32(rt_tag(G), rt_tag(U), rt_tag(Y), rt_tag(n))
+          }
           let handled = 1
         }
         if op == 38 {
           let yd = peek(regs + 8 * dst)
           let xd = peek(regs + 8 * sa)
+          let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(yd)))
+          if ok == 1 { let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(xd))) }
+          if ok != 1 { let status = 3 let running = 0 } else {
           let Y = ram + peek(ram + yd)
           let X = ram + peek(ram + xd)
           let n = peek(ram + xd + 16)
           do rt_sw_softmax_f32(rt_tag(X), rt_tag(Y), rt_tag(n))
+          }
           let handled = 1
         }
         if op == 39 {
           let yd = peek(regs + 8 * dst)
           let qd = peek(regs + 8 * sa)
           let kd = peek(regs + 8 * sb)
+          let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(yd)))
+          if ok == 1 { let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(qd))) }
+          if ok == 1 { let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(kd))) }
+          if ok != 1 { let status = 3 let running = 0 } else {
           let Y = ram + peek(ram + yd)
           let Q = ram + peek(ram + qd)
           let KV = ram + peek(ram + kd)
@@ -8003,25 +8686,63 @@ skill rt_sw_exec(entryt, budgett) -> Any {
           if D == 0 or T == 0 or H == 0 or KVH == 0 { let status = 2 let running = 0 } else {
             do rt_sw_attn_gqa(rt_tag(Q), rt_tag(KV), rt_tag(Y), rt_tag(D), rt_tag(T), rt_tag(H), rt_tag(KVH), rt_tag(qpos), rt_tag(cap))
           }
+          }
           let handled = 1
         }
         if op == 40 {
           let yd = peek(regs + 8 * dst)
           let td = peek(regs + 8 * sa)
+          let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(yd)))
+          if ok == 1 { let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(td))) }
+          if ok == 1 { let ok = rt_untag(rt_sw_part_ok(rt_tag(part), rt_tag(peek(regs + 8 * sb)), rt_tag(8))) }
+          if ok != 1 { let status = 3 let running = 0 } else {
           let Y = ram + peek(ram + yd)
           let T = ram + peek(ram + td)
           let d = peek(ram + td + 24)
           let id = peek(ram + peek(regs + 8 * sb))
           do rt_sw_embed_f32(rt_tag(T), rt_tag(id), rt_tag(Y), rt_tag(d))
+          }
           let handled = 1
         }
         if op == 41 {
           let xd = peek(regs + 8 * dst)
+          let ok = rt_untag(rt_sw_desc_ok(rt_tag(part), rt_tag(ram), rt_tag(xd)))
+          if ok == 1 { let ok = rt_untag(rt_sw_part_ok(rt_tag(part), rt_tag(peek(regs + 8 * sb)), rt_tag(8))) }
+          if ok != 1 { let status = 3 let running = 0 } else {
           let X = ram + peek(ram + xd)
           let T = peek(ram + xd + 16)
           let H = peek(ram + xd + 24) // imm
           let poff = peek(ram + peek(regs + 8 * sb))
           do rt_sw_rope_f32(rt_tag(X), rt_tag(T), rt_tag(imm), rt_tag(H), rt_tag(poff))
+          }
+          let handled = 1
+        }
+        if op == 48 {
+          let e = peek(regs + 8 * sa)
+          let c = peek(regs + 8 * sb)
+          let v = rt_untag(rt_sw_verify(rt_tag(e), rt_tag(c)))
+          if dst != 0 { do poke(regs + 8 * dst, v) }
+          let handled = 1
+        }
+        if op == 49 {
+          let c = peek(regs + 8 * sb)
+          let v = rt_untag(rt_sw_install_check(rt_tag(c)))
+          if dst != 0 { do poke(regs + 8 * dst, v) }
+          let handled = 1
+        }
+        if op == 50 {
+          let status = 4
+          let pc = next
+          let running = 0
+          let handled = 1
+        }
+        if op == 51 {
+          let e = peek(regs + 8 * sa)
+          let prio = band(imm, 65535)
+          let ph = band(shr(imm, 16), 3)
+          if ph == 0 { let ph = 3 }
+          let pid = rt_untag(rt_sw_sched_spawn(rt_tag(e), rt_tag(prio), rt_tag(ph)))
+          if dst != 0 { do poke(regs + 8 * dst, pid) }
           let handled = 1
         }
         if handled == 0 { let status = 2 let running = 0 }
@@ -8033,7 +8754,875 @@ skill rt_sw_exec(entryt, budgett) -> Any {
       }
     }
   }
+  do poke(out + 0, status)
+  do poke(out + 8, pc)
+  do poke(out + 16, sp)
+  do poke(out + 24, steps)
   return rt_tag(status)
+}
+
+# The single-program path (existing behavior): fresh registers, the full
+# vRAM partition, sp at the top of vRAM. Every existing golden runs here.
+skill rt_sw_exec(entryt, budgett) -> Any {
+  let entry = rt_untag(entryt)
+  let budget = rt_untag(budgett)
+  let ram = rt_sw_ram()
+  if ram == 0 { return rt_tag(3) }
+  let ramsize = 536870912
+  let regs = rt_alloc(256)
+  let i = 0
+  while i < 32 { do poke(regs + 8 * i, 0) let i = i + 1 }
+  let part = rt_alloc(64)
+  do poke(part + 0, 0)
+  do poke(part + 8, ramsize)
+  do poke(part + 16, 0)
+  do poke(part + 24, ramsize)
+  do poke(part + 32, 8192)
+  do poke(part + 40, ramsize)
+  do poke(part + 48, 0)
+  do poke(part + 56, 262144)
+  let out = rt_alloc(32)
+  let st = rt_sw_exec_loop(rt_tag(regs), rt_tag(ram), budgett, rt_tag(entry), rt_tag(ramsize), rt_tag(part), rt_tag(out))
+  return st
+}
+
+# Resume a process: entry is a vRAM offset of a process-table entry (or any
+# entry-shaped struct). Loads [pc, sp, regs] from the entry, runs the shared
+# loop under the entry's partition, writes back [pc, sp, regs, steps_used,
+# last_status]. Returns the tagged status.
+skill rt_sw_exec2(entryt, budgett) -> Any {
+  let entry = rt_untag(entryt)
+  let budget = rt_untag(budgett)
+  let ram = rt_sw_ram()
+  if ram == 0 { return rt_tag(3) }
+  let regs = rt_alloc(256)
+  let i = 0
+  while i < 32 { do poke(regs + 8 * i, peek(ram + entry + 8 * i)) let i = i + 1 }
+  let pc = peek(ram + entry + 256)
+  let sp = peek(ram + entry + 264)
+  let part = rt_alloc(64)
+  do poke(part + 0, peek(ram + entry + 280))
+  do poke(part + 8, peek(ram + entry + 288))
+  do poke(part + 16, peek(ram + entry + 296))
+  do poke(part + 24, peek(ram + entry + 304))
+  do poke(part + 32, peek(ram + entry + 416))
+  do poke(part + 40, peek(ram + entry + 424))
+  do poke(part + 48, peek(ram + entry + 312))
+  do poke(part + 56, peek(ram + entry + 320))
+  let out = rt_alloc(32)
+  let st = rt_sw_exec_loop(rt_tag(regs), rt_tag(ram), budgett, rt_tag(pc), rt_tag(sp), rt_tag(part), rt_tag(out))
+  let npc = peek(out + 8)
+  let nsp = peek(out + 16)
+  let nsteps = peek(out + 24)
+  do poke(ram + entry + 256, npc)
+  do poke(ram + entry + 264, nsp)
+  let i = 0
+  while i < 32 { do poke(ram + entry + 8 * i, peek(regs + 8 * i)) let i = i + 1 }
+  do poke(ram + entry + 368, peek(ram + entry + 368) + nsteps)
+  do poke(ram + entry + 432, rt_untag(st))
+  return st
+}
+
+# ---- system layer: scheduler (S4, pi-system-layer-design.md §6) ----
+# Process table: 8 entries x 512 B at vRAM 268439552 (sw_sys_ptab()).
+# Entry: regs +0 (256 B), pc +256, sp +264, state +272 (0 free, 1 ready,
+# 2 running, 3 done, 4 faulted, 5 blocked, 6 created), code_base +280,
+# code_limit +288, data_base +296, data_limit +304, vssd_base +312,
+# vssd_limit +320 (pages), priority +328, phase_mask +336, args_len +344,
+# desc_base +352, desc_len +360, steps_used +368, entry +376, name +384,
+# save_base +392, save_len +400, wake_tick +408, stack_base +416,
+# stack_limit +424, last_status +432. Control block: last_pid +400,
+# verify_last_status +408, verify_faults +416. Sandbox entry + snapshots
+# live in the system-region spare (cert struct 269000704, snap low
+# 269001728, snap code 269071360, sandbox entry 269136896).
+
+# Clear the process table and the scheduler control fields. Called once
+# from sys_boot (which returns early on a second call, so a reboot never
+# wipes live processes).
+skill rt_sw_sched_init() -> Any {
+  let ram = rt_sw_ram()
+  if ram == 0 { return rt_tag(0) }
+  let ptab = ram + 268439552
+  let i = 0
+  while i < 4096 {
+    do poke(ptab + 8 * i, 0)
+    let i = i + 1
+  }
+  let ctrl = ram + 268435456
+  do poke(ctrl + 32, 0 - 1)
+  do poke(ctrl + 40, 0)
+  do poke(ctrl + 48, 0)
+  do poke(ctrl + 400, 0 - 1)
+  return rt_tag(0)
+}
+
+# Copy the resident args block [2048, 2048+alen) and the descriptor window
+# [dbase, dbase+dlen) into the process's save area (save_base).
+skill rt_sw_ctx_save(entryt) -> Any {
+  let entry = rt_untag(entryt)
+  let ram = rt_sw_ram()
+  if ram == 0 { return rt_tag(0) }
+  let save = peek(ram + entry + 392)
+  let alen = peek(ram + entry + 344)
+  let dbase = peek(ram + entry + 352)
+  let dlen = peek(ram + entry + 360)
+  do rt_sw_memcpy(rt_tag(save), rt_tag(2048), rt_tag(alen))
+  do rt_sw_memcpy(rt_tag(save + alen), rt_tag(dbase), rt_tag(dlen))
+  return rt_tag(0)
+}
+
+# Restore the args block and the descriptor window from the save area.
+skill rt_sw_ctx_restore(entryt) -> Any {
+  let entry = rt_untag(entryt)
+  let ram = rt_sw_ram()
+  if ram == 0 { return rt_tag(0) }
+  let save = peek(ram + entry + 392)
+  let alen = peek(ram + entry + 344)
+  let dbase = peek(ram + entry + 352)
+  let dlen = peek(ram + entry + 360)
+  do rt_sw_memcpy(rt_tag(2048), rt_tag(save), rt_tag(alen))
+  do rt_sw_memcpy(rt_tag(dbase), rt_tag(save + alen), rt_tag(dlen))
+  return rt_tag(0)
+}
+
+# Create a process entry. plist is a Pi list [slot, data_base, data_size,
+# save_base, desclen, priority, phase, vssd_base, vssd_limit]. The entry
+# starts in state 6 (created); the driver readies it with
+# rt_sw_sched_ready after writing args/descriptors. -> pid, or -1.
+skill rt_sw_sched_spawn_entry(entryt, plistt) -> Any {
+  let entry = rt_untag(entryt)
+  let plist = plistt
+  let ram = rt_sw_ram()
+  if ram == 0 { return rt_tag(0 - 1) }
+  let slot = rt_untag(peek(plist + 16))
+  let dbase = rt_untag(peek(plist + 24))
+  let dsize = rt_untag(peek(plist + 32))
+  let save = rt_untag(peek(plist + 40))
+  let dlen = rt_untag(peek(plist + 48))
+  let prio = rt_untag(peek(plist + 56))
+  let phase = rt_untag(peek(plist + 64))
+  let vlo = rt_untag(peek(plist + 72))
+  let vhi = rt_untag(peek(plist + 80))
+  if slot < 0 or slot > 7 { return rt_tag(0 - 1) }
+  let ptab = ram + 268439552
+  let pid = 0 - 1
+  let i = 0
+  while i < 8 {
+    let st = peek(ptab + 512 * i + 272)
+    if st == 0 or st == 3 { let pid = i let i = 8 }
+    let i = i + 1
+  }
+  if pid < 0 { return rt_tag(0 - 1) }
+  let e = ptab + 512 * pid
+  let cbase = 268472320 + slot * 65536
+  let sbase = 503316480 + pid * 4194304
+  let i = 0
+  while i < 32 { do poke(e + 8 * i, 0) let i = i + 1 }
+  do poke(e + 256, entry)
+  do poke(e + 264, sbase + 4194304)
+  do poke(e + 272, 6)
+  do poke(e + 280, cbase)
+  do poke(e + 288, cbase + 65536)
+  do poke(e + 296, dbase)
+  do poke(e + 304, dbase + dsize)
+  do poke(e + 312, vlo)
+  do poke(e + 320, vhi)
+  do poke(e + 328, prio)
+  do poke(e + 336, phase)
+  do poke(e + 344, 2048)
+  do poke(e + 352, 12288)
+  do poke(e + 360, dlen)
+  do poke(e + 368, 0)
+  do poke(e + 376, entry)
+  do poke(e + 384, 0)
+  do poke(e + 392, save)
+  do poke(e + 400, 2048 + dlen)
+  do poke(e + 408, 0)
+  do poke(e + 416, sbase)
+  do poke(e + 424, sbase + 4194304)
+  do poke(e + 432, 0)
+  return rt_tag(pid)
+}
+
+# Snapshot the resident args/descriptors into pid's save area and mark it
+# ready. The driver calls this after writing the process's args and
+# descriptors. -> 0 ok, -1 if the pid is not in state 6 (created).
+skill rt_sw_sched_ready(pidt) -> Any {
+  let pid = rt_untag(pidt)
+  let ram = rt_sw_ram()
+  if ram == 0 { return rt_tag(0 - 1) }
+  if pid < 0 or pid > 7 { return rt_tag(0 - 1) }
+  let e = ram + 268439552 + 512 * pid
+  if peek(e + 272) != 6 { return rt_tag(0 - 1) }
+  do rt_sw_ctx_save(rt_tag(268439552 + 512 * pid))
+  do poke(e + 272, 1)
+  return rt_tag(0)
+}
+
+# The scheduler loop. Runs until no process is ready or the outer budget
+# (instructions, across all processes) is spent. Picks the highest
+# priority among ready + phase-eligible processes; ties go round-robin
+# from the last-run pid. YIELD with r2 > 0 sleeps that many ticks.
+# Returns a Pi list [ticks, ran, done, faulted].
+skill rt_sw_sched(budgett) -> Any {
+  let budget = rt_untag(budgett)
+  let ram = rt_sw_ram()
+  if ram == 0 { return rt_tag(0) }
+  let ctrl = ram + 268435456
+  let ptab = ram + 268439552
+  let phase = peek(ctrl + 16)
+  let quantum = peek(ctrl + 24)
+  if quantum < 1 { let quantum = 1 }
+  let ticks = peek(ctrl + 48)
+  let last = peek(ctrl + 400)
+  let spent = 0
+  let ran = 0
+  let done = 0
+  let faulted = 0
+  let cur = 0 - 1
+  while spent < budget {
+    let i = 0
+    while i < 8 {
+      let e = ptab + 512 * i
+      if peek(e + 272) == 5 {
+        if peek(e + 408) <= ticks { do poke(e + 272, 1) }
+      }
+      let i = i + 1
+    }
+    let best = 0 - 1
+    let bestprio = 0 - 1
+    let i = 0
+    while i < 8 {
+      let pid = (last + 1 + i) % 8
+      let e = ptab + 512 * pid
+      if peek(e + 272) == 1 {
+        if band(peek(e + 336), phase) != 0 {
+          let pr = peek(e + 328)
+          if pr > bestprio { let best = pid let bestprio = pr }
+        }
+      }
+      let i = i + 1
+    }
+    if best < 0 {
+      let spent = budget
+    } else {
+      if cur != best { do rt_sw_ctx_restore(rt_tag(268439552 + 512 * best)) }
+      do poke(ctrl + 32, best)
+      do poke(ram + 8192, ticks)
+      let e = ptab + 512 * best
+      do poke(e + 272, 2)
+      let before = peek(e + 368)
+      let st = rt_untag(rt_sw_exec2(rt_tag(268439552 + 512 * best), rt_tag(quantum)))
+      let steps = peek(e + 368) - before
+      let spent = spent + steps
+      if steps == 0 { let spent = spent + 1 }
+      let ran = ran + 1
+      let ticks = ticks + 1
+      let last = best
+      if st == 4 {
+        do rt_sw_ctx_save(rt_tag(268439552 + 512 * best))
+        let r2 = peek(e + 16)
+        if r2 > 0 {
+          do poke(e + 272, 5)
+          do poke(e + 408, ticks + r2)
+        } else {
+          do poke(e + 272, 1)
+        }
+        let cur = best
+      } else {
+        if st == 1 {
+          do rt_sw_ctx_save(rt_tag(268439552 + 512 * best))
+          do poke(e + 272, 1)
+          let cur = best
+        } else {
+          if st == 0 {
+            do poke(e + 272, 3)
+            let done = done + 1
+          } else {
+            do poke(e + 272, 4)
+            let faulted = faulted + 1
+          }
+          let cur = 0 - 1
+        }
+      }
+    }
+  }
+  do poke(ctrl + 48, ticks)
+  do poke(ctrl + 400, last)
+  return [rt_tag(ticks), rt_tag(ran), rt_tag(done), rt_tag(faulted)]
+}
+
+# SPAWN (opcode 0x33) helper: create a process entry from a program whose
+# code is already loaded. entry = entry address, prio = priority, phase =
+# phase mask (0 -> always). Fork semantics: the child starts ready with a
+# snapshot of the parent's CURRENT args block (descriptors are not
+# inherited; a child that needs them must be spawned by the driver).
+# The child gets a 1 MiB data partition and a 2 KiB save area from the
+# heap, the FS vSSD range, and its pid's 4 MiB stack slice. -> pid, -1.
+skill rt_sw_sched_spawn(entryt, priot, phaset) -> Any {
+  let entry = rt_untag(entryt)
+  let prio = rt_untag(priot)
+  let phase = rt_untag(phaset)
+  let ram = rt_sw_ram()
+  if ram == 0 { return rt_tag(0 - 1) }
+  if phase == 0 { let phase = 3 }
+  let cbase = 0
+  let climit = 0
+  if entry >= 268472320 and entry < 268996608 {
+    let cbase = 268472320 + ((entry - 268472320) // 65536) * 65536
+    let climit = cbase + 65536
+  } else {
+    if entry >= 4096 and entry < 65536 { let cbase = 4096 let climit = 65536 }
+  }
+  if cbase == 0 { return rt_tag(0 - 1) }
+  let data = rt_untag(rt_sw_mm_alloc(rt_tag(268443648), rt_tag(1048576)))
+  if data == 0 { return rt_tag(0 - 1) }
+  let save = rt_untag(rt_sw_mm_alloc(rt_tag(268443648), rt_tag(2048)))
+  if save == 0 {
+    do rt_sw_mm_free(rt_tag(268443648), rt_tag(data))
+    return rt_tag(0 - 1)
+  }
+  let ptab = ram + 268439552
+  let pid = 0 - 1
+  let i = 0
+  while i < 8 {
+    let st = peek(ptab + 512 * i + 272)
+    if st == 0 or st == 3 { let pid = i let i = 8 }
+    let i = i + 1
+  }
+  if pid < 0 {
+    do rt_sw_mm_free(rt_tag(268443648), rt_tag(data))
+    do rt_sw_mm_free(rt_tag(268443648), rt_tag(save))
+    return rt_tag(0 - 1)
+  }
+  let e = ptab + 512 * pid
+  let sbase = 503316480 + pid * 4194304
+  let i = 0
+  while i < 32 { do poke(e + 8 * i, 0) let i = i + 1 }
+  do poke(e + 256, entry)
+  do poke(e + 264, sbase + 4194304)
+  do poke(e + 272, 1)
+  do poke(e + 280, cbase)
+  do poke(e + 288, climit)
+  do poke(e + 296, data)
+  do poke(e + 304, data + 1048576)
+  do poke(e + 312, 131403)
+  do poke(e + 320, 258048)
+  do poke(e + 328, prio)
+  do poke(e + 336, phase)
+  do poke(e + 344, 2048)
+  do poke(e + 352, 12288)
+  do poke(e + 360, 0)
+  do poke(e + 368, 0)
+  do poke(e + 376, entry)
+  do poke(e + 384, 0)
+  do poke(e + 392, save)
+  do poke(e + 400, 2048)
+  do poke(e + 408, 0)
+  do poke(e + 416, sbase)
+  do poke(e + 424, sbase + 4194304)
+  do poke(e + 432, 0)
+  do rt_sw_ctx_save(rt_tag(268439552 + 512 * pid))
+  return rt_tag(pid)
+}
+
+# ---- system layer: package manager + verifier (S3, pi-system-layer-design.md §5) ----
+# Package table: mirror at vRAM 268468224 (sw_sys_pkg()), FS page 6 (vSSD 131409).
+# Layout: header 16 B (magic u32, version u32, count u32, reserved u32), then
+# 16 entries x 128 B at +16. Entry: name 32 B, version u32, state u32 (0 free,
+# 1 installed), sw_start u32, sw_size u32, json_start u32, json_size u32,
+# effort u64, sha256 32 B (4 x u64), backup_version u32, backup_exists u32,
+# reserved 24 B.
+# Cert struct (driver-built, at the verifier scratch S+0x89000 = 269000704):
+# +0 hash 4 x u64, +32 step bound u64, +40 ncases u64 (max 8), +48 cases,
+# 120 B each: nargs u64, args[4] u64, expected_halt u64, ncells u64,
+# cells[4] x (offset u64, word u64). Cells are checked after every case.
+# Verified record (control block): vhash +352 (4 words), vresult +384,
+# ventry +392.
+
+# 32-bit right rotation (raw mode: band/shl/shr on machine words).
+skill rt_sw_rotr32(x, n) -> Any {
+  return band(bor(shr(x, n), band(shl(x, 32 - n), 4294967295)), 4294967295)
+}
+
+# SHA-256 (FIPS 180-4) over a Pi text object's bytes. -> Pi list of 8 u32
+# words (tagged, for the driver). Firmware, because only rt_* skills have
+# band/shl/shr (pic.pi: raw = name starts with "rt_") — the driver cannot
+# compute a hash, so the manifest hash check lives here, not in Pi code.
+skill rt_sw_sha256_words(textt) -> Any {
+  let k = [1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221, 3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580, 3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986, 2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895, 666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037, 2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344, 430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779, 1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298]
+  let h = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+  let n = peek(textt + 8)
+  let total = n + 1 + 8
+  while total % 64 != 0 { let total = total + 1 }
+  let nblocks = total // 64
+  let b = 0
+  while b < nblocks {
+    let w = []
+    let i = 0
+    while i < 16 {
+      let p = b * 64 + i * 4
+      let word = 0
+      let j = 0
+      while j < 4 {
+        let pos = p + j
+        let byte = 0
+        if pos < n { let byte = peekb(textt + 16 + pos) } else {
+          if pos == n { let byte = 128 } else {
+            if pos >= total - 8 {
+              let byte = band(shr(n * 8, 8 * (7 - (pos - (total - 8)))), 255)
+            } else { let byte = 0 }
+          }
+        }
+        let word = word * 256 + byte
+        let j = j + 1
+      }
+      let w = w ++ [word]
+      let i = i + 1
+    }
+    let i = 16
+    while i < 64 {
+      let wm16 = peek(w + 16 + 8 * (i - 16))
+      let wm15 = peek(w + 16 + 8 * (i - 15))
+      let wm7 = peek(w + 16 + 8 * (i - 7))
+      let wm2 = peek(w + 16 + 8 * (i - 2))
+      let s0 = bxor(bxor(rt_sw_rotr32(wm15, 7), rt_sw_rotr32(wm15, 18)), shr(wm15, 3))
+      let s1 = bxor(bxor(rt_sw_rotr32(wm2, 17), rt_sw_rotr32(wm2, 19)), shr(wm2, 10))
+      let w = w ++ [rt_sw_u32a(rt_sw_u32a(wm16, s0), rt_sw_u32a(wm7, s1))]
+      let i = i + 1
+    }
+    let a = peek(h + 16 + 8 * 0)
+    let bb = peek(h + 16 + 8 * 1)
+    let c = peek(h + 16 + 8 * 2)
+    let d = peek(h + 16 + 8 * 3)
+    let e = peek(h + 16 + 8 * 4)
+    let f = peek(h + 16 + 8 * 5)
+    let g = peek(h + 16 + 8 * 6)
+    let hh = peek(h + 16 + 8 * 7)
+    let i = 0
+    while i < 64 {
+      let s1 = bxor(bxor(rt_sw_rotr32(e, 6), rt_sw_rotr32(e, 11)), rt_sw_rotr32(e, 25))
+      let ch = bxor(band(e, f), band(bxor(e, 4294967295), g))
+      let t1 = rt_sw_u32a(rt_sw_u32a(rt_sw_u32a(rt_sw_u32a(hh, s1), ch), peek(k + 16 + 8 * i)), peek(w + 16 + 8 * i))
+      let s0 = bxor(bxor(rt_sw_rotr32(a, 2), rt_sw_rotr32(a, 13)), rt_sw_rotr32(a, 22))
+      let maj = bxor(bxor(band(a, bb), band(a, c)), band(bb, c))
+      let t2 = rt_sw_u32a(s0, maj)
+      let hh = g
+      let g = f
+      let f = e
+      let e = rt_sw_u32a(d, t1)
+      let d = c
+      let c = bb
+      let bb = a
+      let a = rt_sw_u32a(t1, t2)
+      let i = i + 1
+    }
+    let h = [rt_sw_u32a(peek(h + 16 + 8 * 0), a), rt_sw_u32a(peek(h + 16 + 8 * 1), bb), rt_sw_u32a(peek(h + 16 + 8 * 2), c), rt_sw_u32a(peek(h + 16 + 8 * 3), d), rt_sw_u32a(peek(h + 16 + 8 * 4), e), rt_sw_u32a(peek(h + 16 + 8 * 5), f), rt_sw_u32a(peek(h + 16 + 8 * 6), g), rt_sw_u32a(peek(h + 16 + 8 * 7), hh)]
+    let b = b + 1
+  }
+  let out = rt_list_new(8)
+  let i = 0
+  while i < 8 {
+    do poke(out + 16 + 8 * i, rt_tag(peek(h + 16 + 8 * i)))
+    let i = i + 1
+  }
+  return out
+}
+
+# SHA-256 of a Pi text object as 64 lowercase hex chars. -> Pi text.
+skill rt_sw_sha256_hex(textt) -> Any {
+  let h = rt_sw_sha256_words(textt)
+  let out = rt_text_new(64)
+  let hexd = "0123456789abcdef"
+  let i = 0
+  while i < 8 {
+    let word = rt_untag(peek(h + 16 + 8 * i))
+    let j = 0
+    while j < 8 {
+      let d = band(shr(word, 28 - 4 * j), 15)
+      do pokeb(out + 16 + 8 * i + j, peekb(hexd + 16 + d))
+      let j = j + 1
+    }
+    let i = i + 1
+  }
+  return out
+}
+
+# Copy a .sw file's bytes, given as a Pi list of byte ints (the FS returns
+# lists), into the vRAM code region at an arbitrary base offset. -> base, or -1.
+skill rt_sw_code_put_list(listt, baset) -> Any {
+  let base = rt_untag(baset)
+  let n = peek(listt + 8)
+  if n < 32 { return rt_tag(0 - 1) }
+  if base < 0 or base + n > 536870912 { return rt_tag(0 - 1) }
+  if rt_untag(peek(listt + 16 + 0)) != 83 or rt_untag(peek(listt + 16 + 8)) != 87 or rt_untag(peek(listt + 16 + 16)) != 48 or rt_untag(peek(listt + 16 + 24)) != 49 { return rt_tag(0 - 1) }
+  let dst = rt_sw_ram() + base
+  if dst == 0 { return rt_tag(0 - 1) }
+  let words = n // 8
+  let i = 0
+  while i < words {
+    let w = 0
+    let j = 0
+    while j < 8 {
+      let w = bor(w, shl(rt_untag(peek(listt + 16 + 8 * (8 * i + j))), 8 * j))
+      let j = j + 1
+    }
+    do poke(dst + 8 * i, w)
+    let i = i + 1
+  }
+  let r = words * 8
+  while r < n {
+    do pokeb(dst + r, rt_untag(peek(listt + 16 + 8 * r)))
+    let r = r + 1
+  }
+  return rt_tag(base)
+}
+
+# ---- package table ----
+skill rt_sw_pkg_magic() -> Any { return 1263556435 }
+skill rt_sw_pkg_page() -> Any { return 131409 }
+skill rt_sw_pkg_base() -> Any { return 268468224 }
+
+# Load the persisted table (FS page 6) into the vRAM mirror. -> 0 ok, -1 if
+# the magic is absent (no table persisted yet).
+skill rt_sw_pkg_load() -> Any {
+  if rt_sw_fs_rd32(rt_sw_pkg_page(), 0) != rt_sw_pkg_magic() { return rt_tag(0 - 1) }
+  let base = rt_sw_ram() + rt_sw_pkg_base()
+  let i = 0
+  while i < 1024 {
+    do rt_poke32(base + 4 * i, rt_sw_fs_rd32(rt_sw_pkg_page(), 4 * i))
+    let i = i + 1
+  }
+  return rt_tag(0)
+}
+
+# Persist the vRAM mirror to FS page 6. -> 0.
+skill rt_sw_pkg_save() -> Any {
+  let base = rt_sw_ram() + rt_sw_pkg_base()
+  let i = 0
+  while i < 1024 {
+    do rt_sw_fs_wr32(rt_sw_pkg_page(), 4 * i, rt_peek32(base + 4 * i))
+    let i = i + 1
+  }
+  return rt_tag(0)
+}
+
+# Initialize an empty table in the mirror and persist it. -> 0.
+skill rt_sw_pkg_init() -> Any {
+  let base = rt_sw_ram() + rt_sw_pkg_base()
+  do rt_poke32(base + 0, rt_sw_pkg_magic())
+  do rt_poke32(base + 4, 1)
+  do rt_poke32(base + 8, 0)
+  do rt_poke32(base + 12, 0)
+  let i = 0
+  while i < 512 {
+    do rt_poke32(base + 16 + 4 * i, 0)
+    let i = i + 1
+  }
+  do rt_sw_pkg_save()
+  return rt_tag(0)
+}
+
+# Entry index for name, or -1. namet is a Pi text object.
+skill rt_sw_pkg_find(namet) -> Any {
+  let base = rt_sw_ram() + rt_sw_pkg_base()
+  let nlen = peek(namet + 8)
+  if nlen >= 32 { return rt_tag(0 - 1) }
+  let i = 0
+  while i < 16 {
+    let e = base + 16 + 128 * i
+    if rt_peek32(e + 36) != 0 {
+      let match = 1
+      let j = 0
+      while j < nlen {
+        if peekb(e + j) != peekb(namet + 16 + j) { let match = 0 }
+        let j = j + 1
+      }
+      if match == 1 and peekb(e + nlen) == 0 { return rt_tag(i) }
+    }
+    let i = i + 1
+  }
+  return rt_tag(0 - 1)
+}
+
+# Set (insert or update) a package-table entry. wordst is a Pi list of 8 u32
+# (from rt_sw_sha256_words). Does NOT persist (caller saves). -> index, or -1
+# if the table is full.
+skill rt_sw_pkg_set(namet, versiont, statet, sw_startt, sw_sizet, json_startt, json_sizet, effortt, wordst) -> Any {
+  let version = rt_untag(versiont)
+  let state = rt_untag(statet)
+  let sw_start = rt_untag(sw_startt)
+  let sw_size = rt_untag(sw_sizet)
+  let json_start = rt_untag(json_startt)
+  let json_size = rt_untag(json_sizet)
+  let effort = rt_untag(effortt)
+  let base = rt_sw_ram() + rt_sw_pkg_base()
+  let idx = rt_untag(rt_sw_pkg_find(namet))
+  let isnew = 0
+  if idx < 0 {
+    let i = 0
+    while i < 16 {
+      if rt_peek32(base + 16 + 128 * i + 36) == 0 { let idx = i let i = 16 }
+      let i = i + 1
+    }
+    if idx < 0 { return rt_tag(0 - 1) }
+    let isnew = 1
+  }
+  let e = base + 16 + 128 * idx
+  let j = 0
+  while j < 32 {
+    let b = 0
+    if j < peek(namet + 8) { let b = peekb(namet + 16 + j) }
+    do pokeb(e + j, b)
+    let j = j + 1
+  }
+  do rt_poke32(e + 32, version)
+  do rt_poke32(e + 36, state)
+  do rt_poke32(e + 40, sw_start)
+  do rt_poke32(e + 44, sw_size)
+  do rt_poke32(e + 48, json_start)
+  do rt_poke32(e + 52, json_size)
+  do poke(e + 56, effort)
+  let k = 0
+  while k < 4 {
+    let hi = rt_untag(peek(wordst + 16 + 8 * (2 * k)))
+    let lo = rt_untag(peek(wordst + 16 + 8 * (2 * k + 1)))
+    do poke(e + 64 + 8 * k, hi * 4294967296 + lo)
+    let k = k + 1
+  }
+  if isnew == 1 {
+    do rt_poke32(base + 8, rt_peek32(base + 8) + 1)
+  }
+  return rt_tag(idx)
+}
+
+# Entry idx as a Pi list: [name, version, state, sw_start, sw_size,
+# json_start, json_size, effort, w0hi, w0lo, w1hi, w1lo, w2hi, w2lo, w3hi,
+# w3lo, backup_version, backup_exists]. -> 0 if idx is invalid or free.
+skill rt_sw_pkg_get(idxt) -> Any {
+  let idx = rt_untag(idxt)
+  if idx < 0 or idx >= 16 { return 0 }
+  let base = rt_sw_ram() + rt_sw_pkg_base()
+  let e = base + 16 + 128 * idx
+  if rt_peek32(e + 36) == 0 { return 0 }
+  let out = rt_list_new(18)
+  let nlen = 0
+  while nlen < 32 and peekb(e + nlen) != 0 { let nlen = nlen + 1 }
+  let t = rt_text_new(nlen)
+  let j = 0
+  while j < nlen { do pokeb(t + 16 + j, peekb(e + j)) let j = j + 1 }
+  do poke(out + 16 + 0, t)
+  do poke(out + 16 + 8, rt_tag(rt_peek32(e + 32)))
+  do poke(out + 16 + 16, rt_tag(rt_peek32(e + 36)))
+  do poke(out + 16 + 24, rt_tag(rt_peek32(e + 40)))
+  do poke(out + 16 + 32, rt_tag(rt_peek32(e + 44)))
+  do poke(out + 16 + 40, rt_tag(rt_peek32(e + 48)))
+  do poke(out + 16 + 48, rt_tag(rt_peek32(e + 52)))
+  do poke(out + 16 + 56, rt_tag(peek(e + 56)))
+  let k = 0
+  while k < 4 {
+    let w = peek(e + 64 + 8 * k)
+    do poke(out + 16 + 8 * (8 + 2 * k), rt_tag(band(shr(w, 32), 4294967295)))
+    do poke(out + 16 + 8 * (9 + 2 * k), rt_tag(band(w, 4294967295)))
+    let k = k + 1
+  }
+  do poke(out + 16 + 128, rt_tag(rt_peek32(e + 96)))
+  do poke(out + 16 + 136, rt_tag(rt_peek32(e + 100)))
+  return out
+}
+
+# Delete a package-table entry (zero it, decrement the count). Does NOT
+# persist and does NOT delete the FS files (the driver does both). -> 0 ok, -1.
+skill rt_sw_pkg_del(namet) -> Any {
+  let idx = rt_untag(rt_sw_pkg_find(namet))
+  if idx < 0 { return rt_tag(0 - 1) }
+  let base = rt_sw_ram() + rt_sw_pkg_base()
+  let e = base + 16 + 128 * idx
+  if rt_peek32(e + 36) == 0 { return rt_tag(0 - 1) }
+  let i = 0
+  while i < 16 { do poke(e + 8 * i, 0) let i = i + 1 }
+  let cnt = rt_peek32(base + 8)
+  if cnt > 0 { do rt_poke32(base + 8, cnt - 1) }
+  return rt_tag(0)
+}
+
+# Installed-package count (header word 2). -> int.
+skill rt_sw_pkg_count() -> Any {
+  let base = rt_sw_ram() + rt_sw_pkg_base()
+  return rt_tag(rt_peek32(base + 8))
+}
+
+# Record that name has a backup of the given version (upgrade). -> 0 ok, -1.
+skill rt_sw_pkg_set_backup(namet, versiont) -> Any {
+  let idx = rt_untag(rt_sw_pkg_find(namet))
+  if idx < 0 { return rt_tag(0 - 1) }
+  let e = rt_sw_ram() + rt_sw_pkg_base() + 16 + 128 * idx
+  do rt_poke32(e + 96, rt_untag(versiont))
+  do rt_poke32(e + 100, 1)
+  return rt_tag(0)
+}
+
+# Clear the backup record (after a rollback or an uninstall). -> 0 ok, -1.
+skill rt_sw_pkg_clear_backup(namet) -> Any {
+  let idx = rt_untag(rt_sw_pkg_find(namet))
+  if idx < 0 { return rt_tag(0 - 1) }
+  let e = rt_sw_ram() + rt_sw_pkg_base() + 16 + 128 * idx
+  do rt_poke32(e + 96, 0)
+  do rt_poke32(e + 100, 0)
+  return rt_tag(0)
+}
+
+# ---- verifier ----
+# Run the program at vRAM `entry` against the certificate at vRAM `cert_addr`
+# (S3 cert struct, S3-PLAN.md). The candidate runs in a sandbox: a 1 MiB
+# snapshot of the system region is taken first and restored after, so any
+# vRAM writes the candidate makes outside its own code/cells are reverted;
+# the cert's step bound caps its run. -> 1 if every case passes, else 0.
+# The verified record ([hash x4, result, entry]) is written to the control
+# block AFTER the restore, so a candidate cannot forge it. If the snapshot
+# cannot be allocated, VERIFY fails closed (returns 0) rather than running
+# unsandboxed. Known gap (S4 closes it): the snapshot buffer lives in the
+# heap, so a candidate that reads heap metadata could find and corrupt it;
+# partition isolation in S4 is the real answer.
+# VERIFY (S4): run the candidate in a fully isolated sandbox process.
+# The candidate runs via rt_sw_exec2 in a dedicated sandbox entry
+# (system-region spare, not the process table) with: code = its slot,
+# data = a fresh 64 KiB heap block, stack = a fresh 64 KiB heap block,
+# vSSD = none (any DMA faults). The low region [0, 69632) and the
+# candidate's code slot are snapshotted per case into the system-region
+# spare (unreachable by construction) and restored after each case.
+# The S3 heap snapshot buffer is gone. Records the last case's executor
+# status at control +408 and the fault count at +416. Fail-closed if
+# either heap allocation fails. The verified record (+352..+392) and
+# rt_sw_install_check are unchanged.
+skill rt_sw_verify(entryt, certaddrt) -> Any {
+  let entry = rt_untag(entryt)
+  let cert = rt_untag(certaddrt)
+  let ram = rt_sw_ram()
+  if ram == 0 { return rt_tag(0) }
+  let bound = peek(ram + cert + 32)
+  let ncases = peek(ram + cert + 40)
+  if ncases < 1 or ncases > 8 or bound < 1 { return rt_tag(0) }
+  let data = rt_untag(rt_sw_mm_alloc(rt_tag(268443648), rt_tag(65536)))
+  if data == 0 { return rt_tag(0) }
+  let stk = rt_untag(rt_sw_mm_alloc(rt_tag(268443648), rt_tag(65536)))
+  if stk == 0 {
+    do rt_sw_mm_free(rt_tag(268443648), rt_tag(data))
+    return rt_tag(0)
+  }
+  let sysbase = 268435456
+  let snaplow = 269001728
+  let snapcode = 269071360
+  let sentry = 269136896
+  let slotbase = 0
+  if entry >= 268472320 and entry < 268996608 {
+    let slotbase = 268472320 + ((entry - 268472320) // 65536) * 65536
+  }
+  let cbase = 4096
+  let climit = 65536
+  if slotbase != 0 { let cbase = slotbase let climit = slotbase + 65536 }
+  do rt_sw_memcpy(rt_tag(snaplow), rt_tag(0), rt_tag(69632))
+  if slotbase != 0 {
+    do rt_sw_memcpy(rt_tag(snapcode), rt_tag(slotbase), rt_tag(65536))
+  }
+  let e = ram + sentry
+  let i = 0
+  while i < 32 { do poke(e + 8 * i, 0) let i = i + 1 }
+  do poke(e + 256, entry)
+  do poke(e + 264, stk + 65536)
+  do poke(e + 272, 1)
+  do poke(e + 280, cbase)
+  do poke(e + 288, climit)
+  do poke(e + 296, data)
+  do poke(e + 304, data + 65536)
+  do poke(e + 312, 0)
+  do poke(e + 320, 0)
+  do poke(e + 328, 0)
+  do poke(e + 336, 3)
+  do poke(e + 344, 2048)
+  do poke(e + 352, 12288)
+  do poke(e + 360, 0)
+  do poke(e + 368, 0)
+  do poke(e + 376, entry)
+  do poke(e + 384, 0)
+  do poke(e + 392, 0)
+  do poke(e + 400, 0)
+  do poke(e + 408, 0)
+  do poke(e + 416, stk)
+  do poke(e + 424, stk + 65536)
+  do poke(e + 432, 0)
+  let pass = 1
+  let faults = 0
+  let lastst = 0
+  let c = 0
+  while c < ncases {
+    let cb = cert + 48 + 120 * c
+    let nargs = peek(ram + cb)
+    if nargs > 4 { let pass = 0 }
+    if pass == 1 {
+      let j = 0
+      while j < nargs {
+        do poke(ram + 2048 + 8 * j, peek(ram + cb + 8 + 8 * j))
+        let j = j + 1
+      }
+      do poke(e + 256, entry)
+      do poke(e + 264, stk + 65536)
+      let i = 0
+      while i < 32 { do poke(e + 8 * i, 0) let i = i + 1 }
+      do poke(e + 368, 0)
+      let st = rt_untag(rt_sw_exec2(rt_tag(sentry), rt_tag(bound)))
+      let lastst = st
+      if st != 0 {
+        let pass = 0
+        if st == 3 { let faults = faults + 1 }
+      } else {
+        if peek(gaddr(11)) != peek(ram + cb + 40) { let pass = 0 } else {
+          let ncells = peek(ram + cb + 48)
+          if ncells > 4 { let pass = 0 } else {
+            let k = 0
+            while k < ncells {
+              if peek(ram + peek(ram + cb + 56 + 16 * k)) != peek(ram + cb + 64 + 16 * k) { let pass = 0 }
+              let k = k + 1
+            }
+          }
+        }
+      }
+    }
+    do rt_sw_memcpy(rt_tag(0), rt_tag(snaplow), rt_tag(69632))
+    if slotbase != 0 {
+      do rt_sw_memcpy(rt_tag(slotbase), rt_tag(snapcode), rt_tag(65536))
+    }
+    let c = c + 1
+  }
+  do rt_sw_mm_free(rt_tag(268443648), rt_tag(data))
+  do rt_sw_mm_free(rt_tag(268443648), rt_tag(stk))
+  let ctrl = ram + sysbase
+  do poke(ctrl + 352, peek(ram + cert + 0))
+  do poke(ctrl + 360, peek(ram + cert + 8))
+  do poke(ctrl + 368, peek(ram + cert + 16))
+  do poke(ctrl + 376, peek(ram + cert + 24))
+  do poke(ctrl + 384, pass)
+  do poke(ctrl + 392, entry)
+  do poke(ctrl + 408, lastst)
+  do poke(ctrl + 416, faults)
+  return rt_tag(pass)
+}
+
+# -> 1 iff the control block's verified record says the program whose hash
+# is at cert+0..31 passed VERIFY (on these exact bytes). A hash never
+# verified, or verified-failed, refuses.
+skill rt_sw_install_check(certaddrt) -> Any {
+  let cert = rt_untag(certaddrt)
+  let ram = rt_sw_ram()
+  if ram == 0 { return rt_tag(0) }
+  let ctrl = ram + 268435456
+  if peek(ctrl + 384) != 1 { return rt_tag(0) }
+  let i = 0
+  while i < 4 {
+    if peek(ctrl + 352 + 8 * i) != peek(ram + cert + 8 * i) { return rt_tag(0) }
+    let i = i + 1
+  }
+  return rt_tag(1)
 }
 
 # console_utf8(): the console reads and writes UTF-8 (Windows consoles default to an old code page, which showed

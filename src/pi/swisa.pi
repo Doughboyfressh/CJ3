@@ -11,6 +11,8 @@ skill sw_ok() -> Any { return 0 }
 skill sw_budget() -> Any { return 1 }
 skill sw_illegal() -> Any { return 2 }
 skill sw_fault() -> Any { return 3 }
+skill sw_yielded() -> Any { return 4 }
+skill sw_refused() -> Any { return 5 }
 
 # vCPU opcodes
 skill sw_op_mov() -> Any { return 1 }
@@ -50,11 +52,40 @@ skill sw_op_attn() -> Any { return 39 }
 skill sw_op_embed() -> Any { return 40 }
 skill sw_op_rope() -> Any { return 41 }
 
+# system opcodes (0x30-0x33; VERIFY/INSTALL/YIELD/SPAWN, system layer)
+skill sw_op_verify() -> Any { return 48 }
+skill sw_op_install() -> Any { return 49 }
+skill sw_op_yield() -> Any { return 50 }
+skill sw_op_spawn() -> Any { return 51 }
+
 # fixed layout (vRAM offsets)
 skill sw_code_base() -> Any { return 4096 }
 skill sw_args_base() -> Any { return 2048 }
 skill sw_data_base() -> Any { return 65536 }
 skill sw_desc_base() -> Any { return 4096 + 8192 }
+
+# system region (pi-system-layer-design.md §2): base 0x10000000, 1 MiB.
+# Control block 4 KiB, process table 4 KiB (8 x 512 B), allocator metadata 4 KiB,
+# FS superblock 4 KiB, FS bitmap 16 KiB, package table 4 KiB, code slots 512 KiB (8 x 64 KiB).
+skill sw_sys_base() -> Any { return 268435456 }
+skill sw_sys_ctrl() -> Any { return 268435456 }
+skill sw_sys_ptab() -> Any { return 268439552 }
+skill sw_sys_heapmeta() -> Any { return 268443648 }
+skill sw_sys_fssb() -> Any { return 268447744 }
+skill sw_sys_fsbitmap() -> Any { return 268451840 }
+skill sw_sys_pkg() -> Any { return 268468224 }
+skill sw_sys_slots() -> Any { return 268472320 }
+skill sw_sys_slot_size() -> Any { return 65536 }
+skill sw_sys_maxproc() -> Any { return 8 }
+skill sw_sys_ptab_entry() -> Any { return 512 }
+skill sw_sys_heap_base() -> Any { return 269484032 }
+skill sw_sys_heap_limit() -> Any { return 503316480 }
+skill sw_sys_stack_base() -> Any { return 503316480 }
+skill sw_sys_stack_size() -> Any { return 4194304 }
+# tensor path high-water mark (swmodel.pi): KV cache ends here; the heap starts above it.
+skill sw_tensor_hiwater() -> Any { return 228589568 }
+# verifier scratch (S3): the cert struct lives here, S+0x89000.
+skill sw_verify_scratch() -> Any { return 269000704 }
 
 # Write a 48-byte descriptor at vRAM offset d: base offset, rows, cols, row stride,
 # col stride. dtype 0 = f32, rank 2 (v1): the packed word is 2 << 32.
@@ -117,3 +148,54 @@ skill sw_hex8(v) -> Any {
   }
   return out
 }
+
+# ---- scheduler (S4): process entries, states, spare layout, tick/log cells ----
+# Process entry offsets (512-byte entries in the process table, sw_sys_ptab()).
+skill sw_e_regs() -> Any { return 0 }
+skill sw_e_pc() -> Any { return 256 }
+skill sw_e_sp() -> Any { return 264 }
+skill sw_e_state() -> Any { return 272 }
+skill sw_e_code_base() -> Any { return 280 }
+skill sw_e_code_limit() -> Any { return 288 }
+skill sw_e_data_base() -> Any { return 296 }
+skill sw_e_data_limit() -> Any { return 304 }
+skill sw_e_vssd_base() -> Any { return 312 }
+skill sw_e_vssd_limit() -> Any { return 320 }
+skill sw_e_priority() -> Any { return 328 }
+skill sw_e_phase_mask() -> Any { return 336 }
+skill sw_e_args_len() -> Any { return 344 }
+skill sw_e_desc_base() -> Any { return 352 }
+skill sw_e_desc_len() -> Any { return 360 }
+skill sw_e_steps() -> Any { return 368 }
+skill sw_e_entry() -> Any { return 376 }
+skill sw_e_name() -> Any { return 384 }
+skill sw_e_save_base() -> Any { return 392 }
+skill sw_e_save_len() -> Any { return 400 }
+skill sw_e_wake_tick() -> Any { return 408 }
+skill sw_e_stack_base() -> Any { return 416 }
+skill sw_e_stack_limit() -> Any { return 424 }
+skill sw_e_last_status() -> Any { return 432 }
+# Process states.
+skill sw_st_free() -> Any { return 0 }
+skill sw_st_ready() -> Any { return 1 }
+skill sw_st_running() -> Any { return 2 }
+skill sw_st_done() -> Any { return 3 }
+skill sw_st_faulted() -> Any { return 4 }
+skill sw_st_blocked() -> Any { return 5 }
+skill sw_st_created() -> Any { return 6 }
+# Phase masks (design §6.1): 1 day, 2 night, 3 always.
+skill sw_phase_day() -> Any { return 1 }
+skill sw_phase_night() -> Any { return 2 }
+skill sw_phase_always() -> Any { return 3 }
+# VERIFY sandbox spare layout (system-region spare, S+0x89000): the cert
+# struct (sw_verify_scratch) stays; the low-region snapshot, code snapshot,
+# and sandbox entry follow it.
+skill sw_verify_snaplow() -> Any { return 269001728 }
+skill sw_verify_snapcode() -> Any { return 269071360 }
+skill sw_verify_sandbox() -> Any { return 269136896 }
+# Shared alternation log (low region; NOT part of the per-process context,
+# which is args + descriptors only): index at 4096, entries at 4112
+# ([pid, tick] pairs), tick cell at 8192.
+skill sw_log_index() -> Any { return 4096 }
+skill sw_log_base() -> Any { return 4112 }
+skill sw_tick_cell() -> Any { return 8192 }

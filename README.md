@@ -42,7 +42,7 @@ Two other experiments approach language learning differently. Tongue induces rea
 
 ## Current research
 
-On this branch, you can teach Heed a word and use it in a new calculation. The research branch extends Heed to learn hidden states, plan actions, and choose when to reuse earlier repairs. It includes runnable SQLite, queue, file-store, and simulated-dispenser experiments. [Read the research branch and benchmarks](https://github.com/Doughboyfressh/CJ3/tree/pi/neural-list-router#research-results).
+The current work is on main: Pi as one AI, composition, replay-dreaming, the learnability gate, and eating language models — see "Where Pi stands" above. The `pi/neural-list-router` branch holds earlier Heed research (hidden states, planning, repair strategies); its repair driver now lives in `tools/` on main.
 
 ## Start Pi
 
@@ -216,15 +216,15 @@ Build `examples/native/chat.pi` and `examples/native/ask.pi` with the build
 script for your platform. From the repository root, run `out/chat` and enter
 `Tom is Bob's parent.` and `Bob is Ann's parent.` on separate lines. After
 ending input, `out/ask "Who is Ann's grandparent?"` answers
-`Tom is Ann's grandparent.` Both commands use `out/chat_facts.txt`. Chat
+`Tom is Ann's grandparent.` Both commands use the profile's `chat_facts.txt` (`.pi-profile/` with the `./pi` launcher; `out/` for standalone runs). Chat
 also supports `--remember NOTE` and `--recall QUERY`, which use a separate
-plain-text notebook at `out/brain_memory.txt`. On Windows use the .exe files.
+plain-text notebook at the profile's `brain_memory.txt`. On Windows use the .exe files.
 
 In ordinary chat, enter `The sum of nells for 2 and 3 is 10.` Pi asks for
 their product. Reply `24`, restart chat, and ask `What's the product of nells
 for 2, 4, and 6?` Pi answers 384 and shows the transformed inputs 4, 8, 12.
-Chat saves observations in `out/chat_lessons.txt`. Chat also saves its pending question and the original request in
-`out/chat_questions.txt`. After a restart it repeats the pending question.
+Chat saves observations in the profile's `chat_lessons.txt`. Chat also saves its pending question and the original request in
+the profile's `chat_questions.txt`. After a restart it repeats the pending question.
 Reply with a signed integer, or type `cancel` to clear it across sessions.
 When the clarification settles an earlier question, Pi answers it immediately.
 
@@ -251,7 +251,7 @@ Reverse the order.
 The two results are `[[3, 6], [2, 5], [1, 4]]` and `[[4, 1], [5, 2], [6, 3]]`.
 Chat keeps the last successful transformation and its original input during the
 conversation. The learned operations persist alongside arithmetic lessons in
-`out/chat_lessons.txt`. Heed can use that same file with `heed grid`.
+the profile's `chat_lessons.txt`. Heed can use that same file with `heed grid`.
 
 Teach a list operation with `Biggest first maps list 2,1,3 to 3,2,1.`
 Then `Apply biggest first to 4,9,1.` returns `[9, 4, 1]`. Chat reads a flat
@@ -364,7 +364,7 @@ on other branches require their own checkout and dependencies.
 `Teach curve tide 0=0 2=3 4=0 6=3 8=0` learns a scalar function with three hidden
 ReLU units. Ask `Curve tide neurons` for its size and `Curve tide at 3` for the
 exact interpolated value `3/2`. Teaching another value at the same input corrects
-that lesson. Names use letters. Each name has its own lesson file under `out/`.
+that lesson. Names use letters. Each name has its own lesson file under the profile (`.pi-profile/` with the launcher; `out/` for standalone runs).
 Input and output lessons accept integers from −100,000,000 to 100,000,000.
 
 Pi joins consecutive observations with straight lines. Each change of slope at
@@ -385,7 +385,7 @@ at the same input, the shared unit updates. A planner probe with a known
 model prediction supplies the same feedback. The update moves the estimate
 one quarter of the way toward 1 for a surprise or 0 for an agreement, rounded
 in units of 1/1024. The neutral initial estimate is 1/2. A feedback log in
-`out/chat_neuron.log` restores the state for new chat sessions.
+the profile's `chat_neuron.log` restores the state for new chat sessions.
 
 A score over 1/2 enables one extra conformance probe when the planner reports
 an unreachable goal. The checker uses a two-state bound to propose that probe;
@@ -408,7 +408,7 @@ probability for a new domain.
 Build `examples/native/heed.pi` and `examples/native/chat.pi` and run chat
 from the checkout with Python 3 on PATH. Alternate `repair task slow` and
 `repair task fast` to run the two bundled resettable dispenser simulations.
-The Python driver from the research branch chooses a repair strategy from
+The Python driver in `tools/` chooses a repair strategy from
 paired observation costs stored in `.pi-profile/repair_history.sqlite` when using the launcher (standalone runs without a profile use `out/repair_history.sqlite`). Once both
 diagnostic outcomes have enough support, it buys an early observation only
 when the observed savings would cover the cost. Chat reports the chosen
@@ -553,9 +553,9 @@ Nothing else is core.
 | `examples/native/` | **the catalog** — every runnable program and native library; `rt.pi` is the runtime organ, one-line shims re-export `src/pi/` modules by bare name, `list programs` in chat enumerates mains. Worlds live here too: chip, data, population, primitive invention, instruments |
 | `examples/native/golden/` | golden programs and memory checks (`test.sh`/`test.cmd`) |
 | `examples/native/benches/`, `measurements/`, `data/` | instrument and dataset files beside their worlds |
-| `softwell/` | the software machine: one clock, CPU, 64 KB RAM, SSD, and the GPU. No physical chip |
+| `softwell/` | Pi's machine: virtual vCPU, vGPU, vNPU, vRAM and vSSD on the modeled chip (64 KiB RAM, 8 MB SSD, 4 KiB TMEM, 32-byte bus, 256 SMs), one shared clock. No physical chip |
 | `tools/` | Python tools: repair/memory (live), refinement checks, world generators and scorers (locked-law side, never Pi-visible) |
-| `seed/pic.exe`, `seed/pic` | the bootstrap compilers for Windows and Linux (self-reproducing fixpoints) |
+| `seed/pic.exe`, `seed/pic` | the bootstrap compilers for Windows and Linux. The bundled seed is stale — run `./build.sh reseed` once the suite passes to refresh it; reseeding is a separate decision, not part of a normal build. |
 | `build.cmd`, `test.cmd` | build and test on Windows |
 | `build.sh`, `test.sh` | build and test on Linux |
 | `LANGUAGE.md` | the full language — syntax, words, modules, and how it runs |
@@ -566,7 +566,7 @@ working code lives in `src/pi/` and `examples/native/`. See `LANGUAGE.md` for th
 
 ## Local data
 
-The build scripts write generated binaries to `out/`. Local experiments also keep lesson logs, indexes, reference text, and model snapshots there. The bundled bootstrap compilers live in `seed/`; the Heed quick start creates its own lesson log.
+The build scripts write generated binaries to `out/`. Local experiments also keep lesson logs, indexes, reference text, and model snapshots in the profile (`.pi-profile/` with the launcher) or `out/` for standalone runs. The bundled bootstrap compilers live in `seed/`; the Heed quick start creates its own lesson log.
 
 ## Status
 

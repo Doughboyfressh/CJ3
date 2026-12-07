@@ -1,0 +1,135 @@
+# replaycheck: the replay-dreaming unit checks (no golden — run by the build).
+#
+#   out/replaycheck
+# CHECK 1 (the R1 proof): the deployed policy on the fixture trace reproduces
+#   the recorded diary + final state byte-identically (divergence none).
+# CHECK 2 (the prefix property, R2's gate, run here from R1): a variant that
+#   diverges (floor 7 — the fixture's night-1 word saves 6, so floor 7 learns
+#   no word) has a diary byte-identical to the recorded diary up to the
+#   divergence night, and different after it. A variant whose diary differs
+#   before its divergence point is a replay bug, not a policy effect.
+# CHECK 3 (no-op) and CHECK 4 (worse-candidate) are R2: they need the
+# candidate machinery (replay_candidates) and the validation comparison
+# (replay_compare). They report NOT BUILT until R2 lands.
+# The locked test is never read here.
+import "../../src/pi/replay.pi"
+
+# the lines of a text up to (not including) the first line equal to marker.
+skill lines_before(text, marker) -> Any {
+  let out = []
+  for line in split(text, "\n") {
+    if line == marker { return out }
+    let out = append(out, line)
+  }
+  return out
+}
+
+# the first line index where two line-lists differ, or -1 when one is a
+# prefix of the other (then the shorter length is the divergence).
+skill first_diff(a, b) -> Any {
+  let n = len(a)
+  if len(b) < n { let n = len(b) }
+  for i in range(0, n) {
+    if a[i] != b[i] { return i }
+  }
+  if len(a) == len(b) { return -1 }
+  return n
+}
+
+# the day number of the diary section containing line i (the last "day N"
+# header at or before i), or 0 when there is none.
+skill section_day(lines, i) -> Any {
+  let d = 0
+  for j in range(0, i + 1) {
+    if slice(lines[j], 0, 4) == "day " {
+      let rest = slice(lines[j], 4, len(lines[j]))
+      let sp = 0
+      for k in range(0, len(rest)) {
+        if slice(rest, k, k + 1) == " " { let sp = k; break }
+      }
+      if sp > 0 { let d = num(slice(rest, 0, sp)) }
+    }
+  }
+  return d
+}
+
+skill main() -> Any {
+  let out = "REPLAYCHECK\n"
+  let trace = trace_read("examples/native/golden/replay-trace.txt")
+  let golden = read_file("examples/native/golden/replay.out")
+  if trace["meta"] == null { return out ++ "FAIL: cannot read the fixture trace\n" }
+  if golden == null { return out ++ "FAIL: cannot read golden/replay.out\n" }
+  # the recorded diary: the golden's diary portion (before "final library:"),
+  # with the live-print lines stripped, so it is the live out like r[0].
+  # lines_before drops the trailing newline (the live out ends with one), so
+  # it is restored here for the byte comparison.
+  let rec_lines = lines_before(golden, "final library:")
+  let rec = replay_live_part(join(rec_lines, "\n")) ++ "\n"
+  let rec_lines = split(rec, "\n")
+  let cand = genome_of(join(trace["meta"]["genome"], "\n"))
+  # CHECK 1: the proof.
+  let r = replay_life(trace, cand)
+  let ok1 = true
+  let why1 = ""
+  if r[0] == null { let ok1 = false; let why1 = "walk failed at " ++ str(r[5]) }
+  else if r[5] != null { let ok1 = false; let why1 = "diverged at day " ++ str(r[5][0]) ++ " " ++ r[5][1] ++ " " ++ r[5][2] }
+  else if r[0] != rec { let ok1 = false; let why1 = "replayed diary differs from the recorded diary" }
+  else if json_canon(trace["final"]["lib"]) != json_canon(trace_text_lines(save_lib(r[1]["lib"]))) { let ok1 = false; let why1 = "final library differs" }
+  else if trace["final"]["work"] != r[1]["work"] { let ok1 = false; let why1 = "final work differs" }
+  if ok1 { let out = out ++ "CHECK 1 (replay proof): PASS — deployed policy reproduces the recorded diary + final state, divergence none\n" }
+  else { let out = out ++ "CHECK 1 (replay proof): FAIL (" ++ why1 ++ ")\n" }
+  # CHECK 2: the prefix property (floor 7 diverges at night 1).
+  let cand7 = put(cand, "floor", 7)
+  let r7 = replay_life(trace, cand7)
+  let ok2 = true
+  let why2 = ""
+  if r7[0] == null { let ok2 = false; let why2 = "walk failed at " ++ str(r7[5]) }
+  else if r7[5] == null { let ok2 = false; let why2 = "no divergence (floor 7 learned the same word?)" }
+  else if r7[5][0] != 1 or r7[5][1] != "night-end" { let ok2 = false; let why2 = "divergence at day " ++ str(r7[5][0]) ++ " " ++ r7[5][1] ++ " " ++ r7[5][2] ++ ", want day 1 night-end" }
+  else {
+    let vlines = split(r7[0], "\n")
+    let d = first_diff(rec_lines, vlines)
+    if d < 0 { let ok2 = false; let why2 = "variant diary is identical to the recorded diary (no divergence in the diary)" }
+    else if section_day(rec_lines, d) < 1 { let ok2 = false; let why2 = "first differing line is before day 1 (line " ++ str(d + 1) ++ ")" }
+    else { let out = out ++ "CHECK 2 (prefix property): PASS — floor 7 diverges at night 1, diary identical up to line " ++ str(d + 1) ++ " (day " ++ str(section_day(rec_lines, d)) ++ " section), different after\n" }
+  }
+  if ok2 == false { let out = out ++ "CHECK 2 (prefix property): FAIL (" ++ why2 ++ ")\n" }
+  # CHECK 3: no-op — a candidate differing only in inert keys (surprise
+  # 0 -> 2) has the same policy key and reproduces the recorded diary +
+  # final state exactly (divergence none). A replay that differs for an
+  # inert-key change is a replay bug, not a policy effect.
+  let cand_noop = put(cand, "surprise", 2)
+  let ok3 = true
+  let why3 = ""
+  if replay_policy_key(cand_noop) != replay_policy_key(cand) { let ok3 = false; let why3 = "policy key differs for an inert-key change" }
+  else {
+    let rn = replay_life(trace, cand_noop)
+    if rn[0] == null { let ok3 = false; let why3 = "walk failed at " ++ str(rn[5]) }
+    else if rn[5] != null { let ok3 = false; let why3 = "diverged at day " ++ str(rn[5][0]) ++ " " ++ rn[5][1] ++ " " ++ rn[5][2] }
+    else if rn[0] != rec { let ok3 = false; let why3 = "no-op diary differs from the recorded diary" }
+    else if trace["final"]["work"] != rn[1]["work"] { let ok3 = false; let why3 = "no-op final work differs" }
+  }
+  if ok3 { let out = out ++ "CHECK 3 (no-op): PASS — surprise 0 -> 2 has the same policy key and reproduces the recorded diary + final state\n" }
+  else { let out = out ++ "CHECK 3 (no-op): FAIL (" ++ why3 ++ ")\n" }
+  # CHECK 4: worse-candidate — floor 99 learns no size<=3 word (the
+  # fixture's night-1 word saves 6), so its validation score must be no
+  # better than the deployed baseline's and judge_verdict must reject it.
+  # The comparison is replay_score (fresh validation) + replay_compare
+  # (judge_verdict on [solved, effort, learned]).
+  let ok4 = true
+  let why4 = ""
+  let cand99 = put(cand, "floor", 99)
+  let r99 = replay_life(trace, cand99)
+  if r99[0] == null { let ok4 = false; let why4 = "walk failed at " ++ str(r99[5]) }
+  else if r99[5] == null { let ok4 = false; let why4 = "no divergence (floor 99 learned the same word?)" }
+  else {
+    let base_sc = replay_score(r[1], cand)
+    let sc99 = replay_score(r99[1], cand99)
+    let verdict = replay_compare(sc99, base_sc)
+    if verdict != "no" { let ok4 = false; let why4 = "floor 99 verdict is " ++ verdict ++ " (want no); base " ++ str(base_sc) ++ " vs floor99 " ++ str(sc99) }
+    else { let out = out ++ "CHECK 4 (worse-candidate): PASS — floor 99 rejected (verdict no); base " ++ str(base_sc) ++ " vs floor99 " ++ str(sc99) ++ "\n" }
+  }
+  if ok4 == false { let out = out ++ "CHECK 4 (worse-candidate): FAIL (" ++ why4 ++ ")\n" }
+  if ok1 and ok2 and ok3 and ok4 { return out ++ "REPLAYCHECK: PASS (4/4 built checks)\n" }
+  return out ++ "REPLAYCHECK: FAIL\n"
+}

@@ -174,7 +174,7 @@ skill score_unseen(life, g, d) -> Any {
     # A1: the without-arm never transports -- it measures the bare base language, so it is called with the
     # source removed even when the life ran with analogy on.
     let g0 = put(g, "__solved", null)
-    let rr = crep_replay(d, i, g, certs, pre)
+    let rr = crep_replay_search(d, i, g, certs, pre)
     if rr != null {
       let r0 = [rr[3], rr[1]]
     } else {
@@ -183,7 +183,7 @@ skill score_unseen(life, g, d) -> Any {
       if r0[0] != null { let progser = ser(r0[0]) }
       let solved = 0
       if r0[0] != null { let solved = 1 }
-      let certs = crep_add(certs, g, d, i, t, progser, r0[1], solved)
+      let certs = crep_add_search(certs, g, d, i, t, progser, r0[1], solved)
     }
     let te1 = ticks()
     let r1 = attempt_task_g(t, d, lib, active[d], [pl[0], pl[1], consts[d], life["counts"][d]], pre, g)
@@ -223,7 +223,7 @@ skill score_unit(st, d, i, arm) -> Any {
     # arm-0 results after aggregating. "prog" is ser(program) or "".
     let certs = st["certs"]
     if certs == null { let certs = {} }
-    let rr = crep_replay(d, i, g, certs, pre)
+    let rr = crep_replay_search(d, i, g, certs, pre)
     if rr != null {
       let r = [rr[3], rr[1]]
       let replayed = 1
@@ -250,14 +250,22 @@ skill score_unit(st, d, i, arm) -> Any {
 }
 
 
-# ---- certificate replay of the without-arm (B2 CREP) ----------------------------------
+# ---- certificate replay of the without-arm (B2 CREP, R2 search-key split) --------------
 # The never-practised evaluation's without-arm (lib=[]) is the SAME search every
 # life: same task, same genome, empty library. Its result is therefore a
 # certificate: (key, program, effort), replayed instead of re-searched.
-# The key covers the full search input: a version constant (bumped on ANY change
-# to solve/attempt_task_g/unseen_of/pools/prelude/train/held_inputs/verify or
-# the eval loop), the FULL genome text (any genome change voids the certificate,
-# not only changes judged relevant), the domain, the task index and the task
+# R2 (replay-dreaming) splits the key: the search key covers only the genome
+# keys that reach the without-arm search (maxsize, cap, diffconst, analogy),
+# the domain, the task index and the task name — NOT the full genome text.
+# A policy-only genome change (rot, floor, nightwords, ...) no longer voids
+# the certificate, so a dream phase that tries ~60 candidates replays the
+# without-arm instead of re-searching it for each one. The split is proven by
+# the extended crepcheck search mode (genome B differs only in policy keys:
+# replay must hit and match exactly; a cap change must miss). The full-genome
+# key (crep_key / crep_add / crep_replay) stays for the crepcheck unit mode
+# but is no longer used by any eval caller. The version constant is bumped on
+# ANY change to solve/attempt_task_g/unseen_of/pools/prelude/train/held_inputs/
+# verify or the eval loop.
 # name, and the empty-library marker. Task-id alone is NOT a key: the
 # prototype's naive-cache control (task-id only) was wrong on 1/12 tasks.
 # Replay re-runs the certified program on the task's train+held examples with
@@ -292,7 +300,7 @@ skill score_unit(st, d, i, arm) -> Any {
 # crep-v4 (2026-12-06, const-difference harvesting): attempt_task_g now injects a task's own
 # constant difference into the attempt's constants, so the search itself changed -- old
 # certificates are void by version, not only by the changed genome text.
-skill crep_version() -> Any { return "crep-v4" }
+skill crep_version() -> Any { return "crep-v5" }
 
 # the certificate key. "|" separated, never "\n": json_text does not escape,
 # so a newline inside a stored string would corrupt the certificate file.
@@ -301,6 +309,37 @@ skill crep_key(g, d, i, t) -> Any {
   for k in sort(keys(g)) {
     if slice(k, 0, 2) != "__" { let parts = append(parts, k ++ " " ++ str(g[k])) }
   }
+  let parts = append(parts, d)
+  let parts = append(parts, str(i))
+  let parts = append(parts, t[0])
+  let parts = append(parts, "lib=[]")
+  return join(parts, "|")
+}
+
+# the search-keys certificate key (replay-dreaming §3.5): the without-arm
+# search depends only on maxsize, cap, diffconst and analogy (verified by
+# reading attempt_task_g: it reads g["cap"] (x4 for time), g["diffconst"],
+# g["analogy"] (+ g["__solved"], null for the without-arm), g["maxsize"] and
+# g["fallback"] — and fallback is skipped when the library is empty, which
+# the without-arm always is; solve() takes maxsize/cap as numbers and the
+# pools as data, so no other genome key reaches the search). A candidate
+# policy that differs from the deployed genome only in policy keys (rot,
+# floor, nightwords, ...) therefore shares the without-arm certificates, so
+# replay does not re-search all 49 without-arm units per candidate. Including
+# a key that does not affect the search is safe (it only costs hits);
+# excluding one that does would be unsafe — hence analogy is included even
+# though the without-arm never transports (try_transport guards on __solved).
+# The version is crep_version() (v5 since the R2 search-key split; the key
+# function change bumped it from v4, voiding old certificates). The
+# round-trip proof is the extended crepcheck.pi: if it had failed, the build
+# would have kept the full-genome key (the §3.5 fallback) and never switched
+# the callers — it passed, so the callers use the search key.
+skill crep_search_key(g, d, i, t) -> Any {
+  let parts = [crep_version()]
+  let parts = append(parts, "maxsize " ++ str(g["maxsize"]))
+  let parts = append(parts, "cap " ++ str(g["cap"]))
+  let parts = append(parts, "diffconst " ++ str(g["diffconst"]))
+  let parts = append(parts, "analogy " ++ str(g["analogy"]))
   let parts = append(parts, d)
   let parts = append(parts, str(i))
   let parts = append(parts, t[0])
@@ -363,12 +402,51 @@ skill crep_add(certs, g, d, i, t, progser, effort, solved) -> Any {
   return put(certs, key, {"k": key, "p": progser, "e": effort, "s": solved})
 }
 
+# add one without-arm result under the search key (the replay entry point;
+# same round-trip rule as crep_add: a program that does not round-trip
+# through parse_at is never stored).
+skill crep_add_search(certs, g, d, i, t, progser, effort, solved) -> Any {
+  if solved != 0 {
+    let back = parse_at(split(progser, " "), 0, [])
+    if back == null { return certs }
+    if back[0] == null { return certs }
+    if ser(back[0]) != progser { return certs }
+  }
+  let key = crep_search_key(g, d, i, t)
+  return put(certs, key, {"k": key, "p": progser, "e": effort, "s": solved})
+}
+
 # replay one without-arm unit from the store, or null if there is no usable
 # certificate (miss, corrupt program, or failed verification -- the caller
 # re-searches). Returns [solved, effort, show, program-or-null, replayed=1].
 skill crep_replay(d, i, g, certs, pre) -> Any {
   let t = unseen_of(d)[i]
   let key = crep_key(g, d, i, t)
+  let rec = certs[key]
+  if rec == null { return null }
+  if rec["s"] == 0 { return [0, rec["e"], "not found", null, 1] }
+  let progtext = rec["p"]
+  if progtext == null { return null }
+  if progtext == "" { return null }
+  let m = mark()
+  let back = parse_at(split(progtext, " "), 0, [])
+  if back == null { return release(m, null) }
+  let prog = back[0]
+  if prog == null { return release(m, null) }
+  if ser(prog) != progtext { return release(m, null) }
+  let tr = examples_of(t[1], train_inputs(d))
+  let hl = examples_of(t[1], held_inputs(d))
+  if verify(prog, tr, [], pre) == false { return release(m, null) }
+  if verify(prog, hl, [], pre) == false { return release(m, null) }
+  return release(m, [1, rec["e"], show(prog), prog, 1])
+}
+
+# replay one without-arm unit by the search key (the replay entry point).
+# Same discipline as crep_replay: the certified program is re-verified on
+# train+held, and a failed verification discards the certificate.
+skill crep_replay_search(d, i, g, certs, pre) -> Any {
+  let t = unseen_of(d)[i]
+  let key = crep_search_key(g, d, i, t)
   let rec = certs[key]
   if rec == null { return null }
   if rec["s"] == 0 { return [0, rec["e"], "not found", null, 1] }

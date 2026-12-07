@@ -186,7 +186,7 @@ skill job_summary(job) -> Any {
   let keep = []
   for line in lines {
     let t = trim(line)
-    if contains(t, "night: new word") or contains(t, "lesson: word") or contains(t, "never practised --") or contains(t, "LOCKED") or contains(t, "validation:") or contains(t, "deployed") or contains(t, "POPVAL") or contains(t, "POPLOCKED") or contains(t, "perceive:") or contains(t, "choice ") or contains(t, "exact-variants ") or contains(t, "chip-set ") or contains(t, "chip-choice ") {
+    if contains(t, "night: new word") or contains(t, "lesson: word") or contains(t, "never practised --") or contains(t, "LOCKED") or contains(t, "validation:") or contains(t, "deployed") or contains(t, "replay:") or contains(t, "POPVAL") or contains(t, "POPLOCKED") or contains(t, "perceive:") or contains(t, "choice ") or contains(t, "exact-variants ") or contains(t, "chip-set ") or contains(t, "chip-choice ") {
       let keep = append(keep, t)
     }
   }
@@ -255,6 +255,7 @@ skill chat_program_turn(st, line) -> Any {
   }
   if bare == "improve yourself" { return chat_spawn(st, "improve", [chat_data("pi.genome"), "1"]) }
   if bare == "run the frontier check" { return chat_spawn(st, "frontier", ["single"]) }
+  if bare == "dream the policy" { return chat_spawn(st, "replay", ["pool", chat_data("pi.genome"), "dream"]) }
   if bare == "grow the language" { return chat_spawn(st, "langgrow", ["--dry"]) }
   if bare == "run a population" {
     # the population's parallel form: one job per genome, four at a time (the host's core count).

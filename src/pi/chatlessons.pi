@@ -176,7 +176,7 @@ skill chat_handle(st,line) -> Any {
   let curve = chat_curve(st,text)
   if curve != null { return curve }
   if text == "what can you do" {
-    return ["Teach me facts, list or grid operations, language examples, or numeric curves. Ask me to remember or recall a note, research a question, read the screen, plan a goal from observations, or compare repairs with repair task NAME. Ask 'list programs' for native programs.",st,false]
+    return ["Teach me facts, list or grid operations, language examples, or numeric curves. Ask me to remember or recall a note, research a question, read the screen, plan a goal from observations, or compare repairs with repair task NAME. Ask 'list programs' for native programs. Say 'sleep' to run a night, 'live a day' for one day, 'improve yourself' for a genome round, 'run the frontier check', 'grow the language', 'run a population', 'check yourself', or 'check the world NAME' to probe a generated-instrument world. Ask 'what did you learn?' or 'what's running?' for the report.",st,false]
   }
   if text == "remember that result" {
     if st["program_result"] == null { return ["Run a program or ask for a result first.",st,false] }
@@ -188,8 +188,8 @@ skill chat_handle(st,line) -> Any {
   if plan != null { return plan }
   let finding = chat_research(st,trim(line))
   if finding != null { return finding }
-  let program = chat_program_turn(trim(line))
-  if program != null { return [program,put(st,"program_result",program),false] }
+  let program = chat_program_turn(st,trim(line))
+  if program != null { return [program[0],put(program[1],"program_result",program[0]),false] }
   let transform = chat_transform(st,text)
   if transform != null { return transform }
   let pending = st["lesson_probe"]
@@ -244,6 +244,20 @@ skill chat_handle(st,line) -> Any {
   if command == "use" and hm_number(r[0]) != null { let last = [ws,xs] }
   let st = put(st,"last_prediction",last)
   return [reply,put(st,"lesson_probe",next),false]
+}
+
+# One chat turn: collect finished background jobs first, then handle the line.
+# The job notices come first so the user sees what finished before the answer.
+# chat_ask keeps calling chat_handle directly (one turn, no jobs in memory).
+skill chat_respond(st, line) -> Any {
+  let polled = chat_poll(st)
+  let st = polled[1]
+  let r = chat_handle(st, line)
+  let reply = r[0]
+  if polled[0] != "" {
+    if reply == "" { let reply = polled[0] } else { let reply = polled[0] ++ "\n" ++ reply }
+  }
+  return [reply, r[1], r[2]]
 }
 
 # Keep the input and the successful instruction together for the next turn.

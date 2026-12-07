@@ -5,10 +5,49 @@
 #   2. The two systems agree: the Linux compiler cross-compiles the Windows compiler, and it must be seed/pic.exe.
 #   3. Every program with a golden file is compiled, run, and its output compared byte for byte -- the same golden
 #      files Windows is held to. gpu for runs on the software chip, so it is not skipped. Programs that still
-#      need a Windows-only facility are listed in WINDOWS_ONLY and skipped.
+#      need a Windows-only facility are listed in WINDOWS_ONLY and skipped. Step 3 runs 4 programs at a time
+#      (xargs -P 4, worker mode __worker below); each worker writes one result line to out/par/<program>.result,
+#      and the results are reported in golden-file order, so the output is identical to the sequential loop.
 #   4. The agent remembers across runs.
 cd "$(dirname "$0")" || exit 1
-mkdir -p out
+mkdir -p out out/par
+
+# One golden program, run by a worker: compile it with out/t_g2, run it, and
+# compare its output with the golden file — exactly what the sequential loop
+# did, except the verdict goes to out/par/<program>.result (one line) and any
+# compiler/run diagnostics go to out/par/<program>.{compile,run}.log, so four
+# workers can run at once without interleaving their output. The result is
+# published by renaming a temp file into place, so the aggregation below never
+# sees a half-written line. Invoked as: sh "$0" __worker <program>.
+run_one() {
+  p=$1
+  mkdir -p out/par
+  rm -f "out/t_$p"
+  out/t_g2 "examples/native/$p.pi" "out/t_$p" > /dev/null 2> "out/par/$p.compile.log"
+  if [ ! -x "out/t_$p" ]; then
+    echo "FAIL $p: did not compile" > "out/par/$p.result.tmp"
+    mv "out/par/$p.result.tmp" "out/par/$p.result"
+    return 1
+  fi
+  if [ -f "examples/native/golden/$p.in" ]; then
+    "out/t_$p" < "examples/native/golden/$p.in" > "out/t_$p.txt" 2> "out/par/$p.run.log"
+  else
+    "out/t_$p" < /dev/null > "out/t_$p.txt" 2> "out/par/$p.run.log"
+  fi
+  if cmp -s "out/t_$p.txt" "examples/native/golden/$p.out"; then
+    echo "ok   $p" > "out/par/$p.result.tmp"
+  else
+    echo "FAIL $p: output differs from golden" > "out/par/$p.result.tmp"
+  fi
+  mv "out/par/$p.result.tmp" "out/par/$p.result"
+  case "$(cat "out/par/$p.result")" in FAIL*) return 1;; esac
+  return 0
+}
+
+if [ "$1" = "__worker" ]; then
+  run_one "$2"
+  exit $?
+fi
 WINDOWS_ONLY=""
 fail=0
 n=0
@@ -21,19 +60,39 @@ if cmp -s out/t_g1 out/t_g2; then echo "ok   fixpoint"; else echo "FAIL fixpoint
 if cmp -s out/t_g2 seed/pic; then echo "ok   seed is current"; else echo "note seed is stale: run ./build.sh reseed once this passes"; fi
 out/t_g2 examples/pic.pi out/t_gw.exe windows > /dev/null
 if cmp -s out/t_gw.exe seed/pic.exe; then echo "ok   the Windows compiler built here is seed/pic.exe"; else echo "note seed/pic.exe is not what this source builds: run ./build.sh reseed"; fi
+# The golden loop, 4 at a time. mind runs first: it is the long pole (a full
+# life, ~13 min) and starting it first hides its latency under the rest of
+# the programs. Results are reported below in golden-file order, exactly as
+# the sequential loop did, so the output is unchanged. xargs -P 4 is a true
+# work queue (a slot is reused as soon as a program finishes), which matters
+# because mind would stall a batch barrier for its whole runtime.
+rm -f out/par/*.result out/par/*.log
+: > out/par/launch.txt
+for f in examples/native/golden/*.out; do
+  p=$(basename "$f" .out)
+  case " $WINDOWS_ONLY " in *" $p "*) continue;; esac
+  [ "$p" = "mind" ] && echo "$p" >> out/par/launch.txt
+done
+for f in examples/native/golden/*.out; do
+  p=$(basename "$f" .out)
+  case " $WINDOWS_ONLY " in *" $p "*) continue;; esac
+  [ "$p" = "mind" ] && continue
+  echo "$p" >> out/par/launch.txt
+done
+xargs -P 4 -r -n 1 sh "$0" __worker < out/par/launch.txt || true
 for f in examples/native/golden/*.out; do
   p=$(basename "$f" .out)
   case " $WINDOWS_ONLY " in *" $p "*) echo "skip $p: needs a Windows-only facility"; continue;; esac
   n=$((n + 1))
-  rm -f "out/t_$p"
-  out/t_g2 "examples/native/$p.pi" "out/t_$p" > /dev/null
-  if [ ! -x "out/t_$p" ]; then echo "FAIL $p: did not compile"; fail=1; continue; fi
-  if [ -f "examples/native/golden/$p.in" ]; then
-    "out/t_$p" < "examples/native/golden/$p.in" > "out/t_$p.txt"
+  if [ -s "out/par/$p.result" ]; then
+    [ -s "out/par/$p.compile.log" ] && cat "out/par/$p.compile.log" >&2
+    [ -s "out/par/$p.run.log" ] && cat "out/par/$p.run.log" >&2
+    cat "out/par/$p.result"
+    case "$(cat "out/par/$p.result")" in FAIL*) fail=1;; esac
   else
-    "out/t_$p" < /dev/null > "out/t_$p.txt"
+    echo "FAIL $p: no result (worker did not finish)"
+    fail=1
   fi
-  if cmp -s "out/t_$p.txt" "$f"; then echo "ok   $p"; else echo "FAIL $p: output differs from golden"; fail=1; fi
 done
 if [ -x out/t_agent ]; then
   rm -f out/t_mem.txt

@@ -1,0 +1,80 @@
+# The population harness, shared by population.pi and hyperspeed.pi
+# (Pi as one AI, Stage 2: the two near-duplicate programs collapse to one
+# implementation with a mode flag).
+#
+# Why a library, not a call into population.pi: a Pi file cannot import
+# another file that defines skill main (the compiler rejects "two skills
+# named main"), so the harness must live in a file with no main. population.pi
+# is the thin entry with fast=false, hyperspeed.pi the thin entry with
+# fast=true; both call population_run here.
+#
+#   fast=false (population): the profile genome (the current champion);
+#     validation exam 5/domain; POPVAL / POPLOCKED.
+#   fast=true (hyperspeed): the default genome with days capped at 4;
+#     validation exam 1/domain; HYPVAL / HYPLOCKED. Same 8 genomes,
+#     same validation set shape, same selection rule (judge.pi) — only
+#     execution differs (serial vs parallel, max 4 at a time).
+import "mindcore.pi"
+import "judge.pi"
+
+# the population: index 0 is the starting (default) genome; the rest vary existing genes within improve.pi's
+# gene_values() ranges -- the three brain genes singly and combined, plus nightwords, dreams and maxsize
+skill population_names() -> Any {
+  return ["starting", "surprise2", "hyperfocus4", "monotropic0", "brain-combo", "nightwords5", "dreams8", "maxsize7"]
+}
+
+skill population_genomes(fast) -> Any {
+  # the population varies the profile genome (the current champion); a missing profile genome is the default.
+  # The hyperspeed arm varies the default genome instead, with days capped at 4.
+  let g = genome_of(read_file(chat_data("pi.genome")))
+  if fast { let g = put(default_genome(), "days", 4) }
+  return [g,
+    put(g, "surprise", 2),
+    put(g, "hyperfocus", 4),
+    put(g, "monotropic", 0),
+    put(put(put(g, "surprise", 2), "hyperfocus", 4), "monotropic", 0),
+    put(g, "nightwords", 5),
+    put(g, "dreams", 8),
+    put(g, "maxsize", 7)]
+}
+
+# one life's validation/locked score for one population index.
+# mode: null/"list" lists the genomes; "val" scores validation (the locked
+# set is not constructed in this mode); "locked" scores the locked set.
+skill population_run(fast, mode, idx) -> Any {
+  let names = population_names()
+  let genomes = population_genomes(fast)
+  let tag = "population"
+  let kind = "population"
+  let exam_n = 5
+  let pfx_v = "POPVAL"
+  let pfx_l = "POPLOCKED"
+  if fast {
+    let tag = "hyperspeed"
+    let kind = "hyperspeed population"
+    let exam_n = 1
+    let pfx_v = "HYPVAL"
+    let pfx_l = "HYPLOCKED"
+  }
+  if mode == null or mode == "list" {
+    let out = kind ++ " of " ++ str(len(genomes)) ++ " genomes (index 0 = starting):\n"
+    for i in range(0, len(genomes)) {
+      let out = out ++ "  " ++ str(i) ++ " " ++ names[i] ++ ": " ++ join(split(genome_text(genomes[i]), "\n"), ", ") ++ "\n"
+    }
+    return out ++ "usage: " ++ tag ++ " val <index> | " ++ tag ++ " locked <index>"
+  }
+  let g = genomes[idx]
+  if fast { let g = put(g, "days", 4) }
+  if mode == "val" {
+    # validation only: the locked set is not constructed in this mode
+    let val = split_unseen(false) ++ own_exam(exam_n)
+    let sc = evaluate(g, val)
+    return pfx_v ++ " index=" ++ str(idx) ++ " name=" ++ names[idx] ++ " solved=" ++ str(sc[0]) ++ " total=" ++ str(len(val)) ++ " effort=" ++ str(sc[1]) ++ " learned=" ++ str(sc[2]) ++ "\n  genome: " ++ join(split(genome_text(g), "\n"), ", ") ++ "\n  triggers: " ++ trigger_text(sc[3])
+  }
+  if mode == "locked" {
+    let locked = split_unseen(true)
+    let sc = evaluate(g, locked)
+    return pfx_l ++ " index=" ++ str(idx) ++ " name=" ++ names[idx] ++ " solved=" ++ str(sc[0]) ++ " total=" ++ str(len(locked)) ++ " effort=" ++ str(sc[1]) ++ " learned=" ++ str(sc[2]) ++ "\n  genome: " ++ join(split(genome_text(g), "\n"), ", ") ++ "\n  triggers: " ++ trigger_text(sc[3])
+  }
+  return "usage: " ++ tag ++ " list | population val <index> | population locked <index>"
+}

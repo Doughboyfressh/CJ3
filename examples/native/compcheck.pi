@@ -1,0 +1,96 @@
+# COMP size check: rebuilds every comp_tasks plain tree with Pi's own V/Q/O
+# helpers (mindcore.pi:1022-1024) and prints name + tsize (mindcore.pi:937),
+# so the 9..14 plain-size claim is verified by Pi itself as ground truth
+# during integration. No life, no search, no eval -- sizes only.
+# Run from the repo root, after building:
+#   out/t_g2 examples/native/compcheck.pi out/t_compcheck
+#   out/t_compcheck
+import "mindcore.pi"
+
+# [domain, name, plain tree] for all 50 comp tasks. Shared subtrees are
+# let-bound once and reused; tsize traverses shared structure each time it
+# occurs, exactly as the Python check's tsize does.
+skill comp_trees() -> Any {
+  let tm = O("tmins", [V("x")])
+  let h1 = O("tmoment", [O("+", [tm, Q(60)])])
+  let tom = O("tmoment", [O("+", [tm, Q(1440)])])
+  let sot = O("tmoment", [O("-", [tm, O("%", [tm, Q(1440)])])])
+  let sq = O("*", [V("e"), V("e")])
+  let dbl = O("*", [V("e"), Q(2)])
+  let inc = O("+", [V("e"), Q(1)])
+  let pos = O("<", [Q(0), V("e")])
+  let even = O("==", [O("%", [V("e"), Q(2)]), Q(0)])
+  let mul2 = O("*", [["p", 0], V("e")])
+  let pm = O("pmode", [V("x")])
+  let pr = O("prare", [V("x")])
+  let st = O("sort", [V("x")])
+  let r0 = O("greach", [Q(0), V("x")])
+  let r1 = O("greach", [Q(1), V("x")])
+  let n0 = O("gneigh", [Q(0), V("x")])
+  let n1 = O("gneigh", [Q(1), V("x")])
+  let n2 = O("gneigh", [Q(2), V("x")])
+  return [
+    ["time", "two hours later", O("tmoment", [O("+", [O("tmins", [h1]), Q(60)])])],
+    ["time", "tomorrow, one hour later", O("tmoment", [O("+", [O("tmins", [h1]), Q(1440)])])],
+    ["time", "two days later", O("tmoment", [O("+", [O("tmins", [tom]), Q(1440)])])],
+    ["time", "start of today, one hour later", O("tmoment", [O("+", [O("tmins", [sot]), Q(60)])])],
+    ["time", "weekday in three days, one hour later", O("%", [O("+", [O("twday", [h1]), Q(3)]), Q(7)])],
+    ["time", "minutes since the start of today", O("tmins", [sot])],
+    ["time", "minutes until midnight, one hour later", O("-", [Q(1440), O("%", [O("tmins", [h1]), Q(1440)])])],
+    ["time", "days until weekday 0, one hour later", O("%", [O("-", [Q(7), O("twday", [h1])]), Q(7)])],
+    ["time", "days until weekday 0 tomorrow", O("%", [O("-", [Q(7), O("twday", [tom])]), Q(7)])],
+    ["time", "weekday in four days", O("%", [O("+", [O("twday", [tom]), Q(3)]), Q(7)])],
+    ["lists", "squares of evens", O("map", [sq, O("filter", [even, V("x")])])],
+    ["lists", "doubles of positives", O("map", [dbl, O("filter", [pos, V("x")])])],
+    ["lists", "add one to evens", O("map", [inc, O("filter", [even, V("x")])])],
+    ["lists", "keep positives after adding one", O("filter", [pos, O("map", [inc, V("x")])])],
+    ["lists", "keep evens among positives", O("filter", [even, O("filter", [pos, V("x")])])],
+    ["lists", "sum of squares of positives", O("sum", [O("map", [sq, O("filter", [pos, V("x")])])])],
+    ["lists", "count evens among positives", O("len", [O("filter", [even, O("filter", [pos, V("x")])])])],
+    ["lists", "squares of evens, sorted", O("sort", [O("map", [sq, O("filter", [even, V("x")])])])],
+    ["lists", "product after adding one", O("fold", [mul2, Q(1), O("map", [inc, V("x")])])],
+    ["lists", "sum of evens among two smallest", O("sum", [O("filter", [even, O("take", [Q(2), O("sort", [V("x")])])])])],
+    ["numbers", "square of two x plus one", O("*", [O("+", [O("*", [Q(2), V("x")]), Q(1)]), O("+", [O("*", [Q(2), V("x")]), Q(1)])])],
+    ["numbers", "square of x halved plus one", O("*", [O("+", [O("//", [V("x"), Q(2)]), Q(1)]), O("+", [O("//", [V("x"), Q(2)]), Q(1)])])],
+    ["numbers", "two times x squared plus one, plus one", O("+", [O("*", [Q(2), O("+", [O("*", [V("x"), V("x")]), Q(1)])]), Q(1)])],
+    ["numbers", "two times x cubed, plus one", O("+", [O("*", [Q(2), O("*", [V("x"), O("*", [V("x"), V("x")])])]), Q(1)])],
+    ["numbers", "square of x mod three, plus one", O("+", [O("*", [O("%", [V("x"), Q(3)]), O("%", [V("x"), Q(3)])]), Q(1)])],
+    ["numbers", "two times even-or-zero, plus one", O("+", [O("*", [Q(2), O("ite", [O("==", [O("%", [V("x"), Q(2)]), Q(0)]), V("x"), Q(0)])]), Q(1)])],
+    ["numbers", "cube of x mod three", O("*", [O("%", [V("x"), Q(3)]), O("*", [O("%", [V("x"), Q(3)]), O("%", [V("x"), Q(3)])])])],
+    ["numbers", "cube of max of x and two", O("*", [O("max", [V("x"), Q(2)]), O("*", [O("max", [V("x"), Q(2)]), O("max", [V("x"), Q(2)])])])],
+    ["numbers", "x squared plus one, halved, plus one", O("+", [O("//", [O("+", [O("*", [V("x"), V("x")]), Q(1)]), Q(2)]), Q(1)])],
+    ["numbers", "even-or-zero of x mod three", O("ite", [O("==", [O("%", [O("%", [V("x"), Q(3)]), Q(2)]), Q(0)]), O("%", [V("x"), Q(3)]), Q(0)])],
+    ["probability", "most likely numerator plus most likely denominator", O("+", [O("pnum", [pm, V("x")]), O("pden", [pm, V("x")])])],
+    ["probability", "least likely numerator plus least likely denominator", O("+", [O("pnum", [pr, V("x")]), O("pden", [pr, V("x")])])],
+    ["probability", "most likely share plus most likely numerator", O("+", [O("pshare", [pm, V("x")]), O("pnum", [pm, V("x")])])],
+    ["probability", "least likely share plus least likely numerator", O("+", [O("pshare", [pr, V("x")]), O("pnum", [pr, V("x")])])],
+    ["probability", "second most likely share plus least likely share", O("+", [O("pshare", [Q(2), st]), O("pshare", [Q(0), st])])],
+    ["probability", "second most likely share minus second least likely share", O("-", [O("pshare", [Q(2), st]), O("pshare", [Q(1), st])])],
+    ["probability", "most likely numerator times most likely denominator", O("*", [O("pnum", [pm, V("x")]), O("pden", [pm, V("x")])])],
+    ["probability", "least likely numerator times least likely denominator", O("*", [O("pnum", [pr, V("x")]), O("pden", [pr, V("x")])])],
+    ["probability", "share of the second outcome plus outcomes that are not the first", O("+", [O("pshare", [Q(1), V("x")]), O("-", [O("sum", [V("x")]), O("head", [V("x")])])])],
+    ["probability", "most likely numerator plus outcomes that are not the first", O("+", [O("pnum", [pm, V("x")]), O("-", [O("sum", [V("x")]), O("head", [V("x")])])])],
+    ["graphs", "reachable from 0 and 1, counted", O("len", [O("sort", [O("++", [r0, r1])])])],
+    ["graphs", "neighbours of 0 and 1, counted", O("len", [O("sort", [O("++", [n0, n1])])])],
+    ["graphs", "neighbours of 0 and 2, counted", O("len", [O("sort", [O("++", [n0, n2])])])],
+    ["graphs", "largest node reachable from 0 or 1", O("last", [O("sort", [O("++", [r0, r1])])])],
+    ["graphs", "neighbours of 0 and 2, biggest first", O("rev", [O("sort", [O("++", [n0, n2])])])],
+    ["graphs", "reachable from 0 and 1, biggest first", O("rev", [O("sort", [O("++", [r0, r1])])])],
+    ["graphs", "neighbours of 0 and 1, biggest first", O("rev", [O("sort", [O("++", [n0, n1])])])],
+    ["graphs", "two smallest reachable from 0 or 1", O("take", [Q(2), O("sort", [O("++", [r0, r1])])])],
+    ["graphs", "two largest neighbours of 0 or 2", O("take", [Q(2), O("rev", [O("sort", [O("++", [n0, n2])])])])],
+    ["graphs", "three smallest reachable from 0 or 1", O("take", [Q(3), O("sort", [O("++", [r0, r1])])])]
+  ]
+}
+
+skill main() -> Any {
+  let out = "COMP SIZE CHECK (Pi's own tsize):\n"
+  let bad = 0
+  for dt in comp_trees() {
+    let sz = tsize(dt[2])
+    let verdict = "ok"
+    if sz < 9 or sz > 14 { let verdict = "BAD"; let bad = bad + 1 }
+    let out = out ++ "  " ++ dt[0] ++ " | " ++ dt[1] ++ ": " ++ str(sz) ++ " " ++ verdict ++ "\n"
+  }
+  return out ++ "BAD: " ++ str(bad)
+}

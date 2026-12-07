@@ -1,0 +1,31 @@
+# HDPI best-program diagnostic. No golden: the suite ignores programs without a
+# golden file. Run from the repo root, after building:
+#   out/t_g2 examples/native/hdpidiag.pi out/t_hdpidiag
+#   out/t_hdpidiag
+# Takes the first HDPI time task ("next midnight, ninety minutes later"), attempts it
+# with the empty library (the without-arm setup), prints the recorded best program and
+# its example-mismatch count, then runs residual_search on that best with diff=1 and
+# prints the result. This tests whether the Hamming-count best is the near-miss HDPI
+# needs, or a partial match / trivial program.
+import "mindcore.pi"
+
+skill main() -> Any {
+  let g = put(default_genome(), "diffconst", 1)
+  let pl = pools()
+  let pre = prelude()
+  let t = hdpi_tasks("time")[0]
+  do print("task: " ++ t[0])
+  let r = attempt_task_g(t, "time", [], [], pl, pre, g)
+  if r[0] != null { return "task solved (unexpected): " ++ show(r[0]) }
+  let best = r[2]
+  if best == null { return "best: null" }
+  let tr = examples_of(t[1], train_inputs("time"))
+  let vec = []
+  for ex in tr { let vec = append(vec, sev(best, null, ex[0], null, [])) }
+  let tgt = []
+  for ex in tr { let tgt = append(tgt, ex[1]) }
+  do print("best: " ++ show(best) ++ " (size " ++ str(tsize(best)) ++ ", mismatch " ++ str(vec_dist(vec, tgt)) ++ " of " ++ str(len(tgt)) ++ ")")
+  let found = residual_search(t, "time", best, [], pl, pre, 1)
+  if len(found) == 0 { return "residual: none" }
+  return "residual: " ++ show(found[0][1])
+}

@@ -3,12 +3,13 @@
 #                                sequences read from the files those programs write: they take minutes to run)
 #   out\self.exe ask "question"  answer one question about myself
 #   out\self.exe talk            talk (one question per line; "bye" ends)
-# Every check is appended to out\self.mem, so Pi can tell whether it is getting better.
+# Every check is appended to self.mem in the profile, so Pi can tell whether it is getting better.
 # Honest limits, said in the code as in its answers: questions are understood by key words, not by grammar; every
 # number it says is measured, and every "need" is ranked by the points it is losing there.
 import "vision.pi"
 import "ocr.pi"
 import "identity.pi"
+import "chatprofile.pi"
 
 # ---- measuring myself -------------------------------------------------------------------------------------------
 # reading: interface phrases drawn with ClearType, read back; which letters I mistake for which
@@ -101,7 +102,7 @@ skill read_oeis() -> Any {
 
 # ---- my memory of myself ----------------------------------------------------------------------------------------
 skill last_values(skill_name) -> Any {
-  let t = read_file("out\\self.mem")
+  let t = read_file(chat_data("self.mem"))
   if t == null { return [] }
   let out = []
   for line in split(t, "\n") {
@@ -112,16 +113,16 @@ skill last_values(skill_name) -> Any {
 }
 
 skill remember(run, vals) -> Any {
-  let old = read_file("out\\self.mem")
+  let old = read_file(chat_data("self.mem"))
   let lines = []
   for v in vals { let lines = append(lines, "run " ++ str(run) ++ " ::: " ++ v[0] ++ " ::: " ++ str(v[1])) }
   let add = join(lines, "\n")
-  if old == null { return write_file("out\\self.mem", add) }
-  return write_file("out\\self.mem", old ++ "\n" ++ add)
+  if old == null { return write_file(chat_data("self.mem"), add) }
+  return write_file(chat_data("self.mem"), old ++ "\n" ++ add)
 }
 
 skill runs_so_far() -> Any {
-  let t = read_file("out\\self.mem")
+  let t = read_file(chat_data("self.mem"))
   if t == null { return 0 }
   let n = 0
   for line in split(t, "\n") {

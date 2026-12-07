@@ -1,0 +1,66 @@
+# Diagnostic probe for the HDPI widening experiment (2026-12-06). No golden: the suite ignores
+# programs without a golden file. Run from the repo root, after building:
+#   out/t_g2 examples/native/residprobe.pi out/t_residprobe
+#   out/t_residprobe
+# Question: at maxsize 9 / cap 5000, does solve() find the size-9 time residual
+# (tmoment((tmins(x) + (3 * (60 // 2))))) for "next midnight, ninety minutes later"
+# with the ideal best "next midnight", or does the cap truncate the search first?
+# Variants: A = the actual residual_search call (maxsize 9, cap 5000, harvested consts);
+# B = same problem, cap 50000 (diagnostic only -- is the cap the binding constraint?);
+# C = same problem, cap 5000, with 90 as a leaf const (separates const-composition from cap).
+import "mindcore.pi"
+import "judge.pi"
+
+skill main() -> Any {
+  let lib = []
+  let pl0 = pools()
+  let pre = prelude()
+  let t = hdpi_tasks("time")[0]
+  let f = t[1]
+  # ideal best: "next midnight" = tmoment(tmins(x) + (1440 - tmins(x) % 1440)), input var is ["v", "x"] (moments are lists)
+  let best = ["op", "tmoment", [["op", "+", [["op", "tmins", [["v", "x"]]], ["op", "-", [["q", 1440], ["op", "%", [["op", "tmins", [["v", "x"]]], ["q", 1440]]]]]]]]]
+  let okb = true
+  for v in train_inputs("time") {
+    let pv = sev(best, null, v, null, lib)
+    let want = t_moment(t_mins(v) + (1440 - t_mins(v) % 1440))
+    if pv != want { let okb = false }
+  }
+  let bok = "no"
+  if okb { let bok = "yes" }
+  do print("best-ok: " ++ bok)
+  # the residual problem, exactly as residual_search builds it
+  let tr = []
+  let hl = []
+  for v in train_inputs("time") {
+    let pv = sev(best, null, v, null, lib)
+    if pv == null { return "bad best on train" }
+    let tr = append(tr, [pv, f(v)])
+  }
+  for v in held_inputs("time") {
+    let pv = sev(best, null, v, null, lib)
+    if pv == null { return "bad best on held" }
+    let hl = append(hl, [pv, f(v)])
+  }
+  let none = []
+  let plA = [pl0[0], pl0[1], [0, 3, 7, 60, 1440], null]
+  let rA = solve(tr, hl, lib, none, plA, pre, 9, 5000)
+  let fA = "no"
+  if rA[0] != null { let fA = "yes" }
+  let sA = "null"
+  if rA[0] != null { let sA = show(rA[0]) }
+  do print("A maxsize9 cap5000: found=" ++ fA ++ " total=" ++ str(rA[1]) ++ " prog=" ++ sA)
+  let rB = solve(tr, hl, lib, none, plA, pre, 9, 50000)
+  let fB = "no"
+  if rB[0] != null { let fB = "yes" }
+  let sB = "null"
+  if rB[0] != null { let sB = show(rB[0]) }
+  do print("B maxsize9 cap50000: found=" ++ fB ++ " total=" ++ str(rB[1]) ++ " prog=" ++ sB)
+  let plC = [pl0[0], pl0[1], [0, 3, 7, 60, 90, 1440], null]
+  let rC = solve(tr, hl, lib, none, plC, pre, 9, 5000)
+  let fC = "no"
+  if rC[0] != null { let fC = "yes" }
+  let sC = "null"
+  if rC[0] != null { let sC = show(rC[0]) }
+  do print("C maxsize9 cap5000 const90: found=" ++ fC ++ " total=" ++ str(rC[1]) ++ " prog=" ++ sC)
+  return "done"
+}

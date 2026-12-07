@@ -1,0 +1,105 @@
+# A1 analogy-transport check (Stage 4). No golden: the suite ignores
+# programs without a golden file. Run from the repo root, after building:
+#   out/t_g2 examples/native/analogycheck.pi out/t_analogycheck
+#   out/t_analogycheck unit
+# unit: direct try_transport tests (no fallback search) plus one end-to-end
+# attempt_task_g transport win. Tests: verbatim transport across domains,
+# hole-fill from remembered constants, type-mismatch rejection, broken
+# analogy (falls back, no false win), analogy-off (no transport), no-source
+# (no transport), and abstract/fill round-trip through ser.
+import "mindcore.pi"
+import "judge.pi"
+
+skill check_unit() -> Any {
+  let g0 = default_genome()
+  let pl = pools()
+  let pre = prelude()
+  let out = "A1 transport check (direct try_transport)\n"
+  let bad = 0
+  # source shapes, as solved_list builds them: [domain, name, program, sig]
+  let revsrc = ["lists", "reverse", ["op", "rev", [["v", "x"]]], "L>L:same:perm"]
+  let takesrc = ["lists", "two smallest", ["op", "take", [["q", 2], ["op", "sort", [["v", "x"]]]]], "L>L:shorter:subseq"]
+  let sumsrc = ["lists", "sum", ["op", "sum", [["v", "x"]]], "L>I:computed"]
+  # 1. verbatim: lists rev(x) -> text "reverse the word"
+  let t1 = text_tasks()[0]
+  let tr1 = examples_of(t1[1], train_inputs("text"))
+  let hl1 = examples_of(t1[1], held_inputs("text"))
+  let g1 = put(put(g0, "analogy", 1), "__solved", [revsrc])
+  let r1 = try_transport(t1, "text", tr1, hl1, [], pre, [pl[0], pl[1], [], {}], g1)
+  if r1[0] == null { let out = out ++ "FAIL verbatim: no program transported\n"; let bad = bad + 1 }
+  if r1[0] != null and ser(r1[0]) != "rev x" { let out = out ++ "FAIL verbatim: transported " ++ ser(r1[0]) ++ ", expected rev x\n"; let bad = bad + 1 }
+  if r1[1] != 1 { let out = out ++ "FAIL verbatim: checks " ++ str(r1[1]) ++ ", expected 1\n"; let bad = bad + 1 }
+  if r1[2] != 1 { let out = out ++ "FAIL verbatim: not flagged verbatim\n"; let bad = bad + 1 }
+  if r1[3] != "lists" or r1[4] != "reverse" { let out = out ++ "FAIL verbatim: source recorded as " ++ r1[3] ++ "/" ++ r1[4] ++ "\n"; let bad = bad + 1 }
+  let out = out ++ "ok verbatim: rev(x) lists -> text, 1 check\n"
+  # 2. hole-fill: lists take(2, sort(x)) -> synthetic text take(5, sort(x)), with 5 remembered.
+  # 5 is not in 0..3 and number_sense does not find it (the sensed values here are element values),
+  # so the remembered constants are what make this work.
+  let t2 = ["first five, sorted", fn(xs) => ttake(5, sort(xs))]
+  let tr2 = examples_of(t2[1], train_inputs("text"))
+  let hl2 = examples_of(t2[1], held_inputs("text"))
+  let g2 = put(put(g0, "analogy", 1), "__solved", [takesrc])
+  let r2 = try_transport(t2, "text", tr2, hl2, [], pre, [pl[0], pl[1], [5], {}], g2)
+  if r2[0] == null { let out = out ++ "FAIL hole-fill: no program transported\n"; let bad = bad + 1 }
+  if r2[0] != null and ser(r2[0]) != "take 5 sort x" { let out = out ++ "FAIL hole-fill: transported " ++ ser(r2[0]) ++ ", expected take 5 sort x\n"; let bad = bad + 1 }
+  if r2[0] != null and r2[2] != 0 { let out = out ++ "FAIL hole-fill: flagged verbatim, expected hole-filled\n"; let bad = bad + 1 }
+  let out = out ++ "ok hole-fill: take(2, sort(x)) -> take(5, sort(x)) via remembered 5, " ++ str(r2[1]) ++ " checks\n"
+  # 2b. same hole-fill, but 5 NOT available anywhere: must fail (const availability is the binding constraint)
+  let r2b = try_transport(t2, "text", tr2, hl2, [], pre, [pl[0], pl[1], [], {}], g2)
+  if r2b[0] != null { let out = out ++ "FAIL hole-fill-no-const: transported without the constant\n"; let bad = bad + 1 }
+  let out = out ++ "ok hole-fill-no-const: no transport without 5 anywhere in the sensed set\n"
+  # 2c. hole-fill with an always-available constant: take(3, sort(x)) needs 3, which is a leaf in solve()
+  let t2c = ["first three, sorted", fn(xs) => ttake(3, sort(xs))]
+  let tr2c = examples_of(t2c[1], train_inputs("text"))
+  let hl2c = examples_of(t2c[1], held_inputs("text"))
+  let r2c = try_transport(t2c, "text", tr2c, hl2c, [], pre, [pl[0], pl[1], [], {}], g2)
+  if r2c[0] == null { let out = out ++ "FAIL hole-fill-leaf: no program transported\n"; let bad = bad + 1 }
+  if r2c[0] != null and ser(r2c[0]) != "take 3 sort x" { let out = out ++ "FAIL hole-fill-leaf: transported " ++ ser(r2c[0]) ++ ", expected take 3 sort x\n"; let bad = bad + 1 }
+  let out = out ++ "ok hole-fill-leaf: take(2, sort(x)) -> take(3, sort(x)) via always-available 3\n"
+  # 3. type mismatch: lists sum(x) (L input) -> numbers task (I input): no candidate
+  let t3 = number_tasks()[0]
+  let tr3 = examples_of(t3[1], train_inputs("numbers"))
+  let hl3 = examples_of(t3[1], held_inputs("numbers"))
+  let g3 = put(put(g0, "analogy", 1), "__solved", [sumsrc])
+  let r3 = try_transport(t3, "numbers", tr3, hl3, [], pre, [pl[0], pl[1], [], {}], g3)
+  if r3[0] != null { let out = out ++ "FAIL type-mismatch: transported across input types\n"; let bad = bad + 1 }
+  if r3[1] != 0 { let out = out ++ "FAIL type-mismatch: checks " ++ str(r3[1]) ++ ", expected 0 (ineligible source)\n"; let bad = bad + 1 }
+  let out = out ++ "ok type-mismatch: lists sum(x) not tried on a numbers task\n"
+  # 4. broken analogy: lists rev(x) -> text "uppercase" (map -32): rev does not fit, no false win
+  let t4 = text_tasks()[3]
+  let tr4 = examples_of(t4[1], train_inputs("text"))
+  let hl4 = examples_of(t4[1], held_inputs("text"))
+  let r4 = try_transport(t4, "text", tr4, hl4, [], pre, [pl[0], pl[1], [], {}], g1)
+  if r4[0] != null { let out = out ++ "FAIL broken: transported a wrong program\n"; let bad = bad + 1 }
+  if r4[1] < 1 { let out = out ++ "FAIL broken: no check was spent\n"; let bad = bad + 1 }
+  let out = out ++ "ok broken: rev(x) tried and rejected on uppercase, " ++ str(r4[1]) ++ " checks\n"
+  # 5. analogy off: the guard must not transport
+  let g5 = put(g0, "__solved", [revsrc])
+  let r5 = try_transport(t1, "text", tr1, hl1, [], pre, [pl[0], pl[1], [], {}], g5)
+  if r5[0] != null or r5[1] != 0 { let out = out ++ "FAIL analogy-off: transported with the key off\n"; let bad = bad + 1 }
+  let out = out ++ "ok analogy-off: no transport with the key off\n"
+  # 6. no source: the guard must not transport
+  let g6 = put(g0, "analogy", 1)
+  let r6 = try_transport(t1, "text", tr1, hl1, [], pre, [pl[0], pl[1], [], {}], g6)
+  if r6[0] != null or r6[1] != 0 { let out = out ++ "FAIL no-source: transported with no source\n"; let bad = bad + 1 }
+  let out = out ++ "ok no-source: no transport with no source (the without-arm stays clean)\n"
+  # 7. abstract/fill round-trip: abstracting then filling with the original constants is the identity
+  let prog = ["op", "take", [["q", 2], ["op", "sort", [["v", "x"]]]]]
+  let ab = abstract_consts(prog)
+  if ser(fill_holes(ab[0], ab[1])) != ser(prog) { let out = out ++ "FAIL round-trip: " ++ ser(fill_holes(ab[0], ab[1])) ++ " != " ++ ser(prog) ++ "\n"; let bad = bad + 1 }
+  if len(ab[1]) != 1 or ab[1][0] != 2 { let out = out ++ "FAIL round-trip: constants recorded wrong\n"; let bad = bad + 1 }
+  let out = out ++ "ok round-trip: abstract + fill is the identity, constants [2]\n"
+  # 8. end-to-end: attempt_task_g on text "reverse the word" with the lists source wins by transport
+  let r8 = attempt_task_g(t1, "text", [], [], [pl[0], pl[1], [], {}], pre, g1)
+  if r8[0] == null { let out = out ++ "FAIL end-to-end: not solved\n"; let bad = bad + 1 }
+  if r8[0] != null and ser(r8[0]) != "rev x" { let out = out ++ "FAIL end-to-end: solved as " ++ ser(r8[0]) ++ ", expected rev x\n"; let bad = bad + 1 }
+  if r8[1] != 1 { let out = out ++ "FAIL end-to-end: effort " ++ str(r8[1]) ++ ", expected 1\n"; let bad = bad + 1 }
+  if r8[3] != 2 { let out = out ++ "FAIL end-to-end: status " ++ str(r8[3]) ++ ", expected 2 (won by transport)\n"; let bad = bad + 1 }
+  let out = out ++ "ok end-to-end: attempt_task_g solves by transport, effort 1, status 2\n"
+  if bad == 0 { return out ++ "ANALOGY CHECK PASS\n" }
+  return out ++ "ANALOGY CHECK FAIL: " ++ str(bad) ++ " problems\n"
+}
+
+skill main() -> Any {
+  return check_unit()
+}

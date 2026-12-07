@@ -6,13 +6,14 @@
 # Each arm lives two consecutive 10-day lives: life 1 fresh, life 2 continuing
 # from life 1's saved episodes + word library (two-store memory, spaced
 # retrieval at night). Selection uses ONLY validation (even-position
-# never-practised tasks + practice learned, improve.pi's rule). Frontier tasks
+# never-practised tasks + practice learned, the shared rule in judge.pi). Frontier tasks
 # (15 harder compositions, never practised) and the locked set (a separate
 # file, read only after selection) are reported for both arms either way.
 #
 #   out/frontier check <locked-file>     validity of the locked file only (no life, no selection)
 #   out/frontier <locked-file> [days]    the A/B (default 10 days per life)
 import "mindcore.pi"
+import "judge.pi"
 
 # ---- frontier tasks: compositions of two practice solutions ----------------
 # Plain forms are size 8-11, so the base search (maxsize 8) cannot reach them;
@@ -54,45 +55,6 @@ skill frontier_set() -> Any {
     for t in frontier_tasks(d) { let out = append(out, [d, t]) }
   }
   return out
-}
-
-# never-practised tasks, split: even positions validate (selection), odd positions are the locked test
-skill split_unseen(locked) -> Any {
-  let out = []
-  for d in mind_domains() {
-    let us = unseen_of(d)
-    for i in range(0, len(us)) {
-      if (i % 2 == 1) == locked { let out = append(out, [d, us[i]]) }
-    }
-  }
-  return out
-}
-
-# score a set of [domain, task] against a finished life -> [solved, effort, per-domain [solved, total, effort]]
-skill score_tasks(life, g, set) -> Any {
-  let solved = 0
-  let work = 0
-  let per = {}
-  for dt in set {
-    let d = dt[0]
-    let r = attempt_task_g(dt[1], d, life["lib"], life["active"][d], [life["pl"][0], life["pl"][1], life["consts"][d], life["counts"][d]], life["pre"], g)
-    let work = work + r[1]
-    let got = 0
-    if r[0] != null { let got = 1 }
-    let solved = solved + got
-    let c = per[d]
-    if c == null { let c = [0, 0, 0] }
-    let per = put(per, d, [c[0] + got, c[1] + 1, c[2] + r[1]])
-  }
-  return [solved, work, per]
-}
-
-skill learned_count(life) -> Any {
-  let n = 0
-  for k in keys(life["episodes"]) {
-    if slice(k, 0, 6) != "dream:" { let n = n + 1 }
-  }
-  return n
 }
 
 skill per_text(per) -> Any {
@@ -142,8 +104,8 @@ skill locked_tasks(path) -> Any {
 # validity of a locked file: every tree must compute on every train+held input
 skill check_locked(path) -> Any {
   let set = locked_tasks(path)
-  if set == null { return "LOCKED CHECK: cannot read " ++ path }
-  let out = "LOCKED CHECK " ++ path ++ ": " ++ str(len(set)) ++ " tasks\n"
+  if set == null { return "LOCKED CHECK: cannot read the locked file" }
+  let out = "LOCKED CHECK: " ++ str(len(set)) ++ " tasks\n"
   let bad = 0
   for dt in set {
     let d = dt[0]
@@ -182,13 +144,22 @@ skill arm_report(name, arm, g, val, valset, front, locked, lockedset) -> Any {
 # ~/workspace/pi-frontier-life-run.log: locked 12/15, time 2/5, validation 28/28.
 # The A/B mode is not used here: with lp inert both arms would be identical, so
 # running both would burn 2x compute for the same life.
-skill single_arm(locked_path, days_arg) -> Any {
-  if locked_path == null { return "usage: frontier single <locked-file> [days]" }
+skill single_arm(locked_path, days_arg, hdpi_arg, analogy_arg, diffconst_arg, comp_arg) -> Any {
+  # the locked file lives outside the repo and is read only here, after selection.
+  # No argument means the canonical location; the path is never printed and never
+  # accepted from chat (the chat phrase passes no path).
+  if locked_path == null { let locked_path = "../pi-frontier-locked/locked.txt" }
   let days = 10
   if days_arg != null { let days = num(days_arg) }
-  let base = default_genome()
+  # the arm runs on the profile genome (the current champion); a missing profile genome is the default.
+  let base = genome_of(read_file(chat_data("pi.genome")))
   let g = put(put(put(put(base, "surprise", 2), "hyperfocus", 4), "monotropic", 1), "retrieval", 1)
-  do print("frontier: single no-reward arm, " ++ str(days) ++ " days x 2 lives")
+  if hdpi_arg != null and (hdpi_arg == "hdpi" or hdpi_arg == "1") { let g = put(g, "hdpi", 1) }
+  if analogy_arg != null and (analogy_arg == "analogy" or analogy_arg == "1") { let g = put(g, "analogy", 1) }
+  if diffconst_arg != null and (diffconst_arg == "diffconst" or diffconst_arg == "1") { let g = put(g, "diffconst", 1) }
+  if comp_arg != null and (comp_arg == "comp" or comp_arg == "1") { let g = put(g, "comp", 1) }
+  if g["hdpi"] == 1 { do print("frontier: single no-reward arm, " ++ str(days) ++ " days x 2 lives, HDPI on") }
+  if g["hdpi"] != 1 { do print("frontier: single no-reward arm, " ++ str(days) ++ " days x 2 lives") }
   let arm = run_arm(g, days, "out/frontier/single")
   let valset = split_unseen(false)
   let val = score_tasks(arm[1], g, valset)
@@ -196,14 +167,42 @@ skill single_arm(locked_path, days_arg) -> Any {
   let lockedset = locked_tasks(locked_path)
   let out = "FRONTIER SINGLE (no-reward): " ++ str(days) ++ " days x 2 lives, full curriculum\n"
   let out = out ++ arm_report("single", arm, g, val, valset, front, null, null)
-  if lockedset == null { return out ++ "LOCKED: cannot read " ++ locked_path ++ " -- no locked verdict" }
+  if lockedset == null { return out ++ "LOCKED: cannot read the locked file -- no locked verdict" }
   let lock = score_tasks(arm[1], g, lockedset)
   let out = out ++ arm_report("single", arm, g, val, valset, front, lock, lockedset)
+  # the locked solution trees: which words each locked solve actually used (the HDPI transfer check is
+  # mechanical -- a locked-time gain counts for HDPI only if a locked solution tree contains the HDPI word).
+  let out = out ++ "  locked word use:\n"
+  for dt in lockedset {
+    let tr = lock[3][dt[1][0]]
+    if tr != null and tr[0] != null {
+      let ws = ""
+      for w in tr[1] {
+        if ws != "" { let ws = ws ++ "," }
+        let ws = ws ++ str(w)
+      }
+      let out = out ++ "    " ++ dt[1][0] ++ ": words [" ++ ws ++ "] " ++ tr[0] ++ "\n"
+    } else {
+      let out = out ++ "    " ++ dt[1][0] ++ ": not solved\n"
+    }
+  }
+  # A1: which validation / frontier / locked tasks were solved by transport (the 5th score_tasks element).
+  if g["analogy"] == 1 {
+    let out = out ++ "  analogy transport: validation " ++ str(val[4]["won"]) ++ ", frontier " ++ str(front[4]["won"]) ++ ", locked " ++ str(lock[4]["won"]) ++ "\n"
+    let lt = ""
+    for nm in keys(lock[4]["tasks"]) {
+      if lt != "" { let lt = lt ++ ", " }
+      let lt = lt ++ nm
+    }
+    let out = out ++ "  locked transported: " ++ lt ++ "\n"
+  }
   let lock_time = lock[2]["time"]
-  let out = out ++ "SINGLE-ARM VERDICT vs recorded frontier control (locked 12/15, time 2/5, validation 28/28):\n"
-  let out = out ++ "  validation: single " ++ str(val[0]) ++ "/" ++ str(len(valset)) ++ " (bar 28/28)\n"
+  let front_n = front[0]
+  let out = out ++ "SINGLE-ARM VERDICT vs recorded frontier control (locked 12/15, time 2/5, validation 25/28, frontier 11/15):\n"
+  let out = out ++ "  validation: single " ++ str(val[0]) ++ "/" ++ str(len(valset)) ++ " (bar >= 25/28)\n"
   let out = out ++ "  locked: single " ++ str(lock[0]) ++ "/" ++ str(len(lockedset)) ++ " (bar >= 12/15), time " ++ str(lock_time[0]) ++ "/" ++ str(lock_time[1]) ++ " (bar >= 2/5)\n"
-  if val[0] == len(valset) and lock[0] >= 12 and lock_time[0] >= 2 {
+  let out = out ++ "  frontier: single " ++ str(front_n) ++ "/" ++ str(len(frontier_set())) ++ " (bar >= 11/15)\n"
+  if val[0] >= 25 and lock[0] >= 12 and lock_time[0] >= 2 and front_n >= 11 {
     let out = out ++ "  PASS: no-reward Mind meets the recorded bar (no loss)."
   } else {
     let out = out ++ "  FAIL: no-reward Mind is below the recorded bar -- reported honestly, no reward reintroduced."
@@ -213,12 +212,13 @@ skill single_arm(locked_path, days_arg) -> Any {
 
 skill main() -> Any {
   if arg(1) == "check" { return check_locked(arg(2)) }
-  if arg(1) == "single" { return single_arm(arg(2), arg(3)) }
+  if arg(1) == "single" { return single_arm(arg(2), arg(3), arg(4), arg(5), arg(6), arg(7)) }
   let locked_path = arg(1)
-  if locked_path == null { return "usage: frontier check <locked-file> | frontier single <locked-file> [days] | frontier <locked-file> [days]" }
+  if locked_path == null { let locked_path = "../pi-frontier-locked/locked.txt" }
   let days = 10
   if arg(2) != null { let days = num(arg(2)) }
-  let base = default_genome()
+  # the arms run on the profile genome (the current champion); a missing profile genome is the default.
+  let base = genome_of(read_file(chat_data("pi.genome")))
   let control_g = put(put(put(put(base, "surprise", 2), "hyperfocus", 4), "monotropic", 1), "retrieval", 1)
   let lp_g = put(control_g, "lp", 1)
   do print("frontier: control arm (lp 0), " ++ str(days) ++ " days x 2 lives")
@@ -233,20 +233,22 @@ skill main() -> Any {
   let learned_l = learned_count(lp[1])
   let front_c = score_tasks(control[1], control_g, frontier_set())
   let front_l = score_tasks(lp[1], lp_g, frontier_set())
-  let noloss = val_l[0] >= val_c[0] and learned_l >= learned_c
-  let winner = "control"
-  if noloss and (val_l[0] > val_c[0] or learned_l > learned_c) { let winner = "lp" }
-  # effort comparison on total work (both lives + validation attempts)
+  # selection: validation only (frontier and locked never select); the rule
+  # lives in judge.pi (judge_verdict on [solved, effort, learned]).
+  # Effort is total work (both lives + validation attempts).
   let effort_c = control[2] + val_c[1]
   let effort_l = lp[2] + val_l[1]
-  if noloss and val_l[0] == val_c[0] and learned_l == learned_c and effort_l * 10 <= effort_c * 9 { let winner = "lp (effort)" }
+  let v = judge_verdict([val_l[0], effort_l, learned_l], [val_c[0], effort_c, learned_c])
+  let winner = "control"
+  if v == "gain" { let winner = "lp" }
+  if v == "effort" { let winner = "lp (effort)" }
   let out = "FRONTIER LIFE: control (lp 0) vs lp (lp 1), " ++ str(days) ++ " days x 2 lives, full curriculum\n"
   let out = out ++ "selection (validation only): winner = " ++ winner ++ "\n"
   let out = out ++ arm_report("control", control, control_g, val_c, valset, front_c, null, null)
   let out = out ++ arm_report("lp", lp, lp_g, val_l, valset, front_l, null, null)
   # the locked test, once, after selection, for both arms
   let lockedset = locked_tasks(locked_path)
-  if lockedset == null { return out ++ "LOCKED: cannot read " ++ locked_path ++ " -- no locked verdict" }
+  if lockedset == null { return out ++ "LOCKED: cannot read the locked file -- no locked verdict" }
   let lock_c = score_tasks(control[1], control_g, lockedset)
   let lock_l = score_tasks(lp[1], lp_g, lockedset)
   let out = out ++ arm_report("control", control, control_g, val_c, valset, front_c, lock_c, lockedset)

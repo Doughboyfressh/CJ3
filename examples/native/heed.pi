@@ -1,5 +1,6 @@
 import "tracestates.pi"
 import "heedlessons.pi"
+import "scopelearn.pi"
 
 # Read learned corrections before less specific grammar rules, only in the taught domain.
 skill hd_told(rules, fam, steps, task, domain, readings) -> Any {

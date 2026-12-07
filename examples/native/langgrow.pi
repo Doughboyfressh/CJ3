@@ -1,10 +1,10 @@
 # langgrow: Pi grows its own language from its writers' compile failures ("build all", idea 4). One round of an
 # agent loop:
 #   perceive  every program sent to the compiler, with the result: the run_pi calls in the chat logs,
-#             out\pi_compiles.txt (the brains append every compile there), out\pi_own_programs.txt
+#             pi_compiles.txt in the profile (chat appends every compile there), pi_own_programs.txt
 #             (Pi's own generated programs -- mind/dream/investigate -- compiled and recorded by
 #             tools/w1_own_programs.py in the same record format; W1, Pi's own code as a world), and
-#             out\pi_own_programs_translated.txt (the same own programs translated from Mind's language
+#             pi_own_programs_translated.txt in the profile (the same own programs translated from Mind's language
 #             to pic source by tools/w1_translate.py, compiled and recorded the same way)
 #   decide    the most common compile error (its signature: the names and numbers taken out) still undecided
 #   act       learn a rule from the brain's own corrections: each failing program is diffed, token by token, with
@@ -17,6 +17,9 @@
 #   remember  examples/grown_ledger.txt: every decision with its numbers; a decided rule is never tried again
 #   langgrow          one round
 #   langgrow --dry    perceive, decide and learn; build and change nothing
+
+import "chatprofile.pi"
+
 skill brain_find(s, sub, from) -> Any {
   let n = len(s)
   let k = len(sub)
@@ -123,7 +126,7 @@ skill gr_log_events(text) -> Any {
   return out
 }
 
-# out\pi_compiles.txt -> [code, msg]
+# pi_compiles.txt (the profile) -> [code, msg]
 skill gr_file_events(text) -> Any {
   let out = []
   for rec in split(text, "=== end\n") {
@@ -151,9 +154,9 @@ skill gr_sources() -> Any {
       if t != null { out ++= [gr_log_events(t)] }
     }
   }
-  let f = read_file("out\\pi_compiles.txt")
+  let f = read_file(chat_data("pi_compiles.txt"))
   if f != null { out ++= [gr_file_events(f)] }
-  let own = read_file("out\\pi_own_programs.txt")
+  let own = read_file(chat_data("pi_own_programs.txt"))
   # Pi's own programs are not a conversation: the next program that compiles is not a correction of
   # the one before it, so each own program is its own event list and no correction pair is invented
   # by diffing unrelated programs. (A genuine Pi correction of its own program belongs in
@@ -161,7 +164,7 @@ skill gr_sources() -> Any {
   if own != null {
     for e in gr_file_events(own) { out ++= [[e]] }
   }
-  let tr = read_file("out\\pi_own_programs_translated.txt")
+  let tr = read_file(chat_data("pi_own_programs_translated.txt"))
   # Translated own programs are isolated the same way: a translation is not a correction Pi made,
   # so an original failure is never paired with its translated form as if Pi had fixed it.
   if tr != null {

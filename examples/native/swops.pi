@@ -1,0 +1,38 @@
+# swops: the ops test as a Pi program, compiled to .sw (M4).
+# Same results as swops.s, plus a skill call and a for loop:
+# 15 255 240 1024 256 14 2 -4 1 1 0 55 99 77 6 15
+skill add3(a, b, c) -> Any { return a + b + c }
+
+skill main() -> Any {
+  let neg7 = 0 - 7
+  do poke(65536, band(255, 15))
+  do poke(65544, bor(255, 15))
+  do poke(65552, bxor(255, 15))
+  do poke(65560, shl(1, 10))
+  do poke(65568, shr(1024, 2))
+  do poke(65576, 100 // 7)
+  do poke(65584, 100 % 7)
+  do poke(65592, neg7 // 2)
+  do poke(65600, neg7 % 2)
+  let c1 = 0
+  if 3 < 5 { let c1 = 1 }
+  do poke(65608, c1)
+  let c2 = 0
+  if 3 == 5 { let c2 = 1 }
+  do poke(65616, c2)
+  let s = 0
+  let i = 1
+  while i <= 10 { let s = s + i let i = i + 1 }
+  do poke(65624, s)
+  let f1 = 0
+  if 1 != 0 { let f1 = 99 }
+  do poke(65632, f1)
+  let f2 = 0
+  if 0 == 0 { let f2 = 77 }
+  do poke(65640, f2)
+  do poke(65648, add3(1, 2, 3))
+  let s2 = 0
+  for j in range(1, 6) { let s2 = s2 + j }
+  do poke(65656, s2)
+  return 0
+}

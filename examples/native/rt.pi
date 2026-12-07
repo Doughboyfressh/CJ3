@@ -3197,7 +3197,7 @@ skill rt_gpu_open() -> Any {
 }
 
 skill rt_sw_ram() -> Any {
-  if peek(gaddr(22)) == 0 { do poke(gaddr(22), wcall("VirtualAlloc", 0, 65536, 12288, 4)) }
+  if peek(gaddr(22)) == 0 { do poke(gaddr(22), wcall("VirtualAlloc", 0, 536870912, 12288, 4)) }
   return peek(gaddr(22))
 }
 
@@ -3209,10 +3209,10 @@ skill rt_sw_prog() -> Any { return rt_tag(rt_sw_ram()) }
 # The program is replaced. An allocation already made is no longer in the count.
 skill rt_sw_page(src, nt) -> Any {
   let n = rt_untag(nt)
-  if n < 0 or n > 8388608 { return rt_tag(0 - 800) }
+  if n < 0 or n > 1073741824 { return rt_tag(0 - 800) }
   let heap = 0
   if n > 0 { let heap = ((n + 7) // 8) * 8 }
-  if heap > 65536 { return rt_tag(0 - 700) }
+  if heap > 536870912 { return rt_tag(0 - 700) }
   let base = rt_sw_ram()
   if base == 0 { return rt_tag(0 - 700) }
   let s = rt_untag(src)
@@ -3274,9 +3274,10 @@ skill rt_sw_finish(r) -> Any {
   return r
 }
 
-# 4 KB beside RAM. A shared row lives here, not in the 64 KB.
+# 16 KB beside RAM. A shared row lives here, not in vRAM. (Was 4 KB; a 1536-wide f32 row
+# is 6 KB, so the MLP intermediate needs the room.)
 skill rt_sw_tmem() -> Any {
-  if peek(gaddr(29)) == 0 { do poke(gaddr(29), wcall("VirtualAlloc", 0, 4096, 12288, 4)) }
+  if peek(gaddr(29)) == 0 { do poke(gaddr(29), wcall("VirtualAlloc", 0, 16384, 12288, 4)) }
   return rt_tag(peek(gaddr(29)))
 }
 
@@ -3284,7 +3285,7 @@ skill rt_gpu_alloc(nt) -> Any {
   let n = rt_untag(nt)
   if n < 1 { let n = 1 }
   let used = peek(gaddr(21))
-  if used + n > 65536 { return rt_tag(0 - 700) }
+  if used + n > 536870912 { return rt_tag(0 - 700) }
   let base = rt_sw_ram()
   if base == 0 { return rt_tag(0 - 700) }
   do poke(gaddr(21), used + n)
@@ -3292,10 +3293,10 @@ skill rt_gpu_alloc(nt) -> Any {
 }
 
 
-# 8 MB of SSD. The chip holds one 4 KB page of it, not a second RAM. A miss copies that page at
+# 1 GB of SSD. The chip holds one 4 KB page of it, not a second RAM. A miss copies that page at
 # 4 bytes a cycle, which is 1,024. The bus still counts only the bytes the instruction uses.
 skill rt_sw_ssd() -> Any {
-  if peek(gaddr(30)) == 0 { do poke(gaddr(30), wcall("VirtualAlloc", 0, 8388608, 12288, 4)) }
+  if peek(gaddr(30)) == 0 { do poke(gaddr(30), wcall("VirtualAlloc", 0, 1073741824, 12288, 4)) }
   return peek(gaddr(30))
 }
 
@@ -3307,13 +3308,13 @@ skill rt_sw_ssd_alloc(nt) -> Any {
   let n = ((n + 4095) // 4096) * 4096
   let used = peek(gaddr(31))
   let used = ((used + 4095) // 4096) * 4096
-  if used + n > 8388608 { return rt_tag(0 - 800) }
+  if used + n > 1073741824 { return rt_tag(0 - 800) }
   do poke(gaddr(31), used + n)
   return rt_tag(used)
 }
 
 skill rt_sw_page_at(off) -> Any {
-  if off < 0 or off >= 8388608 { return 0 }
+  if off < 0 or off >= 1073741824 { return 0 }
   let page = off // 4096
   let win = peek(gaddr(23))
   if win == 0 {
@@ -7042,6 +7043,999 @@ skill rt_gpu_gosm(ft, gxt, bxt, ps, st, smt) -> Any {
   return rt_gpu_launch(ft, gxt, bxt, ps)
 }
 
+# =====================================================================================
+# Softwell ISA (v1): the machine's instruction set. See pi-tensor-path-design.md §2-§5.
+#
+# Machine addresses are vRAM OFFSETS (0 = start of vRAM); the executor translates to
+# host pointers. A program is position-independent and never sees a host address.
+# Instruction: 64-bit word, opcode byte 0, dst byte 1, src_a byte 2, src_b byte 3,
+# imm signed 32-bit bytes 4..7. Opcodes (decimal here; hex in the design doc):
+#   vCPU: 1 MOV, 2 LI, 3 LOAD, 4 STORE, 5 ADD, 6 SUB, 7 MUL, 8 JMP, 9 JZ,
+#         10 CALL, 11 RET, 12 HALT
+#   vNPU: 32 DMA, 33 MATVEC, 34 MATMAT, 35 RMSNORM, 36 VADD, 37 SILU_MUL,
+#         38 SOFTMAX, 40 EMBED. (39 ATTN and 41 ROPE land in M2; 48-51 VERIFY,
+#         INSTALL, YIELD, SPAWN land with the process table / verifier.)
+# A tensor descriptor is 48 bytes in vRAM: base u64, dtype u32, rank u32,
+# shape[2] u64, stride[2] u64. Rank <= 2 in v1. Payloads are raw f32 bytes.
+# Globals used: gaddr(8) = vSSD image size in bytes (0 = none loaded),
+# gaddr(10) = executor step count of the last run, gaddr(11) = halt code.
+# =====================================================================================
+
+# ---- JIT: AVX2 firmware (M3-speed) -------------------------------------------------
+# Pre-assembled AVX2 kernels (tools/swjit.py) loaded into one RX page and called
+# via wcallp. One argument: a params-block pointer at [rsp+8]; return 0 in rax;
+# kernels preserve r15/rbp/rbx/rsp and use unaligned loads/stores (vmovups).
+# gaddr slots: 9 = params block (rt_alloc, 64 bytes), 12 = kernel page
+# (0 = not initialised, -1 = init failed), 13 = engaged flag (1 = JIT active,
+# 0 = scalar fallback), 14 = enable request, 15 = variant (0 = f32 FMA, 1 = f64).
+# The fast paths are opt-in: only programs that call rt_sw_jit_enable() use
+# them, so the swprog/swlayer goldens (which never enable) stay bit-identical.
+# Linux: mmap RW, copy, mprotect RX (W^X, never RWX). Windows: VirtualAlloc
+# PAGE_EXECUTE_READWRITE (0x40); untestable here, CI is the gate, and the
+# scalar fallback keeps the suite green if it never engages.
+# Kernel bytes: pre-assembled AVX2, generated by tools/swjit.py
+# (see ~/workspace/pi-tensor-path/swjit-kernels.json for the audit
+# copy). Page layout: matvec_f32 at 0, memcpy at 414, matvec_f64 at 562.
+skill rt_jit_matvec_off() -> Any { return 0 }
+skill rt_jit_memcpy_off() -> Any { return 414 }
+skill rt_jit_f64_off() -> Any { return 562 }
+skill rt_jit_nbytes() -> Any { return 957 }
+skill rt_jit_bytes() -> Any {
+  return [
+  72, 139, 124, 36, 8, 72, 139, 55, 72, 139, 87, 8, 72, 139, 79, 16,
+  76, 139, 71, 24, 76, 139, 79, 32, 76, 139, 87, 40, 83, 77, 49, 219,
+  77, 57, 195, 15, 131, 110, 1, 0, 0, 197, 252, 87, 192, 197, 244, 87,
+  201, 197, 236, 87, 210, 197, 228, 87, 219, 197, 220, 87, 228, 197, 212, 87,
+  237, 197, 204, 87, 246, 197, 196, 87, 255, 196, 65, 0, 87, 255, 76, 137,
+  207, 72, 193, 231, 2, 73, 15, 175, 251, 72, 1, 247, 72, 137, 211, 76,
+  137, 200, 72, 131, 224, 192, 72, 193, 224, 2, 72, 133, 192, 15, 132, 167,
+  0, 0, 0, 197, 124, 16, 7, 197, 124, 16, 11, 196, 194, 53, 184, 192,
+  197, 124, 16, 71, 32, 197, 124, 16, 75, 32, 196, 194, 53, 184, 200, 197,
+  124, 16, 71, 64, 197, 124, 16, 75, 64, 196, 194, 53, 184, 208, 197, 124,
+  16, 71, 96, 197, 124, 16, 75, 96, 196, 194, 53, 184, 216, 197, 124, 16,
+  135, 128, 0, 0, 0, 197, 124, 16, 139, 128, 0, 0, 0, 196, 194, 53,
+  184, 224, 197, 124, 16, 135, 160, 0, 0, 0, 197, 124, 16, 139, 160, 0,
+  0, 0, 196, 194, 53, 184, 232, 197, 124, 16, 135, 192, 0, 0, 0, 197,
+  124, 16, 139, 192, 0, 0, 0, 196, 194, 53, 184, 240, 197, 124, 16, 135,
+  224, 0, 0, 0, 197, 124, 16, 139, 224, 0, 0, 0, 196, 194, 53, 184,
+  248, 72, 129, 199, 0, 1, 0, 0, 72, 129, 195, 0, 1, 0, 0, 72,
+  45, 0, 1, 0, 0, 233, 80, 255, 255, 255, 76, 137, 200, 72, 131, 224,
+  63, 72, 133, 192, 116, 26, 197, 122, 16, 15, 197, 122, 16, 19, 196, 66,
+  41, 185, 249, 72, 131, 199, 4, 72, 131, 195, 4, 72, 255, 200, 117, 230,
+  197, 252, 88, 193, 197, 236, 88, 211, 197, 220, 88, 229, 197, 204, 88, 247,
+  197, 252, 88, 194, 197, 220, 88, 230, 197, 252, 88, 196, 196, 227, 125, 25,
+  193, 1, 197, 248, 88, 193, 197, 248, 198, 200, 78, 197, 248, 88, 193, 197,
+  248, 198, 200, 1, 197, 250, 88, 193, 196, 193, 122, 88, 199, 76, 137, 216,
+  73, 15, 175, 194, 72, 193, 224, 2, 72, 1, 200, 197, 250, 17, 0, 73,
+  255, 195, 233, 137, 254, 255, 255, 91, 197, 248, 119, 49, 192, 195, 72, 139,
+  124, 36, 8, 72, 139, 55, 72, 139, 87, 8, 72, 139, 79, 16, 77, 49,
+  192, 72, 137, 200, 72, 131, 224, 128, 73, 57, 192, 115, 63, 196, 161, 124,
+  16, 4, 2, 196, 161, 124, 16, 76, 2, 32, 196, 161, 124, 16, 84, 2,
+  64, 196, 161, 124, 16, 92, 2, 96, 196, 161, 124, 17, 4, 6, 196, 161,
+  124, 17, 76, 6, 32, 196, 161, 124, 17, 84, 6, 64, 196, 161, 124, 17,
+  92, 6, 96, 73, 129, 192, 128, 0, 0, 0, 235, 188, 72, 137, 200, 72,
+  131, 224, 224, 73, 57, 192, 115, 18, 196, 161, 124, 16, 4, 2, 196, 161,
+  124, 17, 4, 6, 73, 131, 192, 32, 235, 233, 73, 57, 200, 115, 13, 66,
+  138, 4, 2, 66, 136, 4, 6, 73, 255, 192, 235, 238, 197, 248, 119, 49,
+  192, 195, 72, 139, 124, 36, 8, 72, 139, 55, 72, 139, 87, 8, 72, 139,
+  79, 16, 76, 139, 71, 24, 76, 139, 79, 32, 76, 139, 87, 40, 83, 77,
+  49, 219, 77, 57, 195, 15, 131, 91, 1, 0, 0, 197, 253, 87, 192, 197,
+  245, 87, 201, 197, 237, 87, 210, 197, 229, 87, 219, 197, 221, 87, 228, 197,
+  213, 87, 237, 197, 205, 87, 246, 197, 197, 87, 255, 196, 65, 1, 87, 255,
+  76, 137, 207, 72, 193, 231, 2, 73, 15, 175, 251, 72, 1, 247, 72, 137,
+  211, 76, 137, 200, 72, 131, 224, 224, 72, 193, 224, 2, 72, 133, 192, 15,
+  132, 143, 0, 0, 0, 197, 124, 90, 7, 197, 124, 90, 11, 196, 194, 181,
+  184, 192, 197, 124, 90, 71, 16, 197, 124, 90, 75, 16, 196, 194, 181, 184,
+  200, 197, 124, 90, 71, 32, 197, 124, 90, 75, 32, 196, 194, 181, 184, 208,
+  197, 124, 90, 71, 48, 197, 124, 90, 75, 48, 196, 194, 181, 184, 216, 197,
+  124, 90, 71, 64, 197, 124, 90, 75, 64, 196, 194, 181, 184, 224, 197, 124,
+  90, 71, 80, 197, 124, 90, 75, 80, 196, 194, 181, 184, 232, 197, 124, 90,
+  71, 96, 197, 124, 90, 75, 96, 196, 194, 181, 184, 240, 197, 124, 90, 71,
+  112, 197, 124, 90, 75, 112, 196, 194, 181, 184, 248, 72, 129, 199, 128, 0,
+  0, 0, 72, 129, 195, 128, 0, 0, 0, 72, 45, 128, 0, 0, 0, 233,
+  104, 255, 255, 255, 76, 137, 200, 72, 131, 224, 31, 72, 133, 192, 116, 36,
+  197, 122, 16, 15, 197, 122, 16, 19, 196, 65, 50, 90, 201, 196, 65, 42,
+  90, 210, 196, 66, 169, 185, 249, 72, 131, 199, 4, 72, 131, 195, 4, 72,
+  255, 200, 117, 220, 197, 253, 88, 193, 197, 237, 88, 211, 197, 221, 88, 229,
+  197, 205, 88, 247, 197, 253, 88, 194, 197, 221, 88, 230, 197, 253, 88, 196,
+  196, 227, 125, 25, 193, 1, 197, 249, 88, 193, 197, 249, 198, 200, 1, 197,
+  251, 88, 193, 196, 193, 123, 88, 199, 197, 251, 90, 192, 76, 137, 216, 73,
+  15, 175, 194, 72, 193, 224, 2, 72, 1, 200, 197, 250, 17, 0, 73, 255,
+  195, 233, 156, 254, 255, 255, 91, 197, 248, 119, 49, 192, 195,
+]
+}
+
+# Self-test: 8x8 identity matvec (expect Y = 1..8) and a 100-byte memcpy
+# through the kernels. Returns 1 when both pass, else 0.
+skill rt_jit_selftest() -> Any {
+  let pb = peek(gaddr(9))
+  let page = peek(gaddr(12))
+  let ko = rt_jit_matvec_off()
+  if peek(gaddr(15)) == 1 { let ko = rt_jit_f64_off() }
+  let wp = rt_alloc(256)
+  let xp = rt_alloc(32)
+  let yp = rt_alloc(32)
+  let i = 0
+  while i < 8 {
+    let j = 0
+    while j < 8 {
+      let v = 0
+      if i == j { let v = 1065353216 }
+      do rt_poke32(wp + 4 * (i * 8 + j), v)
+      let j = j + 1
+    }
+    do rt_poke32(xp + 4 * i, rt_sw_f32_of(i2f(i + 1)))
+    let i = i + 1
+  }
+  do poke(pb, wp)
+  do poke(pb + 8, xp)
+  do poke(pb + 16, yp)
+  do poke(pb + 24, 8)
+  do poke(pb + 32, 8)
+  do poke(pb + 40, 1)
+  do wcallp(page + ko, pb)
+  let ok = 1
+  let i = 0
+  while i < 8 {
+    if rt_peek32(yp + 4 * i) != rt_sw_f32_of(i2f(i + 1)) { let ok = 0 }
+    let i = i + 1
+  }
+  let sp = rt_alloc(128)
+  let dp = rt_alloc(128)
+  let i = 0
+  while i < 100 {
+    do pokeb(sp + i, (i * 7 + 3) % 256)
+    let i = i + 1
+  }
+  do poke(pb, dp)
+  do poke(pb + 8, sp)
+  do poke(pb + 16, 100)
+  do wcallp(page + rt_jit_memcpy_off(), pb)
+  let i = 0
+  while i < 100 {
+    if peekb(dp + i) != (i * 7 + 3) % 256 { let ok = 0 }
+    let i = i + 1
+  }
+  return ok
+}
+
+# Load the kernels into an RX page and self-test. Idempotent; returns a tagged
+# 1 when the JIT is engaged, 0 when it fell back to scalar. A failed init is
+# remembered (gaddr(12) = -1) so it is never retried.
+skill rt_jit_init() -> Any {
+  if peek(gaddr(12)) != 0 { return rt_tag(peek(gaddr(13))) }
+  do poke(gaddr(9), rt_alloc(64))
+  let page = 0 - 1
+  if ostarget() == 1 {
+    let p = lsys(9, 0, 4096, 3, 16418, 0 - 1, 0)
+    if p >= 0 {
+      let kb = rt_jit_bytes()
+      let i = 0
+      while i < rt_jit_nbytes() {
+        do pokeb(p + i, peek(kb + 16 + 8 * i))
+        let i = i + 1
+      }
+      if lsys(10, p, 4096, 5) == 0 { let page = p }
+    }
+  } else {
+    let p = wcall("VirtualAlloc", 0, 4096, 12288, 64)
+    if p != 0 {
+      let kb = rt_jit_bytes()
+      let i = 0
+      while i < rt_jit_nbytes() {
+        do pokeb(p + i, peek(kb + 16 + 8 * i))
+        let i = i + 1
+      }
+      let page = p
+    }
+  }
+  do poke(gaddr(12), page)
+  if page < 0 {
+    do poke(gaddr(13), 0)
+    return rt_tag(0)
+  }
+  if rt_jit_selftest() == 1 {
+    do poke(gaddr(13), 1)
+    return rt_tag(1)
+  }
+  do poke(gaddr(13), 0)
+  return rt_tag(0)
+}
+
+# 1 when the JIT is engaged for this program (initialises on first use).
+skill rt_jit_ready() -> Any {
+  if peek(gaddr(14)) == 0 { return 0 }
+  if peek(gaddr(12)) == 0 { do rt_jit_init() }
+  return peek(gaddr(13))
+}
+
+# Enable the JIT fast paths for this program (f32 FMA accumulation).
+# Returns a tagged 1 when engaged, 0 on scalar fallback.
+skill rt_sw_jit_enable() -> Any {
+  do poke(gaddr(14), 1)
+  return rt_jit_init()
+}
+
+# Enable the JIT fast paths with f64 accumulation (fallback if the f32
+# variant regresses verification).
+skill rt_sw_jit_enable_f64() -> Any {
+  do poke(gaddr(14), 1)
+  do poke(gaddr(15), 1)
+  return rt_jit_init()
+}
+
+# The JIT flag for this program: 1 engaged, 0 scalar (also 0 if never enabled).
+skill rt_sw_jit_flag() -> Any {
+  if peek(gaddr(14)) == 0 { return rt_tag(0) }
+  do rt_jit_init()
+  return rt_tag(peek(gaddr(13)))
+}
+
+# MATVEC firmware: Y[M] = W[M x K] . x[K]; all raw f32. f64 accumulation, round once
+# at the end (faster and more accurate than rounding per multiply-add; see design §4.2).
+# One f32 at raw pointer p, as f64 bits - inlined (peekb + arithmetic only, no
+# skill calls). Subnormal f32 flushes to zero; Inf/NaN map to f64 Inf.
+# The matmul loops below inline this body; it is written once here for reference.
+# (Pi has no macros, so the body is repeated in each loop. Keep the two in sync.)
+skill rt_sw_matvec_f32(wt, xt, yt, mt, kt) -> Any {
+  let W = rt_untag(wt)
+  let X = rt_untag(xt)
+  let Y = rt_untag(yt)
+  let M = rt_untag(mt)
+  let K = rt_untag(kt)
+  do rt_sw_note(4 * (M * K + K + M))
+  if rt_jit_ready() == 1 {
+    let pb = peek(gaddr(9))
+    do poke(pb, W)
+    do poke(pb + 8, X)
+    do poke(pb + 16, Y)
+    do poke(pb + 24, M)
+    do poke(pb + 32, K)
+    do poke(pb + 40, 1)
+    let ko = rt_jit_matvec_off()
+    if peek(gaddr(15)) == 1 { let ko = rt_jit_f64_off() }
+    do wcallp(peek(gaddr(12)) + ko, pb)
+    return rt_tag(0)
+  }
+  let i = 0
+  while i < M {
+    let acc = i2f(0)
+    let ap = W + 4 * i * K
+    let xp = X
+    let j = 0
+    while j < K {
+      let wb = peekb(ap) + 256 * peekb(ap + 1) + 65536 * peekb(ap + 2) + 16777216 * peekb(ap + 3)
+      let xb = peekb(xp) + 256 * peekb(xp + 1) + 65536 * peekb(xp + 2) + 16777216 * peekb(xp + 3)
+      let we = band(shr(wb, 23), 255)
+      let wf = shl(band(shr(wb, 31), 1), 63) + shl(we + 896, 52) + shl(band(wb, 8388607), 29)
+      if we == 0 { let wf = shl(band(shr(wb, 31), 1), 63) }
+      if we == 255 { let wf = shl(band(shr(wb, 31), 1), 63) + shl(2047, 52) }
+      let xe = band(shr(xb, 23), 255)
+      let xf = shl(band(shr(xb, 31), 1), 63) + shl(xe + 896, 52) + shl(band(xb, 8388607), 29)
+      if xe == 0 { let xf = shl(band(shr(xb, 31), 1), 63) }
+      if xe == 255 { let xf = shl(band(shr(xb, 31), 1), 63) + shl(2047, 52) }
+      let acc = fadd(acc, fmul(wf, xf))
+      let ap = ap + 4
+      let xp = xp + 4
+      let j = j + 1
+    }
+    do rt_sw_st32(Y + 4 * i, acc)
+    let i = i + 1
+  }
+  return rt_tag(0)
+}
+
+
+# MATMAT firmware: C[M x N] = A[M x K] . B[K x N]; all raw f32, f64 accumulation.
+skill rt_sw_matmat_f32(at, bt, ct, mt, kt, nt) -> Any {
+  let A = rt_untag(at)
+  let B = rt_untag(bt)
+  let C = rt_untag(ct)
+  let M = rt_untag(mt)
+  let K = rt_untag(kt)
+  let N = rt_untag(nt)
+  do rt_sw_note(4 * (M * K + K * N + M * N))
+  if rt_jit_ready() == 1 {
+    # Pack each column of B (strided) and run the matvec kernel per column;
+    # the kernel writes Y[i*N] = dot(A row i, packed column) with ystride N.
+    let pb = peek(gaddr(9))
+    let col = rt_alloc(4 * K)
+    let ko = rt_jit_matvec_off()
+    if peek(gaddr(15)) == 1 { let ko = rt_jit_f64_off() }
+    let j = 0
+    while j < N {
+      let k = 0
+      while k < K {
+        do rt_poke32(col + 4 * k, rt_peek32(B + 4 * (k * N + j)))
+        let k = k + 1
+      }
+      do poke(pb, A)
+      do poke(pb + 8, col)
+      do poke(pb + 16, C + 4 * j)
+      do poke(pb + 24, M)
+      do poke(pb + 32, K)
+      do poke(pb + 40, N)
+      do wcallp(peek(gaddr(12)) + ko, pb)
+      let j = j + 1
+    }
+    return rt_tag(0)
+  }
+  let i = 0
+  while i < M {
+    let j = 0
+    while j < N {
+      let acc = i2f(0)
+      let ap = A + 4 * i * K
+      let bp = B + 4 * j
+      let k = 0
+      while k < K {
+        let ab = peekb(ap) + 256 * peekb(ap + 1) + 65536 * peekb(ap + 2) + 16777216 * peekb(ap + 3)
+        let bb = peekb(bp) + 256 * peekb(bp + 1) + 65536 * peekb(bp + 2) + 16777216 * peekb(bp + 3)
+        let ae = band(shr(ab, 23), 255)
+        let af = shl(band(shr(ab, 31), 1), 63) + shl(ae + 896, 52) + shl(band(ab, 8388607), 29)
+        if ae == 0 { let af = shl(band(shr(ab, 31), 1), 63) }
+        if ae == 255 { let af = shl(band(shr(ab, 31), 1), 63) + shl(2047, 52) }
+        let be = band(shr(bb, 23), 255)
+        let bf = shl(band(shr(bb, 31), 1), 63) + shl(be + 896, 52) + shl(band(bb, 8388607), 29)
+        if be == 0 { let bf = shl(band(shr(bb, 31), 1), 63) }
+        if be == 255 { let bf = shl(band(shr(bb, 31), 1), 63) + shl(2047, 52) }
+        let acc = fadd(acc, fmul(af, bf))
+        let ap = ap + 4
+        let bp = bp + 4 * N
+        let k = k + 1
+      }
+      do rt_sw_st32(C + 4 * (i * N + j), acc)
+      let j = j + 1
+    }
+    let i = i + 1
+  }
+  return rt_tag(0)
+}
+
+
+# RMSNORM firmware: Y[i] = X[i] / sqrt(mean(X^2) + eps) * W[i]; all raw f32.
+# eps arrives as f32 bits (eps_bits), so the caller picks it (SmolLM: 1e-5, not the
+# 1e-6 rt_sw_rmsn hardcodes). Squares accumulate in f64.
+skill rt_sw_rmsn_f32(xt, wt, yt, nt, epst) -> Any {
+  let X = rt_untag(xt)
+  let W = rt_untag(wt)
+  let Y = rt_untag(yt)
+  let n = rt_untag(nt)
+  let eps = rt_sw_f64_of(rt_untag(epst))
+  do rt_sw_note(4 * 3 * n)
+  if n < 1 { return rt_tag(0) }
+  let sum = i2f(0)
+  let i = 0
+  while i < n {
+    let xf = rt_sw_f64_of(rt_peek32(X + 4 * i))
+    let sum = fadd(sum, fmul(xf, xf))
+    let i = i + 1
+  }
+  let scale = fdiv(i2f(1), fsqrt(fadd(fdiv(sum, i2f(n)), eps)))
+  let i = 0
+  while i < n {
+    let x = rt_sw_f64_of(rt_peek32(X + 4 * i))
+    let wf = rt_sw_f64_of(rt_peek32(W + 4 * i))
+    do rt_sw_st32(Y + 4 * i, fmul(fmul(x, scale), wf))
+    let i = i + 1
+  }
+  return rt_tag(0)
+}
+
+# VADD firmware: Y[i] = A[i] + B[i]; raw f32, add in f64, round once.
+skill rt_sw_vadd_f32(at, bt, yt, nt) -> Any {
+  let A = rt_untag(at)
+  let B = rt_untag(bt)
+  let Y = rt_untag(yt)
+  let n = rt_untag(nt)
+  do rt_sw_note(4 * 3 * n)
+  let i = 0
+  while i < n {
+    do rt_sw_st32(Y + 4 * i, fadd(rt_sw_f64_of(rt_peek32(A + 4 * i)), rt_sw_f64_of(rt_peek32(B + 4 * i))))
+    let i = i + 1
+  }
+  return rt_tag(0)
+}
+
+# SILU_MUL firmware: Y[i] = silu(G[i]) * U[i]; raw f32 (SwiGLU).
+skill rt_sw_silumul_f32(gt, ut, yt, nt) -> Any {
+  let G = rt_untag(gt)
+  let U = rt_untag(ut)
+  let Y = rt_untag(yt)
+  let n = rt_untag(nt)
+  do rt_sw_note(4 * 3 * n)
+  let i = 0
+  while i < n {
+    do rt_sw_st32(Y + 4 * i, fmul(rt_sw_silu64(rt_sw_f64_of(rt_peek32(G + 4 * i))), rt_sw_f64_of(rt_peek32(U + 4 * i))))
+    let i = i + 1
+  }
+  return rt_tag(0)
+}
+
+# SOFTMAX firmware: Y = softmax(X) over one row; max-subtracted, exp64, f64.
+skill rt_sw_softmax_f32(xt, yt, nt) -> Any {
+  let X = rt_untag(xt)
+  let Y = rt_untag(yt)
+  let n = rt_untag(nt)
+  do rt_sw_note(4 * 2 * n)
+  if n < 1 { return rt_tag(0) }
+  let mx = rt_sw_f64_of(rt_peek32(X))
+  let i = 1
+  while i < n {
+    let x = rt_sw_f64_of(rt_peek32(X + 4 * i))
+    if flt(mx, x) { let mx = x }
+    let i = i + 1
+  }
+  let sum = i2f(0)
+  let i = 0
+  while i < n {
+    let sum = fadd(sum, rt_sw_exp64(fsub(rt_sw_f64_of(rt_peek32(X + 4 * i)), mx)))
+    let i = i + 1
+  }
+  let i = 0
+  while i < n {
+    do rt_sw_st32(Y + 4 * i, fdiv(rt_sw_exp64(fsub(rt_sw_f64_of(rt_peek32(X + 4 * i)), mx)), sum))
+    let i = i + 1
+  }
+  return rt_tag(0)
+}
+
+# EMBED firmware: Y[0..d) = table[id * d .. id * d + d); table raw f32, row-major.
+skill rt_sw_embed_f32(tabt, idt, yt, dt) -> Any {
+  let T = rt_untag(tabt)
+  let id = rt_untag(idt)
+  let Y = rt_untag(yt)
+  let d = rt_untag(dt)
+  do rt_sw_note(4 * 2 * d)
+  let i = 0
+  while i < d {
+    do rt_sw_st32(Y + 4 * i, rt_sw_f64_of(rt_peek32(T + 4 * (id * d + i))))
+    let i = i + 1
+  }
+  return rt_tag(0)
+}
+
+# ATTN firmware: generic GQA attention over a full sequence (causal).
+# Q: T x (H*D) raw f32; KV: (2*cap) x (KVH*D) raw f32, rows 0..cap-1 = K,
+# rows cap..2*cap-1 = V; Y: T x (H*D) raw f32. D = head dim, T = query rows.
+# qpos = absolute position of query row 0 (POS_CELL, vRAM 3900): query row t
+# attends positions 0..qpos+t. Prefill is bit-identical behaviour: qpos = 0,
+# cap = T gives exactly the old bounds and offsets.
+# Scores accumulate in f64; softmax in f64 with exp64; weighted sum in f64;
+# round once at store. Scores scratch: TMEM as f32 (qpos+T <= 2048 floats).
+skill rt_sw_attn_gqa(qt, kvt, yt, dt, tt, ht, kt, qpost, capt) -> Any {
+  let Q = rt_untag(qt)
+  let KV = rt_untag(kvt)
+  let Y = rt_untag(yt)
+  let D = rt_untag(dt)
+  let T = rt_untag(tt)
+  let H = rt_untag(ht)
+  let KVH = rt_untag(kt)
+  let qpos = rt_untag(qpost)
+  let cap = rt_untag(capt)
+  do rt_sw_note(4 * (T * (qpos + T) * D * 2 + T * H * D))
+  let G = H // KVH
+  let scale = fdiv(i2f(1), fsqrt(i2f(D)))
+  let tm = rt_untag(rt_sw_tmem())
+  let t = 0
+  while t < T {
+    let lim = qpos + t
+    let h = 0
+    while h < H {
+      let kh = h // G
+      let j = 0
+      while j <= lim {
+        let acc = i2f(0)
+        let qp = Q + 4 * (t * H * D + h * D)
+        let kp = KV + 4 * (j * KVH * D + kh * D)
+        let d = 0
+        while d < D {
+          let acc = fadd(acc, fmul(rt_sw_f64_of(rt_peek32(qp + 4 * d)), rt_sw_f64_of(rt_peek32(kp + 4 * d))))
+          let d = d + 1
+        }
+        do rt_sw_st32(tm + 4 * j, fmul(acc, scale))
+        let j = j + 1
+      }
+      let mx = rt_sw_f64_of(rt_peek32(tm))
+      let j = 1
+      while j <= lim {
+        let x = rt_sw_f64_of(rt_peek32(tm + 4 * j))
+        if flt(mx, x) { let mx = x }
+        let j = j + 1
+      }
+      let sum = i2f(0)
+      let j = 0
+      while j <= lim {
+        let sum = fadd(sum, rt_sw_exp64(fsub(rt_sw_f64_of(rt_peek32(tm + 4 * j)), mx)))
+        let j = j + 1
+      }
+      let j = 0
+      while j <= lim {
+        do rt_sw_st32(tm + 4 * j, fdiv(rt_sw_exp64(fsub(rt_sw_f64_of(rt_peek32(tm + 4 * j)), mx)), sum))
+        let j = j + 1
+      }
+      let d = 0
+      while d < D {
+        let acc = i2f(0)
+        let j = 0
+        while j <= lim {
+          let p = rt_sw_f64_of(rt_peek32(tm + 4 * j))
+          let vv = rt_sw_f64_of(rt_peek32(KV + 4 * ((cap + j) * KVH * D + kh * D + d)))
+          let acc = fadd(acc, fmul(p, vv))
+          let j = j + 1
+        }
+        do rt_sw_st32(Y + 4 * (t * H * D + h * D + d), acc)
+        let d = d + 1
+      }
+      let h = h + 1
+    }
+    let t = t + 1
+  }
+  return rt_tag(0)
+}
+
+# ROPE firmware: apply rotary embedding to X in place (HF Llama convention:
+# pairs are (i, D/2 + i), angle pos * theta^(-2i/D), theta = 10000).
+# X is T rows x (H*D) raw f32; row t is at position (pos_off + t).
+# Angles computed on the fly with rt_sin/rt_cos (no table).
+skill rt_sw_rope_f32(xt, tt, dt, ht, post) -> Any {
+  let X = rt_untag(xt)
+  let T = rt_untag(tt)
+  let D = rt_untag(dt)
+  let H = rt_untag(ht)
+  let poff = rt_untag(post)
+  do rt_sw_note(4 * T * H * D)
+  let lnth = fmul(rt_sw_log2(i2f(10000)), 4604418534313441775)
+  let half = D // 2
+  let i = 0
+  while i < half {
+    let freq = rt_sw_exp64(fmul(fdiv(i2f(2 * i), i2f(D)), fsub(i2f(0), lnth)))
+    let t = 0
+    while t < T {
+      let ang = fmul(i2f(poff + t), freq)
+      let c = rt_cos(ang)
+      let s = rt_sin(ang)
+      let h = 0
+      while h < H {
+        let p0 = X + 4 * (t * H * D + h * D + i)
+        let p1 = X + 4 * (t * H * D + h * D + half + i)
+        let x0 = rt_sw_f64_of(rt_peek32(p0))
+        let x1 = rt_sw_f64_of(rt_peek32(p1))
+        do rt_sw_st32(p0, fsub(fmul(x0, c), fmul(x1, s)))
+        do rt_sw_st32(p1, fadd(fmul(x1, c), fmul(x0, s)))
+        let h = h + 1
+      }
+      let t = t + 1
+    }
+    let i = i + 1
+  }
+  return rt_tag(0)
+}
+
+# Write a Pi list of reals into vRAM at byte offset dst, as raw f32. -> n written.
+skill rt_sw_put_f32s(dstt, xs) -> Any {
+  let d = rt_sw_ram() + rt_untag(dstt)
+  let n = peek(xs + 8)
+  let i = 0
+  while i < n {
+    do rt_sw_st32(d + 4 * i, rt_realbits(peek(xs + 16 + 8 * i)))
+    let i = i + 1
+  }
+  return rt_tag(n)
+}
+
+# Read n raw f32 from vRAM at byte offset src into a Pi list of reals.
+skill rt_sw_get_f32s(srct, nt) -> Any {
+  let d = rt_sw_ram() + rt_untag(srct)
+  let n = rt_untag(nt)
+  let out = rt_list_new(n)
+  let i = 0
+  while i < n {
+    do poke(out + 16 + 8 * i, rt_mkreal(rt_sw_f64_of(rt_peek32(d + 4 * i))))
+    let i = i + 1
+  }
+  return out
+}
+
+# Hex dump of n raw f32 values at vRAM offset base: a text of 9*n chars,
+# "xxxxxxxx " per value (lowercase hex, most significant digit first).
+# Reads the f32 bit patterns directly (no real round-trip) and writes into a
+# preallocated text, so dumping 49152 logits is linear. The old path
+# (get_f32s + sw_f32bits + string append per value) took ~2 s per 49152
+# logits, which would dominate decode; this takes ~0.1 s. The printed chunk
+# format is unchanged, so the verifier parses it the same way.
+skill rt_sw_hexdump(baset, nt) -> Any {
+  let p = rt_sw_ram() + rt_untag(baset)
+  let n = rt_untag(nt)
+  let t = rt_text_new(9 * n)
+  let o = 0
+  let i = 0
+  while i < n {
+    let v = rt_peek32(p + 4 * i)
+    let k = 0
+    while k < 8 {
+      let d = band(shr(v, 28 - 4 * k), 15)
+      let ch = 48 + d
+      if d >= 10 { let ch = 87 + d }
+      do pokeb(t + 16 + o, ch)
+      let o = o + 1
+      let k = k + 1
+    }
+    do pokeb(t + 16 + o, 32)
+    let o = o + 1
+    let i = i + 1
+  }
+  return t
+}
+
+# Fill n raw f32 at vRAM offset dst from a deterministic LCG (seed): value i is
+# (state/2^31 - 0.5) in f64, rounded once to f32; state = (state*1103515245+12345)
+# % 2^31. The Python verifier implements the same LCG, so machine inputs match
+# torch bit for bit. -> n written.
+skill rt_sw_fill_lcg(dstt, nt, seedt) -> Any {
+  let d = rt_sw_ram() + rt_untag(dstt)
+  let n = rt_untag(nt)
+  let s = rt_untag(seedt)
+  do rt_sw_note(4 * n)
+  let i = 0
+  while i < n {
+    let s = (s * 1103515245 + 12345) % 2147483648
+    let v = fsub(fdiv(i2f(s), i2f(2147483648)), fdiv(i2f(1), i2f(2)))
+    do rt_sw_st32(d + 4 * i, v)
+    let i = i + 1
+  }
+  return rt_tag(n)
+}
+
+# DMA: copy n bytes from the vSSD buffer (byte offset ssd_off) to vRAM (byte offset
+# dst). 8 bytes at a time; charges ceil(n/32) bus cycles. -> 0, or -1 if out of range.
+skill rt_sw_dma(dstt, offt, nt) -> Any {
+  let dst = rt_untag(dstt)
+  let off = rt_untag(offt)
+  let n = rt_untag(nt)
+  if off < 0 or n < 0 or off + n > 1073741824 { return rt_tag(0 - 1) }
+  if dst < 0 or dst + n > 536870912 { return rt_tag(0 - 1) }
+  let src = rt_sw_ssd() + off
+  if src == 0 { return rt_tag(0 - 1) }
+  let d = rt_sw_ram() + dst
+  do rt_sw_note((n + 31) // 32)
+  if rt_jit_ready() == 1 {
+    let pb = peek(gaddr(9))
+    do poke(pb, d)
+    do poke(pb + 8, src)
+    do poke(pb + 16, n)
+    do wcallp(peek(gaddr(12)) + rt_jit_memcpy_off(), pb)
+    return rt_tag(0)
+  }
+  let words = n // 8
+  let i = 0
+  while i < words {
+    do poke(d + 8 * i, peek(src + 8 * i))
+    let i = i + 1
+  }
+  let r = words * 8
+  while r < n {
+    do pokeb(d + r, peekb(src + r))
+    let r = r + 1
+  }
+  return rt_tag(0)
+}
+
+# Copy a Pi text object's bytes into the vRAM code region (offset 4096). -> 4096.
+# The file starts with a 32-byte .sw header (magic "SW01", entry u32, code size u32,
+# data size u32, manifest size u32, reserved). The entry is the file offset of the
+# first instruction, always 32 in v1. Returns the code base offset (4096), or -1.
+skill rt_sw_code_put(txt) -> Any {
+  let n = peek(txt + 8)
+  if n < 32 { return rt_tag(0 - 1) }
+  if peekb(txt + 16) != 83 or peekb(txt + 17) != 87 or peekb(txt + 18) != 48 or peekb(txt + 19) != 49 { return rt_tag(0 - 1) }
+  let base = rt_sw_ram() + 4096
+  if base == 0 { return rt_tag(0 - 1) }
+  let words = n // 8
+  let i = 0
+  while i < words {
+    do poke(base + 8 * i, peek(txt + 16 + 8 * i))
+    let i = i + 1
+  }
+  let r = words * 8
+  while r < n {
+    do pokeb(base + r, peekb(txt + 16 + r))
+    let r = r + 1
+  }
+  return rt_tag(4096)
+}
+
+# Load a host file straight into the vSSD buffer at offset 0 (chunked ReadFile, so a
+# 269 MB image does not go through a Pi-level byte loop). -> bytes read, or -1.
+# The size lands in gaddr(8) (0 = none loaded).
+# Write / read one raw word at a vRAM byte offset (descriptors, stack slots,
+# scalar cells). Args are tagged ints; the value is a machine word.
+skill rt_sw_poke64(offt, valt) -> Any {
+  do poke(rt_sw_ram() + rt_untag(offt), rt_untag(valt))
+  return rt_tag(0)
+}
+
+skill rt_sw_peek64(offt) -> Any {
+  return rt_tag(peek(rt_sw_ram() + rt_untag(offt)))
+}
+
+skill rt_sw_ssd_load(path) -> Any {
+  let h = wcall("CreateFileA", rt_cstr(path), 2147483648, 3, 0, 3, 128, 0)
+  if h == 0 - 1 { return rt_tag(0 - 1) }
+  let size = wcall("GetFileSize", h, 0) % 4294967296
+  if size > 1073741824 { do wcall("CloseHandle", h) return rt_tag(0 - 1) }
+  let base = rt_sw_ssd()
+  if base == 0 { do wcall("CloseHandle", h) return rt_tag(0 - 1) }
+  let done = 0
+  while done < size {
+    let want = size - done
+    if want > 16777216 { let want = 16777216 }
+    do poke(gaddr(2), 0)
+    do wcall("ReadFile", h, base + done, want, gaddr(2), 0)
+    let got = peek(gaddr(2)) % 4294967296
+    if got == 0 { let done = size }
+    if got != 0 { let done = done + got }
+  }
+  do wcall("CloseHandle", h)
+  do poke(gaddr(8), size)
+  return rt_tag(size)
+}
+
+# Executor status codes (also the halt code slot): 0 HALT ok, 1 step budget,
+# 2 illegal opcode / bad register, 3 address fault.
+skill rt_sw_steps() -> Any { return rt_tag(peek(gaddr(10))) }
+skill rt_sw_haltcode() -> Any { return rt_tag(peek(gaddr(11))) }
+skill rt_sw_ssd_size() -> Any { return rt_tag(peek(gaddr(8))) }
+
+# The Softwell executor: run machine code at vRAM offset `entry` for at most
+# `budget` instructions. Registers r0..r31 live in a 256-byte array; r0 reads 0.
+# The machine stack lives at the top of vRAM (sp is a vRAM offset, starts at the
+# top, grows down). Returns a tagged status (see above); the step count is in
+# gaddr(10), the HALT code in gaddr(11). vNPU opcodes dispatch to the firmware
+# above; vCPU opcodes 0x0D-0x16 (AND/OR/XOR/SHL/SHR/DIV/MOD/JNZ/SLT/SEQ)
+# landed with M4. Unimplemented opcodes (VERIFY, INSTALL, YIELD, SPAWN)
+# halt with status 2 until their milestone lands them.
+skill rt_sw_exec(entryt, budgett) -> Any {
+  let entry = rt_untag(entryt)
+  let budget = rt_untag(budgett)
+  let ram = rt_sw_ram()
+  if ram == 0 { return rt_tag(3) }
+  let ramsize = 536870912
+  let regs = rt_alloc(256)
+  let i = 0
+  while i < 32 { do poke(regs + 8 * i, 0) let i = i + 1 }
+  do poke(gaddr(10), 0)
+  do poke(gaddr(11), 0)
+  let sp = ramsize
+  let pc = entry
+  let steps = 0
+  let status = 0
+  let running = 1
+  let w = 0
+  let op = 0
+  let dst = 0
+  let sa = 0
+  let sb = 0
+  let immraw = 0
+  let imm = 0
+  let next = 0
+  let handled = 0
+  let needregs = 0
+  while running == 1 {
+    if steps >= budget { let status = 1 let running = 0 }
+    if running == 1 {
+      if pc < 0 or pc + 8 > ramsize { let status = 3 let running = 0 }
+    }
+    if running == 1 {
+      let w = peek(ram + pc)
+      let op = band(w, 255)
+      let dst = band(shr(w, 8), 255)
+      let sa = band(shr(w, 16), 255)
+      let sb = band(shr(w, 24), 255)
+      let immraw = band(shr(w, 32), 4294967295)
+      let imm = immraw
+      if immraw >= 2147483648 { let imm = immraw - 4294967296 }
+      let next = pc + 8
+      let handled = 0
+      let needregs = 1
+      if op == 8 or op == 10 or op == 11 { let needregs = 0 }
+      if needregs == 1 {
+        if dst > 31 or sa > 31 or sb > 31 { let status = 2 let running = 0 }
+      }
+      if running == 1 {
+        if op == 1 { do poke(regs + 8 * dst, peek(regs + 8 * sa)) let handled = 1 }
+        if op == 2 { if dst != 0 { do poke(regs + 8 * dst, imm) } let handled = 1 }
+        if op == 3 {
+          let a = peek(regs + 8 * sa) + imm
+          if a < 0 or a + 8 > ramsize { let status = 3 let running = 0 } else {
+            if dst != 0 { do poke(regs + 8 * dst, peek(ram + a)) }
+          }
+          let handled = 1
+        }
+        if op == 4 {
+          let a = peek(regs + 8 * sa) + imm
+          if a < 0 or a + 8 > ramsize { let status = 3 let running = 0 } else {
+            do poke(ram + a, peek(regs + 8 * sb))
+          }
+          let handled = 1
+        }
+        if op == 5 { if dst != 0 { do poke(regs + 8 * dst, peek(regs + 8 * sa) + peek(regs + 8 * sb)) } let handled = 1 }
+        if op == 6 { if dst != 0 { do poke(regs + 8 * dst, peek(regs + 8 * sa) - peek(regs + 8 * sb)) } let handled = 1 }
+        if op == 7 { if dst != 0 { do poke(regs + 8 * dst, peek(regs + 8 * sa) * peek(regs + 8 * sb)) } let handled = 1 }
+        if op == 8 { let next = imm let handled = 1 }
+        if op == 9 { if peek(regs + 8 * sa) == 0 { let next = imm } let handled = 1 }
+        if op == 10 {
+          let sp = sp - 8
+          if sp < 8192 { let status = 3 let running = 0 } else {
+            do poke(ram + sp, pc + 8)
+            let next = imm
+          }
+          let handled = 1
+        }
+        if op == 11 {
+          if sp + 8 > ramsize { let status = 3 let running = 0 } else {
+            let next = peek(ram + sp)
+            let sp = sp + 8
+          }
+          let handled = 1
+        }
+        if op == 12 { do poke(gaddr(11), peek(regs + 8 * sa)) let status = 0 let running = 0 let handled = 1 }
+        if op == 13 { if dst != 0 { do poke(regs + 8 * dst, band(peek(regs + 8 * sa), peek(regs + 8 * sb))) } let handled = 1 }
+        if op == 14 { if dst != 0 { do poke(regs + 8 * dst, bor(peek(regs + 8 * sa), peek(regs + 8 * sb))) } let handled = 1 }
+        if op == 15 { if dst != 0 { do poke(regs + 8 * dst, bxor(peek(regs + 8 * sa), peek(regs + 8 * sb))) } let handled = 1 }
+        if op == 16 { if dst != 0 { do poke(regs + 8 * dst, shl(peek(regs + 8 * sa), band(peek(regs + 8 * sb), 63))) } let handled = 1 }
+        if op == 17 { if dst != 0 { do poke(regs + 8 * dst, shr(peek(regs + 8 * sa), band(peek(regs + 8 * sb), 63))) } let handled = 1 }
+        if op == 18 {
+          let dv = peek(regs + 8 * sb)
+          if dv == 0 { let status = 3 let running = 0 } else {
+            if dst != 0 { do poke(regs + 8 * dst, peek(regs + 8 * sa) // dv) }
+          }
+          let handled = 1
+        }
+        if op == 19 {
+          let dv = peek(regs + 8 * sb)
+          if dv == 0 { let status = 3 let running = 0 } else {
+            if dst != 0 { do poke(regs + 8 * dst, peek(regs + 8 * sa) % dv) }
+          }
+          let handled = 1
+        }
+        if op == 20 { if peek(regs + 8 * sa) != 0 { let next = imm } let handled = 1 }
+        if op == 21 {
+          let sv = 0
+          if peek(regs + 8 * sa) < peek(regs + 8 * sb) { let sv = 1 }
+          if dst != 0 { do poke(regs + 8 * dst, sv) }
+          let handled = 1
+        }
+        if op == 22 {
+          let sv = 0
+          if peek(regs + 8 * sa) == peek(regs + 8 * sb) { let sv = 1 }
+          if dst != 0 { do poke(regs + 8 * dst, sv) }
+          let handled = 1
+        }
+        if op == 32 {
+          let d = peek(regs + 8 * dst)
+          let o = peek(regs + 8 * sa)
+          # rt_tag(0) is 1: DMA returns 1 on success, -1 on failure.
+          let r = rt_sw_dma(rt_tag(d), rt_tag(o), rt_tag(imm))
+          if r != 1 { let status = 3 let running = 0 }
+          let handled = 1
+        }
+        if op == 33 {
+          let yd = peek(regs + 8 * dst)
+          let wd = peek(regs + 8 * sa)
+          let xd = peek(regs + 8 * sb)
+          let Y = ram + peek(ram + yd)
+          let W = ram + peek(ram + wd)
+          let X = ram + peek(ram + xd)
+          let M = peek(ram + wd + 16)
+          let K = peek(ram + wd + 24)
+          do rt_sw_matvec_f32(rt_tag(W), rt_tag(X), rt_tag(Y), rt_tag(M), rt_tag(K))
+          let handled = 1
+        }
+        if op == 34 {
+          let cd = peek(regs + 8 * dst)
+          let ad = peek(regs + 8 * sa)
+          let bd = peek(regs + 8 * sb)
+          let C = ram + peek(ram + cd)
+          let A = ram + peek(ram + ad)
+          let B = ram + peek(ram + bd)
+          let M = peek(ram + ad + 16)
+          let K = peek(ram + ad + 24)
+          let N = peek(ram + bd + 24)
+          do rt_sw_matmat_f32(rt_tag(A), rt_tag(B), rt_tag(C), rt_tag(M), rt_tag(K), rt_tag(N))
+          let handled = 1
+        }
+        if op == 35 {
+          let yd = peek(regs + 8 * dst)
+          let xd = peek(regs + 8 * sa)
+          let wd = peek(regs + 8 * sb)
+          let Y = ram + peek(ram + yd)
+          let X = ram + peek(ram + xd)
+          let W = ram + peek(ram + wd)
+          let n = peek(ram + xd + 16)
+          do rt_sw_rmsn_f32(rt_tag(X), rt_tag(W), rt_tag(Y), rt_tag(n), rt_tag(imm))
+          let handled = 1
+        }
+        if op == 36 {
+          let yd = peek(regs + 8 * dst)
+          let ad = peek(regs + 8 * sa)
+          let bd = peek(regs + 8 * sb)
+          let Y = ram + peek(ram + yd)
+          let A = ram + peek(ram + ad)
+          let B = ram + peek(ram + bd)
+          let n = peek(ram + ad + 16)
+          do rt_sw_vadd_f32(rt_tag(A), rt_tag(B), rt_tag(Y), rt_tag(n))
+          let handled = 1
+        }
+        if op == 37 {
+          let yd = peek(regs + 8 * dst)
+          let gd = peek(regs + 8 * sa)
+          let ud = peek(regs + 8 * sb)
+          let Y = ram + peek(ram + yd)
+          let G = ram + peek(ram + gd)
+          let U = ram + peek(ram + ud)
+          let n = peek(ram + gd + 16)
+          do rt_sw_silumul_f32(rt_tag(G), rt_tag(U), rt_tag(Y), rt_tag(n))
+          let handled = 1
+        }
+        if op == 38 {
+          let yd = peek(regs + 8 * dst)
+          let xd = peek(regs + 8 * sa)
+          let Y = ram + peek(ram + yd)
+          let X = ram + peek(ram + xd)
+          let n = peek(ram + xd + 16)
+          do rt_sw_softmax_f32(rt_tag(X), rt_tag(Y), rt_tag(n))
+          let handled = 1
+        }
+        if op == 39 {
+          let yd = peek(regs + 8 * dst)
+          let qd = peek(regs + 8 * sa)
+          let kd = peek(regs + 8 * sb)
+          let Y = ram + peek(ram + yd)
+          let Q = ram + peek(ram + qd)
+          let KV = ram + peek(ram + kd)
+          let T = band(imm, 65535)
+          let D = band(shr(imm, 16), 65535)
+          let H = peek(ram + qd + 24) // D
+          let KVH = peek(ram + kd + 24) // D
+          let qpos = peek(ram + 3900)
+          let cap = peek(ram + kd + 16) // 2
+          if D == 0 or T == 0 or H == 0 or KVH == 0 { let status = 2 let running = 0 } else {
+            do rt_sw_attn_gqa(rt_tag(Q), rt_tag(KV), rt_tag(Y), rt_tag(D), rt_tag(T), rt_tag(H), rt_tag(KVH), rt_tag(qpos), rt_tag(cap))
+          }
+          let handled = 1
+        }
+        if op == 40 {
+          let yd = peek(regs + 8 * dst)
+          let td = peek(regs + 8 * sa)
+          let Y = ram + peek(ram + yd)
+          let T = ram + peek(ram + td)
+          let d = peek(ram + td + 24)
+          let id = peek(ram + peek(regs + 8 * sb))
+          do rt_sw_embed_f32(rt_tag(T), rt_tag(id), rt_tag(Y), rt_tag(d))
+          let handled = 1
+        }
+        if op == 41 {
+          let xd = peek(regs + 8 * dst)
+          let X = ram + peek(ram + xd)
+          let T = peek(ram + xd + 16)
+          let H = peek(ram + xd + 24) // imm
+          let poff = peek(ram + peek(regs + 8 * sb))
+          do rt_sw_rope_f32(rt_tag(X), rt_tag(T), rt_tag(imm), rt_tag(H), rt_tag(poff))
+          let handled = 1
+        }
+        if handled == 0 { let status = 2 let running = 0 }
+      }
+      if running == 1 {
+        let pc = next
+        let steps = steps + 1
+        do poke(gaddr(10), steps)
+      }
+    }
+  }
+  return rt_tag(status)
+}
+
 # console_utf8(): the console reads and writes UTF-8 (Windows consoles default to an old code page, which showed
 # Pi's em dashes and emoji as "ΓÇö" and "≡ƒæï") -> true when it took
 skill rt_console_utf8() -> Any {
@@ -7105,8 +8099,8 @@ skill rt_pid(ht) -> Any { return rt_tag(rt_u32(wcallp(rt_proc("kernel32.dll", "G
 # The CPU retires one Pi statement per cycle. The kernel body is not the CPU.
 skill rt_softwell() -> Any {
   let out = rt_list_new(0)
-  let out = rt_append(out, rt_tag(65536))
-  let out = rt_append(out, rt_tag(8388608))
+  let out = rt_append(out, rt_tag(536870912))
+  let out = rt_append(out, rt_tag(1073741824))
   let out = rt_append(out, rt_tag(4096))
   let out = rt_append(out, rt_tag(32))
   return rt_append(out, rt_tag(256))

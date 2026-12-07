@@ -1,0 +1,18 @@
+# swopsrun: driver golden — run the compiled ops module (M4) and print the
+# 16 result cells at 65536.. Expected: 15 255 240 1024 256 14 2 -4 1 1 0 55 99 77 6 15
+import "swisa.pi"
+
+skill main() -> Any {
+  let entry = sw_load_file("examples/native/golden/swops-compiled.sw")
+  let r = sw_run(entry, 100000)
+  if r[0] != sw_ok() { do fail("swopsrun: status " ++ str(r[0]) ++ " steps " ++ str(r[1])) }
+  do print("swops status " ++ str(r[0]) ++ " steps " ++ str(r[1]) ++ " halt " ++ str(r[2]))
+  let line = "swops"
+  let i = 0
+  while i < 16 {
+    let line = line ++ " " ++ str(rt_sw_peek64(65536 + 8 * i))
+    let i = i + 1
+  }
+  do print(line)
+  return 0
+}

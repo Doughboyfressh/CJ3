@@ -1,0 +1,39 @@
+# swcomp: driver golden — run the compiled matvec module (M4) and print its
+# results as f32 bit patterns. Same setup and output shape as swprog.pi's
+# matvec case, so the two outputs must be identical.
+import "swisa.pi"
+
+skill print_bits(name, base, n) -> Any {
+  let ys = rt_sw_get_f32s(base, n)
+  let line = name ++ " "
+  let i = 0
+  while i < n {
+    let line = line ++ sw_hex8(sw_f32bits(ys[i])) ++ " "
+    let i = i + 1
+  }
+  do print(line)
+  return 0
+}
+
+skill main() -> Any {
+  let m = 8
+  let k = 8
+  let wbase = sw_data_base()
+  let xbase = wbase + 4 * m * k
+  let ybase = xbase + 4 * k
+  let dbase = sw_desc_base()
+  do rt_sw_fill_lcg(wbase, m * k, 12345)
+  do rt_sw_fill_lcg(xbase, k, 6789)
+  do sw_desc(dbase, ybase, m, 1, 1, 1)
+  do sw_desc(dbase + 48, wbase, m, k, k, 1)
+  do sw_vec(dbase + 96, xbase, k)
+  do sw_arg(0, dbase)
+  do sw_arg(1, dbase + 48)
+  do sw_arg(2, dbase + 96)
+  let entry = sw_load_file("examples/native/golden/swmatvec-compiled.sw")
+  let r = sw_run(entry, 100000)
+  if r[0] != sw_ok() { do fail("swcomp: matvec status " ++ str(r[0]) ++ " steps " ++ str(r[1])) }
+  do print("matvec status " ++ str(r[0]) ++ " steps " ++ str(r[1]) ++ " m " ++ str(m) ++ " k " ++ str(k))
+  do print_bits("matvec y", ybase, m)
+  return 0
+}

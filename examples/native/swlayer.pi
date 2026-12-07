@@ -1,0 +1,202 @@
+# swlayer: M2 driver — run one SmolLM transformer layer (libllama.sw) on the
+# Softwell ISA and print the intermediates as f32 bit patterns.
+#   swlayer                                    synthetic golden: T=4, LCG weights
+#   swlayer synth <sw> <T>                     synthetic, T tokens
+#   swlayer real <sw> <T> <toks...> <10 pages> real layer-0 weights from the vSSD image
+# Pages order: embed ln1 q k v o ln2 gate up down (vSSD page numbers).
+# LCG seeds (synthetic): embed 111, ln1 112, q 113, k 114, v 115, o 116,
+# ln2 117, gate 118, up 119, down 120. The Python verifier implements the
+# same LCG, so machine inputs match torch bit for bit.
+#
+# Args-block contract (MUST match tools/swgen_layer.py): descriptors in order
+#   rows x,h,q,k,v,attn,o,h2,g,u,m,d,y (T each),
+#   weights embed,ln1,q,k,v,o,ln2,gate,up,down,
+#   whole Q,KV,attn,Kblock, token cells (T), rope cell (1).
+# Token cells at 3800 + 8*t, rope cell at 3900. K/V rows are written by the
+# q/k/v matvecs directly into the KV buffer: K block rows 0..T-1, V block
+# rows T..2T-1 (KV descriptor is (2T, 192)); a KV row is 192 floats = 768
+# bytes, so K row i is at kvb + 768*i and V row i at kvb + 768*T + 768*i.
+# NOTE on printed intermediates: the program works in place, so by print time
+# x holds the post-attention residual (x + o), and q/k hold the post-RoPE
+# values. The verifier compares those against the matching torch references
+# (x2, q_rope, k_rope), not against the pre-residual / pre-RoPE values.
+import "swisa.pi"
+
+skill print_bits(name, base, n) -> Any {
+  # Print in chunks of 1024 values: building one giant line by repeated
+  # concatenation is O(n^2) heap growth and OOM-killed the real T=8 run
+  # (the layer had already finished). The verifier reassembles chunk lines
+  # with the same tag, in order.
+  let ys = rt_sw_get_f32s(base, n)
+  let off = 0
+  while off < n {
+    let m = n - off
+    if m > 1024 { let m = 1024 }
+    let line = name ++ " "
+    let i = 0
+    while i < m {
+      let line = line ++ sw_hex8(sw_f32bits(ys[off + i])) ++ " "
+      let i = i + 1
+    }
+    do print(line)
+    let off = off + m
+  }
+  return 0
+}
+
+skill row_desc(idx, base, n) -> Any {
+  let d = sw_desc_base() + 48 * idx
+  do sw_vec(d, base, n)
+  do sw_arg(idx, d)
+  return 0
+}
+
+skill mat_desc(idx, base, rows, cols) -> Any {
+  let d = sw_desc_base() + 48 * idx
+  do sw_desc(d, base, rows, cols, cols, 1)
+  do sw_arg(idx, d)
+  return 0
+}
+
+skill synth_toks(t) -> Any {
+  let all = [3, 17, 42, 5, 9, 23, 31, 11]
+  let out = []
+  let i = 0
+  while i < t { let out = out ++ [all[i]] let i = i + 1 }
+  return out
+}
+
+skill run_layer(t, toks, pages, swfile) -> Any {
+  let synth = pages == null
+  let erows = 49152
+  if synth { let erows = 64 }
+  let emb = 65536
+  let embn = erows * 576 * 4
+  let ln1b = emb + embn
+  let wqb = ln1b + 2304
+  let wkb = wqb + 1327104
+  let wvb = wkb + 442368
+  let wob = wvb + 442368
+  let ln2b = wob + 1327104
+  let wgb = ln2b + 2304
+  let wub = wgb + 3538944
+  let wdb = wub + 3538944
+  let xb = wdb + 3538944
+  let hb = xb + 2304 * t
+  let qb = hb + 2304 * t
+  let kvb = qb + 2304 * t
+  let ab = kvb + 1536 * t
+  let ob = ab + 2304 * t
+  let h2b = ob + 2304 * t
+  let gb = h2b + 2304 * t
+  let ub = gb + 6144 * t
+  let mb = ub + 6144 * t
+  let db = mb + 6144 * t
+  let yb = db + 2304 * t
+  if synth {
+    do rt_sw_fill_lcg(emb, erows * 576, 111)
+    do rt_sw_fill_lcg(ln1b, 576, 112)
+    do rt_sw_fill_lcg(wqb, 576 * 576, 113)
+    do rt_sw_fill_lcg(wkb, 192 * 576, 114)
+    do rt_sw_fill_lcg(wvb, 192 * 576, 115)
+    do rt_sw_fill_lcg(wob, 576 * 576, 116)
+    do rt_sw_fill_lcg(ln2b, 576, 117)
+    do rt_sw_fill_lcg(wgb, 1536 * 576, 118)
+    do rt_sw_fill_lcg(wub, 1536 * 576, 119)
+    do rt_sw_fill_lcg(wdb, 576 * 1536, 120)
+  } else {
+    let n = rt_sw_ssd_load("/home/hatch/workspace/pi-tensor-path/smollm.swssd")
+    if n < 0 { do fail("swlayer: cannot load vSSD image") }
+    do print("ssd " ++ str(n))
+    do rt_sw_dma(emb, pages[0] * 4096, embn)
+    do rt_sw_dma(ln1b, pages[1] * 4096, 2304)
+    do rt_sw_dma(wqb, pages[2] * 4096, 1327104)
+    do rt_sw_dma(wkb, pages[3] * 4096, 442368)
+    do rt_sw_dma(wvb, pages[4] * 4096, 442368)
+    do rt_sw_dma(wob, pages[5] * 4096, 1327104)
+    do rt_sw_dma(ln2b, pages[6] * 4096, 2304)
+    do rt_sw_dma(wgb, pages[7] * 4096, 3538944)
+    do rt_sw_dma(wub, pages[8] * 4096, 3538944)
+    do rt_sw_dma(wdb, pages[9] * 4096, 3538944)
+  }
+  let i = 0
+  while i < t {
+    do row_desc(0 * t + i, xb + 2304 * i, 576)
+    do row_desc(1 * t + i, hb + 2304 * i, 576)
+    do row_desc(2 * t + i, qb + 2304 * i, 576)
+    do row_desc(3 * t + i, kvb + 768 * i, 192)
+    do row_desc(4 * t + i, kvb + 768 * t + 768 * i, 192)
+    do row_desc(5 * t + i, ab + 2304 * i, 576)
+    do row_desc(6 * t + i, ob + 2304 * i, 576)
+    do row_desc(7 * t + i, h2b + 2304 * i, 576)
+    do row_desc(8 * t + i, gb + 6144 * i, 1536)
+    do row_desc(9 * t + i, ub + 6144 * i, 1536)
+    do row_desc(10 * t + i, mb + 6144 * i, 1536)
+    do row_desc(11 * t + i, db + 2304 * i, 576)
+    do row_desc(12 * t + i, yb + 2304 * i, 576)
+    let i = i + 1
+  }
+  do mat_desc(13 * t + 0, emb, erows, 576)
+  do row_desc(13 * t + 1, ln1b, 576)
+  do mat_desc(13 * t + 2, wqb, 576, 576)
+  do mat_desc(13 * t + 3, wkb, 192, 576)
+  do mat_desc(13 * t + 4, wvb, 192, 576)
+  do mat_desc(13 * t + 5, wob, 576, 576)
+  do row_desc(13 * t + 6, ln2b, 576)
+  do mat_desc(13 * t + 7, wgb, 1536, 576)
+  do mat_desc(13 * t + 8, wub, 1536, 576)
+  do mat_desc(13 * t + 9, wdb, 576, 1536)
+  do mat_desc(13 * t + 10, qb, t, 576)
+  do mat_desc(13 * t + 11, kvb, 2 * t, 192)
+  do mat_desc(13 * t + 12, ab, t, 576)
+  do mat_desc(13 * t + 13, kvb, t, 192)
+  let i = 0
+  while i < t {
+    do rt_sw_poke64(3800 + 8 * i, toks[i])
+    do sw_arg(13 * t + 14 + i, 3800 + 8 * i)
+    let i = i + 1
+  }
+  do rt_sw_poke64(3900, 0)
+  do sw_arg(14 * t + 14, 3900)
+  let entry = sw_load_file(swfile)
+  let r = sw_run(entry, 1000000)
+  if r[0] != sw_ok() { do fail("swlayer: status " ++ str(r[0]) ++ " steps " ++ str(r[1])) }
+  do print("layer status " ++ str(r[0]) ++ " steps " ++ str(r[1]) ++ " t " ++ str(t))
+  do print_bits("x", xb, 576 * t)
+  do print_bits("h", hb, 576 * t)
+  do print_bits("q", qb, 576 * t)
+  do print_bits("k", kvb, 192 * t)
+  do print_bits("v", kvb + 768 * t, 192 * t)
+  do print_bits("attn", ab, 576 * t)
+  do print_bits("o", ob, 576 * t)
+  do print_bits("h2", h2b, 576 * t)
+  do print_bits("g", gb, 1536 * t)
+  do print_bits("u", ub, 1536 * t)
+  do print_bits("m", mb, 1536 * t)
+  do print_bits("d", db, 576 * t)
+  do print_bits("y", yb, 576 * t)
+  return 0
+}
+
+skill main() -> Any {
+  if arg(1) == null {
+    do run_layer(4, [3, 17, 42, 5], null, "examples/native/golden/libllama.sw")
+    return 0
+  }
+  if arg(1) == "synth" {
+    do run_layer(num(arg(3)), synth_toks(num(arg(3))), null, arg(2))
+    return 0
+  }
+  if arg(1) == "real" {
+    let t = num(arg(3))
+    let toks = []
+    let i = 0
+    while i < t { let toks = toks ++ [num(arg(4 + i))] let i = i + 1 }
+    let pages = []
+    let i = 0
+    while i < 10 { let pages = pages ++ [num(arg(4 + t + i))] let i = i + 1 }
+    do run_layer(t, toks, pages, arg(2))
+    return 0
+  }
+  do fail("swlayer: usage: swlayer | synth <sw> <T> | real <sw> <T> <toks...> <10 pages...>")
+}

@@ -1,0 +1,119 @@
+# swisa: Softwell ISA constants and driver helpers (pi-tensor-path-design.md §2-§3).
+#
+# A descriptor is 48 bytes in vRAM: base u64, dtype|rank<<32 u64, shape[2] u64,
+# stride[2] u64. Machine addresses are vRAM offsets (code base 4096, args block 2048).
+# Status codes are the Pi ints rt_sw_exec returns. rt_tag(status) as a Pi int IS
+# status (rt_tag(0) is the word 1, which is the Pi int 0): 0 HALT ok, 1 budget,
+# 2 illegal opcode, 3 address fault.
+
+# executor statuses
+skill sw_ok() -> Any { return 0 }
+skill sw_budget() -> Any { return 1 }
+skill sw_illegal() -> Any { return 2 }
+skill sw_fault() -> Any { return 3 }
+
+# vCPU opcodes
+skill sw_op_mov() -> Any { return 1 }
+skill sw_op_li() -> Any { return 2 }
+skill sw_op_load() -> Any { return 3 }
+skill sw_op_store() -> Any { return 4 }
+skill sw_op_add() -> Any { return 5 }
+skill sw_op_sub() -> Any { return 6 }
+skill sw_op_mul() -> Any { return 7 }
+skill sw_op_jmp() -> Any { return 8 }
+skill sw_op_jz() -> Any { return 9 }
+skill sw_op_call() -> Any { return 10 }
+skill sw_op_ret() -> Any { return 11 }
+skill sw_op_halt() -> Any { return 12 }
+
+# vCPU opcodes, M4 (0x0D-0x16)
+skill sw_op_and() -> Any { return 13 }
+skill sw_op_or() -> Any { return 14 }
+skill sw_op_xor() -> Any { return 15 }
+skill sw_op_shl() -> Any { return 16 }
+skill sw_op_shr() -> Any { return 17 }
+skill sw_op_div() -> Any { return 18 }
+skill sw_op_mod() -> Any { return 19 }
+skill sw_op_jnz() -> Any { return 20 }
+skill sw_op_slt() -> Any { return 21 }
+skill sw_op_seq() -> Any { return 22 }
+
+# vNPU opcodes
+skill sw_op_dma() -> Any { return 32 }
+skill sw_op_matvec() -> Any { return 33 }
+skill sw_op_matmat() -> Any { return 34 }
+skill sw_op_rmsnorm() -> Any { return 35 }
+skill sw_op_vadd() -> Any { return 36 }
+skill sw_op_silumul() -> Any { return 37 }
+skill sw_op_softmax() -> Any { return 38 }
+skill sw_op_attn() -> Any { return 39 }
+skill sw_op_embed() -> Any { return 40 }
+skill sw_op_rope() -> Any { return 41 }
+
+# fixed layout (vRAM offsets)
+skill sw_code_base() -> Any { return 4096 }
+skill sw_args_base() -> Any { return 2048 }
+skill sw_data_base() -> Any { return 65536 }
+skill sw_desc_base() -> Any { return 4096 + 8192 }
+
+# Write a 48-byte descriptor at vRAM offset d: base offset, rows, cols, row stride,
+# col stride. dtype 0 = f32, rank 2 (v1): the packed word is 2 << 32.
+skill sw_desc(d, base, rows, cols, rstride, cstride) -> Any {
+  do rt_sw_poke64(d, base)
+  do rt_sw_poke64(d + 8, 8589934592)
+  do rt_sw_poke64(d + 16, rows)
+  do rt_sw_poke64(d + 24, cols)
+  do rt_sw_poke64(d + 32, rstride)
+  do rt_sw_poke64(d + 40, cstride)
+  return d
+}
+
+# A 1-D tensor (vector): rows = n, cols = 1.
+skill sw_vec(d, base, n) -> Any { return sw_desc(d, base, n, 1, 1, 1) }
+
+# Write one args word (the program LOADs its inputs from the args block).
+skill sw_arg(i, v) -> Any { return rt_sw_poke64(sw_args_base() + 8 * i, v) }
+
+# Load a .sw file into the code region. Returns the entry vRAM offset
+# (code base + 32-byte header), or fails on a bad file.
+skill sw_load_file(path) -> Any {
+  let bytes = read_file(path)
+  if bytes == null { do fail("swisa: cannot read " ++ path) }
+  let base = rt_sw_code_put(bytes)
+  if base == 0 - 1 { do fail("swisa: bad .sw file " ++ path) }
+  return base + 32
+}
+
+# Run machine code at entry for at most budget instructions. Returns
+# [status, steps, haltcode].
+skill sw_run(entry, budget) -> Any {
+  let st = rt_sw_exec(entry, budget)
+  return [st, rt_sw_steps(), rt_sw_haltcode()]
+}
+
+# f32 bit pattern of a real, as a Pi int (pure-Pi arithmetic, same as
+# chipsearch_lib's cw_f32bits: exact for normal finite values).
+skill sw_f32bits(x) -> Any {
+  if x == 0.0 { return 0 }
+  let s = 0
+  if x < 0.0 { let s = 2147483648 let x = 0.0 - x }
+  let e = 0
+  while x >= 2.0 { let x = x / 2.0 let e = e + 1 }
+  while x < 1.0 { let x = x * 2.0 let e = e - 1 }
+  let m = int((x - 1.0) * 8388608.0 + 0.5)
+  if m >= 8388608 { let m = 0 let e = e + 1 }
+  return s + (e + 127) * 8388608 + m
+}
+
+# 8 lowercase hex digits of a 32-bit value.
+skill sw_hex8(v) -> Any {
+  let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+  let out = ""
+  let i = 0
+  while i < 8 {
+    let out = digits[v % 16] ++ out
+    let v = v // 16
+    let i = i + 1
+  }
+  return out
+}

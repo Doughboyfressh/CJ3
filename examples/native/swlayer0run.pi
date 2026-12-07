@@ -1,0 +1,132 @@
+# swlayer0run: driver golden — run the compiled layer-0 module (M4 stretch)
+# and print the intermediates as f32 bit patterns. Same setup and output shape
+# as swlayer.pi synthetic T=4, so the output must be identical to swlayer.out.
+import "swisa.pi"
+
+skill print_bits(name, base, n) -> Any {
+  let ys = rt_sw_get_f32s(base, n)
+  let off = 0
+  while off < n {
+    let m = n - off
+    if m > 1024 { let m = 1024 }
+    let line = name ++ " "
+    let i = 0
+    while i < m {
+      let line = line ++ sw_hex8(sw_f32bits(ys[off + i])) ++ " "
+      let i = i + 1
+    }
+    do print(line)
+    let off = off + m
+  }
+  return 0
+}
+
+skill row_desc(idx, base, n) -> Any {
+  let d = sw_desc_base() + 48 * idx
+  do sw_vec(d, base, n)
+  do sw_arg(idx, d)
+  return 0
+}
+
+skill mat_desc(idx, base, rows, cols) -> Any {
+  let d = sw_desc_base() + 48 * idx
+  do sw_desc(d, base, rows, cols, cols, 1)
+  do sw_arg(idx, d)
+  return 0
+}
+
+skill main() -> Any {
+  let t = 4
+  let toks = [3, 17, 42, 5]
+  let erows = 64
+  let emb = 65536
+  let embn = erows * 576 * 4
+  let ln1b = emb + embn
+  let wqb = ln1b + 2304
+  let wkb = wqb + 1327104
+  let wvb = wkb + 442368
+  let wob = wvb + 442368
+  let ln2b = wob + 1327104
+  let wgb = ln2b + 2304
+  let wub = wgb + 3538944
+  let wdb = wub + 3538944
+  let xb = wdb + 3538944
+  let hb = xb + 2304 * t
+  let qb = hb + 2304 * t
+  let kvb = qb + 2304 * t
+  let ab = kvb + 1536 * t
+  let ob = ab + 2304 * t
+  let h2b = ob + 2304 * t
+  let gb = h2b + 2304 * t
+  let ub = gb + 6144 * t
+  let mb = ub + 6144 * t
+  let db = mb + 6144 * t
+  let yb = db + 2304 * t
+  do rt_sw_fill_lcg(emb, erows * 576, 111)
+  do rt_sw_fill_lcg(ln1b, 576, 112)
+  do rt_sw_fill_lcg(wqb, 576 * 576, 113)
+  do rt_sw_fill_lcg(wkb, 192 * 576, 114)
+  do rt_sw_fill_lcg(wvb, 192 * 576, 115)
+  do rt_sw_fill_lcg(wob, 576 * 576, 116)
+  do rt_sw_fill_lcg(ln2b, 576, 117)
+  do rt_sw_fill_lcg(wgb, 1536 * 576, 118)
+  do rt_sw_fill_lcg(wub, 1536 * 576, 119)
+  do rt_sw_fill_lcg(wdb, 576 * 1536, 120)
+  let i = 0
+  while i < t {
+    do row_desc(0 * t + i, xb + 2304 * i, 576)
+    do row_desc(1 * t + i, hb + 2304 * i, 576)
+    do row_desc(2 * t + i, qb + 2304 * i, 576)
+    do row_desc(3 * t + i, kvb + 768 * i, 192)
+    do row_desc(4 * t + i, kvb + 768 * t + 768 * i, 192)
+    do row_desc(5 * t + i, ab + 2304 * i, 576)
+    do row_desc(6 * t + i, ob + 2304 * i, 576)
+    do row_desc(7 * t + i, h2b + 2304 * i, 576)
+    do row_desc(8 * t + i, gb + 6144 * i, 1536)
+    do row_desc(9 * t + i, ub + 6144 * i, 1536)
+    do row_desc(10 * t + i, mb + 6144 * i, 1536)
+    do row_desc(11 * t + i, db + 2304 * i, 576)
+    do row_desc(12 * t + i, yb + 2304 * i, 576)
+    let i = i + 1
+  }
+  do mat_desc(13 * t + 0, emb, erows, 576)
+  do row_desc(13 * t + 1, ln1b, 576)
+  do mat_desc(13 * t + 2, wqb, 576, 576)
+  do mat_desc(13 * t + 3, wkb, 192, 576)
+  do mat_desc(13 * t + 4, wvb, 192, 576)
+  do mat_desc(13 * t + 5, wob, 576, 576)
+  do row_desc(13 * t + 6, ln2b, 576)
+  do mat_desc(13 * t + 7, wgb, 1536, 576)
+  do mat_desc(13 * t + 8, wub, 1536, 576)
+  do mat_desc(13 * t + 9, wdb, 576, 1536)
+  do mat_desc(13 * t + 10, qb, t, 576)
+  do mat_desc(13 * t + 11, kvb, 2 * t, 192)
+  do mat_desc(13 * t + 12, ab, t, 576)
+  do mat_desc(13 * t + 13, kvb, t, 192)
+  let i = 0
+  while i < t {
+    do rt_sw_poke64(3800 + 8 * i, toks[i])
+    do sw_arg(13 * t + 14 + i, 3800 + 8 * i)
+    let i = i + 1
+  }
+  do rt_sw_poke64(3900, 0)
+  do sw_arg(14 * t + 14, 3900)
+  let entry = sw_load_file("examples/native/golden/swlayer0-compiled.sw")
+  let r = sw_run(entry, 1000000)
+  if r[0] != sw_ok() { do fail("swlayer0run: status " ++ str(r[0]) ++ " steps " ++ str(r[1])) }
+  do print("layer status " ++ str(r[0]) ++ " steps " ++ str(r[1]) ++ " t " ++ str(t))
+  do print_bits("x", xb, 576 * t)
+  do print_bits("h", hb, 576 * t)
+  do print_bits("q", qb, 576 * t)
+  do print_bits("k", kvb, 192 * t)
+  do print_bits("v", kvb + 768 * t, 192 * t)
+  do print_bits("attn", ab, 576 * t)
+  do print_bits("o", ob, 576 * t)
+  do print_bits("h2", h2b, 576 * t)
+  do print_bits("g", gb, 1536 * t)
+  do print_bits("u", ub, 1536 * t)
+  do print_bits("m", mb, 1536 * t)
+  do print_bits("d", db, 576 * t)
+  do print_bits("y", yb, 576 * t)
+  return 0
+}

@@ -1,0 +1,463 @@
+# swmodel: M3 driver — run the full 30-layer SmolLM-135M forward pass on the
+# Softwell ISA and print the final hidden state + logits as f32 bit patterns.
+#   swmodel <layer_sw> <noemb_sw> <head_sw> <T> <toks...> [null]
+# layer_sw is libllama.sw for this T (with embed, used for layer 0 only);
+# noemb_sw is the same layer without the embed step (layers 1..29, which take
+# x = previous y); head_sw is head.sw (final RMSNorm + lm_head).
+# [null] swaps layer-0 q/k pages (must FAIL verification).
+#
+# Weights come from the packed vSSD image (smollm.swssd) by page; the embed
+# table stays resident in vRAM and one layer's weights (14.16 MB) are paged
+# into a fixed layer-weight buffer per layer — the whole model (538 MB) does
+# not fit in the 512 MiB vRAM, so per-layer paging is the design's fallback.
+# Activations: two ping-pong x/y buffers, one shared scratch set (h, q, kv,
+# attn, o, h2, g, u, m, d) reused across layers (a layer's scratch is dead
+# once it finishes), one shared KV buffer (also per-layer dead).
+# vRAM layout (byte offsets; T = tokens):
+#   args 2048, token cells 3800+8t, rope cell 3900, code 4096,
+#   descriptors 12288, emb 65536 (113246208 B), lnf 113311744 (2304),
+#   LWB 113314048 (14160384: ln1 0, q 2304, k 1329408, v 1771776,
+#     o 2214144, ln2 3541248, gate 3543552, up 7082496, down 10621440),
+#   ACT 127474432: x0 0, x1 2304T, h 4608T, q 6912T, kv 9216T, attn 10752T,
+#     o 13056T, h2 15360T, g 17664T, u 23808T, m 29952T, d 36096T (ends 38400T),
+#   hn ACT+38400T (2304), logits hn+2304 (196608).
+# Page order comes from tools/swgen_model.py (swmodel_pages.pi):
+#   [0] embed, [1] lnf, then per layer L at 2+9L+j: 0 ln1, 1 q, 2 k, 3 v,
+#   4 o, 5 ln2, 6 gate, 7 up, 8 down.
+import "swisa.pi"
+import "swmodel_pages.pi"
+
+skill print_bits(name, base, n) -> Any {
+  # Chunked printing (1024 values/line): one giant line is O(n^2) heap growth
+  # and OOM-killed the M2 real-T=8 run. The hex dump reads f32 bits directly
+  # (rt_sw_hexdump) instead of round-tripping through reals (sw_f32bits):
+  # the old path took ~2 s per 49152 logits, the dump takes ~0.1 s. The
+  # printed chunk format is unchanged; the verifier reassembles chunk lines
+  # with the same tag, in order.
+  let off = 0
+  while off < n {
+    let m = n - off
+    if m > 1024 { let m = 1024 }
+    do print(name ++ " " ++ rt_sw_hexdump(base + 4 * off, m))
+    let off = off + m
+  }
+  return 0
+}
+
+skill row_desc(idx, base, n) -> Any {
+  let d = sw_desc_base() + 48 * idx
+  do sw_vec(d, base, n)
+  do sw_arg(idx, d)
+  return 0
+}
+
+skill mat_desc(idx, base, rows, cols) -> Any {
+  let d = sw_desc_base() + 48 * idx
+  do sw_desc(d, base, rows, cols, cols, 1)
+  do sw_arg(idx, d)
+  return 0
+}
+
+skill dma_layer(pages, l, swapqk) -> Any {
+  # DMA layer l's 9 weights into the fixed layer-weight buffer (LWB).
+  let base = 2 + 9 * l
+  let lwb = 113314048
+  let qp = pages[base + 1]
+  let kp = pages[base + 2]
+  if swapqk and l == 0 {
+    let qp = pages[base + 2]
+    let kp = pages[base + 1]
+  }
+  do rt_sw_dma(lwb + 0, pages[base + 0] * 4096, 2304)
+  do rt_sw_dma(lwb + 2304, qp * 4096, 1327104)
+  do rt_sw_dma(lwb + 1329408, kp * 4096, 442368)
+  do rt_sw_dma(lwb + 1771776, pages[base + 3] * 4096, 442368)
+  do rt_sw_dma(lwb + 2214144, pages[base + 4] * 4096, 1327104)
+  do rt_sw_dma(lwb + 3541248, pages[base + 5] * 4096, 2304)
+  do rt_sw_dma(lwb + 3543552, pages[base + 6] * 4096, 3538944)
+  do rt_sw_dma(lwb + 7082496, pages[base + 7] * 4096, 3538944)
+  do rt_sw_dma(lwb + 10621440, pages[base + 8] * 4096, 3538944)
+  return 0
+}
+
+skill set_xy(t, xb, yb) -> Any {
+  # Point the layer program's x rows (kind 0) at xb and y rows (kind 12) at yb.
+  let i = 0
+  while i < t {
+    do row_desc(0 * t + i, xb + 2304 * i, 576)
+    do row_desc(12 * t + i, yb + 2304 * i, 576)
+    let i = i + 1
+  }
+  return 0
+}
+
+skill run_model(t, toks, layer_sw, noemb_sw, head_sw, swapqk) -> Any {
+  let pages = swmodel_pages()
+  let emb = 65536
+  let lnf = 113311744
+  let lwb = 113314048
+  let act = 127474432
+  let x0 = act
+  let x1 = act + 2304 * t
+  let hb = act + 4608 * t
+  let qb = act + 6912 * t
+  let kvb = act + 9216 * t
+  let ab = act + 10752 * t
+  let ob = act + 13056 * t
+  let h2b = act + 15360 * t
+  let gb = act + 17664 * t
+  let ub = act + 23808 * t
+  let mb = act + 29952 * t
+  let db = act + 36096 * t
+  let hn = act + 38400 * t
+  let logits = hn + 2304
+  let n = rt_sw_ssd_load("/home/hatch/workspace/pi-tensor-path/smollm.swssd")
+  if n < 0 { do fail("swmodel: cannot load vSSD image") }
+  do print("ssd " ++ str(n))
+  do rt_sw_jit_enable()
+  do print("jit " ++ str(rt_sw_jit_flag()))
+  do rt_sw_dma(emb, pages[0] * 4096, 113246208)
+  do rt_sw_dma(lnf, pages[1] * 4096, 2304)
+  # Fixed scratch descriptors (kinds 1..11) + whole + weights, filled once.
+  let i = 0
+  while i < t {
+    do row_desc(1 * t + i, hb + 2304 * i, 576)
+    do row_desc(2 * t + i, qb + 2304 * i, 576)
+    do row_desc(3 * t + i, kvb + 768 * i, 192)
+    do row_desc(4 * t + i, kvb + 768 * t + 768 * i, 192)
+    do row_desc(5 * t + i, ab + 2304 * i, 576)
+    do row_desc(6 * t + i, ob + 2304 * i, 576)
+    do row_desc(7 * t + i, h2b + 2304 * i, 576)
+    do row_desc(8 * t + i, gb + 6144 * i, 1536)
+    do row_desc(9 * t + i, ub + 6144 * i, 1536)
+    do row_desc(10 * t + i, mb + 6144 * i, 1536)
+    do row_desc(11 * t + i, db + 2304 * i, 576)
+    let i = i + 1
+  }
+  do mat_desc(13 * t + 0, emb, 49152, 576)
+  do row_desc(13 * t + 1, lwb + 0, 576)
+  do mat_desc(13 * t + 2, lwb + 2304, 576, 576)
+  do mat_desc(13 * t + 3, lwb + 1329408, 192, 576)
+  do mat_desc(13 * t + 4, lwb + 1771776, 192, 576)
+  do mat_desc(13 * t + 5, lwb + 2214144, 576, 576)
+  do row_desc(13 * t + 6, lwb + 3541248, 576)
+  do mat_desc(13 * t + 7, lwb + 3543552, 1536, 576)
+  do mat_desc(13 * t + 8, lwb + 7082496, 1536, 576)
+  do mat_desc(13 * t + 9, lwb + 10621440, 576, 1536)
+  do mat_desc(13 * t + 10, qb, t, 576)
+  do mat_desc(13 * t + 11, kvb, 2 * t, 192)
+  do mat_desc(13 * t + 12, ab, t, 576)
+  do mat_desc(13 * t + 13, kvb, t, 192)
+  let i = 0
+  while i < t {
+    do rt_sw_poke64(3800 + 8 * i, toks[i])
+    do sw_arg(13 * t + 14 + i, 3800 + 8 * i)
+    let i = i + 1
+  }
+  do rt_sw_poke64(3900, 0)
+  do sw_arg(14 * t + 14, 3900)
+  # Layer 0 (with embed): x = x0, y = x1.
+  do dma_layer(pages, 0, swapqk)
+  do set_xy(t, x0, x1)
+  let entry = sw_load_file(layer_sw)
+  let r = sw_run(entry, 1000000)
+  if r[0] != sw_ok() { do fail("swmodel: layer 0 status " ++ str(r[0]) ++ " steps " ++ str(r[1])) }
+  # Layers 1..29 (no embed): ping-pong x/y, same program.
+  let entry = sw_load_file(noemb_sw)
+  let l = 1
+  while l < 30 {
+    do dma_layer(pages, l, swapqk)
+    if l % 2 == 1 { do set_xy(t, x1, x0) } else { do set_xy(t, x0, x1) }
+    let r = sw_run(entry, 1000000)
+    if r[0] != sw_ok() { do fail("swmodel: layer " ++ str(l) ++ " status " ++ str(r[0]) ++ " steps " ++ str(r[1])) }
+    let l = l + 1
+  }
+  # Head: final RMSNorm + lm_head on the last position's row.
+  # Layer 29 is odd, so its y (the model output) is in x0.
+  let ylast = x0 + 2304 * (t - 1)
+  let hi = 14 * t + 15
+  do row_desc(hi + 0, hn, 576)
+  do row_desc(hi + 1, ylast, 576)
+  do row_desc(hi + 2, lnf, 576)
+  do mat_desc(hi + 3, emb, 49152, 576)
+  do row_desc(hi + 4, logits, 49152)
+  do sw_arg(0, sw_desc_base() + 48 * (hi + 0))
+  do sw_arg(1, sw_desc_base() + 48 * (hi + 1))
+  do sw_arg(2, sw_desc_base() + 48 * (hi + 2))
+  do sw_arg(3, sw_desc_base() + 48 * (hi + 3))
+  do sw_arg(4, sw_desc_base() + 48 * (hi + 4))
+  let entry = sw_load_file(head_sw)
+  let r = sw_run(entry, 1000000)
+  if r[0] != sw_ok() { do fail("swmodel: head status " ++ str(r[0]) ++ " steps " ++ str(r[1])) }
+  do print("model status " ++ str(r[0]) ++ " t " ++ str(t))
+  do print_bits("hn", hn, 576)
+  do print_bits("logits", logits, 49152)
+  return 0
+}
+
+# ---- decode mode (M3-speed): persistent per-layer KV cache, incremental steps ----
+# KV capacity C = 2048 positions. One region per layer: K rows 0..C-1, V rows
+# C..2C-1, 192 floats (768 B) each; 2*C*768 = 3,145,728 B per layer.
+# Region base: 134217728 (128 MiB) + l * 3145728; 30 layers end at 228589568,
+# clear of the prefill activations (which end at 127826944 for T=4).
+# POS_CELL is vRAM 3900 (the rope cell, formalised): the absolute position of
+# the current step, set by the driver before each sw_run. The prefill writes
+# K/V into the same regions (rows 0..T-1 / C..C+T-1) so decode steps attend
+# to prefill positions. No layer-program changes: the T=1 programs
+# (libllama1.sw / libllama_noemb1.sw) already exist from M3's smoke test.
+skill kv_cap() -> Any { return 2048 }
+skill kv_region(l) -> Any { return 134217728 + l * 3145728 }
+
+skill set_kv(t, kvbase) -> Any {
+  # Point the prefill's K/V row descs + KV whole + Kblock at this layer's
+  # persistent region. cap = C, so the V section starts at row C.
+  let C = kv_cap()
+  let i = 0
+  while i < t {
+    do row_desc(3 * t + i, kvbase + 768 * i, 192)
+    do row_desc(4 * t + i, kvbase + 768 * C + 768 * i, 192)
+    let i = i + 1
+  }
+  do mat_desc(13 * t + 11, kvbase, 2 * C, 192)
+  do mat_desc(13 * t + 13, kvbase, t, 192)
+  return 0
+}
+
+skill set_fixed_1(act) -> Any {
+  # T=1 row descs for the kinds that never move (h,q,attn,o,h2,g,u,m,d),
+  # the weight descs, and the Q/attn whole descs. K/V rows, KV whole and
+  # Kblock move per layer (set_kv_1); x/y move per layer (set_xy).
+  let lwb = 113314048
+  let emb = 65536
+  do row_desc(1, act + 4608, 576)
+  do row_desc(2, act + 6912, 576)
+  do row_desc(5, act + 10752, 576)
+  do row_desc(6, act + 13056, 576)
+  do row_desc(7, act + 15360, 576)
+  do row_desc(8, act + 17664, 1536)
+  do row_desc(9, act + 23808, 1536)
+  do row_desc(10, act + 29952, 1536)
+  do row_desc(11, act + 36096, 576)
+  do mat_desc(13, emb, 49152, 576)
+  do row_desc(14, lwb + 0, 576)
+  do mat_desc(15, lwb + 2304, 576, 576)
+  do mat_desc(16, lwb + 1329408, 192, 576)
+  do mat_desc(17, lwb + 1771776, 192, 576)
+  do mat_desc(18, lwb + 2214144, 576, 576)
+  do row_desc(19, lwb + 3541248, 576)
+  do mat_desc(20, lwb + 3543552, 1536, 576)
+  do mat_desc(21, lwb + 7082496, 1536, 576)
+  do mat_desc(22, lwb + 10621440, 576, 1536)
+  do mat_desc(23, act + 6912, 1, 576)
+  do mat_desc(25, act + 10752, 1, 576)
+  return 0
+}
+
+skill set_kv_1(kvbase, p) -> Any {
+  # Point the T=1 step's K/V row descs + KV whole + Kblock at this layer's
+  # persistent region, rows p (K) and C+p (V).
+  let C = kv_cap()
+  do row_desc(3, kvbase + 768 * p, 192)
+  do row_desc(4, kvbase + 768 * C + 768 * p, 192)
+  do mat_desc(24, kvbase, 2 * C, 192)
+  do mat_desc(26, kvbase + 768 * p, 1, 192)
+  return 0
+}
+
+skill fill_args_1() -> Any {
+  # T=1 layer-program args: descs 0..26, token cell 27, rope cell 28.
+  let i = 0
+  while i < 27 {
+    do sw_arg(i, sw_desc_base() + 48 * i)
+    let i = i + 1
+  }
+  do sw_arg(27, 3800)
+  do sw_arg(28, 3900)
+  return 0
+}
+
+skill fill_head_args(hi) -> Any {
+  do sw_arg(0, sw_desc_base() + 48 * (hi + 0))
+  do sw_arg(1, sw_desc_base() + 48 * (hi + 1))
+  do sw_arg(2, sw_desc_base() + 48 * (hi + 2))
+  do sw_arg(3, sw_desc_base() + 48 * (hi + 3))
+  do sw_arg(4, sw_desc_base() + 48 * (hi + 4))
+  return 0
+}
+
+skill argmax_f32(base, n) -> Any {
+  # Index of the largest f32 in the raw buffer at vRAM offset base.
+  let ys = rt_sw_get_f32s(base, n)
+  let best = 0
+  let i = 1
+  while i < n {
+    if ys[i] > ys[best] { let best = i }
+    let i = i + 1
+  }
+  return best
+}
+
+skill run_decode(t, toks, layer_sw, noemb_sw, head_sw, layer1_sw, noemb1_sw, nsteps) -> Any {
+  let pages = swmodel_pages()
+  let emb = 65536
+  let lnf = 113311744
+  let lwb = 113314048
+  let act = 127474432
+  let x0 = act
+  let x1 = act + 2304 * t
+  let hb = act + 4608 * t
+  let qb = act + 6912 * t
+  let ab = act + 10752 * t
+  let ob = act + 13056 * t
+  let h2b = act + 15360 * t
+  let gb = act + 17664 * t
+  let ub = act + 23808 * t
+  let mb = act + 29952 * t
+  let db = act + 36096 * t
+  let hn = act + 38400 * t
+  let logits = hn + 2304
+  let s_x0 = act
+  let s_x1 = act + 2304
+  let s_hn = act + 38400
+  let s_logits = s_hn + 2304
+  let n = rt_sw_ssd_load("/home/hatch/workspace/pi-tensor-path/smollm.swssd")
+  if n < 0 { do fail("swmodel: cannot load vSSD image") }
+  do print("ssd " ++ str(n))
+  do rt_sw_jit_enable()
+  do print("jit " ++ str(rt_sw_jit_flag()))
+  do rt_sw_dma(emb, pages[0] * 4096, 113246208)
+  do rt_sw_dma(lnf, pages[1] * 4096, 2304)
+  # Fixed prefill descs (kinds 1,2,5..11 rows; weights; Q/attn wholes).
+  let i = 0
+  while i < t {
+    do row_desc(1 * t + i, hb + 2304 * i, 576)
+    do row_desc(2 * t + i, qb + 2304 * i, 576)
+    do row_desc(5 * t + i, ab + 2304 * i, 576)
+    do row_desc(6 * t + i, ob + 2304 * i, 576)
+    do row_desc(7 * t + i, h2b + 2304 * i, 576)
+    do row_desc(8 * t + i, gb + 6144 * i, 1536)
+    do row_desc(9 * t + i, ub + 6144 * i, 1536)
+    do row_desc(10 * t + i, mb + 6144 * i, 1536)
+    do row_desc(11 * t + i, db + 2304 * i, 576)
+    let i = i + 1
+  }
+  do mat_desc(13 * t + 0, emb, 49152, 576)
+  do row_desc(13 * t + 1, lwb + 0, 576)
+  do mat_desc(13 * t + 2, lwb + 2304, 576, 576)
+  do mat_desc(13 * t + 3, lwb + 1329408, 192, 576)
+  do mat_desc(13 * t + 4, lwb + 1771776, 192, 576)
+  do mat_desc(13 * t + 5, lwb + 2214144, 576, 576)
+  do row_desc(13 * t + 6, lwb + 3541248, 576)
+  do mat_desc(13 * t + 7, lwb + 3543552, 1536, 576)
+  do mat_desc(13 * t + 8, lwb + 7082496, 1536, 576)
+  do mat_desc(13 * t + 9, lwb + 10621440, 576, 1536)
+  do mat_desc(13 * t + 10, qb, t, 576)
+  do mat_desc(13 * t + 12, ab, t, 576)
+  let i = 0
+  while i < t {
+    do rt_sw_poke64(3800 + 8 * i, toks[i])
+    do sw_arg(13 * t + 14 + i, 3800 + 8 * i)
+    let i = i + 1
+  }
+  do rt_sw_poke64(3900, 0)
+  do sw_arg(14 * t + 14, 3900)
+  # (No separate args loop: row_desc/mat_desc already set args 0..13t+13
+  # to the desc addresses; the token/rope cell args above must not be
+  # overwritten with desc addresses.)
+  # Prefill layer 0 (with embed), K/V into the persistent regions.
+  do dma_layer(pages, 0, 0)
+  do set_kv(t, kv_region(0))
+  do set_xy(t, x0, x1)
+  let entry = sw_load_file(layer_sw)
+  let r = sw_run(entry, 1000000)
+  if r[0] != sw_ok() { do fail("swmodel: decode prefill layer 0 status " ++ str(r[0])) }
+  let entry = sw_load_file(noemb_sw)
+  let l = 1
+  while l < 30 {
+    do dma_layer(pages, l, 0)
+    do set_kv(t, kv_region(l))
+    if l % 2 == 1 { do set_xy(t, x1, x0) } else { do set_xy(t, x0, x1) }
+    let r = sw_run(entry, 1000000)
+    if r[0] != sw_ok() { do fail("swmodel: decode prefill layer " ++ str(l) ++ " status " ++ str(r[0])) }
+    let l = l + 1
+  }
+  # Head on the last prefill position: the first generated token.
+  let ylast = x0 + 2304 * (t - 1)
+  let hi = 14 * t + 15
+  do row_desc(hi + 0, hn, 576)
+  do row_desc(hi + 1, ylast, 576)
+  do row_desc(hi + 2, lnf, 576)
+  do mat_desc(hi + 3, emb, 49152, 576)
+  do row_desc(hi + 4, logits, 49152)
+  do fill_head_args(hi)
+  let entry = sw_load_file(head_sw)
+  let r = sw_run(entry, 1000000)
+  if r[0] != sw_ok() { do fail("swmodel: decode prefill head status " ++ str(r[0])) }
+  let all = [argmax_f32(logits, 49152)]
+  # T=1 fixed descs + args (set once; K/V + x/y move per layer/step).
+  do set_fixed_1(act)
+  do fill_args_1()
+  let step = 0
+  while step < nsteps {
+    let p = t + step
+    let tok = all[step]
+    do rt_sw_poke64(3800, tok)
+    do rt_sw_poke64(3900, p)
+    do dma_layer(pages, 0, 0)
+    do set_kv_1(kv_region(0), p)
+    do set_xy(1, s_x0, s_x1)
+    let entry = sw_load_file(layer1_sw)
+    let r = sw_run(entry, 1000000)
+    if r[0] != sw_ok() { do fail("swmodel: decode step " ++ str(step) ++ " layer 0 status " ++ str(r[0])) }
+    let entry = sw_load_file(noemb1_sw)
+    let l = 1
+    while l < 30 {
+      do dma_layer(pages, l, 0)
+      do set_kv_1(kv_region(l), p)
+      if l % 2 == 1 { do set_xy(1, s_x1, s_x0) } else { do set_xy(1, s_x0, s_x1) }
+      let r = sw_run(entry, 1000000)
+      if r[0] != sw_ok() { do fail("swmodel: decode step " ++ str(step) ++ " layer " ++ str(l) ++ " status " ++ str(r[0])) }
+      let l = l + 1
+    }
+    # Head on the new token's hidden row (layer 29 is odd, so y is in s_x0).
+    let hi1 = 29
+    do row_desc(hi1 + 0, s_hn, 576)
+    do row_desc(hi1 + 1, s_x0, 576)
+    do row_desc(hi1 + 2, lnf, 576)
+    do mat_desc(hi1 + 3, emb, 49152, 576)
+    do row_desc(hi1 + 4, s_logits, 49152)
+    do fill_head_args(hi1)
+    let entry = sw_load_file(head_sw)
+    let r = sw_run(entry, 1000000)
+    if r[0] != sw_ok() { do fail("swmodel: decode step " ++ str(step) ++ " head status " ++ str(r[0])) }
+    do print_bits("dhn" ++ str(step), s_hn, 576)
+    do print_bits("dlogits" ++ str(step), s_logits, 49152)
+    let all = all ++ [argmax_f32(s_logits, 49152)]
+    do fill_args_1()
+    let step = step + 1
+  }
+  let line = "decode status 0 tokens"
+  let i = 0
+  while i < nsteps {
+    let line = line ++ " " ++ str(all[i])
+    let i = i + 1
+  }
+  do print(line)
+  return 0
+}
+
+skill main() -> Any {
+  if arg(4) == null { do fail("swmodel: usage: swmodel <layer_sw> <noemb_sw> <head_sw> <T> <toks...> [null]") }
+  let t = num(arg(4))
+  let toks = []
+  let i = 0
+  while i < t { let toks = toks ++ [num(arg(5 + i))] let i = i + 1 }
+  let swapqk = 0
+  if arg(5 + t) == "null" { let swapqk = 1 }
+  if arg(5 + t) == "decode" {
+    do run_decode(t, toks, arg(1), arg(2), arg(3), arg(6 + t), arg(7 + t), num(arg(8 + t)))
+    return 0
+  }
+  do run_model(t, toks, arg(1), arg(2), arg(3), swapqk)
+  return 0
+}

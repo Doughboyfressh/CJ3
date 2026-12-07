@@ -1,0 +1,243 @@
+# swasm: the Pi assembler — assembly text -> .sw machine-code bytes.
+# Replaces tools/swasm.py. Usage: swasm (no args) assembles
+# examples/native/swasm/matvec1.s and prints the module as 16-hex-digit words,
+# one per line (the golden mode); swasm in.s out.sw assembles in.s and writes
+# out.sw. Instruction format (64-bit, little-endian): opcode byte 0, dst byte 1,
+# src_a byte 2, src_b byte 3, imm signed 32-bit bytes 4..7. Registers r0..r31.
+# Labels resolve to vRAM addresses (code base 4096 + 32-byte header + 8 * index).
+import "../../src/pi/swisa.pi"
+
+skill swasm_code_base() -> Any { return 4096 }
+skill swasm_header_size() -> Any { return 32 }
+
+# mnemonic -> [opcode, has dst, has src_a, has src_b, has imm]
+skill swasm_ops() -> Any {
+  return {"mov": [1, 1, 1, 0, 0], "li": [2, 1, 0, 0, 1], "load": [3, 1, 1, 0, 1],
+    "store": [4, 0, 1, 1, 1], "add": [5, 1, 1, 1, 0], "sub": [6, 1, 1, 1, 0],
+    "mul": [7, 1, 1, 1, 0], "jmp": [8, 0, 0, 0, 1], "jz": [9, 0, 1, 0, 1],
+    "call": [10, 0, 0, 0, 1], "ret": [11, 0, 0, 0, 0], "halt": [12, 0, 1, 0, 0],
+    "and": [13, 1, 1, 1, 0], "or": [14, 1, 1, 1, 0], "xor": [15, 1, 1, 1, 0],
+    "shl": [16, 1, 1, 1, 0], "shr": [17, 1, 1, 1, 0], "div": [18, 1, 1, 1, 0],
+    "mod": [19, 1, 1, 1, 0], "jnz": [20, 0, 1, 0, 1], "slt": [21, 1, 1, 1, 0],
+    "seq": [22, 1, 1, 1, 0],
+    "dma": [32, 1, 1, 0, 1], "matvec": [33, 1, 1, 1, 0], "matmat": [34, 1, 1, 1, 0],
+    "rmsnorm": [35, 1, 1, 1, 1], "vadd": [36, 1, 1, 1, 0], "silumul": [37, 1, 1, 1, 0],
+    "softmax": [38, 1, 1, 0, 0], "attn": [39, 1, 1, 1, 1], "embed": [40, 1, 1, 1, 0],
+    "rope": [41, 1, 1, 1, 1]}
+}
+
+skill swasm_le32(n) -> Any {
+  return [n % 256, (n // 256) % 256, (n // 65536) % 256, (n // 16777216) % 256]
+}
+
+skill swasm_zeros(k) -> Any {
+  let out = []
+  let i = 0
+  while i < k { let out = out ++ [0] let i = i + 1 }
+  return out
+}
+
+skill swasm_word_bytes(w) -> Any {
+  let bs = []
+  let p = 1
+  let i = 0
+  while i < 8 {
+    let bs = bs ++ [(w // p) % 256]
+    let p = p * 256
+    let i = i + 1
+  }
+  return bs
+}
+
+skill swasm_word_at(bytes, i) -> Any {
+  let w = 0
+  let p = 1
+  let j = 0
+  while j < 8 {
+    let w = w + bytes[i + j] * p
+    let p = p * 256
+    let j = j + 1
+  }
+  return w
+}
+
+skill swasm_strip(line) -> Any {
+  let parts = split(line, ";")
+  return trim(parts[0])
+}
+
+skill swasm_split_labels(line) -> Any {
+  # returns [labels, rest]: the labels before the first instruction, and the remainder
+  let labels = []
+  let rest = line
+  while contains(rest, ":") {
+    let cs = chars(rest)
+    let i = 0
+    while i < len(cs) and cs[i] != ":" { let i = i + 1 }
+    let name = trim(slice(rest, 0, i))
+    if name == "" { do fail("swasm: empty label") }
+    let labels = labels ++ [name]
+    let rest = trim(slice(rest, i + 1, len(rest)))
+  }
+  return [labels, rest]
+}
+
+skill swasm_tokens(line) -> Any {
+  let toks = []
+  for part in split(line, ",") {
+    for tok in split(part, " ") {
+      if tok != "" { let toks = toks ++ [tok] }
+    }
+  }
+  return toks
+}
+
+skill swasm_hex_digit(c) -> Any {
+  let o = ord(c)
+  if o >= 48 and o <= 57 { return o - 48 }
+  if o >= 97 and o <= 102 { return o - 87 }
+  if o >= 65 and o <= 70 { return o - 55 }
+  return 0 - 1
+}
+
+skill swasm_parse_hex(tok) -> Any {
+  let v = 0
+  for c in chars(tok) {
+    let d = swasm_hex_digit(c)
+    if d < 0 { do fail("swasm: bad hex digit in " ++ tok) }
+    let v = v * 16 + d
+  }
+  return v
+}
+
+skill swasm_parse_float(tok) -> Any {
+  # decimal float text -> f32 bits (rmsnorm eps). No exponents.
+  let neg = false
+  let t = tok
+  if slice(t, 0, 1) == "-" { let neg = true let t = slice(t, 1, len(t)) }
+  let parts = split(t, ".")
+  if len(parts) != 2 { do fail("swasm: bad float " ++ tok) }
+  let ip = num(parts[0])
+  let fp = parts[1]
+  let fv = num(fp)
+  let scale = 1
+  let i = 0
+  while i < len(fp) { let scale = scale * 10 let i = i + 1 }
+  let x = float(ip) + float(fv) / float(scale)
+  if neg { let x = 0.0 - x }
+  return sw_f32bits(x)
+}
+
+skill swasm_imm(tok, labels) -> Any {
+  let v = labels[tok]
+  if v != null { return v }
+  if slice(tok, 0, 2) == "0x" { return swasm_parse_hex(slice(tok, 2, len(tok))) }
+  if contains(tok, ".") { return swasm_parse_float(tok) }
+  let cs = chars(tok)
+  let i = 0
+  if len(cs) > 0 and cs[0] == "-" { let i = 1 }
+  let ok = true
+  if i >= len(cs) { let ok = false }
+  while i < len(cs) {
+    let o = ord(cs[i])
+    if o < 48 or o > 57 { let ok = false }
+    let i = i + 1
+  }
+  if ok { return num(tok) }
+  do fail("swasm: unknown label or bad immediate " ++ tok)
+  return 0
+}
+
+skill swasm_reg(tok) -> Any {
+  if slice(tok, 0, 1) != "r" { do fail("swasm: bad register " ++ tok) }
+  let cs = chars(slice(tok, 1, len(tok)))
+  if len(cs) == 0 { do fail("swasm: bad register " ++ tok) }
+  for c in cs {
+    let o = ord(c)
+    if o < 48 or o > 57 { do fail("swasm: bad register " ++ tok) }
+  }
+  let n = num(slice(tok, 1, len(tok)))
+  if n < 0 or n > 31 { do fail("swasm: register out of range " ++ tok) }
+  return n
+}
+
+skill swasm_encode_insn(mn, toks, labels) -> Any {
+  let form = swasm_ops()[mn]
+  if form == null { do fail("swasm: unknown mnemonic " ++ mn) }
+  let op = form[0]
+  let dst = 0
+  let sa = 0
+  let sb = 0
+  let imm = 0
+  let idx = 1
+  if form[1] == 1 { let dst = swasm_reg(toks[idx]) let idx = idx + 1 }
+  if form[2] == 1 { let sa = swasm_reg(toks[idx]) let idx = idx + 1 }
+  if form[3] == 1 { let sb = swasm_reg(toks[idx]) let idx = idx + 1 }
+  if form[4] == 1 { let imm = swasm_imm(toks[idx], labels) let idx = idx + 1 }
+  if idx != len(toks) { do fail("swasm: wrong operand count for " ++ mn) }
+  let w = op + dst * 256 + sa * 65536 + sb * 16777216 + (imm % 4294967296) * 4294967296
+  return swasm_word_bytes(w)
+}
+
+skill swasm_assemble(src) -> Any {
+  let lines = split(src, "\n")
+  # pass 1: labels
+  let labels = {}
+  let addr = swasm_code_base() + swasm_header_size()
+  for raw in lines {
+    let line = swasm_strip(raw)
+    if line != "" {
+      let pr = swasm_split_labels(line)
+      for name in pr[0] {
+        if labels[name] != null { do fail("swasm: duplicate label " ++ name) }
+        let labels = put(labels, name, addr)
+      }
+      if pr[1] != "" { let addr = addr + 8 }
+    }
+  }
+  # pass 2: encode
+  let code = []
+  for raw in lines {
+    let line = swasm_strip(raw)
+    if line != "" {
+      let pr = swasm_split_labels(line)
+      let rest = pr[1]
+      if rest != "" {
+        let toks = swasm_tokens(rest)
+        if toks[0] == ".word" {
+          if len(toks) != 2 { do fail("swasm: .word takes one value") }
+          let v = swasm_imm(toks[1], labels)
+          let m64 = 4294967296 * 4294967296
+          let code = code ++ swasm_word_bytes(v % m64)
+        } else {
+          let code = code ++ swasm_encode_insn(toks[0], toks, labels)
+        }
+      }
+    }
+  }
+  let header = [83, 87, 48, 49] ++ swasm_le32(32) ++ swasm_le32(len(code)) ++ swasm_le32(0) ++ swasm_le32(0) ++ swasm_zeros(12)
+  return header ++ code
+}
+
+skill main() -> Any {
+  if arg(1) == null {
+    # golden mode: assemble matvec1.s, print the module as hex words
+    let src = read_file("examples/native/swasm/matvec1.s")
+    if src == null { do fail("swasm: cannot read matvec1.s") }
+    let bytes = swasm_assemble(src)
+    let i = 0
+    while i < len(bytes) {
+      let w = swasm_word_at(bytes, i)
+      do print(sw_hex8(w // 4294967296) ++ sw_hex8(w % 4294967296))
+      let i = i + 8
+    }
+    return 0
+  }
+  if arg(2) == null { do fail("swasm: need an output path") }
+  let src = read_file(arg(1))
+  if src == null { do fail("swasm: cannot read " ++ arg(1)) }
+  let bytes = swasm_assemble(src)
+  do write_file(arg(2), bytes)
+  do print("swasm: " ++ str(len(bytes)) ++ " bytes, " ++ str((len(bytes) - 32) // 8) ++ " words, entry file offset 32")
+  return 0
+}

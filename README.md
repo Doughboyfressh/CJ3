@@ -11,7 +11,7 @@ Softwell is Pi's machine. Pi's programs are the VM instructions; a language mode
 | Component | Role |
 | --- | --- |
 | [Heed](examples/native/heed.pi) and [Mind](src/pi/mindcore.pi) | Heed learns from lessons and chooses questions. Mind represents and evaluates the programs that explain those lessons. |
-| [Softwell](softwell/README.md) | Pi's machine: a virtual vCPU, vGPU, vNPU, vRAM and vSSD on Pi's own modeled chip (64 KiB RAM, 8 MB SSD, 4 KiB TMEM, 32-byte bus, 256 SMs). It models execution and data movement on a shared clock. Pi drives it from chat: `check the chip`, `run chipworld`, `run the chip search`. No physical GPU backend, no donors. |
+| [Softwell](softwell/README.md) | Pi's machine: a virtual vCPU, vGPU, vNPU, vRAM and vSSD on Pi's own modeled chip (512 MiB RAM, 1 GiB SSD, 16 KiB TMEM, 32-byte bus, 256 SMs). It models execution and data movement on a shared clock. Pi drives it from chat: `check the chip`, `run chipworld`, `run the chip search`. No physical GPU backend, no donors. |
 | [Compiler](examples/pic.pi) and [runtime](examples/native/rt.pi) | The compiler builds native x64 executables for Linux and Windows, including itself. The runtime supplies text, collections, exact integers, files, and region-based memory management. |
 
 ## Pi as one AI
@@ -563,7 +563,7 @@ Nothing else is core.
 | `examples/native/` | **the catalog** — every runnable program and native library; `rt.pi` is the runtime organ, one-line shims re-export `src/pi/` modules by bare name, `list programs` in chat enumerates mains. Worlds live here too: chip, data, population, primitive invention, instruments |
 | `examples/native/golden/` | golden programs and memory checks (`test.sh`/`test.cmd`) |
 | `examples/native/benches/`, `measurements/`, `data/` | instrument and dataset files beside their worlds |
-| `softwell/` | Pi's machine: virtual vCPU, vGPU, vNPU, vRAM and vSSD on the modeled chip (64 KiB RAM, 8 MB SSD, 4 KiB TMEM, 32-byte bus, 256 SMs), one shared clock. No physical chip |
+| `softwell/` | Pi's machine: virtual vCPU, vGPU, vNPU, vRAM and vSSD on the modeled chip (512 MiB RAM, 1 GiB SSD, 16 KiB TMEM, 32-byte bus, 256 SMs), one shared clock. No physical chip |
 | `tools/` | Python tools: repair/memory (live), refinement checks, world generators and scorers (locked-law side, never Pi-visible) |
 | `seed/pic.exe`, `seed/pic` | the bootstrap compilers for Windows and Linux. The bundled seed is stale — run `./build.sh reseed` once the suite passes to refresh it; reseeding is a separate decision, not part of a normal build. |
 | `build.cmd`, `test.cmd` | build and test on Windows |

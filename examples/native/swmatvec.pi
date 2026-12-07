@@ -1,0 +1,9 @@
+# swmatvec: the M1 matmul as a Pi program, compiled to .sw (M4).
+# Same contract as matvec1.s: args block 2048 = [ydesc, wdesc, xdesc].
+skill main() -> Any {
+  let yd = peek(2048)
+  let wd = peek(2056)
+  let xd = peek(2064)
+  do swm_matvec(yd, wd, xd)
+  return 0
+}

@@ -1,0 +1,43 @@
+# swlayer0: one SmolLM transformer layer (T=4, synthetic) as a Pi program.
+# The same computation as libllama4.s (M2), expressed with loops over tokens.
+# Args-block contract: see swlayer.pi. arg[i] lives at vRAM 2048 + 8*i.
+#   rows: x 0-3, h 4-7, q 8-11, k 12-15, v 16-19, attn 20-23, o 24-27,
+#         h2 28-31, g 32-35, u 36-39, m 40-43, d 44-47, y 48-51
+#   weights: emb 52, ln1 53, wq 54, wk 55, wv 56, wo 57, ln2 58,
+#            wgate 59, wup 60, wdown 61, Q 62, KV 63, attnblk 64, Kblock 65
+#   token cells 66-69, rope cell 70.
+# rmsnorm eps 0.00001 as f32 bits = 925353388; attn imm 0x400004 = 4194308.
+# Compile with: pic swlayer0.pi swlayer0-compiled.sw softwell
+# Run with the swlayer0run.pi driver (same setup + output as swlayer.pi synthetic T=4).
+
+skill a(i) -> Any {
+  return peek(2048 + 8 * i)
+}
+
+skill main() -> Any {
+  let t = 0
+  while t < 4 {
+    do swm_embed(a(0 * 4 + t), a(52), a(66 + t))
+    do swm_rmsnorm(a(1 * 4 + t), a(0 * 4 + t), a(53), 925353388)
+    do swm_matvec(a(2 * 4 + t), a(54), a(1 * 4 + t))
+    do swm_matvec(a(3 * 4 + t), a(55), a(1 * 4 + t))
+    do swm_matvec(a(4 * 4 + t), a(56), a(1 * 4 + t))
+    let t = t + 1
+  }
+  do swm_rope(a(62), a(62), a(70), 64)
+  do swm_rope(a(65), a(65), a(70), 64)
+  do swm_attn(a(64), a(62), a(63), 4194308)
+  let t = 0
+  while t < 4 {
+    do swm_matvec(a(6 * 4 + t), a(57), a(5 * 4 + t))
+    do swm_vadd(a(0 * 4 + t), a(0 * 4 + t), a(6 * 4 + t))
+    do swm_rmsnorm(a(7 * 4 + t), a(0 * 4 + t), a(58), 925353388)
+    do swm_matvec(a(8 * 4 + t), a(59), a(7 * 4 + t))
+    do swm_matvec(a(9 * 4 + t), a(60), a(7 * 4 + t))
+    do swm_silumul(a(10 * 4 + t), a(8 * 4 + t), a(9 * 4 + t))
+    do swm_matvec(a(11 * 4 + t), a(61), a(10 * 4 + t))
+    do swm_vadd(a(12 * 4 + t), a(0 * 4 + t), a(11 * 4 + t))
+    let t = t + 1
+  }
+  return 0
+}

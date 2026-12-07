@@ -2264,9 +2264,9 @@ skill skill_refs(chunks, decls) -> Any {
   return out
 }
 
-skill build_exe(chunks, strs, os) -> Any {
-  let imps = imports()
-  let ni = len(imps) + 1
+# the front end shared by the native and Softwell backends: parse every
+# declaration, lift fn literals to top-level skills, build the skill table
+skill front_end(chunks) -> Any {
   # parse every declaration, then lift fn literals to top-level skills
   let decls = []
   for ch in chunks {
@@ -2294,6 +2294,16 @@ skill build_exe(chunks, strs, os) -> Any {
   }
   if funcs["main"] == null { do fail("pic: the program needs a main()") }
   if funcs["main"][1] != 0 { do fail("pic: main() takes no arguments") }
+  return [alldecls, funcs, nf]
+}
+
+skill build_exe(chunks, strs, os) -> Any {
+  let fe = front_end(chunks)
+  let alldecls = fe[0]
+  let funcs = fe[1]
+  let nf = fe[2]
+  let imps = imports()
+  let ni = len(imps) + 1
   let ftbase = 8 * ni
   let gbase = ftbase + 8 * nf
   let sbase = gbase + 256
@@ -2379,11 +2389,443 @@ skill build_exe(chunks, strs, os) -> Any {
   return headers ++ code ++ zeros(traw - codelen) ++ data ++ zeros(draw - dsize)
 }
 
+# -- Softwell backend: compile Pi to .sw machine code (M4) ------------------------------------------------------
+# Items: ["label", name] (zero width) or ["insn", op, dst, sa, sb, imm], where imm is an int, ["L", label]
+# (a code address), or ["S", skill, slot] (a frame address). sw_gen_* mirror the x86 gen_* functions but
+# return [items, cx]: every expression leaves its value in r1, and cx threads the temp depth ("td"), the
+# max temp depth ("tm"), and the label counter ("lbl"). Values are plain 64-bit machine words (raw dialect,
+# every skill); locals live in fixed per-skill frames in vRAM (see m4-design.md). Registers: r0 = 0,
+# r1 = accumulator / return value, r2..r7 = arguments, r28/r29/r30 = scratch, r31 = reserved.
+skill sw_item(op, dst, sa, sb, imm) -> Any { return ["insn", op, dst, sa, sb, imm] }
+skill sw_label(name) -> Any { return ["label", name] }
+skill sw_fresh(cx) -> Any {
+  let name = "L" ++ str(cx["skill"]) ++ "_" ++ str(cx["lbl"])
+  let cx = put(cx, "lbl", cx["lbl"] + 1)
+  return [name, cx]
+}
+skill sw_tmp(cx) -> Any {
+  let t = cx["td"]
+  let cx = put(cx, "td", t + 1)
+  if t + 1 > cx["tm"] { let cx = put(cx, "tm", t + 1) }
+  return [cx["tmpbase"] + t, cx]
+}
+skill sw_untmp(cx) -> Any { return put(cx, "td", cx["td"] - 1) }
+skill sw_tmpn(cx, n) -> Any {
+  let t = cx["td"]
+  let cx = put(cx, "td", t + n)
+  if t + n > cx["tm"] { let cx = put(cx, "tm", t + n) }
+  return [cx["tmpbase"] + t, cx]
+}
+skill sw_untmpn(cx, n) -> Any { return put(cx, "td", cx["td"] - n) }
+skill sw_slot(cx, slot) -> Any { return ["S", cx["skill"], slot] }
+
+# the tensor primitives: name -> [opcode, register args, has an immediate last argument].
+# The immediate (rmsnorm eps bits, attn (D<<16)|T, rope D, dma byte count) must be a literal.
+skill swm_op(name) -> Any {
+  if name == "swm_dma" { return [32, 2, true] }
+  if name == "swm_matvec" { return [33, 3, false] }
+  if name == "swm_matmat" { return [34, 3, false] }
+  if name == "swm_rmsnorm" { return [35, 3, true] }
+  if name == "swm_vadd" { return [36, 3, false] }
+  if name == "swm_silumul" { return [37, 3, false] }
+  if name == "swm_softmax" { return [38, 2, false] }
+  if name == "swm_attn" { return [39, 3, true] }
+  if name == "swm_embed" { return [40, 3, false] }
+  if name == "swm_rope" { return [41, 3, true] }
+  return null
+}
+
+# a binary op: evaluate a, save it to a temp slot, evaluate b, then op r1, r28, r1
+skill sw_gen_bin(cx, op, a, b) -> Any {
+  let ra = sw_gen_expr(cx, a)
+  let t0 = sw_tmp(ra[1])
+  let rb = sw_gen_expr(t0[1], b)
+  let code = ra[0] ++ [sw_item(4, 0, 0, 1, sw_slot(cx, t0[0]))]
+    ++ rb[0] ++ [sw_item(3, 28, 0, 0, sw_slot(cx, t0[0])), sw_item(op, 1, 28, 1, 0)]
+  return [code, sw_untmp(rb[1])]
+}
+
+# a call to another skill: arguments into temp slots, then r2..r7, then CALL; the result is in r1
+skill sw_gen_call(cx, name, args) -> Any {
+  let n = len(args)
+  let tn = sw_tmpn(cx, n)
+  let first = tn[0]
+  let cxc = tn[1]
+  let code = []
+  let i = 0
+  while i < n {
+    let r = sw_gen_expr(cxc, args[i])
+    let code = code ++ r[0] ++ [sw_item(4, 0, 0, 1, sw_slot(cx, first + i))]
+    let cxc = r[1]
+    let i = i + 1
+  }
+  let j = 0
+  while j < n {
+    let code = code ++ [sw_item(3, 2 + j, 0, 0, sw_slot(cx, first + j))]
+    let j = j + 1
+  }
+  let code = code ++ [sw_item(10, 0, 0, 0, ["L", "skill_" ++ name])]
+  return [code, sw_untmpn(cxc, n)]
+}
+
+# a tensor primitive: register arguments into r2.., the immediate baked in, one vNPU instruction; returns 0
+skill sw_gen_swm(cx, name, swm, args) -> Any {
+  let op = swm[0]
+  let nreg = swm[1]
+  let has_imm = swm[2]
+  let n = len(args)
+  let want = nreg
+  if has_imm { let want = want + 1 }
+  if n != want { do fail("pic: " ++ name ++ "() takes " ++ str(want) ++ " argument(s)") }
+  let imm = 0
+  if has_imm {
+    let last = args[n - 1]
+    if last["t"] != "lit" { do fail("pic: the last argument of " ++ name ++ "() must be a literal") }
+    let imm = last["k"]
+  }
+  let tn = sw_tmpn(cx, nreg)
+  let first = tn[0]
+  let cxc = tn[1]
+  let code = []
+  let i = 0
+  while i < nreg {
+    let r = sw_gen_expr(cxc, args[i])
+    let code = code ++ r[0] ++ [sw_item(4, 0, 0, 1, sw_slot(cx, first + i))]
+    let cxc = r[1]
+    let i = i + 1
+  }
+  let j = 0
+  while j < nreg {
+    let code = code ++ [sw_item(3, 2 + j, 0, 0, sw_slot(cx, first + j))]
+    let j = j + 1
+  }
+  let sa = 0
+  if nreg >= 2 { let sa = 3 }
+  let sb = 0
+  if nreg >= 3 { let sb = 4 }
+  let code = code ++ [sw_item(op, 2, sa, sb, imm), sw_item(2, 1, 0, 0, 0)]
+  return [code, sw_untmpn(cxc, nreg)]
+}
+
+# a condition: leaves 0 or 1 in r1
+skill sw_gen_cond(cx, e) -> Any {
+  let t = e["t"]
+  if t == "not" {
+    let r = sw_gen_cond(cx, e["a"])
+    let code = r[0] ++ [sw_item(2, 28, 0, 0, 1), sw_item(15, 1, 1, 28, 0)]
+    return [code, r[1]]
+  }
+  if t == "bin" {
+    let op = e["op"]
+    if op == "and" {
+      let ra = sw_gen_cond(cx, e["a"])
+      let f = sw_fresh(ra[1])
+      let end = f[0]
+      let rb = sw_gen_cond(f[1], e["b"])
+      let code = ra[0] ++ [sw_item(9, 0, 1, 0, ["L", end])] ++ rb[0] ++ [sw_label(end)]
+      return [code, rb[1]]
+    }
+    if op == "or" {
+      let ra = sw_gen_cond(cx, e["a"])
+      let f = sw_fresh(ra[1])
+      let end = f[0]
+      let rb = sw_gen_cond(f[1], e["b"])
+      let code = ra[0] ++ [sw_item(20, 0, 1, 0, ["L", end])] ++ rb[0] ++ [sw_label(end)]
+      return [code, rb[1]]
+    }
+    if op == "<" { return sw_gen_bin(cx, 21, e["a"], e["b"]) }
+    if op == ">" { return sw_gen_bin(cx, 21, e["b"], e["a"]) }
+    if op == "==" { return sw_gen_bin(cx, 22, e["a"], e["b"]) }
+    if op == "!=" {
+      let r = sw_gen_bin(cx, 22, e["a"], e["b"])
+      let code = r[0] ++ [sw_item(2, 28, 0, 0, 1), sw_item(15, 1, 1, 28, 0)]
+      return [code, r[1]]
+    }
+    if op == "<=" {
+      let r = sw_gen_bin(cx, 21, e["b"], e["a"])
+      let code = r[0] ++ [sw_item(2, 28, 0, 0, 1), sw_item(15, 1, 1, 28, 0)]
+      return [code, r[1]]
+    }
+    if op == ">=" {
+      let r = sw_gen_bin(cx, 21, e["a"], e["b"])
+      let code = r[0] ++ [sw_item(2, 28, 0, 0, 1), sw_item(15, 1, 1, 28, 0)]
+      return [code, r[1]]
+    }
+  }
+  return sw_gen_expr(cx, e)
+}
+
+skill sw_gen_expr(cx, e) -> Any {
+  let t = e["t"]
+  if t == "lit" {
+    let k = e["k"]
+    if k >= 0 - 2147483648 and k < 2147483648 {
+      return [[sw_item(2, 1, 0, 0, k)], cx]
+    }
+    # a 64-bit literal from its two 32-bit halves: hi = k // 2^32 (floor), lo = k - hi*2^32.
+    # LI the low half, SHL/SHR by 32 to clear sign extension, LI the high half, SHL by 32, OR.
+    let hi = k // 4294967296
+    if hi < 0 - 2147483648 or hi > 2147483647 { do fail("pic: integer literal out of range for the Softwell backend") }
+    let lo = k - hi * 4294967296
+    if lo >= 2147483648 { let lo = lo - 4294967296 }
+    let code = [sw_item(2, 1, 0, 0, lo), sw_item(2, 29, 0, 0, 32),
+      sw_item(16, 1, 1, 29, 0), sw_item(17, 1, 1, 29, 0),
+      sw_item(2, 28, 0, 0, hi), sw_item(16, 28, 28, 29, 0),
+      sw_item(14, 1, 1, 28, 0)]
+    return [code, cx]
+  }
+  if t == "null" { return [[sw_item(2, 1, 0, 0, 0)], cx] }
+  if t == "var" {
+    let slot = cx["vars"][e["name"]]
+    if slot == null { do fail("pic: unknown variable " ++ e["name"]) }
+    return [[sw_item(3, 1, 0, 0, sw_slot(cx, slot))], cx]
+  }
+  if t == "neg" {
+    let r = sw_gen_expr(cx, e["a"])
+    let code = r[0] ++ [sw_item(2, 28, 0, 0, 0), sw_item(6, 1, 28, 1, 0)]
+    return [code, r[1]]
+  }
+  if t == "ifx" {
+    let rc = sw_gen_cond(cx, e["c"])
+    let f1 = sw_fresh(rc[1])
+    let els = f1[0]
+    let f2 = sw_fresh(f1[1])
+    let end = f2[0]
+    let ra = sw_gen_expr(f2[1], e["a"])
+    let rb = sw_gen_expr(ra[1], e["b"])
+    let code = rc[0] ++ [sw_item(9, 0, 1, 0, ["L", els])]
+      ++ ra[0] ++ [sw_item(8, 0, 0, 0, ["L", end])]
+      ++ [sw_label(els)] ++ rb[0] ++ [sw_label(end)]
+    return [code, rb[1]]
+  }
+  if t == "call" {
+    let name = e["name"]
+    let args = e["args"]
+    let n = len(args)
+    let swm = swm_op(name)
+    if swm != null { return sw_gen_swm(cx, name, swm, args) }
+    if name == "peek" {
+      if n != 1 { do fail("pic: peek() takes 1 argument") }
+      let r = sw_gen_expr(cx, args[0])
+      return [r[0] ++ [sw_item(3, 1, 1, 0, 0)], r[1]]
+    }
+    if name == "poke" {
+      if n != 2 { do fail("pic: poke() takes 2 arguments") }
+      let ra = sw_gen_expr(cx, args[0])
+      let t0 = sw_tmp(ra[1])
+      let rb = sw_gen_expr(t0[1], args[1])
+      let code = ra[0] ++ [sw_item(4, 0, 0, 1, sw_slot(cx, t0[0]))]
+        ++ rb[0] ++ [sw_item(3, 28, 0, 0, sw_slot(cx, t0[0])), sw_item(4, 0, 28, 1, 0)]
+      return [code, sw_untmp(rb[1])]
+    }
+    if contains(["band", "bor", "bxor", "shl", "shr"], name) {
+      if n != 2 { do fail("pic: " ++ name ++ "() takes 2 arguments") }
+      let op = 13
+      if name == "bor" { let op = 14 }
+      if name == "bxor" { let op = 15 }
+      if name == "shl" { let op = 16 }
+      if name == "shr" { let op = 17 }
+      return sw_gen_bin(cx, op, args[0], args[1])
+    }
+    if contains(["wcall", "wcallp", "lsys", "gaddr", "ostarget", "faddr", "i2f", "f2i", "fsqrt", "fadd", "fsub", "fmul", "fdiv", "flt"], name) {
+      do fail("pic: " ++ name ++ "() is not supported on the Softwell backend")
+    }
+    let b = builtins()[name]
+    if b != null { do fail("pic: builtin " ++ name ++ "() is not supported on the Softwell backend") }
+    if name == cx["skillname"] { do fail("pic: recursive call to " ++ name ++ "() is not supported on the Softwell backend") }
+    let f = cx["funcs"][name]
+    if f == null { do fail("pic: unknown function " ++ name ++ "()") }
+    if f[1] != n { do fail("pic: " ++ name ++ "() takes " ++ str(f[1]) ++ " argument(s)") }
+    return sw_gen_call(cx, name, args)
+  }
+  if t == "str" { do fail("pic: text is not supported on the Softwell backend") }
+  if t == "real" { do fail("pic: reals are not supported on the Softwell backend") }
+  if t == "list" or t == "map" { do fail("pic: lists and maps are not supported on the Softwell backend") }
+  if t == "index" { do fail("pic: indexing is not supported on the Softwell backend") }
+  if t == "closure" { do fail("pic: closures are not supported on the Softwell backend") }
+  let op = e["op"]
+  if t == "not" or contains(["<", "<=", ">", ">=", "==", "!=", "and", "or"], op) {
+    return sw_gen_cond(cx, e)
+  }
+  if op == "++" or op == "/" or op == "^" { do fail("pic: the operator " ++ str(op) ++ " is not supported on the Softwell backend") }
+  if op == "+" { return sw_gen_bin(cx, 5, e["a"], e["b"]) }
+  if op == "-" { return sw_gen_bin(cx, 6, e["a"], e["b"]) }
+  if op == "*" { return sw_gen_bin(cx, 7, e["a"], e["b"]) }
+  if op == "//" { return sw_gen_bin(cx, 18, e["a"], e["b"]) }
+  if op == "%" { return sw_gen_bin(cx, 19, e["a"], e["b"]) }
+  do fail("pic: cannot compile the operator " ++ str(op) ++ " for the Softwell backend")
+  return [[], cx]
+}
+
+skill sw_gen_block(cx, stmts) -> Any {
+  let code = []
+  let cxc = cx
+  for s in stmts {
+    let r = sw_gen_stmt(cxc, s)
+    let code = code ++ r[0]
+    let cxc = r[1]
+  }
+  return [code, cxc]
+}
+
+skill sw_gen_stmt(cx, s) -> Any {
+  let t = s["t"]
+  if t == "let" {
+    let r = sw_gen_expr(cx, s["e"])
+    let slot = cx["vars"][s["name"]]
+    if slot == null { do fail("pic: unknown variable " ++ s["name"]) }
+    return [r[0] ++ [sw_item(4, 0, 0, 1, sw_slot(cx, slot))], r[1]]
+  }
+  if t == "return" {
+    let r = sw_gen_expr(cx, s["e"])
+    return [r[0] ++ [sw_item(11, 0, 0, 0, 0)], r[1]]
+  }
+  if t == "do" { return sw_gen_expr(cx, s["e"]) }
+  if t == "seq" { return sw_gen_block(cx, s["body"]) }
+  if t == "if" {
+    let rc = sw_gen_cond(cx, s["c"])
+    let f1 = sw_fresh(rc[1])
+    let els = f1[0]
+    let ra = sw_gen_block(f1[1], s["then"])
+    if len(s["els"]) == 0 {
+      let code = rc[0] ++ [sw_item(9, 0, 1, 0, ["L", els])] ++ ra[0] ++ [sw_label(els)]
+      return [code, ra[1]]
+    }
+    let f2 = sw_fresh(ra[1])
+    let end = f2[0]
+    let rb = sw_gen_block(f2[1], s["els"])
+    let code = rc[0] ++ [sw_item(9, 0, 1, 0, ["L", els])] ++ ra[0]
+      ++ [sw_item(8, 0, 0, 0, ["L", end]), sw_label(els)] ++ rb[0] ++ [sw_label(end)]
+    return [code, rb[1]]
+  }
+  if t == "while" {
+    let f1 = sw_fresh(cx)
+    let top = f1[0]
+    let f2 = sw_fresh(f1[1])
+    let end = f2[0]
+    let rc = sw_gen_cond(f2[1], s["c"])
+    let rb = sw_gen_block(rc[1], s["body"])
+    let code = [sw_label(top)] ++ rc[0] ++ [sw_item(9, 0, 1, 0, ["L", end])]
+      ++ rb[0] ++ [sw_item(8, 0, 0, 0, ["L", top]), sw_label(end)]
+    return [code, rb[1]]
+  }
+  do fail("pic: cannot compile " ++ str(t) ++ " for the Softwell backend")
+  return [[], cx]
+}
+
+skill sw_gen_fn(cx0, f, idx) -> Any {
+  let params = f["params"]
+  let k = len(params)
+  if k > 6 { do fail("pic: skill " ++ f["name"] ++ " has " ++ str(k) ++ " parameters; the Softwell backend supports at most 6") }
+  let caps = f["caps"]
+  if caps != null {
+    if len(caps) > 0 { do fail("pic: closures are not supported on the Softwell backend") }
+  }
+  let vars = {}
+  let i = 0
+  for p in params {
+    let vars = put(vars, p, i)
+    let i = i + 1
+  }
+  let nl = 0
+  for v in collect(f["body"], []) {
+    if vars[v] == null {
+      let vars = put(vars, v, k + nl)
+      let nl = nl + 1
+    }
+  }
+  let cx = {"raw": true, "vars": vars, "funcs": cx0["funcs"], "skill": idx, "skillname": f["name"], "tmpbase": k + nl, "td": 0, "tm": 0, "lbl": 0}
+  let items = [sw_label("skill_" ++ f["name"])]
+  let i = 0
+  while i < k {
+    let items = items ++ [sw_item(4, 0, 0, 2 + i, sw_slot(cx, i))]
+    let i = i + 1
+  }
+  let rb = sw_gen_block(cx, f["body"])
+  let items = items ++ rb[0]
+  let items = items ++ [sw_item(2, 1, 0, 0, 0), sw_item(11, 0, 0, 0, 0)]
+  let frame = k + nl + rb[1]["tm"]
+  return [items, frame]
+}
+
+# resolve an immediate: an int stays, ["L", label] becomes a code address, ["S", skill, slot] a frame address
+skill sw_resolve_imm(imm, labels, fbase) -> Any {
+  if typeof(imm) == "list" {
+    if imm[0] == "L" {
+      let a = labels[imm[1]]
+      if a == null { do fail("pic: unknown label " ++ imm[1]) }
+      return a
+    }
+    if imm[0] == "S" {
+      let base = fbase[str(imm[1])]
+      if base == null { do fail("pic: unknown skill frame") }
+      return base + 8 * imm[2]
+    }
+    do fail("pic: bad immediate reference")
+  }
+  return imm
+}
+
+skill sw_encode(it, labels, fbase) -> Any {
+  let imm = sw_resolve_imm(it[5], labels, fbase)
+  let w = it[1] + it[2] * 256 + it[3] * 65536 + it[4] * 16777216 + (imm % 4294967296) * 4294967296
+  return le64(w)
+}
+
+# link items into a .sw module: stub first (CALL main; HALT r1), then the skills, then zeroed frames
+skill sw_link(items, frames) -> Any {
+  let all = [sw_item(10, 0, 0, 0, ["L", "skill_main"]), sw_item(12, 0, 1, 0, 0)] ++ items
+  let labels = {}
+  let pc = 4128
+  for it in all {
+    if it[0] == "label" { let labels = put(labels, it[1], pc) } else { let pc = pc + 8 }
+  }
+  let code_words = (pc - 4128) // 8
+  let fbase = {}
+  let fb = pc
+  let idx = 0
+  for fw in frames {
+    let fbase = put(fbase, str(idx), fb)
+    let fb = fb + 8 * fw
+    let idx = idx + 1
+  }
+  let frame_bytes = fb - pc
+  let code = []
+  for it in all {
+    if it[0] == "insn" { let code = code ++ sw_encode(it, labels, fbase) }
+  }
+  let header = [83, 87, 48, 49] ++ le32(32) ++ le32(8 * code_words) ++ le32(frame_bytes) ++ le32(0) ++ zeros(12)
+  return header ++ code ++ zeros(frame_bytes)
+}
+
+skill build_sw(chunks, strs) -> Any {
+  let fe = front_end(chunks)
+  let alldecls = fe[0]
+  let funcs = fe[1]
+  let cx0 = {"funcs": funcs}
+  let items = []
+  let frames = []
+  let idx = 0
+  for d in alldecls {
+    let r = sw_gen_fn(cx0, d, idx)
+    let items = items ++ r[0]
+    let frames = frames ++ [r[1]]
+    let idx = idx + 1
+  }
+  return sw_link(items, frames)
+}
+
 # -- drivers ----------------------------------------------------------------------------------------------
 # rt is the runtime's source (examples/native/rt.pi); it is compiled together with the program
 skill compile_text(src, rt, os) -> Any {
   let lx = lex(rt ++ "\n" ++ src)
   return build_exe(lx["chunks"], lx["strs"], os)
+}
+
+# the Softwell target: no runtime is linked in; the program compiles to a .sw module
+skill compile_text_sw(src) -> Any {
+  let lx = lex(src)
+  return build_sw(lx["chunks"], lx["strs"])
 }
 
 # the directory part of a path (up to and including the last "/" or "\"), "" if there is none
@@ -2430,10 +2872,15 @@ skill expand(path, seen) -> Any {
 }
 
 skill compile_file(src_path, out_path, os) -> Any {
-  if os != "windows" and os != "linux" { do fail("pic: the target is windows or linux, not " ++ str(os)) }
+  if os != "windows" and os != "linux" and os != "softwell" { do fail("pic: the target is windows, linux or softwell, not " ++ str(os)) }
+  let ex = expand(src_path, [])
+  if os == "softwell" {
+    let exe = compile_text_sw(ex[0])
+    do write_file(out_path, exe)
+    return len(exe)
+  }
   let rt = read_file("examples/native/rt.pi")
   if rt == null { do fail("pic: cannot read examples/native/rt.pi") }
-  let ex = expand(src_path, [])
   let exe = compile_text(ex[0], rt, os)
   do write_file(out_path, exe)
   return len(exe)

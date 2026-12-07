@@ -1,0 +1,76 @@
+# swprog: M1 driver — run a matvec and a matmat program on the Softwell ISA
+# and print the results as f32 bit patterns (like chipworld's bits lines).
+#   swprog            small case (the golden): matvec 8x8, matmat 4x4x4
+#   swprog M K        matvec M x K
+#   swprog mm M K N   matmat M x K x N
+# Inputs come from rt_sw_fill_lcg (deterministic); the Python verifier
+# implements the same LCG, so machine inputs match torch bit for bit.
+import "swisa.pi"
+
+skill print_bits(name, base, n) -> Any {
+  let ys = rt_sw_get_f32s(base, n)
+  let line = name ++ " "
+  let i = 0
+  while i < n {
+    let line = line ++ sw_hex8(sw_f32bits(ys[i])) ++ " "
+    let i = i + 1
+  }
+  do print(line)
+  return 0
+}
+
+skill run_matvec(m, k) -> Any {
+  let wbase = sw_data_base()
+  let xbase = wbase + 4 * m * k
+  let ybase = xbase + 4 * k
+  let dbase = sw_desc_base()
+  do rt_sw_fill_lcg(wbase, m * k, 12345)
+  do rt_sw_fill_lcg(xbase, k, 6789)
+  do sw_desc(dbase, ybase, m, 1, 1, 1)
+  do sw_desc(dbase + 48, wbase, m, k, k, 1)
+  do sw_vec(dbase + 96, xbase, k)
+  do sw_arg(0, dbase)
+  do sw_arg(1, dbase + 48)
+  do sw_arg(2, dbase + 96)
+  let entry = sw_load_file("examples/native/golden/swmatvec.sw")
+  let r = sw_run(entry, 100000)
+  if r[0] != sw_ok() { do fail("swprog: matvec status " ++ str(r[0]) ++ " steps " ++ str(r[1])) }
+  do print("matvec status " ++ str(r[0]) ++ " steps " ++ str(r[1]) ++ " m " ++ str(m) ++ " k " ++ str(k))
+  do print_bits("matvec y", ybase, m)
+  return 0
+}
+
+skill run_matmat(m, k, n) -> Any {
+  let abase = sw_data_base()
+  let bbase = abase + 4 * m * k
+  let cbase = bbase + 4 * k * n
+  let dbase = sw_desc_base()
+  do rt_sw_fill_lcg(abase, m * k, 12345)
+  do rt_sw_fill_lcg(bbase, k * n, 6789)
+  do sw_desc(dbase, cbase, m, n, n, 1)
+  do sw_desc(dbase + 48, abase, m, k, k, 1)
+  do sw_desc(dbase + 96, bbase, k, n, n, 1)
+  do sw_arg(0, dbase)
+  do sw_arg(1, dbase + 48)
+  do sw_arg(2, dbase + 96)
+  let entry = sw_load_file("examples/native/golden/swmatmat.sw")
+  let r = sw_run(entry, 100000)
+  if r[0] != sw_ok() { do fail("swprog: matmat status " ++ str(r[0]) ++ " steps " ++ str(r[1])) }
+  do print("matmat status " ++ str(r[0]) ++ " steps " ++ str(r[1]) ++ " m " ++ str(m) ++ " k " ++ str(k) ++ " n " ++ str(n))
+  do print_bits("matmat c", cbase, m * n)
+  return 0
+}
+
+skill main() -> Any {
+  if arg(1) == null {
+    do run_matvec(8, 8)
+    do run_matmat(4, 4, 4)
+    return 0
+  }
+  if arg(1) == "mm" {
+    do run_matmat(num(arg(2)), num(arg(3)), num(arg(4)))
+    return 0
+  }
+  do run_matvec(num(arg(1)), num(arg(2)))
+  return 0
+}

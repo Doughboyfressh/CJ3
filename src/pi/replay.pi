@@ -1,0 +1,604 @@
+# replay.pi — Pi's replay-dreaming engine.
+#
+# A life's trace is its discovery tree. replay_life re-runs a recorded life
+# under a candidate policy by driving the same chunked skills live() uses
+# (live_state / live_day / live_night), and compares the replayed state
+# against the trace's per-day / per-night checkpoints. For the deployed policy
+# on its own trace the replay must reproduce the recorded diary and final
+# state byte-identically (the R1 correctness proof, §8 of the design).
+#
+# The cache (R2) is a library-indexed outcome cache: an attempt is reusable
+# iff its full input tuple (task, domain, search keys, library text, active,
+# consts, counts, __solved) matches a recorded one. The bundle lives in
+# g["__cache"] (a "__" genome key: never in genome_text() or CREP keys) and
+# is populated from the trace pool before the walk (replay_cache_populate);
+# live_day / live_night consult it at their attempt sites. A hit returns the
+# recorded outcome at zero search cost; a miss re-runs at full cost and banks
+# the new outcome. In R1 there was no cache (hits/misses 0/0).
+#
+# Rules (binding, from the design): the locked test is never read here, never
+# in the trace, never in the pool. No reward: the comparison is the
+# judge_verdict gate (replay_compare, R2), never a scalar.
+import "mindcore.pi"
+import "judge.pi"
+
+# ---- trace reading -----------------------------------------------------------
+# A trace file is one JSON record per line. A bad line is skipped, never
+# trusted (the CREP discipline: a record that does not parse is dropped).
+# Returns {"meta": rec-or-null, "day": {str(day): rec}, "attempt":
+# {str(day): [recs]}, "night": {str(day): rec}, "retrieval": {str(day):
+# [recs]}, "final": rec-or-null, "bad": n, "path": path}.
+skill trace_read(path) -> Any {
+  let text = read_file(path)
+  let out = {"meta": null, "day": {}, "attempt": {}, "night": {}, "retrieval": {}, "final": null, "bad": 0, "path": path}
+  if text == null { return out }
+  for line in split(text, "\n") {
+    if trim(line) == "" { continue }
+    let rec = json_parse(line)
+    if rec == null or rec["k"] == null {
+      let out = put(out, "bad", out["bad"] + 1)
+      continue
+    }
+    if rec["k"] == "meta" { let out = put(out, "meta", rec) }
+    else if rec["k"] == "final" { let out = put(out, "final", rec) }
+    else if rec["k"] == "day" { let out = put(out, "day", put(out["day"], str(rec["day"]), rec)) }
+    else if rec["k"] == "night" { let out = put(out, "night", put(out["night"], str(rec["day"]), rec)) }
+    else if rec["k"] == "attempt" {
+      let lst = out["attempt"][str(rec["day"])]
+      if lst == null { let lst = [] }
+      let out = put(out, "attempt", put(out["attempt"], str(rec["day"]), append(lst, rec)))
+    }
+    else if rec["k"] == "retrieval" {
+      let lst = out["retrieval"][str(rec["day"])]
+      if lst == null { let lst = [] }
+      let out = put(out, "retrieval", put(out["retrieval"], str(rec["day"]), append(lst, rec)))
+    }
+    else {
+      # unknown kind (e.g. a future "eval" record): kept out of the walk,
+      # never trusted. Not counted as bad: the format may grow.
+      continue
+    }
+  }
+  return out
+}
+
+# a pool is a list of loaded single traces (one file per life, most recent
+# first). trace_read_many loads them; a file that cannot be read contributes
+# an empty trace (meta null) and is skipped by the walk.
+skill trace_read_many(paths) -> Any {
+  let pool = []
+  for p in paths { let pool = append(pool, trace_read(p)) }
+  return pool
+}
+
+# ---- checkpoint comparison ---------------------------------------------------
+# Compare one field of the replayed state against the recorded checkpoint.
+# Deep equality via json_canon (sorted keys): a key computed from a trace
+# record and one computed from a live state must agree despite different dict
+# insertion orders. Returns null when they match, else the field name.
+skill trace_cmp(field, want, got) -> Any {
+  if json_canon(want) == json_canon(got) { return null }
+  return field
+}
+
+# the replayed life's tail: exactly live()'s tail (diary close + triggers +
+# return record), so the replayed diary and final state have the same shape
+# as a lived life's. Duplicated from live() (10 lines) rather than refactored:
+# the walk needs the tail after its own loop, and live()'s wrapper is not
+# callable in pieces.
+skill replay_finish(st) -> Any {
+  let out = st["out"] ++ "surprises (clear prediction errors): " ++ str(st["surprises"]) ++ "\n"
+  let mean_err = 0
+  if st["predictions"] > 0 { let mean_err = st["pred_abs_err"] // st["predictions"] }
+  let triggers = {"predictions": st["predictions"], "pred_expected_success": st["pred_expected_success"], "pred_expected_failure": st["pred_expected_failure"], "pred_uncertain": st["pred_uncertain"], "pred_mean_abs_err": mean_err, "surprises": st["surprises"], "surprise_success": st["surprise_success"], "surprise_failure": st["surprise_failure"], "surprise_granted": st["surprise_granted"], "surprise_consumed": st["surprise_consumed"], "surprise_retries": st["surprise_retries"], "surprise_retry_work": st["surprise_retry_work"], "surprise_retry_won": st["surprise_retry_won"], "hyper_days": st["hyper_days"], "hyper_unknown_days": st["hyper_unknown_days"], "hyper_granted": st["hyper_granted"], "hyper_consumed": st["hyper_consumed"], "hyper_cap_days": st["hyper_cap_days"], "hyper_cut_bound_days": st["hyper_cut_bound_days"], "mono_days": st["mono_days"], "inter_days": st["inter_days"], "domain_switches": st["domain_switches"], "domains_touched": st["domains_touched"], "queue_gt_budget_days": st["queue_gt_budget_days"], "cap_bound_searches": st["cap_bound_searches"], "cap_over_base_searches": st["cap_over_base_searches"], "retrieval_tried": st["retrieval_tried"], "retrieval_won": st["retrieval_won"], "retrieval_failed": st["retrieval_failed"]}
+  let out = out ++ "gene triggers: " ++ trigger_text(triggers) ++ "\n"
+  return {"out": out, "lib": st["lib"], "active": st["active"], "consts": st["consts"], "episodes": st["episodes"], "work": st["work"], "pl": st["pl"], "pre": st["pre"], "counts": prior_counts(st["g"], st["fcounts"], st["sigcounts"]), "taskdom": st["taskdom"], "triggers": triggers, "solved": solved_list(st["episodes"], st["taskdom"], st["sigof"]), "analogy": {"tried": st["ana_tried"], "won": st["ana_won"], "by": st["ana_by"]}, "comp_tried": st["comp_tried"]}
+}
+
+# ---- diary handling ------------------------------------------------------------
+# The recorded diary (a life's stdout) interleaves live-print lines — the
+# night progress lines ("  night N: learning from M memories", printed by
+# live_night via `do print`) and lesson-accepted lines — before the returned
+# string (live()'s out, which starts at "Pi wakes with"). The replayed diary
+# is the returned string only. Strip the live prints so the remainder starts
+# with the returned string and can be compared. (The returned string's own
+# "  night: ..." lines have a colon right after "night", not a space+number,
+# so the "  night " + ": learning from " test does not touch them.)
+skill replay_live_part(diary) -> Any {
+  let keep = []
+  for line in split(diary, "\n") {
+    let live = false
+    if slice(line, 0, 8) == "  night " and contains(line, ": learning from ") { let live = true }
+    if slice(line, 0, 17) == "  lesson accepted" { let live = true }
+    if live == false { let keep = append(keep, line) }
+  }
+  return join(keep, "\n")
+}
+
+# ---- cache population from the trace pool (R2) -------------------------------
+# replay_prog(ser_text, lib) -> the program tree, or null. A ser that does
+# not round-trip through parse_at/ser is never trusted (the CREP rule).
+skill replay_prog(ser_text, lib) -> Any {
+  if ser_text == null or ser_text == "" { return null }
+  let back = parse_at(split(ser_text, " "), 0, lib)
+  if back == null { return null }
+  let prog = back[0]
+  if prog == null { return null }
+  if ser(prog) != ser_text { return null }
+  return prog
+}
+
+# replay_cache_populate(trace, cand) -> a cache bundle {"map", "hits",
+# "misses"} for the candidate genome cand, built from one recorded trace.
+# Each recorded attempt / retrieval record contributes one entry: its outcome
+# under the input tuple reconstructed from the trace's checkpoints. The
+# library / active / consts / counts in force on day D are the night-(D-1)
+# checkpoints (lib0 / all-awake / empty for day 1); a retrieval re-solves
+# under the night-D end state (the retrieval does not change the library).
+# The counts in force depend on the candidate's prior (null, fcounts[dd], or
+# ["bysig", sigcounts]). The search keys come from the candidate, so a
+# candidate that changes a search key misses (correct) and one that does not
+# hits. Analogy ON is NOT populated: the __solved transport source at each
+# attempt is the solved-prefix list, which the trace does not record
+# directly — populating with solved=[] would be a false key. With analogy
+# on, every attempt re-runs (correct, just no savings). Analogy is off by
+# default, so the gate is unaffected. Retrieval outcomes carry no best /
+# transport (the trace does not record them) and never overwrite an existing
+# entry (a day attempt's full outcome wins).
+skill replay_cache_populate(trace, cand) -> Any {
+  let cache = {"map": {}, "hits": 0, "misses": 0}
+  let meta = trace["meta"]
+  if meta == null { return cache }
+  if cand["analogy"] == 1 { return cache }
+  let tasks = all_tasks(meta["curriculum"] == "half")
+  let tdom = {}
+  for dd in mind_domains() {
+    for tk in tasks[dd] { let tdom = put(tdom, tk[0], dd) }
+  }
+  for day in range(1, meta["days"] + 1) {
+    let nprev = trace["night"][str(day - 1)]
+    let nrec = trace["night"][str(day)]
+    if nrec == null { continue }
+    # the day-D state: night-(D-1) checkpoints, or the starting state.
+    let libd = null
+    let actd = null
+    let consd = null
+    let fcd = {}
+    let sgd = {}
+    if day == 1 {
+      let libd = load_lib(join(meta["lib0"], "\n"))
+      let actd = {}
+      for dd in mind_domains() { let actd = put(actd, dd, all_awake(libd)) }
+      let consd = {}
+      for dd in mind_domains() { let consd = put(consd, dd, []) }
+    } else {
+      if nprev == null { continue }
+      let libd = load_lib(join(nprev["lib_after"], "\n"))
+      let actd = nprev["active"]
+      let consd = nprev["consts"]
+      let fcd = nprev["fcounts"]
+      let sgd = nprev["sigcounts"]
+    }
+    let att = trace["attempt"][str(day)]
+    if att != null {
+      for rec in att {
+        let dd = rec["domain"]
+        let fc = null
+        if cand["prior"] == 1 { let fc = fcd[dd] }
+        if cand["prior"] == 2 { let fc = ["bysig", sgd] }
+        let key = cache_key(cand, dd, [rec["task"], null], libd, actd[dd], consd[dd], fc)
+        if cache["map"][key] == null {
+          let prog = replay_prog(rec["prog"], libd)
+          let best = replay_prog(rec["best"], libd)
+          if (rec["prog"] == "" or prog != null) and (rec["best"] == "" or best != null) {
+            let cache = put(cache, "map", put(cache["map"], key, [prog, rec["effort"], best, rec["transport"]]))
+          }
+        }
+      }
+    }
+    # the retrieval re-solves under the night-D end state.
+    let libn = load_lib(join(nrec["lib_after"], "\n"))
+    let ret = trace["retrieval"][str(day)]
+    if ret != null {
+      for rec in ret {
+        let dd = tdom[rec["task"]]
+        if dd == null { continue }
+        let fc = null
+        if cand["prior"] == 1 { let fc = nrec["fcounts"][dd] }
+        if cand["prior"] == 2 { let fc = ["bysig", nrec["sigcounts"]] }
+        let key = cache_key(cand, dd, [rec["task"], null], libn, nrec["active"][dd], nrec["consts"][dd], fc)
+        if cache["map"][key] == null {
+          let prog = replay_prog(rec["prog"], libn)
+          if rec["prog"] == "" or prog != null {
+            let cache = put(cache, "map", put(cache["map"], key, [prog, rec["effort"], null, null]))
+          }
+        }
+      }
+    }
+  }
+  return cache
+}
+
+# ---- validation scoring (R2) ---------------------------------------------------
+# replay_score(fin, g) -> [solved, effort, learned] for a finished life:
+# solved is the fresh validation score (score_tasks on the 28 even-position
+# tasks, split_unseen(false), with the life's library — the gold standard);
+# effort is the replayed life's work plus the validation effort; learned is
+# the episode count (learned_count). fin is replay_finish's return (a valid
+# life dict for score_tasks).
+skill replay_score(fin, g) -> Any {
+  let val = score_tasks(fin, g, split_unseen(false))
+  return [val[0], fin["work"] + val[1], learned_count(fin)]
+}
+
+# ---- policy key (R2) ------------------------------------------------------------
+# replay_policy_key(g) -> the canonical JSON of the genome restricted to the
+# keys that affect behaviour. The inert keys (surprise, hyperfocus, lp) are
+# ignored: a candidate differing only in them is a no-op and is skipped.
+# "__" runtime keys are ignored too (they are not policy).
+skill replay_policy_key(g) -> Any {
+  let pol = {}
+  for k in keys(g) {
+    if slice(k, 0, 2) == "__" { continue }
+    if k == "surprise" or k == "hyperfocus" or k == "lp" { continue }
+    let pol = put(pol, k, g[k])
+  }
+  return json_canon(pol)
+}
+
+# ---- the replay walk (R1) -----------------------------------------------------
+# replay_life(trace, cand) re-runs one recorded life under the candidate
+# genome cand (a genome dict). The starting state is rebuilt from the trace's
+# meta record (genome + lib0 + epi0, via the same files live_state reads), so
+# the walk starts exactly where the recorded life started. After each day and
+# night the replayed state is compared against the trace's checkpoints; the
+# first mismatch is the divergence point (null for the deployed policy).
+# Returns [diary, final_state, work, hits, misses, divergence] where
+# final_state is replay_finish's return, work is the replayed life's work,
+# hits/misses are cache counts (0/0 in R1: no cache yet, every search is
+# re-run), and divergence is null or [day, phase, field].
+skill replay_life(trace, cand) -> Any {
+  let meta = trace["meta"]
+  if meta == null { return [null, null, 0, 0, 0, [0, "meta", "no meta record"]] }
+  let g = genome_of(join(meta["genome"], "\n"))
+  # the candidate overrides the recorded genome: a candidate is the recorded
+  # genome with some keys changed (replay_candidates builds it that way). The
+  # recorded genome is the base; the candidate's keys win.
+  for k in keys(cand) { let g = put(g, k, cand[k]) }
+  # the replay itself writes no trace.
+  let g = put(g, "__trace_out", null)
+  # the outcome cache, populated from this trace for the candidate genome.
+  let g = put(g, "__cache", replay_cache_populate(trace, g))
+  let tasks = all_tasks(meta["curriculum"] == "half")
+  # the starting library / episodes, through the same files live_state reads.
+  let mem = null
+  if len(meta["lib0"]) > 0 {
+    if write_file("out/replay-lib.txt", join(meta["lib0"], "\n")) == null { return [null, null, 0, 0, 0, [0, "meta", "lib0 write failed"]] }
+    let mem = "out/replay-lib.txt"
+  }
+  if len(meta["epi0"]) > 0 {
+    let lines = []
+    for r in meta["epi0"] { let lines = append(lines, json_text(r)) }
+    if write_file("out/replay-epi.txt", join(lines, "\n")) == null { return [null, null, 0, 0, 0, [0, "meta", "epi0 write failed"]] }
+    let g = put(g, "__epi_in", "out/replay-epi.txt")
+  }
+  let st = live_state(g, mem, tasks)
+  # the starting state must match the trace's meta checkpoints exactly.
+  let div = null
+  let chk = trace_cmp("lib0", meta["lib0"], trace_text_lines(save_lib(st["lib"])))
+  if chk != null { let div = [0, "meta", chk] }
+  if div == null {
+    let chk = trace_cmp("epi0", meta["epi0"], trace_ep_lines(save_episodes(st["episodes"], st["taskdom"], st["task_tried"], st["task_won"], st["episode_age"], st["episode_retrieved"])))
+    if chk != null { let div = [0, "meta", chk] }
+  }
+  for day in range(1, st["g"]["days"] + 1) {
+    let drec = trace["day"][str(day)]
+    let nrec = trace["night"][str(day)]
+    if drec == null or nrec == null {
+      if div == null { let div = [day, "trace", "missing day/night record"] }
+      break
+    }
+    # day-start checkpoint: rotation and queue pointers before the day.
+    if div == null {
+      let chk = trace_cmp("rot_before", drec["rot_before"], st["rot"])
+      if chk != null { let div = [day, "day-start", chk] }
+    }
+    if div == null {
+      let chk = trace_cmp("next_at_before", drec["next_at_before"], st["next_at"])
+      if chk != null { let div = [day, "day-start", chk] }
+    }
+    let st = live_day(st, day)
+    # day-end checkpoint: the day's domain, rotation, queue pointers.
+    if div == null {
+      let chk = trace_cmp("domain", drec["domain"], st["day_d"])
+      if chk != null { let div = [day, "day-end", chk] }
+    }
+    if div == null {
+      let chk = trace_cmp("rot_after", drec["rot_after"], st["rot"])
+      if chk != null { let div = [day, "day-end", chk] }
+    }
+    if div == null {
+      let chk = trace_cmp("next_at_after", drec["next_at_after"], st["next_at"])
+      if chk != null { let div = [day, "day-end", chk] }
+    }
+    # night-start checkpoint: the night's learn_g input (the episodes as the
+    # day left them) must match the recorded sols.
+    if div == null {
+      let chk = trace_cmp("sols", nrec["sols"], trace_ep_lines(save_episodes(st["episodes"], st["taskdom"], st["task_tried"], st["task_won"], st["episode_age"], st["episode_retrieved"])))
+      if chk != null { let div = [day, "night-start", chk] }
+    }
+    let st = live_night(st, day)
+    # night-end checkpoint: the library, episodes, and seed after the night.
+    if div == null {
+      let chk = trace_cmp("lib_after", nrec["lib_after"], trace_text_lines(save_lib(st["lib"])))
+      if chk != null { let div = [day, "night-end", chk] }
+    }
+    if div == null {
+      let chk = trace_cmp("episodes", nrec["episodes"], trace_ep_lines(save_episodes(st["episodes"], st["taskdom"], st["task_tried"], st["task_won"], st["episode_age"], st["episode_retrieved"])))
+      if chk != null { let div = [day, "night-end", chk] }
+    }
+    if div == null {
+      let chk = trace_cmp("seed", nrec["seed"], st["seed"])
+      if chk != null { let div = [day, "night-end", chk] }
+    }
+    # after the first divergence the walk still runs to the end (the diary
+    # after the divergence is the variant's diary, and the prefix property
+    # needs it) — but no further checkpoint is reported.
+  }
+  let fin = replay_finish(st)
+  let cache = st["g"]["__cache"]
+  let hits = 0
+  let misses = 0
+  if cache != null {
+    let hits = cache["hits"]
+    let misses = cache["misses"]
+  }
+  return [fin["out"], fin, fin["work"], hits, misses, div]
+}
+
+# ---- comparison (R2: judge_verdict on validation) ------------------------------
+# replay_compare(replayed, baseline) compares a replayed life against the
+# deployed baseline by judge_verdict on validation only (28 even-position
+# tasks, fresh score_tasks — the gold standard; the cached-validation
+# optimisation of §3.5 is not in the first build, see the R0 notes).
+# replayed/baseline are [solved, effort, learned] triples. Returns
+# judge_verdict's string ("gain", "effort", "same", "loss").
+skill replay_compare(rep, base) -> Any {
+  return judge_verdict(rep, base)
+}
+
+# ---- candidate generation (R2) -------------------------------------------------
+# replay_candidates(deployed) -> [[genome, description], ...]: the deployed
+# policy itself (the "never worse" guarantee: it is always a candidate) plus
+# ~65 variants. Single-key steps in the improve.pi mutate pattern (one value
+# up / one value down in each key's value list, clamped at the ends) over the
+# tunable keys, rotation shifts 1-7, and bounded late-diverging two-key pairs
+# among floor / realw / probek / nightwords / dreams (4 direction combos per
+# unordered pair). Keys not in the default genome (retrieval, lp) are not
+# candidates: genome_of ignores them. Inert keys are never touched, so no
+# candidate is a no-op by construction; replay_policy_key is the check.
+skill replay_index_of(xs, v) -> Any {
+  for i in range(0, len(xs)) {
+    if xs[i] == v { return i }
+  }
+  return -1
+}
+
+skill replay_candidates(deployed) -> Any {
+  let vals = {"nightwords": [1, 2, 3, 4, 5, 6], "dreams": [0, 2, 4, 6, 8], "attempts": [4, 6, 8, 10, 12],
+    "realw": [1, 2, 3, 4], "floor": [0, 2, 4, 6, 8], "maxsize": [6, 7, 8, 9],
+    "cap": [30000, 50000, 75000, 100000, 150000], "fallback": [0, 1], "prior": [0, 1, 2],
+    "monotropic": [0, 1], "rot": [0, 1, 2, 3, 4, 5, 6, 7], "probek": [2, 3, 4], "nearmiss": [0, 1]}
+  let out = [[deployed, "deployed"]]
+  # single-key steps (one up / one down), except rot which gets all shifts.
+  for k in keys(vals) {
+    let vs = vals[k]
+    let cur = deployed[k]
+    if cur == null { continue }
+    let i = replay_index_of(vs, cur)
+    if i < 0 { continue }
+    if k == "rot" {
+      for v in vs {
+        if v != cur { let out = append(out, [put(deployed, k, v), k ++ " " ++ str(cur) ++ " -> " ++ str(v)]) }
+      }
+    } else {
+      if i > 0 { let out = append(out, [put(deployed, k, vs[i - 1]), k ++ " " ++ str(cur) ++ " -> " ++ str(vs[i - 1])]) }
+      if i < len(vs) - 1 { let out = append(out, [put(deployed, k, vs[i + 1]), k ++ " " ++ str(cur) ++ " -> " ++ str(vs[i + 1])]) }
+    }
+  }
+  # bounded two-key pairs among floor / realw / probek / nightwords / dreams.
+  let pair_keys = ["floor", "realw", "probek", "nightwords", "dreams"]
+  for a in range(0, len(pair_keys)) {
+    for b in range(a + 1, len(pair_keys)) {
+      let ka = pair_keys[a]
+      let kb = pair_keys[b]
+      let va = vals[ka]
+      let vb = vals[kb]
+      let ia = replay_index_of(va, deployed[ka])
+      let ib = replay_index_of(vb, deployed[kb])
+      if ia < 0 or ib < 0 { continue }
+      let downs_a = []
+      let ups_a = []
+      if ia > 0 { let downs_a = [va[ia - 1]] }
+      if ia < len(va) - 1 { let ups_a = [va[ia + 1]] }
+      let downs_b = []
+      let ups_b = []
+      if ib > 0 { let downs_b = [vb[ib - 1]] }
+      if ib < len(vb) - 1 { let ups_b = [vb[ib + 1]] }
+      for na in downs_a ++ ups_a {
+        for nb in downs_b ++ ups_b {
+          let cg = put(put(deployed, ka, na), kb, nb)
+          let out = append(out, [cg, ka ++ " " ++ str(deployed[ka]) ++ " -> " ++ str(na) ++ " + " ++ kb ++ " " ++ str(deployed[kb]) ++ " -> " ++ str(nb)])
+        }
+      }
+    }
+  }
+  return out
+}
+
+# ---- the dream phase (R3) -------------------------------------------------------
+# The wall-clock budget: one full life + one full eval, measured on this host
+# (~15 min for an 18-day life + its sharded eval). Checked between
+# candidates; when it is exceeded the remaining candidates are skipped and
+# the skip is reported — a dream that overruns its budget is a failed dream,
+# not a slow one. ticks() is milliseconds.
+skill replay_budget_ms() -> Any { return 900000 }
+
+# replay_pool_load() -> the banked pool, most recent first (up to 8 lives).
+# Traces are banked flat by frontier.pi as chat_data("pi_trace_<seq>.trace")
+# with a seq counter in chat_data("pi_trace_seq.txt"); the pool is the
+# matching files, capped at the 8 highest seq ids (older files stay on disk
+# but are not loaded). A missing counter or a missing file contributes
+# nothing (an empty pool is reported, not an error).
+skill replay_pool_load() -> Any {
+  let seq = read_file(chat_data("pi_trace_seq.txt"))
+  let n = 0
+  if seq != null { let n = num(trim(seq)) }
+  let pool = []
+  let lo = 1
+  if n > 8 { let lo = n - 7 }
+  for s in range(lo, n + 1) {
+    let tr = trace_read(chat_data("pi_trace_" ++ str(s) ++ ".trace"))
+    if tr["meta"] != null { let pool = append(pool, tr) }
+  }
+  # most recent first.
+  let out = []
+  for i in range(0, len(pool)) { let out = append(out, pool[len(pool) - 1 - i]) }
+  return out
+}
+
+# replay_tier(cand, deployed) -> 1/2/3, the expected cheapness of a candidate
+# (lower is cheaper, evaluated first). Tier 1: night-gate keys only (floor,
+# realw, probek, nightwords, dreams) — the library first differs at night 1,
+# so day-1 attempts hit the cache (late-diverging). Tier 2: day-loop keys
+# (attempts, monotropic, nearmiss) — the library is fixed within a day, so
+# attempts hit under within-day reordering. Tier 3: rotation or a search key
+# (rot, maxsize, cap, fallback, prior) — every search's input tuple changes
+# or the day order changes, so most attempts miss (early-diverging, the most
+# expensive). A candidate that differs in no key is tier 1 (the deployed
+# policy itself).
+skill replay_tier(cand, deployed) -> Any {
+  let tier = 1
+  for k in keys(cand) {
+    if cand[k] == deployed[k] { continue }
+    if k == "rot" or k == "maxsize" or k == "cap" or k == "fallback" or k == "prior" { let tier = 3 }
+    else if k == "attempts" or k == "monotropic" or k == "nearmiss" {
+      if tier < 2 { let tier = 2 }
+    }
+  }
+  return tier
+}
+
+# replay_dream(pool, deployed) -> the dream's log (a report string).
+# pool is a list of loaded traces (most recent first); deployed is the
+# deployed genome dict. The first build scores on the pool's most recent
+# trace only (see the header note). Returns the log; the log's "replay:" and
+# "deployed:" lines are the ones job_summary keeps for pi_report.txt.
+skill replay_dream(pool, deployed) -> Any {
+  let t0 = ticks()
+  if pool == null or len(pool) == 0 { return "replay: no traces in the pool; nothing to dream on\nreplay: no winner; deployed policy stands\n" }
+  let trace = pool[0]
+  let cands = replay_candidates(deployed)
+  # de-duplicate by policy key (a no-op candidate is skipped, never evaluated).
+  let seen = {}
+  let uniq = []
+  for c in cands {
+    let pk = replay_policy_key(c[0])
+    if seen[pk] == null {
+      let seen = put(seen, pk, true)
+      let uniq = append(uniq, c)
+    }
+  }
+  # order by expected cheapness (late-diverging first), stable within a tier.
+  let t1 = []
+  let t2 = []
+  let t3 = []
+  for c in uniq {
+    let tier = replay_tier(c[0], deployed)
+    if tier == 1 { let t1 = append(t1, c) }
+    else if tier == 2 { let t2 = append(t2, c) }
+    else { let t3 = append(t3, c) }
+  }
+  let ordered = t1 ++ t2 ++ t3
+  # the baseline: the deployed policy on its own trace, scored on validation.
+  let rb = replay_life(trace, deployed)
+  if rb[0] == null { return "replay: baseline walk failed at " ++ str(rb[5]) ++ "\nreplay: no winner; deployed policy stands\n" }
+  let base_sc = replay_score(rb[1], deployed)
+  let hits = rb[3]
+  let misses = rb[4]
+  let cost = base_sc[1]
+  let evaluated = 1
+  let skipped = 0
+  let best = null
+  let best_sc = null
+  let best_desc = ""
+  # the deployed policy is itself a candidate (it is ordered[0]); its replay
+  # above IS its evaluation, so it is not re-run. The rest are evaluated in
+  # cheapness order until the budget is exceeded.
+  let valmemo = {}
+  for ci in range(1, len(ordered)) {
+    if ticks() - t0 > replay_budget_ms() {
+      let skipped = len(ordered) - ci
+      break
+    }
+    let c = ordered[ci]
+    let r = replay_life(trace, c[0])
+    if r[0] == null { continue }
+    let hits = hits + r[3]
+    let misses = misses + r[4]
+    let evaluated = evaluated + 1
+    # the validation score, memoised by (final library + search keys). The
+    # cost counts only the validation effort actually spent (a memo hit
+    # costs no new search).
+    let vkey = json_canon({"lib": trace_text_lines(save_lib(r[1]["lib"])), "maxsize": c[0]["maxsize"], "cap": c[0]["cap"], "diffconst": c[0]["diffconst"], "analogy": c[0]["analogy"], "fallback": c[0]["fallback"], "prior": c[0]["prior"]})
+    let sc = valmemo[vkey]
+    let valcost = 0
+    if sc == null {
+      let sc = replay_score(r[1], c[0])
+      let valmemo = put(valmemo, vkey, sc)
+      let valcost = sc[1] - r[1]["work"]
+    }
+    let cost = cost + r[1]["work"] + valcost
+    let verdict = replay_compare(sc, base_sc)
+    if verdict != "no" {
+      # a winner: keep the best by (solved, learned, -effort); ties keep the
+      # earlier candidate (the champion is not churned without gain).
+      let better = false
+      if best_sc == null { let better = true }
+      else if sc[0] > best_sc[0] { let better = true }
+      else if sc[0] == best_sc[0] and sc[2] > best_sc[2] { let better = true }
+      else if sc[0] == best_sc[0] and sc[2] == best_sc[2] and sc[1] < best_sc[1] { let better = true }
+      if better {
+        let best = c[0]
+        let best_sc = sc
+        let best_desc = c[1]
+      }
+    }
+  }
+  let log = "replay: " ++ str(len(ordered)) ++ " candidates, " ++ str(evaluated) ++ " evaluated, " ++ str(skipped) ++ " skipped (budget), " ++ str(hits) ++ " cache hits, " ++ str(misses) ++ " re-runs, cost " ++ str(cost) ++ " tries\n"
+  if best == null {
+    let log = log ++ "replay: no winner; deployed policy stands (validation " ++ str(base_sc[0]) ++ "/28, learned " ++ str(base_sc[2]) ++ ")\n"
+    return log
+  }
+  # deploy: the previous champion is kept as pi.genome.prev (one backup;
+  # an automatic deployment without a revert path is a risk the design
+  # will not take). The winner's genome is written byte-identical to its
+  # genome_text. A deploy record (pi_deploy.txt) names the winner and the
+  # previous champion (canonical JSON) so the next frontier single run can
+  # judge the deployment on locked and revert it if it regressed (the
+  # frontier rule, acceptance condition 7).
+  let prev = genome_text(deployed)
+  let wintext = genome_text(best)
+  let ok = true
+  if write_file(chat_data("pi.genome.prev"), prev) == null { let ok = false }
+  if write_file(chat_data("pi.genome"), wintext) == null { let ok = false }
+  if write_file(chat_data("pi_deploy.txt"), json_text({"winner": json_canon(best), "prev": json_canon(deployed)})) == null { let ok = false }
+  if ok {
+    let eff = 0
+    if base_sc[1] > 0 { let eff = (base_sc[1] - best_sc[1]) * 100 // base_sc[1] }
+    let log = log ++ "replay: winner " ++ best_desc ++ " (validation " ++ str(best_sc[0]) ++ "/28 vs " ++ str(base_sc[0]) ++ "/28, learned " ++ str(best_sc[2]) ++ " vs " ++ str(base_sc[2]) ++ ", effort " ++ str(eff) ++ "%)\n"
+    let log = log ++ "deployed: pi.genome (prev saved as pi.genome.prev)\n"
+    return log
+  }
+  return log ++ "replay: winner " ++ best_desc ++ " found but deployment failed (could not write pi.genome); deployed policy stands\n"
+}

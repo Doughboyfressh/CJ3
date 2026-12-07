@@ -17,7 +17,7 @@
 #
 # The life itself is live() in mindcore.pi, run on a genome (the settings Pi's learning uses; improve.pi changes them).
 #
-#   out\mind.exe [vocabulary-file] [half|full] [nodream] [genome-file] [lesson-file]
+#   out\mind.exe [vocabulary-file] [half|full] [nodream] [genome-file] [lesson-file] [trace-file]
 import "mindcore.pi"
 import "judge.pi"
 
@@ -26,6 +26,7 @@ skill main() -> Any {
   let g = default_genome()
   if arg(4) != null { let g = genome_of(read_file(arg(4))) }
   if arg(3) == "nodream" { let g = put(g, "dreams", 0) }
+  if arg(6) != null { let g = put(g, "__trace_out", arg(6)) }
   # the shared lesson book: a lesson file (out\mind.exe vocab full x genome lessons.txt; "-" for none).
   # Talk teaches it (chat_lessons.txt); the night reads it as seed vocabulary. No teacher: the book is
   # Pi's own record of what it was told, and its words are verified by exact search, not by trust.
@@ -313,7 +314,7 @@ skill eval_sharded(life, g, domains) -> Any {
       if r0 != null {
         if r0["replayed"] == 0 {
           let t = unseen_of(d)[i]
-          let certs = crep_add(certs, g, d, i, t, r0["prog"], r0["effort"], r0["solved"])
+          let certs = crep_add_search(certs, g, d, i, t, r0["prog"], r0["effort"], r0["solved"])
         }
       }
     }

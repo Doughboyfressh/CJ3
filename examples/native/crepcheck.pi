@@ -3,6 +3,9 @@
 #   out/t_g2 examples/native/crepcheck.pi out/t_crepcheck
 #   out/t_crepcheck unit     (isolated file out/crep-check.txt, never the real one)
 #   out/t_crepcheck full     (sequential path + real cert file, no life needed)
+#   out/t_crepcheck search   (the §3.5 search-keys proof: isolated file
+#     out/crep-check-search.txt; a policy-differing genome must replay the
+#     same effort, a search-key change must miss)
 # unit: one task per domain (time: indices 0, 1, 3 -- the solved one and both
 # unsolved ones), both arms, against an isolated certificate file. Populates
 # the file by searching, reloads it from disk, replays, and requires replayed
@@ -74,6 +77,85 @@ skill check_unit() -> Any {
   return out ++ "CREP CHECK FAIL: " ++ str(bad) ++ " problems\n"
 }
 
+# the search-keys proof (replay-dreaming §3.5): the without-arm search depends
+# only on maxsize, cap, diffconst and analogy. One task per domain (time:
+# indices 0, 1, 3 — the solved one and both unsolved ones), against an
+# isolated certificate file. Search under genome A (the default), store under
+# the SEARCH key, reload from disk, then replay under genome B — which differs
+# from A ONLY in policy keys (rot, floor, nightwords, dreams, attempts, realw,
+# probek, nearmiss, monotropic, retrieval, hdpi, comp, prior, fallback,
+# surprise, hyperfocus, lp, days, shards) — and require the replay to HIT and
+# its effort/solved/program to equal a direct re-search under B exactly. If
+# any policy key actually affected the search, the re-searched effort under B
+# would differ and the check would fail loudly. Negative control: under genome
+# C (a SEARCH key changed: cap 100000 -> 50000) the replay must MISS.
+skill check_search() -> Any {
+  let g = default_genome()
+  let pl = pools()
+  let pre = prelude()
+  let path = "out/crep-check-search.txt"
+  do write_file(path, "")
+  let tasks = [["numbers", 0], ["lists", 0], ["text", 0], ["grids", 0], ["time", 0], ["time", 1], ["time", 3], ["sets", 0], ["probability", 0], ["graphs", 0]]
+  # genome B: A with only policy keys changed (no search key moves).
+  let g2 = put(g, "rot", 3)
+  let g2 = put(g2, "floor", 5)
+  let g2 = put(g2, "nightwords", 2)
+  let g2 = put(g2, "dreams", 0)
+  let g2 = put(g2, "attempts", 6)
+  let g2 = put(g2, "realw", 3)
+  let g2 = put(g2, "probek", 2)
+  let g2 = put(g2, "nearmiss", 0)
+  let g2 = put(g2, "monotropic", 0)
+  let g2 = put(g2, "retrieval", 1)
+  let g2 = put(g2, "hdpi", 1)
+  let g2 = put(g2, "comp", 1)
+  let g2 = put(g2, "prior", 1)
+  let g2 = put(g2, "fallback", 0)
+  let g2 = put(g2, "surprise", 2)
+  let g2 = put(g2, "hyperfocus", 4)
+  let g2 = put(g2, "lp", 1)
+  let g2 = put(g2, "days", 10)
+  let g2 = put(g2, "shards", 2)
+  let g3 = put(g, "cap", 50000)
+  let out = "CREP search-keys check (isolated file out/crep-check-search.txt)\n"
+  let out = out ++ "genome B differs from A only in policy keys (rot 3, floor 5, nightwords 2, dreams 0, attempts 6, realw 3, probek 2, nearmiss 0, monotropic 0, retrieval 1, hdpi 1, comp 1, prior 1, fallback 0, surprise 2, hyperfocus 4, lp 1, days 10, shards 2)\n"
+  let bad = 0
+  for di in tasks {
+    let d = di[0]
+    let i = di[1]
+    let t = unseen_of(d)[i]
+    let r1 = attempt_task_g(t, d, [], [], pl, pre, g)
+    let progser = ""
+    if r1[0] != null { let progser = ser(r1[0]) }
+    let solved = 0
+    if r1[0] != null { let solved = 1 }
+    let certs = crep_load(path)
+    let certs = crep_add_search(certs, g, d, i, t, progser, r1[1], solved)
+    do crep_save(path, certs)
+    let certs2 = crep_load(path)
+    # replay under B (policy keys only): must HIT.
+    let rr = crep_replay_search(d, i, g2, certs2, pre)
+    if rr == null { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": search-key replay under policy genome B missed\n"; let bad = bad + 1 }
+    else {
+      if rr[1] != r1[1] { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": replayed effort " ++ str(rr[1]) ++ " != searched " ++ str(r1[1]) ++ "\n"; let bad = bad + 1 }
+      if rr[0] != solved { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": replayed solved " ++ str(rr[0]) ++ " != searched " ++ str(solved) ++ "\n"; let bad = bad + 1 }
+      if rr[3] != null and ser(rr[3]) != progser { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": replayed program differs from searched\n"; let bad = bad + 1 }
+      # direct re-search under B: must equal the stored (A) effort exactly.
+      let rd = attempt_task_g(t, d, [], [], pl, pre, g2)
+      if rd[1] != r1[1] { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": direct re-search under B effort " ++ str(rd[1]) ++ " != stored " ++ str(r1[1]) ++ " (a policy key affects the search!)\n"; let bad = bad + 1 }
+      if rd[0] == null and solved != 0 { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": direct re-search under B unsolved but stored solved\n"; let bad = bad + 1 }
+      if rd[0] != null and solved != 1 { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": direct re-search under B solved but stored unsolved\n"; let bad = bad + 1 }
+      if rd[0] != null and ser(rd[0]) != progser { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": direct re-search under B program differs from stored\n"; let bad = bad + 1 }
+    }
+    # negative control: under C (cap changed) the search-key replay must MISS.
+    let rc = crep_replay_search(d, i, g3, certs2, pre)
+    if rc != null { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": search-key change (cap) still replayed\n"; let bad = bad + 1 }
+    let out = out ++ "ok " ++ d ++ "/" ++ str(i) ++ " (" ++ t[0] ++ "): effort " ++ str(r1[1]) ++ " solved " ++ str(solved) ++ "\n"
+  }
+  if bad == 0 { return out ++ "CREP SEARCH-KEY CHECK PASS\n" }
+  return out ++ "CREP SEARCH-KEY CHECK FAIL: " ++ str(bad) ++ " problems\n"
+}
+
 skill check_full() -> Any {
   let g = default_genome()
   let pl = pools()
@@ -121,5 +203,6 @@ skill check_full() -> Any {
 
 skill main() -> Any {
   if arg(1) == "full" { return check_full() }
+  if arg(1) == "search" { return check_search() }
   return check_unit()
 }

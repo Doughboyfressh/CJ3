@@ -2704,12 +2704,15 @@ skill total_size(sols) -> Any {
 #     failures are recorded, and the night may invent at most one primitive from them (Stage 3).
 #   diffconst: 0 = no difference harvesting (the control); 1 = the constant difference between a
 #     task's own train pairs joins the attempt's constants (const-difference harvesting).
+#   rot: 0 = the rotation starts at the first domain; 0..7 cyclically shifts mind_domains().
+#   probek: 3 = probe tasks per use-domain in the effort probe.
+#   nearmiss: 1 = an unexpected failure is retried once; 0 = no near-miss retries.
 #   comp: 0 = the compositional practice tasks stay out of the life (the control); 1 = they join practice
 #     (comp_tasks, Stage 4 data), day-loop attempts on them are tracked, and the report goes to
 #     out/comp-report.txt (never the diary, which is the golden).
 skill default_genome() -> Any {
   return {"nightwords": 3, "dreams": 4, "attempts": 8, "realw": 2, "floor": 4, "maxsize": 8, "cap": 100000,
-    "fallback": 1, "days": 18, "prior": 0, "surprise": 0, "hyperfocus": 0, "monotropic": 1, "timing": 0, "shards": 4, "shardfail": -1, "hdpi": 0, "analogy": 0, "diffconst": 0, "comp": 0}
+    "fallback": 1, "days": 18, "prior": 0, "surprise": 0, "hyperfocus": 0, "monotropic": 1, "timing": 0, "shards": 4, "shardfail": -1, "hdpi": 0, "analogy": 0, "diffconst": 0, "comp": 0, "rot": 0, "probek": 3, "nearmiss": 1}
 }
 
 skill genome_text(g) -> Any {
@@ -2821,18 +2824,21 @@ skill effort_probe(lib, word, use_doms, probe) -> Any {
   let doms = keys(use_doms)
   if len(doms) == 0 { let doms = keys(tasks) }
   let doms = sort(doms)
+  let pk = g["probek"]
+  if pk == null { let pk = 3 }
   let probes = []
   for dd in doms {
     let n = 0
     for t in tasks[dd] {
-      if n < 3 and tried[t[0]] == null {
+      if n < pk and tried[t[0]] == null {
         let probes = append(probes, [dd, t])
         let n = n + 1
       }
     }
   }
-  if len(probes) == 0 { return [true, 0, 0, 0, 0, 0] }
+  if len(probes) == 0 { return [true, 0, 0, 0, 0, 0, []] }
   let lib_w = append(lib, word)
+  let details = []
   let sw = 0
   let s0 = 0
   let ew = 0
@@ -2852,10 +2858,15 @@ skill effort_probe(lib, word, use_doms, probe) -> Any {
     if a0[0] != null { let s0 = s0 + 1 }
     let ew = ew + aw[1]
     let e0 = e0 + a0[1]
+    let swi = 0
+    if aw[0] != null { let swi = 1 }
+    let s0i = 0
+    if a0[0] != null { let s0i = 1 }
+    let details = append(details, [dd, t[0], ser(word), swi, aw[1], s0i, a0[1]])
   }
   let keep = sw >= s0 and ew <= e0
   do tlog(probe["g"], "probe|" ++ str(ticks() - tp0) ++ "|" ++ str(sw) ++ "|" ++ str(s0) ++ "|" ++ str(ew) ++ "|" ++ str(e0) ++ "|" ++ str(keep))
-  return [keep, sw, s0, ew, e0, len(probes)]
+  return [keep, sw, s0, ew, e0, len(probes), details]
 }
 
 # rwt: how much a real memory outweighs a dream; floor: what a near-primitive word (size <= 3) must save;
@@ -2871,6 +2882,7 @@ skill effort_probe(lib, word, use_doms, probe) -> Any {
 skill learn_g(lib, sols, most, real, rwt, wfloor, doms, probe) -> Any {
   let added = []
   let rejected = []
+  let probes = []
   for step in range(0, most) {
     let base = weighted_size(sols, real, rwt)
     let best = null
@@ -2936,6 +2948,7 @@ skill learn_g(lib, sols, most, real, rwt, wfloor, doms, probe) -> Any {
           }
         }
         let pr = effort_probe(lib, best, bestdoms, probe)
+        let probes = probes ++ pr[6]
         if pr[0] == false {
           let rejected = append(rejected, [best[0], pr[1], pr[2], pr[3], pr[4], pr[5]])
           break
@@ -2949,7 +2962,7 @@ skill learn_g(lib, sols, most, real, rwt, wfloor, doms, probe) -> Any {
       let added = append(added, [idx, bestgain])
     }
   }
-  return [lib, sols, added, rejected]
+  return [lib, sols, added, rejected, probes]
 }
 
 # ---- HDPI night phase (Stage 4). One head-group, one candidate, all gates, at most one primitive per night.
@@ -2972,11 +2985,11 @@ skill hdpi_try_group(grp, lib, sols, real, doms, probe, g, pre) -> Any {
   if es[0][0] != "v" and es[0][0] != "q" and es[0][0] != "p" { let head = es[0][0] ++ "/" ++ es[0][1] }
   let where = head ++ " (" ++ str(len(grp)) ++ " residuals, " ++ str(len(keys(gdoms))) ++ " domains)"
   if len(holes) != 1 {
-    return [null, "  night: HDPI rejects " ++ where ++ ": AU has " ++ str(len(holes)) ++ " holes, need exactly 1\n"]
+    return [null, "  night: HDPI rejects " ++ where ++ ": AU has " ++ str(len(holes)) ++ " holes, need exactly 1\n", false, []]
   }
   let body = au_lift(term)
   if tsize(body) < 4 {
-    return [null, "  night: HDPI rejects " ++ where ++ ": body size " ++ str(tsize(body)) ++ " < 4\n"]
+    return [null, "  night: HDPI rejects " ++ where ++ ": body size " ++ str(tsize(body)) ++ " < 4\n", false, []]
   }
   # types must agree across the group: one first-param type (the p* output type), one return type
   let t0 = null
@@ -2992,14 +3005,14 @@ skill hdpi_try_group(grp, lib, sols, real, doms, probe, g, pre) -> Any {
     if rt == null { let rt = rty } else { if rty != rt { let types_ok = false } }
   }
   if types_ok == false {
-    return [null, "  night: HDPI rejects " ++ where ++ ": p* output types or return types disagree across the group\n"]
+    return [null, "  night: HDPI rejects " ++ where ++ ": p* output types or return types disagree across the group\n", false, []]
   }
   let hole = holes[0]
   let word = [body, t0 ++ "," ++ ttype(hole[1][0], lib), rt]
   let seen = {}
   for w in lib { let seen = put(seen, wkey(w), true) }
   if seen[wkey(word)] != null {
-    return [null, "  night: HDPI rejects " ++ where ++ ": word already in the library\n"]
+    return [null, "  night: HDPI rejects " ++ where ++ ": word already in the library\n", false, []]
   }
   # (a) exact verification of the word call on train+held+extra, per source task
   let idx = len(lib)
@@ -3014,7 +3027,7 @@ skill hdpi_try_group(grp, lib, sols, real, doms, probe, g, pre) -> Any {
       let okv = verify(call, exlists[ti], lib2, pre)
       let okv = release(m, [okv])[0]
       if okv == false {
-        return [null, "  night: HDPI rejects " ++ where ++ ": word call fails " ++ tiers[ti] ++ " verification on " ++ pr[0] ++ "\n"]
+        return [null, "  night: HDPI rejects " ++ where ++ ": word call fails " ++ tiers[ti] ++ " verification on " ++ pr[0] ++ "\n", false, []]
       }
     }
   }
@@ -3047,15 +3060,15 @@ skill hdpi_try_group(grp, lib, sols, real, doms, probe, g, pre) -> Any {
     let savetxt = savetxt ++ pair[0] ++ " " ++ str(pair[1])
   }
   if good < 1 {
-    return [null, "  night: HDPI rejects " ++ where ++ ": compression " ++ savetxt ++ " (need >= 1 in >= 1 domain)\n"]
+    return [null, "  night: HDPI rejects " ++ where ++ ": compression " ++ savetxt ++ " (need >= 1 in >= 1 domain)\n", false, []]
   }
   let broad = good >= 2
   # (d) the effort probe, unchanged
   let pr = effort_probe(lib, word, gdoms, probe)
   if pr[0] == false {
-    return [null, "  night: HDPI rejects " ++ where ++ ": probe rejects (solves " ++ str(pr[1]) ++ "/" ++ str(pr[5]) ++ " vs " ++ str(pr[2]) ++ "/" ++ str(pr[5]) ++ ", effort " ++ str(pr[3]) ++ " vs " ++ str(pr[4]) ++ ")\n"]
+    return [null, "  night: HDPI rejects " ++ where ++ ": probe rejects (solves " ++ str(pr[1]) ++ "/" ++ str(pr[5]) ++ " vs " ++ str(pr[2]) ++ "/" ++ str(pr[5]) ++ ", effort " ++ str(pr[3]) ++ " vs " ++ str(pr[4]) ++ ")\n", false, pr[6]]
   }
-  return [word, "", broad]
+  return [word, "", broad, pr[6]]
 }
 
 # at most one primitive per night, from the day's unconsumed failures. Order: (1) re-attempt failures with
@@ -3072,8 +3085,9 @@ skill hdpi_night(nstate, lib, active, sols, real, doms, probe, g) -> Any {
     let f = failures[nm]
     if f != null and used[nm] == null { let names = append(names, nm) }
   }
-  if len(names) == 0 { return [lib, active, nstate, ""] }
+  if len(names) == 0 { return [lib, active, nstate, "", []] }
   let diary = ""
+  let probes = []
   let pl = probe["pl"]
   let pre = probe["pre"]
   # (1) re-attempt with the post-learn_g library (new words awake: the night has not downscaled yet)
@@ -3099,7 +3113,7 @@ skill hdpi_night(nstate, lib, active, sols, real, doms, probe, g) -> Any {
   }
   let nstate = put(nstate, "used", used)
   if solved_n > 0 { let diary = diary ++ "  night: HDPI re-attempt: " ++ str(solved_n) ++ " failure(s) solved by new words, " ++ str(len(still)) ++ " still failing\n" }
-  if len(still) == 0 { return [lib, active, nstate, diary] }
+  if len(still) == 0 { return [lib, active, nstate, diary, probes] }
   # (2) residual search on what is left
   let pairs = []
   for nm in still {
@@ -3113,7 +3127,7 @@ skill hdpi_night(nstate, lib, active, sols, real, doms, probe, g) -> Any {
   if len(pairs) == 0 {
     let diary = diary ++ "  night: HDPI: no residuals found from " ++ str(len(still)) ++ " failure(s)\n"
     for nm in still { let used = put(used, nm, true) }
-    return [lib, active, put(nstate, "used", used), diary]
+    return [lib, active, put(nstate, "used", used), diary, probes]
   }
   let groups = {}
   let order = []
@@ -3136,6 +3150,7 @@ skill hdpi_night(nstate, lib, active, sols, real, doms, probe, g) -> Any {
     for pr in grp { let gdoms = put(gdoms, pr[1], true) }
     if len(grp) < 3 { continue }
     let tried = hdpi_try_group(grp, lib, sols, real, doms, probe, g, pre)
+    let probes = probes ++ tried[3]
     if tried[0] != null {
       let word = tried[0]
       let idx = len(lib)
@@ -3152,12 +3167,12 @@ skill hdpi_night(nstate, lib, active, sols, real, doms, probe, g) -> Any {
       let btxt = ""
       if tried[2] == false { let btxt = ", single-domain" }
       let diary = diary ++ "  night: HDPI word w" ++ str(idx) ++ "(a: " ++ word[1] ++ ") -> " ++ word[2] ++ " = " ++ show(word[0]) ++ " (from " ++ str(len(grp)) ++ " failures, " ++ join(dlist, ", ") ++ btxt ++ ")\n"
-      return [lib, active, nstate, diary]
+      return [lib, active, nstate, diary, probes]
     }
     let diary = diary ++ tried[1]
   }
   for nm in still { let used = put(used, nm, true) }
-  return [lib, active, put(nstate, "used", used), diary]
+  return [lib, active, put(nstate, "used", used), diary, probes]
 }
 
 # downscaling: how often each word is used by the episodes (and by other words that are used)
@@ -4113,12 +4128,104 @@ skill failures_line(nstate, day) -> Any {
   return "  failures today: " ++ str(total) ++ " (" ++ join(parts, "; ") ++ ")\n"
 }
 
-skill live(g, mem, tasks) -> Any {
+# ---- replay-dreaming trace (R0): one JSON record per line --------------------
+# The trace is the life's discovery tree. trace_write appends one record; a
+# record that does not round-trip through json_text/json_parse is dropped,
+# never trusted (the CREP discipline). Trace writing is append-only side
+# output: the diary (stdout) is untouched. Default off: no trace is written
+# unless the "__"-prefixed genome key "__trace_out" (a path) is set, so
+# the key never enters genome_text() or CREP keys. If the path is not
+# writable the trace is silently disabled for that life (write_file reports
+# the failure; rt_append_file does not, so the open is the check).
+skill trace_write(g, rec) -> Any {
+  if g["__trace_out"] == null { return null }
+  let line = json_text(rec)
+  let back = json_parse(line)
+  if back == null or back["k"] != rec["k"] { return null }
+  do rt_append_file(g["__trace_out"], line ++ "\n")
+  return null
+}
+
+# ser() text of a program, or "" for null (an unsolved attempt / no best).
+skill trace_prog(prog) -> Any {
+  if prog == null { return "" }
+  return ser(prog)
+}
+
+# non-empty lines of a multi-line text (save_lib / save_episodes output).
+# Stored as a list, never as one string: json_text does not escape, so a
+# newline inside a JSON string value would corrupt the one-record-per-line file.
+skill trace_text_lines(text) -> Any {
+  let out = []
+  if text == null { return out }
+  for ln in split(text, "\n") {
+    if ln != "" { let out = append(out, ln) }
+  }
+  return out
+}
+
+# episode records of a save_episodes text, parsed (one record per line).
+skill trace_ep_lines(text) -> Any {
+  let out = []
+  if text == null { return out }
+  for ln in split(text, "\n") {
+    if ln != "" {
+      let r = json_parse(ln)
+      if r != null { let out = append(out, r) }
+    }
+  }
+  return out
+}
+# ---- replay-dreaming outcome cache (R2): library-indexed ----------------------
+# An attempt's outcome is a pure function of its input tuple (solve() is
+# deterministic): (task, domain, search keys, lib, active, consts, counts,
+# __solved). The key is the canonical JSON of that tuple, versioned "cache-v1"
+# (bumped on ANY change to solve() / attempt_task_g / the curriculum / pools /
+# prelude / verify — the CREP contract). The search keys are the genome keys
+# that reach a with-library search: maxsize, cap, diffconst, analogy,
+# fallback (matters when the library is non-empty), prior (selects which
+# counts are in force). The pools/prelude are constant across lives, so they
+# are covered by the version, not the key. A record whose program does not
+# round-trip through ser/parse_at is never stored (the CREP rule).
+# The cache bundle is {"map": {key: [prog, total, best, transport]}, "hits": n,
+# "misses": n}. It lives in g["__cache"] (a "__" key: never in genome_text()
+# or CREP keys). A hit returns the recorded outcome at zero search cost; a
+# miss runs attempt_task_g at full cost and banks the outcome.
+skill cache_key(g, domain, task, lib, active, consts, counts) -> Any {
+  let solved = g["__solved"]
+  if solved == null { let solved = [] }
+  return json_canon({"v": "cache-v1", "maxsize": g["maxsize"], "cap": g["cap"], "diffconst": g["diffconst"], "analogy": g["analogy"], "fallback": g["fallback"], "prior": g["prior"], "d": domain, "t": task[0], "lib": trace_text_lines(save_lib(lib)), "active": active, "consts": consts, "counts": counts, "solved": solved})
+}
+
+# attempt_cached(cache, task, domain, lib, active, pl, pre, g) ->
+# [outcome, cache]. outcome is [prog, total, best, transport]
+# (attempt_task_g's shape). pl is the probe list [pl0, pl1, consts_dd, fc].
+skill attempt_cached(cache, task, domain, lib, active, pl, pre, g) -> Any {
+  let key = cache_key(g, domain, task, lib, active, pl[2], pl[3])
+  let hit = cache["map"][key]
+  if hit != null {
+    let cache = put(cache, "hits", cache["hits"] + 1)
+    return [hit, cache]
+  }
+  let r = attempt_task_g(task, domain, lib, active, pl, pre, g)
+  let cache = put(cache, "map", put(cache["map"], key, r))
+  let cache = put(cache, "misses", cache["misses"] + 1)
+  return [r, cache]
+}
+
+# ---- one life, chunked (replay-dreaming R1 / unification Stage 5): the setup.
+# live_state builds the explicit state record; live_day/live_night run one
+# day / one night over it. The bodies are verbatim live() code; only the
+# unpack/pack prologue/epilogue is new, so the diary is byte-identical.
+skill live_state(g, mem, tasks) -> Any {
   if g["surprise"] == null { let g = put(g, "surprise", 0) }
   if g["hyperfocus"] == null { let g = put(g, "hyperfocus", 0) }
   if g["monotropic"] == null { let g = put(g, "monotropic", 1) }
   if g["lp"] == null { let g = put(g, "lp", 0) }
   if g["retrieval"] == null { let g = put(g, "retrieval", 0) }
+  if g["rot"] == null { let g = put(g, "rot", 0) }
+  if g["probek"] == null { let g = put(g, "probek", 3) }
+  if g["nearmiss"] == null { let g = put(g, "nearmiss", 1) }
   let t_setup = ticks()
   let pl = pools()
   let pre = prelude()
@@ -4247,8 +4354,8 @@ skill live(g, mem, tasks) -> Any {
     }
   }
   # gated rotation: the fixed order in which domains take their turns. A domain is
-  # never picked because a score went up.
-  let rot = 0
+  # never picked because a score went up. The rotation starts at g["rot"] (0..7).
+  let rot = g["rot"]
   # near-misses waiting for their one retry, as [domain, task] pairs, and the names
   # that have already had that retry (at most one retry per task, ever)
   let nearmiss = []
@@ -4274,7 +4381,167 @@ skill live(g, mem, tasks) -> Any {
     }
   }
   let comp_tried = {}
-  for day in range(1, g["days"] + 1) {
+  # the trace opens here (after every setup step, so lib0/epi0 are the true
+  # starting state): the meta record, then one record per day/night/attempt.
+  if g["__trace_out"] != null {
+    if write_file(g["__trace_out"], "") == null { let g = put(g, "__trace_out", null) }
+  }
+  if g["__trace_out"] != null {
+    let curr = "full"
+    if len(tasks["numbers"]) == 8 and len(tasks["lists"]) == 8 { let curr = "half" }
+    do trace_write(g, {"k": "meta", "genome": trace_text_lines(genome_text(g)), "days": g["days"], "curriculum": curr, "seed": 12345, "trace": "trace-v1", "lib0": trace_text_lines(save_lib(lib)), "epi0": trace_ep_lines(save_episodes(episodes, taskdom, task_tried, task_won, episode_age, episode_retrieved))})
+  }
+  return {"g": g,
+    "mem": mem,
+    "tasks": tasks,
+    "pl": pl,
+    "pre": pre,
+    "lib": lib,
+    "domains": domains,
+    "active": active,
+    "taskdom": taskdom,
+    "nstate": nstate,
+    "dreaming": dreaming,
+    "seed": seed,
+    "dreamt": dreamt,
+    "work": work,
+    "episodes": episodes,
+    "episode_age": episode_age,
+    "episode_retrieved": episode_retrieved,
+    "tried": tried,
+    "won": won,
+    "progress": progress,
+    "lp": lp,
+    "next_at": next_at,
+    "consts": consts,
+    "fcounts": fcounts,
+    "sigof": sigof,
+    "sigcounts": sigcounts,
+    "out": out,
+    "surprises": surprises,
+    "task_tried": task_tried,
+    "task_won": task_won,
+    "predictions": predictions,
+    "pred_expected_success": pred_expected_success,
+    "pred_expected_failure": pred_expected_failure,
+    "pred_uncertain": pred_uncertain,
+    "pred_abs_err": pred_abs_err,
+    "surprise_success": surprise_success,
+    "surprise_failure": surprise_failure,
+    "surprise_granted": surprise_granted,
+    "surprise_consumed": surprise_consumed,
+    "surprise_retries": surprise_retries,
+    "surprise_retry_work": surprise_retry_work,
+    "surprise_retry_won": surprise_retry_won,
+    "hyper_days": hyper_days,
+    "hyper_unknown_days": hyper_unknown_days,
+    "hyper_granted": hyper_granted,
+    "hyper_consumed": hyper_consumed,
+    "hyper_cap_days": hyper_cap_days,
+    "hyper_cut_bound_days": hyper_cut_bound_days,
+    "mono_days": mono_days,
+    "inter_days": inter_days,
+    "domain_switches": domain_switches,
+    "domains_touched": domains_touched,
+    "queue_gt_budget_days": queue_gt_budget_days,
+    "cap_bound_searches": cap_bound_searches,
+    "cap_over_base_searches": cap_over_base_searches,
+    "ana_tried": ana_tried,
+    "ana_won": ana_won,
+    "ana_by": ana_by,
+    "retrieval_tried": retrieval_tried,
+    "retrieval_won": retrieval_won,
+    "retrieval_failed": retrieval_failed,
+    "rested": rested,
+    "rewrites": rewrites,
+    "applied": applied,
+    "taught_rewrites": taught_rewrites,
+    "taught_seen": taught_seen,
+    "rot": rot,
+    "nearmiss": nearmiss,
+    "nm_done": nm_done,
+    "comp_set": comp_set,
+    "comp_tried": comp_tried}
+}
+
+# one day of a life over the explicit state record. Returns the updated state.
+# The day's domain/idle are handed to the night as day_d/day_idle.
+skill live_day(st, day) -> Any {
+  let g = st["g"]
+  let rot_before = st["rot"]
+  let next_at_before = st["next_at"]
+  let mem = st["mem"]
+  let tasks = st["tasks"]
+  let pl = st["pl"]
+  let pre = st["pre"]
+  let lib = st["lib"]
+  let domains = st["domains"]
+  let active = st["active"]
+  let taskdom = st["taskdom"]
+  let nstate = st["nstate"]
+  let dreaming = st["dreaming"]
+  let seed = st["seed"]
+  let dreamt = st["dreamt"]
+  let work = st["work"]
+  let episodes = st["episodes"]
+  let episode_age = st["episode_age"]
+  let episode_retrieved = st["episode_retrieved"]
+  let tried = st["tried"]
+  let won = st["won"]
+  let progress = st["progress"]
+  let lp = st["lp"]
+  let next_at = st["next_at"]
+  let consts = st["consts"]
+  let fcounts = st["fcounts"]
+  let sigof = st["sigof"]
+  let sigcounts = st["sigcounts"]
+  let out = st["out"]
+  let surprises = st["surprises"]
+  let task_tried = st["task_tried"]
+  let task_won = st["task_won"]
+  let predictions = st["predictions"]
+  let pred_expected_success = st["pred_expected_success"]
+  let pred_expected_failure = st["pred_expected_failure"]
+  let pred_uncertain = st["pred_uncertain"]
+  let pred_abs_err = st["pred_abs_err"]
+  let surprise_success = st["surprise_success"]
+  let surprise_failure = st["surprise_failure"]
+  let surprise_granted = st["surprise_granted"]
+  let surprise_consumed = st["surprise_consumed"]
+  let surprise_retries = st["surprise_retries"]
+  let surprise_retry_work = st["surprise_retry_work"]
+  let surprise_retry_won = st["surprise_retry_won"]
+  let hyper_days = st["hyper_days"]
+  let hyper_unknown_days = st["hyper_unknown_days"]
+  let hyper_granted = st["hyper_granted"]
+  let hyper_consumed = st["hyper_consumed"]
+  let hyper_cap_days = st["hyper_cap_days"]
+  let hyper_cut_bound_days = st["hyper_cut_bound_days"]
+  let mono_days = st["mono_days"]
+  let inter_days = st["inter_days"]
+  let domain_switches = st["domain_switches"]
+  let domains_touched = st["domains_touched"]
+  let queue_gt_budget_days = st["queue_gt_budget_days"]
+  let cap_bound_searches = st["cap_bound_searches"]
+  let cap_over_base_searches = st["cap_over_base_searches"]
+  let ana_tried = st["ana_tried"]
+  let ana_won = st["ana_won"]
+  let ana_by = st["ana_by"]
+  let retrieval_tried = st["retrieval_tried"]
+  let retrieval_won = st["retrieval_won"]
+  let retrieval_failed = st["retrieval_failed"]
+  let rested = st["rested"]
+  let rewrites = st["rewrites"]
+  let applied = st["applied"]
+  let taught_rewrites = st["taught_rewrites"]
+  let taught_seen = st["taught_seen"]
+  let rot = st["rot"]
+  let nearmiss = st["nearmiss"]
+  let nm_done = st["nm_done"]
+  let comp_set = st["comp_set"]
+  let comp_tried = st["comp_tried"]
+  let d = st["day_d"]
+  let idle = st["day_idle"]
     do tlog(g, "phase|day " ++ str(day) ++ " start|" ++ str(ticks()))
     # the day's domain: the next domain in fixed rotation order that still has
     # unsolved practice tasks. Learning progress and raw gain are measurements
@@ -4378,7 +4645,14 @@ skill live(g, mem, tasks) -> Any {
         if g["prior"] == 1 { let fc = fcounts[dd] }
         if g["prior"] == 2 { let fc = ["bysig", sigcounts] }
         let ta0 = ticks()
-        let r = attempt_task_g(t, dd, lib, active[dd], [pl[0], pl[1], consts[dd], fc], pre, day_g)
+        let r = null
+        if g["__cache"] == null {
+          let r = attempt_task_g(t, dd, lib, active[dd], [pl[0], pl[1], consts[dd], fc], pre, day_g)
+        } else {
+          let cr = attempt_cached(g["__cache"], t, dd, lib, active[dd], [pl[0], pl[1], consts[dd], fc], pre, day_g)
+          let r = cr[0]
+          let g = put(g, "__cache", cr[1])
+        }
         do tlog(g, "attempt|" ++ str(day) ++ "|" ++ dd ++ "|" ++ t[0] ++ "|" ++ str(r[1]) ++ "|" ++ str(ticks() - ta0))
         let work = work + r[1]
         if r[3] != null and r[3] >= 1 {
@@ -4393,6 +4667,7 @@ skill live(g, mem, tasks) -> Any {
         let tried = put(tried, dd, tried[dd] + 1)
         let task_tried = put(task_tried, t[0], tt + 1)
         let got = r[0] != null
+        do trace_write(g, {"k": "attempt", "day": day, "domain": dd, "task": t[0], "p": p, "got": got, "prog": trace_prog(r[0]), "effort": r[1], "best": trace_prog(r[2]), "transport": r[3], "lib_night": day - 1, "solved_prefix": gained})
         if got { let pred_abs_err = pred_abs_err + (1000 - p) } else { let pred_abs_err = pred_abs_err + p }
         # HDPI input (Stage 0): a failed day-loop attempt is kept -- its best program, distance and effort --
         # so the night can mine it. Only day-loop practice attempts are recorded: never-practised, frontier
@@ -4413,7 +4688,7 @@ skill live(g, mem, tasks) -> Any {
         if unexpected {
           let surprises = surprises + 1
           if got { let surprise_success = surprise_success + 1 } else { let surprise_failure = surprise_failure + 1 }
-          if got == false and nm_done[t[0]] == null {
+          if got == false and g["nearmiss"] == 1 and nm_done[t[0]] == null {
             let nearmiss = append(nearmiss, [dd, t])
             let nm_done = put(nm_done, t[0], true)
           }
@@ -4522,6 +4797,165 @@ skill live(g, mem, tasks) -> Any {
         }
       }
     }
+    let qnames = []
+    for q in queue { let qnames = append(qnames, [q[0], q[1][0]]) }
+    do trace_write(g, {"k": "day", "day": day, "domain": d, "rot_before": rot_before, "rot_after": rot, "next_at_before": next_at_before, "next_at_after": next_at, "queue": qnames, "budget": budget, "attempts": attempts, "gained": gained, "habits": habits})
+  let st = put(st, "g", g)
+  let st = put(st, "mem", mem)
+  let st = put(st, "tasks", tasks)
+  let st = put(st, "pl", pl)
+  let st = put(st, "pre", pre)
+  let st = put(st, "lib", lib)
+  let st = put(st, "domains", domains)
+  let st = put(st, "active", active)
+  let st = put(st, "taskdom", taskdom)
+  let st = put(st, "nstate", nstate)
+  let st = put(st, "dreaming", dreaming)
+  let st = put(st, "seed", seed)
+  let st = put(st, "dreamt", dreamt)
+  let st = put(st, "work", work)
+  let st = put(st, "episodes", episodes)
+  let st = put(st, "episode_age", episode_age)
+  let st = put(st, "episode_retrieved", episode_retrieved)
+  let st = put(st, "tried", tried)
+  let st = put(st, "won", won)
+  let st = put(st, "progress", progress)
+  let st = put(st, "lp", lp)
+  let st = put(st, "next_at", next_at)
+  let st = put(st, "consts", consts)
+  let st = put(st, "fcounts", fcounts)
+  let st = put(st, "sigof", sigof)
+  let st = put(st, "sigcounts", sigcounts)
+  let st = put(st, "out", out)
+  let st = put(st, "surprises", surprises)
+  let st = put(st, "task_tried", task_tried)
+  let st = put(st, "task_won", task_won)
+  let st = put(st, "predictions", predictions)
+  let st = put(st, "pred_expected_success", pred_expected_success)
+  let st = put(st, "pred_expected_failure", pred_expected_failure)
+  let st = put(st, "pred_uncertain", pred_uncertain)
+  let st = put(st, "pred_abs_err", pred_abs_err)
+  let st = put(st, "surprise_success", surprise_success)
+  let st = put(st, "surprise_failure", surprise_failure)
+  let st = put(st, "surprise_granted", surprise_granted)
+  let st = put(st, "surprise_consumed", surprise_consumed)
+  let st = put(st, "surprise_retries", surprise_retries)
+  let st = put(st, "surprise_retry_work", surprise_retry_work)
+  let st = put(st, "surprise_retry_won", surprise_retry_won)
+  let st = put(st, "hyper_days", hyper_days)
+  let st = put(st, "hyper_unknown_days", hyper_unknown_days)
+  let st = put(st, "hyper_granted", hyper_granted)
+  let st = put(st, "hyper_consumed", hyper_consumed)
+  let st = put(st, "hyper_cap_days", hyper_cap_days)
+  let st = put(st, "hyper_cut_bound_days", hyper_cut_bound_days)
+  let st = put(st, "mono_days", mono_days)
+  let st = put(st, "inter_days", inter_days)
+  let st = put(st, "domain_switches", domain_switches)
+  let st = put(st, "domains_touched", domains_touched)
+  let st = put(st, "queue_gt_budget_days", queue_gt_budget_days)
+  let st = put(st, "cap_bound_searches", cap_bound_searches)
+  let st = put(st, "cap_over_base_searches", cap_over_base_searches)
+  let st = put(st, "ana_tried", ana_tried)
+  let st = put(st, "ana_won", ana_won)
+  let st = put(st, "ana_by", ana_by)
+  let st = put(st, "retrieval_tried", retrieval_tried)
+  let st = put(st, "retrieval_won", retrieval_won)
+  let st = put(st, "retrieval_failed", retrieval_failed)
+  let st = put(st, "rested", rested)
+  let st = put(st, "rewrites", rewrites)
+  let st = put(st, "applied", applied)
+  let st = put(st, "taught_rewrites", taught_rewrites)
+  let st = put(st, "taught_seen", taught_seen)
+  let st = put(st, "rot", rot)
+  let st = put(st, "nearmiss", nearmiss)
+  let st = put(st, "nm_done", nm_done)
+  let st = put(st, "comp_set", comp_set)
+  let st = put(st, "comp_tried", comp_tried)
+  let st = put(st, "day_d", d)
+  let st = put(st, "day_idle", idle)
+  return st
+}
+
+# one night of a life over the explicit state record. Returns the updated state.
+skill live_night(st, day) -> Any {
+  let g = st["g"]
+  let night_lib_before = save_lib(st["lib"])
+  let night_sols_text = save_episodes(st["episodes"], st["taskdom"], st["task_tried"], st["task_won"], st["episode_age"], st["episode_retrieved"])
+  let night_hdpi = ""
+  let dream_pairs = []
+  let awake_counts = {}
+  let mem = st["mem"]
+  let tasks = st["tasks"]
+  let pl = st["pl"]
+  let pre = st["pre"]
+  let lib = st["lib"]
+  let domains = st["domains"]
+  let active = st["active"]
+  let taskdom = st["taskdom"]
+  let nstate = st["nstate"]
+  let dreaming = st["dreaming"]
+  let seed = st["seed"]
+  let dreamt = st["dreamt"]
+  let work = st["work"]
+  let episodes = st["episodes"]
+  let episode_age = st["episode_age"]
+  let episode_retrieved = st["episode_retrieved"]
+  let tried = st["tried"]
+  let won = st["won"]
+  let progress = st["progress"]
+  let lp = st["lp"]
+  let next_at = st["next_at"]
+  let consts = st["consts"]
+  let fcounts = st["fcounts"]
+  let sigof = st["sigof"]
+  let sigcounts = st["sigcounts"]
+  let out = st["out"]
+  let surprises = st["surprises"]
+  let task_tried = st["task_tried"]
+  let task_won = st["task_won"]
+  let predictions = st["predictions"]
+  let pred_expected_success = st["pred_expected_success"]
+  let pred_expected_failure = st["pred_expected_failure"]
+  let pred_uncertain = st["pred_uncertain"]
+  let pred_abs_err = st["pred_abs_err"]
+  let surprise_success = st["surprise_success"]
+  let surprise_failure = st["surprise_failure"]
+  let surprise_granted = st["surprise_granted"]
+  let surprise_consumed = st["surprise_consumed"]
+  let surprise_retries = st["surprise_retries"]
+  let surprise_retry_work = st["surprise_retry_work"]
+  let surprise_retry_won = st["surprise_retry_won"]
+  let hyper_days = st["hyper_days"]
+  let hyper_unknown_days = st["hyper_unknown_days"]
+  let hyper_granted = st["hyper_granted"]
+  let hyper_consumed = st["hyper_consumed"]
+  let hyper_cap_days = st["hyper_cap_days"]
+  let hyper_cut_bound_days = st["hyper_cut_bound_days"]
+  let mono_days = st["mono_days"]
+  let inter_days = st["inter_days"]
+  let domain_switches = st["domain_switches"]
+  let domains_touched = st["domains_touched"]
+  let queue_gt_budget_days = st["queue_gt_budget_days"]
+  let cap_bound_searches = st["cap_bound_searches"]
+  let cap_over_base_searches = st["cap_over_base_searches"]
+  let ana_tried = st["ana_tried"]
+  let ana_won = st["ana_won"]
+  let ana_by = st["ana_by"]
+  let retrieval_tried = st["retrieval_tried"]
+  let retrieval_won = st["retrieval_won"]
+  let retrieval_failed = st["retrieval_failed"]
+  let rested = st["rested"]
+  let rewrites = st["rewrites"]
+  let applied = st["applied"]
+  let taught_rewrites = st["taught_rewrites"]
+  let taught_seen = st["taught_seen"]
+  let rot = st["rot"]
+  let nearmiss = st["nearmiss"]
+  let nm_done = st["nm_done"]
+  let comp_set = st["comp_set"]
+  let comp_tried = st["comp_tried"]
+  let d = st["day_d"]
+  let idle = st["day_idle"]
     # night: replay every episode together, learn words, then downscale
     let names = keys(episodes)
     let sols = []
@@ -4549,6 +4983,9 @@ skill live(g, mem, tasks) -> Any {
     let probe = {"tasks": tasks, "tried": task_tried, "active": active, "pl": pl, "pre": pre, "g": g, "consts": consts, "fcounts": fcounts, "sigcounts": sigcounts}
     let tl0 = ticks()
     let l = learn_g(lib, sols, nw, real, g["realw"], g["floor"], doms, probe)
+    let night_added = l[2]
+    let night_rejected = l[3]
+    let night_probes = l[4]
     do tlog(g, "phase|learn " ++ str(day) ++ "|" ++ str(ticks() - tl0))
     let lib = l[0]
     for a in l[2] {
@@ -4566,6 +5003,8 @@ skill live(g, mem, tasks) -> Any {
       let active = hr[1]
       let nstate = hr[2]
       let out = out ++ hr[3]
+      let night_hdpi = hr[3]
+      let night_probes = night_probes ++ hr[4]
     }
     # replay: every memory is re-expressed with every word Pi has, so a dormant word whose pattern appears again
     # in what Pi knows is strengthened back to awake (downscaling is reversible, as in the brain)
@@ -4594,6 +5033,7 @@ skill live(g, mem, tasks) -> Any {
       for x in aw {
         if x { let on = on + 1 }
       }
+      let awake_counts = put(awake_counts, dd, on)
       let notes = append(notes, dd ++ " " ++ str(on))
     }
     if idle == false { let out = out ++ "  night: awake words -- " ++ join(notes, ", ") ++ " (of " ++ str(len(lib)) ++ ")\n" }
@@ -4610,6 +5050,7 @@ skill live(g, mem, tasks) -> Any {
         let r = dream(dd, lib, active[dd], pl, pre, known, seed, g["dreams"])
         let seed = r[1]
         for e in r[0] {
+          let dream_pairs = append(dream_pairs, [dd, e[0]])
           let episodes = put(episodes, e[0], e[1])
           let taskdom = put(taskdom, e[0], dd)
           let known = put(known, e[0], true)
@@ -4677,8 +5118,16 @@ skill live(g, mem, tasks) -> Any {
           let fc = null
           if g["prior"] == 1 { let fc = fcounts[dd] }
           if g["prior"] == 2 { let fc = ["bysig", sigcounts] }
-          let rr = attempt_task_g(tk, dd, lib, active[dd], [pl[0], pl[1], consts[dd], fc], pre, g)
+          let rr = null
+          if g["__cache"] == null {
+            let rr = attempt_task_g(tk, dd, lib, active[dd], [pl[0], pl[1], consts[dd], fc], pre, g)
+          } else {
+            let cr = attempt_cached(g["__cache"], tk, dd, lib, active[dd], [pl[0], pl[1], consts[dd], fc], pre, g)
+            let rr = cr[0]
+            let g = put(g, "__cache", cr[1])
+          }
           let work = work + rr[1]
+          do trace_write(g, {"k": "retrieval", "day": day, "task": best, "won": rr[0] != null, "effort": rr[1], "prog": trace_prog(rr[0])})
           let retrieval_tried = retrieval_tried + 1
           if rr[0] != null {
             let episodes = put(episodes, best, rr[0])
@@ -4701,26 +5150,98 @@ skill live(g, mem, tasks) -> Any {
     }
     if mem != null { do write_file(mem, save_lib(lib)) }
     if g["__epi_out"] != null { do write_file(g["__epi_out"], save_episodes(episodes, taskdom, task_tried, task_won, episode_age, episode_retrieved)) }
+    do trace_write(g, {"k": "night", "day": day, "lib_before": trace_text_lines(night_lib_before), "lib_after": trace_text_lines(save_lib(lib)), "sols": trace_ep_lines(night_sols_text), "episodes": trace_ep_lines(save_episodes(episodes, taskdom, task_tried, task_won, episode_age, episode_retrieved)), "added": night_added, "rejected": night_rejected, "hdpi": night_hdpi, "dreams": dream_pairs, "awake": awake_counts, "consts": consts, "active": active, "fcounts": fcounts, "sigcounts": sigcounts, "next_at": next_at, "rot": rot, "seed": seed, "probes": night_probes})
+  let st = put(st, "g", g)
+  let st = put(st, "mem", mem)
+  let st = put(st, "tasks", tasks)
+  let st = put(st, "pl", pl)
+  let st = put(st, "pre", pre)
+  let st = put(st, "lib", lib)
+  let st = put(st, "domains", domains)
+  let st = put(st, "active", active)
+  let st = put(st, "taskdom", taskdom)
+  let st = put(st, "nstate", nstate)
+  let st = put(st, "dreaming", dreaming)
+  let st = put(st, "seed", seed)
+  let st = put(st, "dreamt", dreamt)
+  let st = put(st, "work", work)
+  let st = put(st, "episodes", episodes)
+  let st = put(st, "episode_age", episode_age)
+  let st = put(st, "episode_retrieved", episode_retrieved)
+  let st = put(st, "tried", tried)
+  let st = put(st, "won", won)
+  let st = put(st, "progress", progress)
+  let st = put(st, "lp", lp)
+  let st = put(st, "next_at", next_at)
+  let st = put(st, "consts", consts)
+  let st = put(st, "fcounts", fcounts)
+  let st = put(st, "sigof", sigof)
+  let st = put(st, "sigcounts", sigcounts)
+  let st = put(st, "out", out)
+  let st = put(st, "surprises", surprises)
+  let st = put(st, "task_tried", task_tried)
+  let st = put(st, "task_won", task_won)
+  let st = put(st, "predictions", predictions)
+  let st = put(st, "pred_expected_success", pred_expected_success)
+  let st = put(st, "pred_expected_failure", pred_expected_failure)
+  let st = put(st, "pred_uncertain", pred_uncertain)
+  let st = put(st, "pred_abs_err", pred_abs_err)
+  let st = put(st, "surprise_success", surprise_success)
+  let st = put(st, "surprise_failure", surprise_failure)
+  let st = put(st, "surprise_granted", surprise_granted)
+  let st = put(st, "surprise_consumed", surprise_consumed)
+  let st = put(st, "surprise_retries", surprise_retries)
+  let st = put(st, "surprise_retry_work", surprise_retry_work)
+  let st = put(st, "surprise_retry_won", surprise_retry_won)
+  let st = put(st, "hyper_days", hyper_days)
+  let st = put(st, "hyper_unknown_days", hyper_unknown_days)
+  let st = put(st, "hyper_granted", hyper_granted)
+  let st = put(st, "hyper_consumed", hyper_consumed)
+  let st = put(st, "hyper_cap_days", hyper_cap_days)
+  let st = put(st, "hyper_cut_bound_days", hyper_cut_bound_days)
+  let st = put(st, "mono_days", mono_days)
+  let st = put(st, "inter_days", inter_days)
+  let st = put(st, "domain_switches", domain_switches)
+  let st = put(st, "domains_touched", domains_touched)
+  let st = put(st, "queue_gt_budget_days", queue_gt_budget_days)
+  let st = put(st, "cap_bound_searches", cap_bound_searches)
+  let st = put(st, "cap_over_base_searches", cap_over_base_searches)
+  let st = put(st, "ana_tried", ana_tried)
+  let st = put(st, "ana_won", ana_won)
+  let st = put(st, "ana_by", ana_by)
+  let st = put(st, "retrieval_tried", retrieval_tried)
+  let st = put(st, "retrieval_won", retrieval_won)
+  let st = put(st, "retrieval_failed", retrieval_failed)
+  let st = put(st, "rested", rested)
+  let st = put(st, "rewrites", rewrites)
+  let st = put(st, "applied", applied)
+  let st = put(st, "taught_rewrites", taught_rewrites)
+  let st = put(st, "taught_seen", taught_seen)
+  let st = put(st, "rot", rot)
+  let st = put(st, "nearmiss", nearmiss)
+  let st = put(st, "nm_done", nm_done)
+  let st = put(st, "comp_set", comp_set)
+  let st = put(st, "comp_tried", comp_tried)
+  let st = put(st, "day_d", d)
+  let st = put(st, "day_idle", idle)
+  return st
+}
+
+# one life: a thin wrapper over live_state/live_day/live_night. The return
+# record is exactly live()'s old return.
+skill live(g, mem, tasks) -> Any {
+  let st = live_state(g, mem, tasks)
+  for day in range(1, st["g"]["days"] + 1) {
+    let st = live_day(st, day)
+    let st = live_night(st, day)
   }
-  let out = out ++ "surprises (clear prediction errors): " ++ str(surprises) ++ "\n"
+  let out = st["out"] ++ "surprises (clear prediction errors): " ++ str(st["surprises"]) ++ "\n"
   let mean_err = 0
-  if predictions > 0 { let mean_err = pred_abs_err // predictions }
-  let triggers = {"predictions": predictions, "pred_expected_success": pred_expected_success,
-    "pred_expected_failure": pred_expected_failure, "pred_uncertain": pred_uncertain,
-    "pred_mean_abs_err": mean_err, "surprises": surprises, "surprise_success": surprise_success,
-    "surprise_failure": surprise_failure, "surprise_granted": surprise_granted,
-    "surprise_consumed": surprise_consumed, "surprise_retries": surprise_retries,
-    "surprise_retry_work": surprise_retry_work, "surprise_retry_won": surprise_retry_won,
-    "hyper_days": hyper_days, "hyper_unknown_days": hyper_unknown_days, "hyper_granted": hyper_granted,
-    "hyper_consumed": hyper_consumed, "hyper_cap_days": hyper_cap_days,
-    "hyper_cut_bound_days": hyper_cut_bound_days, "mono_days": mono_days, "inter_days": inter_days,
-    "domain_switches": domain_switches, "domains_touched": domains_touched,
-    "queue_gt_budget_days": queue_gt_budget_days, "cap_bound_searches": cap_bound_searches,
-    "cap_over_base_searches": cap_over_base_searches,
-    "retrieval_tried": retrieval_tried, "retrieval_won": retrieval_won,
-    "retrieval_failed": retrieval_failed}
+  if st["predictions"] > 0 { let mean_err = st["pred_abs_err"] // st["predictions"] }
+  let triggers = {"predictions": st["predictions"], "pred_expected_success": st["pred_expected_success"], "pred_expected_failure": st["pred_expected_failure"], "pred_uncertain": st["pred_uncertain"], "pred_mean_abs_err": mean_err, "surprises": st["surprises"], "surprise_success": st["surprise_success"], "surprise_failure": st["surprise_failure"], "surprise_granted": st["surprise_granted"], "surprise_consumed": st["surprise_consumed"], "surprise_retries": st["surprise_retries"], "surprise_retry_work": st["surprise_retry_work"], "surprise_retry_won": st["surprise_retry_won"], "hyper_days": st["hyper_days"], "hyper_unknown_days": st["hyper_unknown_days"], "hyper_granted": st["hyper_granted"], "hyper_consumed": st["hyper_consumed"], "hyper_cap_days": st["hyper_cap_days"], "hyper_cut_bound_days": st["hyper_cut_bound_days"], "mono_days": st["mono_days"], "inter_days": st["inter_days"], "domain_switches": st["domain_switches"], "domains_touched": st["domains_touched"], "queue_gt_budget_days": st["queue_gt_budget_days"], "cap_bound_searches": st["cap_bound_searches"], "cap_over_base_searches": st["cap_over_base_searches"], "retrieval_tried": st["retrieval_tried"], "retrieval_won": st["retrieval_won"], "retrieval_failed": st["retrieval_failed"]}
   let out = out ++ "gene triggers: " ++ trigger_text(triggers) ++ "\n"
-  return {"out": out, "lib": lib, "active": active, "consts": consts, "episodes": episodes, "work": work, "pl": pl, "pre": pre, "counts": prior_counts(g, fcounts, sigcounts), "taskdom": taskdom, "triggers": triggers, "solved": solved_list(episodes, taskdom, sigof), "analogy": {"tried": ana_tried, "won": ana_won, "by": ana_by}, "comp_tried": comp_tried}
+  do trace_write(st["g"], {"k": "final", "lib": trace_text_lines(save_lib(st["lib"])), "active": st["active"], "consts": st["consts"], "counts": prior_counts(st["g"], st["fcounts"], st["sigcounts"]), "triggers": triggers, "solved": solved_list(st["episodes"], st["taskdom"], st["sigof"]), "work": st["work"]})
+  return {"out": out, "lib": st["lib"], "active": st["active"], "consts": st["consts"], "episodes": st["episodes"], "work": st["work"], "pl": st["pl"], "pre": st["pre"], "counts": prior_counts(st["g"], st["fcounts"], st["sigcounts"]), "taskdom": st["taskdom"], "triggers": triggers, "solved": solved_list(st["episodes"], st["taskdom"], st["sigof"]), "analogy": {"tried": st["ana_tried"], "won": st["ana_won"], "by": st["ana_by"]}, "comp_tried": st["comp_tried"]}
 }
 
 # the experience passed to searches: the learned counts, or none when the genome turns guided search off

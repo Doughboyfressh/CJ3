@@ -1,0 +1,82 @@
+# replay: replays a recorded life under a candidate policy (replay-dreaming).
+#
+#   out/replay [trace-file] [genome-file] [mode] [diary-file]
+# No args (the suite form): replay the committed fixture trace
+# (examples/native/golden/replay-trace.txt) with its own recorded genome (the
+# deployed policy) and print the replayed diary + final library. The suite's
+# golden (replay.out) is that output: the replay reproduces the recorded life.
+#   mode "print" (default): print the replayed diary + final library.
+#   mode "check": as print, plus compare the replayed diary against the
+#     recorded diary file (arg 4) and the replayed final state against the
+#     trace's final record; print REPLAY PROOF: PASS/FAIL.
+#   mode "dream": the full dream phase (R3; not built yet).
+# The locked test is never read here. No reward: the comparison is
+# judge_verdict (replay_compare), never a scalar.
+import "../../src/pi/replay.pi"
+
+skill main() -> Any {
+  let mode = arg(3)
+  if mode == null { let mode = "print" }
+  # dream mode (R3): the pool is the profile's banked traces when arg(1) is
+  # "pool" (the chat phrase's form); the genome is arg(2) (the profile
+  # genome). Handled before the single-trace load, which would reject "pool".
+  if mode == "dream" and arg(1) == "pool" {
+    let cand = null
+    if arg(2) != null { let cand = genome_of(read_file(arg(2))) }
+    if cand == null { return "replay: dream needs a genome file (arg 2)" }
+    return replay_dream(replay_pool_load(), cand)
+  }
+  let tpath = arg(1)
+  if tpath == null { let tpath = "examples/native/golden/replay-trace.txt" }
+  let trace = trace_read(tpath)
+  if trace["meta"] == null { return "replay: cannot read trace " ++ tpath }
+  # the candidate: a genome file, or the trace's own recorded genome (the
+  # deployed policy — the R1 proof replays the deployed policy on its own trace).
+  let cand = null
+  if arg(2) != null { let cand = genome_of(read_file(arg(2))) }
+  if cand == null { let cand = genome_of(join(trace["meta"]["genome"], "\n")) }
+  if mode == "dream" {
+    # the dream phase (R3) on a single named trace: the pool is that trace.
+    # The dream deploys the winner (or reports no winner) and returns its log.
+    return replay_dream([trace], cand)
+  }
+  let r = replay_life(trace, cand)
+  if r[0] == null { return "replay: walk failed at " ++ str(r[5]) }
+  let out = r[0] ++ "final library:\n" ++ save_lib(r[1]["lib"]) ++ "\n"
+  if mode != "check" { return out }
+  # check: the replayed diary must be the recorded diary's live portion (the
+  # recorded diary is the live prints + the live out + "what Pi knows" + the
+  # eval, so the replayed diary is the live part's prefix once the live
+  # prints are stripped), and the replayed final state must match the trace's
+  # final record field by field.
+  let diary = null
+  if arg(4) != null { let diary = replay_live_part(read_file(arg(4))) }
+  let ok = true
+  let why = ""
+  if diary == null {
+    let ok = false
+    let why = "no recorded diary file"
+  } else if slice(diary, 0, len(r[0])) != r[0] {
+    let ok = false
+    let why = "replayed diary is not the recorded diary's prefix"
+  }
+  if ok and r[5] != null {
+    let ok = false
+    let why = "checkpoint diverged at day " ++ str(r[5][0]) ++ " " ++ r[5][1] ++ " " ++ r[5][2]
+  }
+  if ok {
+    let fin = trace["final"]
+    if fin == null { let ok = false; let why = "no final record" }
+    else {
+      if json_canon(fin["lib"]) != json_canon(trace_text_lines(save_lib(r[1]["lib"]))) { let ok = false; let why = "final library differs" }
+      else if json_canon(fin["active"]) != json_canon(r[1]["active"]) { let ok = false; let why = "final active differs" }
+      else if json_canon(fin["consts"]) != json_canon(r[1]["consts"]) { let ok = false; let why = "final consts differ" }
+      else if json_canon(fin["counts"]) != json_canon(r[1]["counts"]) { let ok = false; let why = "final counts differ" }
+      else if json_canon(fin["triggers"]) != json_canon(r[1]["triggers"]) { let ok = false; let why = "final triggers differ" }
+      else if fin["work"] != r[1]["work"] { let ok = false; let why = "final work differs" }
+      else if json_canon(fin["solved"]) != json_canon(r[1]["solved"]) { let ok = false; let why = "final solved differs" }
+    }
+  }
+  if ok { return out ++ "REPLAY PROOF: PASS (diary + final state byte-identical, divergence none)\n" ++ "cache: hits " ++ str(r[3]) ++ " misses " ++ str(r[4]) ++ "\n" }
+  return out ++ "REPLAY PROOF: FAIL (" ++ why ++ ")\n" ++ "cache: hits " ++ str(r[3]) ++ " misses " ++ str(r[4]) ++ "\n"
+}

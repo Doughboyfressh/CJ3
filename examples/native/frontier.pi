@@ -73,14 +73,32 @@ skill arm_genome(g, days, epi_in, epi_out) -> Any {
   return gg
 }
 
+# replay-dreaming R0: bank each life's trace into the pool. Trace files are
+# flat (Pi has no mkdir primitive): pi_trace_<seq>.trace under chat_data(),
+# with the next seq id in pi_trace_seq.txt. The pool is the matching files,
+# capped at the 8 highest seq ids at load time (replay.pi); older files stay
+# on disk but are not loaded. NEVER a locked record in the pool: frontier
+# scores locked only after selection, and the trace never carries it.
+skill trace_next() -> Any {
+  let text = read_file(chat_data("pi_trace_seq.txt"))
+  let seq = 0
+  if text != null { let seq = num(text) }
+  if seq == null { let seq = 0 }
+  let seq = seq + 1
+  do write_file(chat_data("pi_trace_seq.txt"), str(seq))
+  return chat_data("pi_trace_" ++ str(seq) ++ ".trace")
+}
+
 # one arm: two consecutive lives, the second continuing the first's episodes + library
 # -> [life1, life2, total work]
 skill run_arm(g, days, dir) -> Any {
   let lib = dir ++ "/lib.txt"
   let epi = dir ++ "/episodes.txt"
-  let life1 = live(arm_genome(g, days, null, epi), lib, all_tasks(false))
+  let g1 = put(g, "__trace_out", trace_next())
+  let life1 = live(arm_genome(g1, days, null, epi), lib, all_tasks(false))
   do write_file(dir ++ "/life1.txt", life1["out"])
-  let life2 = live(arm_genome(g, days, epi, epi), lib, all_tasks(false))
+  let g2 = put(g, "__trace_out", trace_next())
+  let life2 = live(arm_genome(g2, days, epi, epi), lib, all_tasks(false))
   do write_file(dir ++ "/life2.txt", life2["out"])
   return [life1, life2, life1["work"] + life2["work"]]
 }
@@ -139,6 +157,42 @@ skill arm_report(name, arm, g, val, valset, front, locked, lockedset) -> Any {
 }
 
 # single-arm run (no-reward verification): one arm only, with the no-reward genome
+# Replay-dreaming deployment check (R3, acceptance condition 7). After a
+# frontier single run scores locked on the deployed (profile) genome, the
+# score is recorded in pi_locked.txt (one JSON line per run, keyed by the
+# profile genome's canonical text) so the record grows every lap. If a dream
+# deployment is on record (pi_deploy.txt, written by replay_dream with the
+# winner and the previous champion), and this run's locked score is below the
+# previous champion's recorded locked score, the deployment reverts: the
+# previous champion (pi.genome.prev) is restored to pi.genome and the revert
+# is reported. The deploy record is then cleared so the revert fires once.
+# Returns the report line ("" when nothing to report). The locked file is
+# never read here — only the recorded locked SCORES are compared.
+skill frontier_deploy_check(base, locked_solved) -> Any {
+  let canon = json_canon(base)
+  do rt_append_file(chat_data("pi_locked.txt"), json_text({"g": canon, "locked": locked_solved}) ++ "\n")
+  let deptext = read_file(chat_data("pi_deploy.txt"))
+  if deptext == null { return "" }
+  let dep = json_parse(trim(deptext))
+  if dep == null or dep["prev"] == null { return "" }
+  let prev_locked = null
+  let recs = read_file(chat_data("pi_locked.txt"))
+  if recs != null {
+    for line in split(recs, "\n") {
+      if trim(line) == "" { continue }
+      let r = json_parse(line)
+      if r != null and r["g"] == dep["prev"] { let prev_locked = r["locked"] }
+    }
+  }
+  if prev_locked == null { return "" }
+  if locked_solved >= prev_locked { return "" }
+  let prevtext = read_file(chat_data("pi.genome.prev"))
+  if prevtext == null { return "" }
+  if write_file(chat_data("pi.genome"), prevtext) == null { return "" }
+  do write_file(chat_data("pi_deploy.txt"), "")
+  return "\n  REVERTED: locked regressed from " ++ str(prev_locked) ++ " to " ++ str(locked_solved) ++ " after the dream deployment; restored pi.genome.prev (the frontier rule)."
+}
+
 # (surprise/hyperfocus/lp keys inert). Reports validation, frontier and locked for
 # that arm, and compares against the recorded frontier control numbers from
 # ~/workspace/pi-frontier-life-run.log: locked 12/15, time 2/5, validation 28/28.
@@ -207,6 +261,7 @@ skill single_arm(locked_path, days_arg, hdpi_arg, analogy_arg, diffconst_arg, co
   } else {
     let out = out ++ "  FAIL: no-reward Mind is below the recorded bar -- reported honestly, no reward reintroduced."
   }
+  let out = out ++ frontier_deploy_check(base, lock[0])
   return out
 }
 

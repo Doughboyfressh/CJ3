@@ -100,3 +100,26 @@ skill json_text(v) -> Any {
   for k in keys(v) { let parts = append(parts, "\"" ++ k ++ "\":" ++ json_text(v[k])) }
   return "{" ++ join(parts, ",") ++ "}"
 }
+
+# Canonical JSON: like json_text, but dict keys are sorted, so the same value
+# always serialises to the same text regardless of insertion order. The replay
+# cache keys on it (replay-dreaming): a key computed from a trace record and a
+# key computed from a live state must agree even though the two dicts were
+# built in different orders. Strings are not escaped (same discipline as
+# json_text): callers must only feed it values whose strings contain no quote
+# or newline -- the cache key components satisfy that (task names, ser text,
+# save_lib lines, form-count dicts).
+skill json_canon(v) -> Any {
+  let t = typeof(v)
+  if t == "list" {
+    let parts = []
+    for x in v { let parts = append(parts, json_canon(x)) }
+    return "[" ++ join(parts, ",") ++ "]"
+  }
+  if t == "map" {
+    let parts = []
+    for k in sort(keys(v)) { let parts = append(parts, "\"" ++ k ++ "\":" ++ json_canon(v[k])) }
+    return "{" ++ join(parts, ",") ++ "}"
+  }
+  return json_text(v)
+}

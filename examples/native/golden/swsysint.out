@@ -1,0 +1,31 @@
+boot ok
+fs mounted 1
+heap after boot used 0 peak 0 allocs 0 frees 0
+install pkgtest 0
+list pkgtest
+count 1
+version 1 effort 20
+run pkgtest status 0 steps 20 halt 7 cell 7
+run pkgtest halt 7
+diary create 0
+diary write 32
+diary read ok
+fs list pkgtest.sw, pkgtest.json, diary-day1.txt
+chat pid 0 dream pid 1 eat pid 2
+sched day ticks 8 ran 7 done 1 faulted 0
+log day n=6 [1,1] [1,2] [1,3] [1,4] [1,5] [1,6]
+ps day 0:st3/steps110/last0 1:st1/steps0/last0 2:st1/steps0/last0 3:st0/steps0/last0 4:st0/steps0/last0 5:st0/steps0/last0 6:st0/steps0/last0 7:st0/steps0/last0
+night steps in day phase 0 0
+sched night ticks 10 ran 2 done 2 faulted 0
+log night n=6 [1,1] [1,2] [1,3] [1,4] [1,5] [1,6]
+ps night 0:st3/steps110/last0 1:st3/steps70/last0 2:st3/steps7/last0 3:st0/steps0/last0 4:st0/steps0/last0 5:st0/steps0/last0 6:st0/steps0/last0 7:st0/steps0/last0
+day steps after night phase 110
+dream score 3
+eat result 90
+heap after kills used 0 peak 131136 allocs 6 frees 6
+heap baseline 0
+saved 538267648
+uninstall 0
+list 
+count 0
+0

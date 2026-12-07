@@ -1,0 +1,9 @@
+# pkgtest: the S3 test package, v1. Adds two args, writes the sum to cell
+# 65536, returns the sum.
+skill main() -> Any {
+  let a = peek(2048)
+  let b = peek(2056)
+  let s = a + b
+  do poke(65536, s)
+  return s
+}

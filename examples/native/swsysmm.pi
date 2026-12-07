@@ -1,0 +1,44 @@
+# swsysmm: S1 driver — exercise the memory manager: alloc/free/reuse, clean
+# failure at the heap limit, page-out/page-in round-trip, bad-free rejection.
+import "swsys.pi"
+
+skill main() -> Any {
+  do sys_boot()
+  let st = mm_stat()
+  do print("mm base " ++ str(sw_sys_heap_base()) ++ " limit " ++ str(sw_sys_heap_limit()))
+  do print("used0 " ++ str(st[0]))
+  let a = mm_alloc(1000)
+  let b = mm_alloc(2000)
+  let c = mm_alloc(3000)
+  do print("a " ++ str(a) ++ " b " ++ str(b) ++ " c " ++ str(c))
+  do mm_free(b)
+  do print("used after free b " ++ str(mm_stat()[0]))
+  let d = mm_alloc(2000)
+  do print("d " ++ str(d))
+  do mm_free(a)
+  do mm_free(c)
+  do mm_free(d)
+  do print("used after free all " ++ str(mm_stat()[0]))
+  let huge = mm_alloc(233832448)
+  do print("huge " ++ str(huge))
+  let f = mm_alloc(5000)
+  let i = 0
+  while i < 10 {
+    do rt_sw_poke64(f + 8 * i, 1000 + i)
+    let i = i + 1
+  }
+  let sid = mm_page_out(f)
+  do print("sid " ++ str(sid))
+  let g = mm_page_in(sid)
+  do print("g " ++ str(g))
+  let ok = 1
+  let i = 0
+  while i < 10 {
+    if rt_sw_peek64(g + 8 * i) != 1000 + i { let ok = 0 }
+    let i = i + 1
+  }
+  if ok == 1 { do print("pattern ok") } else { do print("pattern BAD") }
+  do print("badfree " ++ str(mm_free(12345)))
+  do print("doublefree " ++ str(mm_free(a)))
+  return 0
+}

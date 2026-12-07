@@ -1,0 +1,62 @@
+# swsysfs: S2 driver — exercise the filesystem: create/write/read/stat/list,
+# rewrite, fill the 64-entry directory, delete + recreate, save the image.
+#   swsysfs                  default CRUD test + save out/test.swssd
+#   swsysfs load IMG NAME    load an image, read NAME, print the byte count or null
+import "swsys.pi"
+
+skill main() -> Any {
+  if arg(1) == "load" {
+    let n = rt_sw_ssd_load(arg(2))
+    do print("loaded " ++ str(n))
+    do sys_boot()
+    let data = fs_read(arg(3))
+    if data == null { do print("read " ++ arg(3) ++ " null") } else { do print("read " ++ arg(3) ++ " " ++ str(len(data))) }
+    return 0
+  }
+  do sys_boot()
+  do print("fs mounted " ++ str(fs_mounted()))
+  do print("create " ++ str(fs_create("diary-0001.txt", fs_type_diary())))
+  let bytes = []
+  let i = 0
+  while i < 100 {
+    let bytes = bytes ++ [(i * 7 + 11) % 256]
+    let i = i + 1
+  }
+  do print("write " ++ str(fs_write("diary-0001.txt", bytes)))
+  let back = fs_read("diary-0001.txt")
+  if back == null { do print("read BAD null") } else {
+    let ok = 1
+    if len(back) != 100 { let ok = 0 }
+    let i = 0
+    while i < 100 {
+      if back[i] != (i * 7 + 11) % 256 { let ok = 0 }
+      let i = i + 1
+    }
+    if ok == 1 { do print("read ok") } else { do print("read BAD") }
+  }
+  let st = fs_stat("diary-0001.txt")
+  do print("stat " ++ str(st[0]) ++ " " ++ str(st[1]) ++ " " ++ str(st[2]) ++ " " ++ str(st[3]))
+  do print("list " ++ join(fs_list(), ", "))
+  let short = []
+  let i = 0
+  while i < 10 {
+    let short = short ++ [(i * 3 + 5) % 256]
+    let i = i + 1
+  }
+  do fs_write("diary-0001.txt", short)
+  let back2 = fs_read("diary-0001.txt")
+  do print("rewrite size " ++ str(len(back2)))
+  let i = 0
+  while i < 63 {
+    let name = "f" ++ str(i)
+    if i < 10 { let name = "f0" ++ str(i) }
+    do fs_create(name, fs_type_data())
+    let i = i + 1
+  }
+  do print("dir full " ++ str(fs_create("f63", fs_type_data())))
+  do fs_delete("f00")
+  do print("recreate " ++ str(fs_create("f63", fs_type_data())))
+  do print("count " ++ str(len(fs_list())))
+  do print("saved " ++ str(fs_save("out/test.swssd")))
+  return 0
+}

@@ -1,0 +1,131 @@
+# swsyspkg: S3 driver — exercise the package manager: install (verifier-gated),
+# list, run, tamper refusals, upgrade, rollback, uninstall, reinstall, save.
+#   swsyspkg               default end-to-end + save out/test.swspkg
+#   swsyspkg load IMG      load an image, list packages, run pkgtest [3,4]
+#   swsyspkg install SW JSON  fresh boot, install from the given files, print the result
+import "swpkg.pi"
+
+# rebuild a list with one element changed (lists are values in Pi).
+skill list_set(xs, i, v) -> Any {
+  let out = []
+  let j = 0
+  while j < len(xs) {
+    if j == i { let out = out ++ [v] } else { let out = out ++ [xs[j]] }
+    let j = j + 1
+  }
+  return out
+}
+
+# true iff name is in the list.
+skill has_name(xs, name) -> Any {
+  let i = 0
+  while i < len(xs) {
+    if xs[i] == name { return 1 }
+    let i = i + 1
+  }
+  return 0
+}
+
+# run a package with args, print the result line, return the halt code (or -1).
+skill run_print(name, args) -> Any {
+  let r = pkg_run(name, args)
+  if r == null { do print("run " ++ name ++ " null") return 0 - 1 }
+  do print("run " ++ name ++ " status " ++ str(r[0]) ++ " steps " ++ str(r[1]) ++ " halt " ++ str(r[2]) ++ " cell " ++ str(r[3]))
+  return r[2]
+}
+
+skill main() -> Any {
+  if arg(1) == "install" {
+    do sys_boot()
+    let r = pkg_install_files(arg(2), arg(3))
+    do print("install " ++ str(r))
+    do print("list " ++ join(pkg_list(), ", "))
+    return 0
+  }
+  if arg(1) == "load" {
+    let n = rt_sw_ssd_load(arg(2))
+    do print("loaded " ++ str(n))
+    do sys_boot()
+    do print("list " ++ join(pkg_list(), ", "))
+    do print("count " ++ str(pkg_count()))
+    let h = run_print("pkgtest", [3, 4])
+    do print("load run halt " ++ str(h))
+    return 0
+  }
+  do sys_boot()
+  do print("boot ok")
+  let swbytes = read_file("examples/native/golden/swpkg-pkgtest.sw")
+  let m1 = json_parse(read_file("examples/native/golden/swpkg-pkgtest.json"))
+  let sha = m1["sha256"]
+  # install v1
+  let r = pkg_install_files("examples/native/golden/swpkg-pkgtest.sw", "examples/native/golden/swpkg-pkgtest.json")
+  do print("install v1 " ++ str(r))
+  do print("list " ++ join(pkg_list(), ", "))
+  do print("count " ++ str(pkg_count()))
+  let e = pkg_get("pkgtest")
+  do print("version " ++ str(e[1]) ++ " effort " ++ str(e[7]))
+  let h = run_print("pkgtest", [3, 4])
+  do print("run v1 halt " ++ str(h))
+  # wrong-cert, same name: VERIFY fails, v1 stays intact.
+  let badcert = {"cases": [[[3, 4], 999, [[65536, 7]]], [[0, 0], 0, [[65536, 0]]], [[100, 200], 300, [[65536, 300]]], [[17, 25], 42, [[65536, 42]]]], "bound": 1000000}
+  let badman = {"name": "pkgtest", "version": 1, "description": "wrong cert", "cert": badcert, "effort": 20, "deps": [], "sha256": sha}
+  let r = pkg_install_bytes(swbytes, json_text(badman))
+  do print("wrong-cert same-name " ++ str(r))
+  let h = run_print("pkgtest", [3, 4])
+  do print("run v1 intact halt " ++ str(h))
+  # wrong-cert, new name: refused, nothing left behind.
+  let badman2 = {"name": "badpkg", "version": 1, "description": "wrong cert new name", "cert": badcert, "effort": 20, "deps": [], "sha256": sha}
+  let r = pkg_install_bytes(swbytes, json_text(badman2))
+  do print("wrong-cert new-name " ++ str(r))
+  do print("list " ++ join(pkg_list(), ", "))
+  do print("badpkg files " ++ str(has_name(fs_list(), "badpkg.sw")) ++ str(has_name(fs_list(), "badpkg.json")))
+  # manifest-hash tamper: sha256 field does not match the module.
+  let m2 = put(m1, "sha256", "0000000000000000000000000000000000000000000000000000000000000000")
+  let r = pkg_install_bytes(swbytes, json_text(m2))
+  do print("manifest-hash tamper " ++ str(r))
+  # module-byte tamper: flip one byte of the .sw, manifest unchanged.
+  let bs = pkg_text_to_bytes(swbytes)
+  let tampered = pkg_bytes_to_text(list_set(bs, 40, (bs[40] + 1) % 256))
+  let r = pkg_install_bytes(tampered, read_file("examples/native/golden/swpkg-pkgtest.json"))
+  do print("module-byte tamper " ++ str(r))
+  # missing dep: depends on a package that is not installed.
+  let depman = {"name": "deppkg", "version": 1, "description": "missing dep", "cert": m1["cert"], "effort": 20, "deps": ["nosuchpkg"], "sha256": sha}
+  let r = pkg_install_bytes(swbytes, json_text(depman))
+  do print("missing dep " ++ str(r))
+  do print("list " ++ join(pkg_list(), ", "))
+  # INSTALL gate: a hash never verified refuses.
+  do pkg_build_cert(m1, [0, 0, 0, 0, 0, 0, 0, 0])
+  let g = rt_sw_install_check(pkg_cert_addr())
+  do print("gate never-verified " ++ str(g))
+  # upgrade to v2.
+  let r = pkg_install_files("examples/native/golden/swpkg-pkgtest2.sw", "examples/native/golden/swpkg-pkgtest2.json")
+  do print("upgrade v2 " ++ str(r))
+  let e = pkg_get("pkgtest")
+  do print("version " ++ str(e[1]) ++ " backup " ++ str(e[17]) ++ " backup_version " ++ str(e[16]))
+  do print("bak files " ++ str(has_name(fs_list(), "pkgtest.sw.bak")) ++ str(has_name(fs_list(), "pkgtest.json.bak")))
+  let h = run_print("pkgtest", [3, 4])
+  do print("run v2 halt " ++ str(h))
+  # rollback to v1.
+  let r = pkg_rollback("pkgtest")
+  do print("rollback " ++ str(r))
+  let e = pkg_get("pkgtest")
+  do print("version " ++ str(e[1]) ++ " backup " ++ str(e[17]))
+  do print("bak files " ++ str(has_name(fs_list(), "pkgtest.sw.bak")) ++ str(has_name(fs_list(), "pkgtest.json.bak")))
+  let h = run_print("pkgtest", [3, 4])
+  do print("run rollback halt " ++ str(h))
+  # uninstall: everything gone, slot freed.
+  let r = pkg_uninstall("pkgtest")
+  do print("uninstall " ++ str(r))
+  do print("list " ++ join(pkg_list(), ", "))
+  do print("count " ++ str(pkg_count()))
+  do print("pkg files " ++ str(has_name(fs_list(), "pkgtest.sw")) ++ str(has_name(fs_list(), "pkgtest.json")))
+  let hdr = rt_sw_peek64(sys_slot(0))
+  do print("slot header " ++ str(hdr))
+  # reinstall v1, run once more.
+  let r = pkg_install_files("examples/native/golden/swpkg-pkgtest.sw", "examples/native/golden/swpkg-pkgtest.json")
+  do print("reinstall v1 " ++ str(r))
+  let h = run_print("pkgtest", [3, 4])
+  do print("run reinstall halt " ++ str(h))
+  do print("saved " ++ str(fs_save("out/test.swspkg")))
+  return 0
+}

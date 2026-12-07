@@ -1,0 +1,32 @@
+boot ok
+sched alt ticks 14 ran 14 done 2 faulted 0
+log alt n=12 [1,0] [2,1] [1,2] [2,3] [1,4] [2,5] [1,6] [2,7] [1,8] [2,9] [1,10] [2,11]
+ps alt 0:st3/steps110/last0 1:st3/steps110/last0 2:st0/steps0/last0 3:st0/steps0/last0 4:st0/steps0/last0 5:st0/steps0/last0 6:st0/steps0/last0 7:st0/steps0/last0
+sched day ticks 21 ran 7 done 1 faulted 0
+log day n=6 [1,14] [1,15] [1,16] [1,17] [1,18] [1,19]
+ps day 0:st3/steps110/last0 1:st1/steps0/last0 2:st0/steps0/last0 3:st0/steps0/last0 4:st0/steps0/last0 5:st0/steps0/last0 6:st0/steps0/last0 7:st0/steps0/last0
+night steps in day phase 0
+sched night ticks 22 ran 1 done 1 faulted 0
+log night n=6 [1,14] [1,15] [1,16] [1,17] [1,18] [1,19]
+ps night 0:st3/steps110/last0 1:st3/steps70/last0 2:st0/steps0/last0 3:st0/steps0/last0 4:st0/steps0/last0 5:st0/steps0/last0 6:st0/steps0/last0 7:st0/steps0/last0
+day steps after night phase 110
+night score 3
+sched fault ticks 23 ran 1 done 0 faulted 1
+ps fault 0:st4/steps3/last3 1:st0/steps70/last0 2:st0/steps0/last0 3:st0/steps0/last0 4:st0/steps0/last0 5:st0/steps0/last0 6:st0/steps0/last0 7:st0/steps0/last0
+fault marker 1
+sched layer ticks 24 ran 1 done 1 faulted 0
+layer status 0 steps 4115
+x c1bda431 c0487bcb 405f315b c016b035 40ec8204 c2079b11 3d3fadd0 400d563a 
+h 3d8de452 bf15355b 3ea8b44b bf2eb1ae 3d8f2db2 beea1af7 3ea2e52d 3c5a8c91 
+q bfd37fe5 3eba8959 403ec226 c04df852 c0168207 bf1f1d71 3b3b0ef1 3fae48ea 
+k 3fed6525 bfc1abb4 c0667f62 3e4b756a 4000d219 402ee5f5 3fb96313 3fec79fa 
+v bf087e9a 3d9b1219 3f9592e6 3f8c36f7 c05986d2 c001ddbf bf041fd4 bf8c3cef 
+attn bf087e9a 3d9b1219 3f9592e6 3f8c36f7 c05986d2 c001ddbf bf041fd4 bf8c3cef 
+o c1c0bd9f c03095bc 4044a54b bff3b167 40ef8d7e c2063cc3 3f026b84 401f1e64 
+h2 3f2bc5fb bc758708 3d87c486 3d383219 bbe5fae0 3f5634b4 ba00e158 3c8f20a3 
+g 4047e251 bf57c882 3f99dc28 3d2754e6 3fe14482 3fcac49b 3fe528c0 bf64e3c5 
+u bfa1135b 3d67ec90 3f8e474b 3fa61002 3ea6d43b bfae7af0 3f35f0dc bf7d1e51 
+m c070ee08 bc6b4f4b 3f837f50 3cdd860f 3efa8055 bfe55a24 3f8b91cb 3e8361a2 
+d c12d1d80 c190797b 4142e2c2 420c236b 3f92faa7 c261acff 41d5c55b c12e1054 
+y c20a1978 c1a988f4 417aaf19 4202b868 4108a057 c2b4a408 41d62532 c10abac6 
+0

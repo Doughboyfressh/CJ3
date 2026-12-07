@@ -11,7 +11,7 @@ Softwell is Pi's machine. Pi's programs are the VM instructions; a language mode
 | Component | Role |
 | --- | --- |
 | [Heed](examples/native/heed.pi) and [Mind](src/pi/mindcore.pi) | Heed learns from lessons and chooses questions. Mind represents and evaluates the programs that explain those lessons. |
-| [Softwell](softwell/README.md) | Pi's machine: a virtual vCPU, vGPU, vNPU, vRAM and vSSD on Pi's own modeled chip (512 MiB RAM, 1 GiB SSD, 16 KiB TMEM, 32-byte bus, 256 SMs). It models execution and data movement on a shared clock. Pi drives it from chat: `check the chip`, `run chipworld`, `run the chip search`. No physical GPU backend, no donors. The tensor path runs a real transformer on it as software — a full SmolLM-135M forward pass, verified against torch, decoding at 297 ms/token against torch's 581. |
+| [Softwell](softwell/README.md) | Pi's machine: a virtual vCPU, vGPU, vNPU, vRAM and vSSD on Pi's own modeled chip (512 MiB RAM, 1 GiB SSD, 16 KiB TMEM, 32-byte bus, 256 SMs). It models execution and data movement on a shared clock. Pi drives it from chat: `check the chip`, `run chipworld`, `run the chip search`. No physical GPU backend, no donors. The tensor path runs a real transformer on it as software — a full SmolLM-135M forward pass, verified against torch, decoding at 297 ms/token against torch's 581. On top of it, the system layer provides a filesystem on the vSSD, a verifier-gated package manager, and a scheduler that runs the day/night loop as the OS. |
 | [Compiler](examples/pic.pi) and [runtime](examples/native/rt.pi) | The compiler builds native x64 executables for Linux and Windows, including itself — and it also targets Softwell (`pic SRC OUT softwell`), so Pi programs compile to the machine's own instruction set. The runtime supplies text, collections, exact integers, files, and region-based memory management. |
 
 ## Pi as one AI
@@ -30,11 +30,11 @@ Measured 2026-12-06, on the locked test and held-out tasks. No hype, no projecti
 | Validation | **25/28** (lists 3/6) |
 | Frontier | **12/15** (time 4/5) |
 | Life, never-practised | **48/49** with Pi's words, 39/49 without |
-| Suite | ALL PASS, 52 programs |
+| Suite | ALL PASS, 58 programs |
 
 Composition is the open bottleneck: Pi's unseen tasks compose two practice shapes, and no single transported program solves them. Analogy transfer scored 0/49; primitive invention from failures found 0 residuals. Const-difference harvesting moved locked 12/15 → 13/15 — the first locked move from Pi noticing something in its own data.
 
-Next: the Softwell software stack — the system layer (scheduler, filesystem, memory manager, package manager) is building on top of the tensor path, then the mind layer as services; the learnability gate (practice at the frontier Pi can sometimes but not always solve); and eating language models — see [Eating language models](#eating-language-models) below. Replay-dreaming is done and merged. Novel composition is paused.
+Next: the Softwell software stack — the mind layer as services (Mind as the main process, the dream job as a night daemon, the word library as shared libraries, episodic memory as a database); the learnability gate (practice at the frontier Pi can sometimes but not always solve); and eating language models — see [Eating language models](#eating-language-models) below. The system layer is done and merged. Novel composition is paused.
 
 An earlier experiment plugged a foreign language model in as a chat brain on Pi's own engine; that was a separate experiment, not Pi's brain. Pi's brain is Mind: it learns by brute-force search over small programs, verified exactly. The native learning path uses examples, program search, and feedback. For the learning design and language reference, see [BRAIN.md](BRAIN.md) and [LANGUAGE.md](LANGUAGE.md).
 
@@ -52,7 +52,7 @@ The eating prototypes are not in this repo yet; this section is the measured rec
 
 ## Current research
 
-The current work is the Softwell software stack: the tensor path is on main, the system layer is building, then the mind layer as services — plus eating language models and the learnability gate, queued after them. Composition is paused and replay-dreaming is merged — see "Where Pi stands" above. The `pi/neural-list-router` branch holds earlier Heed research (hidden states, planning, repair strategies); its repair driver now lives in `tools/` on main.
+The current work is the Softwell software stack: the tensor path and the system layer are on main, the mind layer as services is next — plus eating language models and the learnability gate, queued after it. Composition is paused and replay-dreaming is merged — see "Where Pi stands" above. The `pi/neural-list-router` branch holds earlier Heed research (hidden states, planning, repair strategies); its repair driver now lives in `tools/` on main.
 
 ## Start Pi
 

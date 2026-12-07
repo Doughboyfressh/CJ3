@@ -2772,15 +2772,17 @@ skill sw_encode(it, labels, fbase) -> Any {
   return le64(w)
 }
 
-# link items into a .sw module: stub first (CALL main; HALT r1), then the skills, then zeroed frames
-skill sw_link(items, frames) -> Any {
+# link items into a .sw module: stub first (CALL main; HALT r1), then the skills, then zeroed frames.
+# base is the vRAM address the module is loaded at (4096 default); labels and frames resolve from it,
+# so a program can be compiled for any code slot (system layer: one resident slot per process).
+skill sw_link(items, frames, base) -> Any {
   let all = [sw_item(10, 0, 0, 0, ["L", "skill_main"]), sw_item(12, 0, 1, 0, 0)] ++ items
   let labels = {}
-  let pc = 4128
+  let pc = base + 32
   for it in all {
     if it[0] == "label" { let labels = put(labels, it[1], pc) } else { let pc = pc + 8 }
   }
-  let code_words = (pc - 4128) // 8
+  let code_words = (pc - (base + 32)) // 8
   let fbase = {}
   let fb = pc
   let idx = 0
@@ -2798,7 +2800,7 @@ skill sw_link(items, frames) -> Any {
   return header ++ code ++ zeros(frame_bytes)
 }
 
-skill build_sw(chunks, strs) -> Any {
+skill build_sw(chunks, strs, base) -> Any {
   let fe = front_end(chunks)
   let alldecls = fe[0]
   let funcs = fe[1]
@@ -2812,7 +2814,7 @@ skill build_sw(chunks, strs) -> Any {
     let frames = frames ++ [r[1]]
     let idx = idx + 1
   }
-  return sw_link(items, frames)
+  return sw_link(items, frames, base)
 }
 
 # -- drivers ----------------------------------------------------------------------------------------------
@@ -2822,10 +2824,11 @@ skill compile_text(src, rt, os) -> Any {
   return build_exe(lx["chunks"], lx["strs"], os)
 }
 
-# the Softwell target: no runtime is linked in; the program compiles to a .sw module
-skill compile_text_sw(src) -> Any {
+# the Softwell target: no runtime is linked in; the program compiles to a .sw module.
+# base is the vRAM address the module is loaded at (4096 default).
+skill compile_text_sw(src, base) -> Any {
   let lx = lex(src)
-  return build_sw(lx["chunks"], lx["strs"])
+  return build_sw(lx["chunks"], lx["strs"], base)
 }
 
 # the directory part of a path (up to and including the last "/" or "\"), "" if there is none
@@ -2871,11 +2874,12 @@ skill expand(path, seen) -> Any {
   return [out, seen]
 }
 
-skill compile_file(src_path, out_path, os) -> Any {
+skill compile_file(src_path, out_path, os, base) -> Any {
   if os != "windows" and os != "linux" and os != "softwell" { do fail("pic: the target is windows, linux or softwell, not " ++ str(os)) }
+  if base == null { let base = 4096 }
   let ex = expand(src_path, [])
   if os == "softwell" {
-    let exe = compile_text_sw(ex[0])
+    let exe = compile_text_sw(ex[0], base)
     do write_file(out_path, exe)
     return len(exe)
   }
@@ -2888,8 +2892,11 @@ skill compile_file(src_path, out_path, os) -> Any {
 
 # compiled by pic, this is the native compiler: pic SOURCE OUTPUT [windows | linux]. Without a target it compiles
 # for the system it is running on; with one it cross-compiles (a Windows pic makes Linux programs, and back).
+# For the softwell target, a 4th argument is the vRAM code base the module is linked for (4096 default).
 skill main() -> Any {
   let target = arg(3)
   if target == null { let target = platform() }
-  return compile_file(arg(1), arg(2), target)
+  let base = arg(4)
+  if base != null { let base = num(base) }
+  return compile_file(arg(1), arg(2), target, base)
 }

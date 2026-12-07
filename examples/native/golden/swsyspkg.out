@@ -1,0 +1,38 @@
+boot ok
+install v1 0
+list pkgtest
+count 1
+version 1 effort 20
+run pkgtest status 0 steps 20 halt 7 cell 7
+run v1 halt 7
+wrong-cert same-name -3
+run pkgtest status 0 steps 20 halt 7 cell 7
+run v1 intact halt 7
+wrong-cert new-name -3
+list pkgtest
+badpkg files 00
+manifest-hash tamper -2
+module-byte tamper -2
+missing dep -4
+list pkgtest
+gate never-verified 0
+upgrade v2 0
+version 2 backup 1 backup_version 1
+bak files 11
+run pkgtest status 0 steps 24 halt 1007 cell 7
+run v2 halt 1007
+rollback 0
+version 1 backup 0
+bak files 00
+run pkgtest status 0 steps 20 halt 7 cell 7
+run rollback halt 7
+uninstall 0
+list 
+count 0
+pkg files 00
+slot header 0
+reinstall v1 0
+run pkgtest status 0 steps 20 halt 7 cell 7
+run reinstall halt 7
+saved 538275840
+0

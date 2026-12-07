@@ -1,0 +1,271 @@
+# swpkg: the Softwell package manager — verifier-gated install, list,
+# uninstall (= rollback to the prior state), load-into-vRAM for execution.
+# Pi-level API over the S3 firmware in rt.pi (pi-system-layer-design.md §5).
+# Install is verify-first: a refused install never touches the FS, and a
+# failed upgrade leaves the prior version intact.
+import "swsys.pi"
+import "json.pi"
+
+# ---- install error codes ----
+skill pkg_ok() -> Any { return 0 }
+skill pkg_err_manifest() -> Any { return 0 - 1 }
+skill pkg_err_hash() -> Any { return 0 - 2 }
+skill pkg_err_verify() -> Any { return 0 - 3 }
+skill pkg_err_dep() -> Any { return 0 - 4 }
+skill pkg_err_gate() -> Any { return 0 - 5 }
+skill pkg_err_fs() -> Any { return 0 - 6 }
+skill pkg_err_full() -> Any { return 0 - 7 }
+
+# verifier scratch: the cert struct lives here (S+0x89000).
+skill pkg_cert_addr() -> Any { return sw_verify_scratch() }
+# default step bound for a cert case run.
+skill pkg_default_bound() -> Any { return 1000000 }
+# run budget for pkg_run (S3: load into slot 0 and run; a spawn in S4).
+skill pkg_run_budget() -> Any { return 1000000 }
+
+# SHA-256 of a Pi text, as 64 lowercase hex chars / as 8 u32 words.
+skill pkg_sha256_hex(t) -> Any { return rt_sw_sha256_hex(t) }
+skill pkg_sha256_words(t) -> Any { return rt_sw_sha256_words(t) }
+
+# text -> list of byte ints (for fs_write / code_put_list).
+skill pkg_text_to_bytes(t) -> Any {
+  let cs = chars(t)
+  let out = []
+  let i = 0
+  while i < len(cs) {
+    let out = out ++ [rt_ord(cs[i])]
+    let i = i + 1
+  }
+  return out
+}
+
+# list of byte ints -> text (for hashing FS bytes). Binary-safe: the
+# firmware builds the text with raw bytes. (rt_chr would UTF-8-encode
+# bytes >= 128 and corrupt the module.)
+skill pkg_bytes_to_text(bs) -> Any { return rt_sw_list_to_text(bs) }
+
+# Write the cert struct for manifest + sha256 words into the verifier
+# scratch. Manifest cert JSON: {"cases": [[[args...], halt, [[off, word],
+# ...]], ...], "bound": N}. The hash is 4 x u64 at +0, written as two
+# 32-bit halves each (a full u64 can exceed Pi's int range). -> 1 ok, 0 bad.
+skill pkg_build_cert(manifest, words) -> Any {
+  let cert = manifest["cert"]
+  if cert == null { return 0 }
+  let cases = cert["cases"]
+  if cases == null { return 0 }
+  if len(cases) < 1 or len(cases) > 8 { return 0 }
+  let addr = pkg_cert_addr()
+  let k = 0
+  while k < 4 {
+    do rt_sw_poke32(addr + 8 * k, words[2 * k + 1])
+    do rt_sw_poke32(addr + 8 * k + 4, words[2 * k])
+    let k = k + 1
+  }
+  let bound = cert["bound"]
+  if bound == null { let bound = pkg_default_bound() }
+  do rt_sw_poke64(addr + 32, bound)
+  do rt_sw_poke64(addr + 40, len(cases))
+  let c = 0
+  while c < len(cases) {
+    let cs = cases[c]
+    let args = cs[0]
+    let halt = cs[1]
+    let cells = cs[2]
+    if args == null or halt == null or cells == null { return 0 }
+    if len(args) > 4 or len(cells) > 4 { return 0 }
+    let cb = addr + 48 + 120 * c
+    do rt_sw_poke64(cb + 0, len(args))
+    let j = 0
+    while j < 4 {
+      let v = 0
+      if j < len(args) { let v = args[j] }
+      do rt_sw_poke64(cb + 8 + 8 * j, v)
+      let j = j + 1
+    }
+    do rt_sw_poke64(cb + 40, halt)
+    do rt_sw_poke64(cb + 48, len(cells))
+    let k = 0
+    while k < 4 {
+      let off = 0
+      let w = 0
+      if k < len(cells) {
+        let off = cells[k][0]
+        let w = cells[k][1]
+      }
+      do rt_sw_poke64(cb + 56 + 16 * k, off)
+      do rt_sw_poke64(cb + 64 + 16 * k, w)
+      let k = k + 1
+    }
+    let c = c + 1
+  }
+  return 1
+}
+
+# Create a file only if it does not exist yet, then write bytes into it.
+# fs_create fails on an existing file, so upgrades must not re-create.
+skill pkg_write_file(name, bytes, type) -> Any {
+  if fs_stat(name) == null { do fs_create(name, type) }
+  return fs_write(name, bytes)
+}
+
+# Install a package from host bytes: swbytes (text, the .sw module) and
+# jsontext (text, the manifest). Verifier-gated; refuses before touching
+# the FS. -> 0 ok, or a pkg_err_* code.
+skill pkg_install_bytes(swbytes, jsontext) -> Any {
+  return pkg_install_bytes_mode(swbytes, jsontext, 0)
+}
+
+# mode 0 = normal install (backs up an existing version first);
+# mode 1 = rollback (restores a .bak version; makes no new backup and
+# deletes the .bak files once the prior version is re-registered).
+skill pkg_install_bytes_mode(swbytes, jsontext, mode) -> Any {
+  let manifest = json_parse(jsontext)
+  if manifest == null { return pkg_err_manifest() }
+  let name = manifest["name"]
+  let version = manifest["version"]
+  let sha = manifest["sha256"]
+  let cert = manifest["cert"]
+  let effort = manifest["effort"]
+  if name == null or version == null or sha == null or cert == null { return pkg_err_manifest() }
+  if effort == null { let effort = 0 }
+  let hex = rt_sw_sha256_hex(swbytes)
+  if hex != sha { return pkg_err_hash() }
+  let deps = manifest["deps"]
+  if deps != null {
+    let i = 0
+    while i < len(deps) {
+      if rt_sw_pkg_find(deps[i]) < 0 { return pkg_err_dep() }
+      let i = i + 1
+    }
+  }
+  let words = rt_sw_sha256_words(swbytes)
+  if pkg_build_cert(manifest, words) == 0 { return pkg_err_manifest() }
+  let bytes = pkg_text_to_bytes(swbytes)
+  let base = rt_sw_code_put_list(bytes, sys_slot(0))
+  if base < 0 { return pkg_err_verify() }
+  let entry = base + 32
+  if rt_sw_verify(entry, pkg_cert_addr()) == 0 { return pkg_err_verify() }
+  if rt_sw_install_check(pkg_cert_addr()) == 0 { return pkg_err_gate() }
+  let existing = rt_sw_pkg_get(rt_sw_pkg_find(name))
+  if mode == 0 and existing != null {
+    let oldsw = fs_read(name ++ ".sw")
+    let oldjson = fs_read(name ++ ".json")
+    if oldsw != null and oldjson != null {
+      do pkg_write_file(name ++ ".sw.bak", oldsw, fs_type_data())
+      do pkg_write_file(name ++ ".json.bak", oldjson, fs_type_data())
+      do rt_sw_pkg_set_backup(name, existing[1])
+    }
+  }
+  if pkg_write_file(name ++ ".sw", bytes, fs_type_program()) < 0 { return pkg_err_fs() }
+  let jsonbytes = pkg_text_to_bytes(jsontext)
+  if pkg_write_file(name ++ ".json", jsonbytes, fs_type_data()) < 0 { return pkg_err_fs() }
+  let swstart = rt_sw_fs_start(name ++ ".sw")
+  let swstat = fs_stat(name ++ ".sw")
+  let jsonstart = rt_sw_fs_start(name ++ ".json")
+  let jsonstat = fs_stat(name ++ ".json")
+  if swstart < 0 or swstat == null or jsonstart < 0 or jsonstat == null { return pkg_err_fs() }
+  let idx = rt_sw_pkg_set(name, version, 1, swstart, swstat[1], jsonstart, jsonstat[1], effort, words)
+  if idx < 0 { return pkg_err_full() }
+  if mode == 1 {
+    do rt_sw_pkg_clear_backup(name)
+    do fs_delete(name ++ ".sw.bak")
+    do fs_delete(name ++ ".json.bak")
+  }
+  do rt_sw_pkg_save()
+  return pkg_ok()
+}
+
+# Install a package from host files (the packer's .sw + .json).
+skill pkg_install_files(swpath, jsonpath) -> Any {
+  let swbytes = read_file(swpath)
+  let jsontext = read_file(jsonpath)
+  if swbytes == null or jsontext == null { return pkg_err_manifest() }
+  return pkg_install_bytes(swbytes, jsontext)
+}
+
+# Names of installed packages, in table order.
+skill pkg_list() -> Any {
+  let out = []
+  let i = 0
+  while i < 16 {
+    let e = rt_sw_pkg_get(i)
+    if e != null and e[2] == 1 { let out = out ++ [e[0]] }
+    let i = i + 1
+  }
+  return out
+}
+
+# Installed-package count.
+skill pkg_count() -> Any { return rt_sw_pkg_count() }
+
+# The table entry for a name, or 0: [name, version, state, sw_start,
+# sw_size, json_start, json_size, effort, w0hi, w0lo, w1hi, w1lo, w2hi,
+# w2lo, w3hi, w3lo, backup_version, backup_exists].
+skill pkg_get(name) -> Any { return rt_sw_pkg_get(rt_sw_pkg_find(name)) }
+
+# Load an installed package into slot 0 and run it with args, as a
+# scheduled process (S4). Returns [status, steps, haltcode, cell65536]
+# (cell = the program's output word), or null if the package is not
+# installed, its file cannot be read, or the spawn fails. Status/steps/
+# haltcode come from the process entry (last_status, steps_used, r1),
+# not the shared gaddr slots. The process is killed after the run, so its
+# save area is freed.
+skill pkg_run(name, args) -> Any {
+  if rt_sw_pkg_find(name) < 0 { return null }
+  let bytes = fs_read(name ++ ".sw")
+  if bytes == null { return null }
+  let base = rt_sw_code_put_list(bytes, sys_slot(0))
+  if base < 0 { return null }
+  let i = 0
+  while i < len(args) {
+    do rt_sw_poke64(sw_args_base() + 8 * i, args[i])
+    let i = i + 1
+  }
+  let pid = sys_spawn(0, 0, 10, sw_phase_always())
+  if pid < 0 { return null }
+  if sys_ready(pid) < 0 {
+    do sys_kill(pid)
+    return null
+  }
+  do sys_run(pkg_run_budget(), sys_default_quantum())
+  let st = sys_last_status(pid)
+  let steps = sys_steps(pid)
+  let halt = sys_haltcode(pid)
+  let cell = rt_sw_peek64(sw_data_base())
+  do sys_kill(pid)
+  return [st, steps, halt, cell]
+}
+
+# Uninstall a package: delete the table entry + all four FS files, zero
+# slot 0's first 32 bytes (the resident code is freed; a later pkg_run
+# reloads from the FS, so a zeroed slot is never stale). -> 0 ok, -1.
+skill pkg_uninstall(name) -> Any {
+  if rt_sw_pkg_find(name) < 0 { return 0 - 1 }
+  do fs_delete(name ++ ".sw")
+  do fs_delete(name ++ ".json")
+  do fs_delete(name ++ ".sw.bak")
+  do fs_delete(name ++ ".json.bak")
+  do rt_sw_pkg_del(name)
+  do rt_sw_pkg_save()
+  let i = 0
+  while i < 4 {
+    do rt_sw_poke64(sys_slot(0) + 8 * i, 0)
+    let i = i + 1
+  }
+  return 0
+}
+
+# Roll back a package to its backed-up prior version (the .bak files).
+# Restores the .bak files over the current ones and re-registers the prior
+# version. -> 0 ok, -1 no backup.
+skill pkg_rollback(name) -> Any {
+  let e = rt_sw_pkg_get(rt_sw_pkg_find(name))
+  if e == null { return 0 - 1 }
+  if e[17] == 0 { return 0 - 1 }
+  let baksw = fs_read(name ++ ".sw.bak")
+  let bakjson = fs_read(name ++ ".json.bak")
+  if baksw == null or bakjson == null { return 0 - 1 }
+  let swtext = pkg_bytes_to_text(baksw)
+  let jsontext = pkg_bytes_to_text(bakjson)
+  return pkg_install_bytes_mode(swtext, jsontext, 1)
+}

@@ -565,6 +565,7 @@ Nothing else is core.
 | `examples/native/benches/`, `measurements/`, `data/` | instrument and dataset files beside their worlds |
 | `softwell/` | Pi's machine: virtual vCPU, vGPU, vNPU, vRAM and vSSD on the modeled chip (512 MiB RAM, 1 GiB SSD, 16 KiB TMEM, 32-byte bus, 256 SMs), one shared clock. No physical chip |
 | `tools/` | Python tools: repair/memory (live), refinement checks, world generators and scorers (locked-law side, never Pi-visible) |
+| `research/eating/` | Eating language models — the prototypes, reports, and verify data for every round (warm, cold 1–7, word-reuse, cold interventions); files over 50 MB are excluded and reproducible from the scripts |
 | `seed/pic.exe`, `seed/pic` | the bootstrap compilers for Windows and Linux. The bundled seed is stale — run `./build.sh reseed` once the suite passes to refresh it; reseeding is a separate decision, not part of a normal build. |
 | `build.cmd`, `test.cmd` | build and test on Windows |
 | `build.sh`, `test.sh` | build and test on Linux |

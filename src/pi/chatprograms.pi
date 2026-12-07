@@ -1,4 +1,5 @@
 import "chatprofile.pi"
+import "chip.pi"
 import "chatbench.pi"
 import "instruments.pi"
 import "sensors.pi"
@@ -41,6 +42,24 @@ skill chat_programs() -> Any {
   return "Run a program with 'run program NAME'. Separate arguments with |.\n" ++ join(sort(names),", ")
 }
 
+# Feed langgrow's dry stream: every compile chat performs is appended to
+# pi_compiles.txt in the profile, in langgrow's record format. The code is the
+# program name, not the source. Best-effort: a failed append never breaks the reply.
+skill chat_log_compile(name, ok, reply) -> Any {
+  if ok {
+    do rt_append_file(chat_data("pi_compiles.txt"), "=== ok\n---\n" ++ name ++ "\n=== end\n")
+  } else {
+    let lines = split(reply, "\n")
+    let msg = ""
+    for i in range(0, min(3, len(lines))) {
+      if trim(lines[i]) != "" { let msg = msg ++ trim(lines[i]) ++ "\n" }
+    }
+    if msg == "" { let msg = "compile failed\n" }
+    do rt_append_file(chat_data("pi_compiles.txt"), "=== compile failed\n" ++ msg ++ "---\n" ++ name ++ "\n=== end\n")
+  }
+  return true
+}
+
 skill chat_exec(command, log) -> Any {
   let h = rt_spawn_out(command,log)
   if h == null { return [false,"Could not start the program."] }
@@ -72,6 +91,7 @@ skill chat_run(name,args) -> Any {
   if rt_file_size(compiler) == 0 { return "Build the native Pi compiler in out/ first." }
   do rt_chat_unlink(exe)
   let built = chat_exec(compiler ++ " " ++ src ++ " " ++ exe,log)
+  do chat_log_compile(name, built[0], built[1])
   let reply = "Compilation failed. " ++ built[1]
   if built[0] and rt_file_size(exe) > 0 { let reply = chat_exec(cmd,log)[1] }
   do rt_chat_unlink(exe)
@@ -79,22 +99,251 @@ skill chat_run(name,args) -> Any {
   return reply
 }
 
-skill chat_program_turn(line) -> Any {
+# Start a native program as a background job: compile now (synchronous, so a
+# broken program is reported at once), run without waiting. Returns [reply, st].
+# The job's log is its record; chat_poll collects it when it finishes. Per-job
+# exe/log names, because several jobs may run at once.
+skill chat_spawn(st, name, args) -> Any {
+  if name == "chat" { return ["You are already in chat.", st] }
+  let src = chat_source(name)
+  if src == null { return ["Unknown native program. Ask 'list programs' from the Pi checkout.", st] }
+  let suffix = if platform() == "windows" { ".exe" } else { "" }
+  let id = st["next_job"]
+  if id == null { let id = 1 }
+  let base = "out/chat-job-" ++ str(rt_chat_pid()) ++ "-" ++ str(id)
+  let exe = base ++ suffix
+  let log = base ++ ".log"
+  let clog = base ++ "-compile.log"
+  let cmd = exe
+  for a in args {
+    if contains(a,"\"") or ends(a,"\\") { return ["An argument cannot contain a double quote or end in a backslash.", st] }
+    let cmd = cmd ++ " \"" ++ a ++ "\""
+  }
+  let compiler = "out/pic" ++ suffix
+  if rt_file_size(compiler) == 0 { return ["Build the native Pi compiler in out/ first.", st] }
+  do rt_chat_unlink(exe)
+  let built = chat_exec(compiler ++ " " ++ src ++ " " ++ exe, clog)
+  do chat_log_compile(name, built[0], built[1])
+  do rt_chat_unlink(clog)
+  if not built[0] or rt_file_size(exe) == 0 { return ["Compilation failed. " ++ built[1], st] }
+  let h = rt_spawn_out(cmd, log)
+  if h == null or h == 0 { return ["Could not start the program.", st] }
+  let job = [id, name, args, h, exe, log, "running"]
+  let jobs = st["jobs"]
+  if jobs == null { let jobs = [] }
+  let jobs = append(jobs, job)
+  let st = put(put(st, "jobs", jobs), "next_job", id + 1)
+  do pi_jobs_write(jobs)
+  return ["Started job " ++ str(id) ++ " (" ++ name ++ "). I'll report when it finishes; ask 'what's running?' to check.", st]
+}
+
+# A one-day genome for "live a day": the profile genome (the current champion)
+# with days set to 1, written to the profile. Returns the path, or null.
+skill chat_day_genome() -> Any {
+  let path = chat_data("pi_day.genome")
+  let text = read_file(chat_data("pi.genome"))
+  let lines = []
+  let found = false
+  if text != null {
+    for line in split(text, "\n") {
+      if slice(trim(line), 0, 5) == "days " {
+        let lines = append(lines, "days 1")
+        let found = true
+      } else {
+        let lines = append(lines, line)
+      }
+    }
+  }
+  if not found { let lines = append(lines, "days 1") }
+  if write_file(path, join(lines, "\n")) == null { return null }
+  return path
+}
+
+# The job ledger (pi_jobs.txt in the profile): one line per job, rewritten in
+# full on every change. "what's running?" reads it. Handles live only in memory
+# (st), so after a chat restart a "running" line may be stale; it is left alone.
+skill pi_jobs_write(jobs) -> Any {
+  let lines = []
+  for job in jobs {
+    let args = join(job[2], " | ")
+    let lines = append(lines, "job " ++ str(job[0]) ++ " | " ++ job[1] ++ " | " ++ args ++ " | " ++ job[6] ++ " | log " ++ job[5])
+  }
+  return write_file(chat_data("pi_jobs.txt"), join(lines, "\n") ++ "\n") != null
+}
+
+# Append one job's outcome to the report (pi_report.txt in the profile).
+# "what did you learn?" reads it.
+skill pi_report_append(text) -> Any {
+  return rt_append_file(chat_data("pi_report.txt"), text)
+}
+
+# A job's log is the whole organ output; the report keeps the lines that say
+# what it learned or decided, plus the conclusion.
+skill job_summary(job) -> Any {
+  let text = read_file(job[5])
+  if text == null { return "  (no output recorded)\n" }
+  let lines = split(text, "\n")
+  let keep = []
+  for line in lines {
+    let t = trim(line)
+    if contains(t, "night: new word") or contains(t, "lesson: word") or contains(t, "never practised --") or contains(t, "LOCKED") or contains(t, "validation:") or contains(t, "deployed") or contains(t, "POPVAL") or contains(t, "POPLOCKED") or contains(t, "perceive:") or contains(t, "choice ") or contains(t, "exact-variants ") or contains(t, "chip-set ") or contains(t, "chip-choice ") {
+      let keep = append(keep, t)
+    }
+  }
+  let tail = []
+  let i = len(lines) - 1
+  while i >= 0 {
+    if len(tail) >= 2 { break }
+    let t = trim(lines[i])
+    if t != "" { let tail = append([t], tail) }
+    let i = i - 1
+  }
+  for t in tail { if not contains(keep, t) { let keep = append(keep, t) } }
+  if len(keep) == 0 { return "  (no summary lines)\n" }
+  if len(keep) > 20 { let keep = slice(keep, 0, 20) }
+  return "  " ++ join(keep, "\n  ") ++ "\n"
+}
+
+# Collect finished background jobs: read their logs, append the outcome to
+# pi_report.txt, update pi_jobs.txt, and return [notices, st]. A no-op when
+# there are no jobs (so the suite's dialogue block is unaffected).
+skill chat_poll(st) -> Any {
+  let jobs = st["jobs"]
+  if jobs == null or len(jobs) == 0 { return ["", st] }
+  let notices = []
+  let changed = false
+  let kept = []
+  for job in jobs {
+    if job[6] != "running" {
+      let kept = append(kept, job)
+    } else {
+      let rc = wait(job[3], 0)
+      if rc == null {
+        let kept = append(kept, job)
+      } else {
+        let changed = true
+        let status = if rc == 0 { "done" } else { "failed (exit " ++ str(rc) ++ ")" }
+        let done = [job[0], job[1], job[2], job[3], job[4], job[5], status]
+        let kept = append(kept, done)
+        let summary = job_summary(done)
+        do pi_report_append("job " ++ str(job[0]) ++ " (" ++ job[1] ++ "): " ++ status ++ "\n" ++ summary)
+        let notices = append(notices, "Job " ++ str(job[0]) ++ " (" ++ job[1] ++ ") " ++ status ++ ".")
+        do rt_chat_unlink(job[4])
+      }
+    }
+  }
+  if changed { do pi_jobs_write(kept) }
+  return [join(notices, "\n"), put(st, "jobs", kept)]
+}
+
+skill chat_program_turn(st, line) -> Any {
   let instrument = chat_instrument(line)
-  if instrument != null { return instrument }
+  if instrument != null { return [instrument, st] }
   let text = lower(line)
-  if slice(text,0,15) == "decision matrix" and trim(split(text,"|")[0]) == "decision matrix" { return decision_matrix(line) }
-  if text == "investigate on your own" { return chat_run("investigate",[]) }
-  if slice(text,0,17) == "use discovery on " { return chat_run("investigate",["use",trim(slice(text,17,len(text)))]) }
+  # bare: the line with a trailing "." or "?" taken off, for the organ phrases
+  let bare = text
+  if ends(bare,".") or ends(bare,"?") { let bare = trim(slice(bare,0,len(bare)-1)) }
+  if slice(text,0,15) == "decision matrix" and trim(split(text,"|")[0]) == "decision matrix" { return [decision_matrix(line), st] }
+  if text == "investigate on your own" { return [chat_run("investigate",[]), st] }
+  if slice(text,0,17) == "use discovery on " { return [chat_run("investigate",["use",trim(slice(text,17,len(text)))]), st] }
+  # the organs, as phrases (Stage 1): long ones run as background jobs, short ones stay synchronous.
+  if bare == "sleep" { return chat_spawn(st, "mind", [chat_data("pi_vocab.txt"), "half", "nodream", chat_data("pi.genome"), chat_data("chat_lessons.txt")]) }
+  if bare == "live a day" {
+    let daygenome = chat_day_genome()
+    if daygenome == null { return ["Could not write the one-day genome.", st] }
+    return chat_spawn(st, "mind", [chat_data("pi_vocab.txt"), "half", "nodream", daygenome, chat_data("chat_lessons.txt")])
+  }
+  if bare == "improve yourself" { return chat_spawn(st, "improve", [chat_data("pi.genome"), "1"]) }
+  if bare == "run the frontier check" { return chat_spawn(st, "frontier", ["single"]) }
+  if bare == "grow the language" { return chat_spawn(st, "langgrow", ["--dry"]) }
+  if bare == "run a population" {
+    # the population's parallel form: one job per genome, four at a time (the host's core count).
+    let st2 = st
+    let replies = []
+    for idx in range(0, 4) {
+      let r = chat_spawn(st2, "population", ["val", str(idx)])
+      let st2 = r[1]
+      let replies = append(replies, r[0])
+    }
+    return [join(replies, "\n"), st2]
+  }
+  if bare == "check the chip" { return [chip_status(), st] }
+  if bare == "run chipworld" { return [chat_run("chipworld", []), st] }
+  if slice(text,0,21) == "run chipworld verify " {
+    let rest = trim(slice(line,21,len(line)))
+    if ends(rest,".") or ends(rest,"?") { let rest = trim(slice(rest,0,len(rest)-1)) }
+    let toks = []
+    for tok in split(rest, " ") { if trim(tok) != "" { let toks = append(toks, trim(tok)) } }
+    if len(toks) == 0 { return ["Usage: run chipworld verify FILE [VARIANT]. FILE must sit under .pi-profile/, out/, or examples/native/golden/.", st] }
+    let file = toks[0]
+    if not chip_verify_path_ok(file) { return ["Chipworld verify path rejected: " ++ file ++ " is outside .pi-profile/, out/, and the committed golden fixtures.", st] }
+    let args = ["verify", chip_resolve_path(file)]
+    if len(toks) > 1 { let args = append(args, toks[1]) }
+    return [chat_run("chipworld", args), st]
+  }
+  if bare == "run the chip search" {
+    let id = st["next_job"]
+    if id == null { let id = 1 }
+    return chat_spawn(st, "chipsearch", ["8", chat_data("chipsearch-" ++ str(id) ++ ".txt")])
+  }
+  if bare == "check yourself" { return [chat_run("self",[]), st] }
+  if slice(text,0,16) == "check the world " { return chat_world_check(st, trim(slice(text,16,len(text)))) }
+  if bare == "what did you learn" {
+    let report = read_file(chat_data("pi_report.txt"))
+    if report == null or trim(report) == "" { return ["Nothing has been reported yet. Say 'sleep' to run a night, and I'll report what it learned.", st] }
+    if len(report) > 4000 { let report = "...\n" ++ slice(report, len(report) - 4000, len(report)) }
+    return [trim(report), st]
+  }
+  if bare == "what's running" or bare == "whats running" or bare == "what is running" {
+    let jobs = read_file(chat_data("pi_jobs.txt"))
+    if jobs == null or trim(jobs) == "" { return ["No jobs have been started.", st] }
+    return [trim(jobs), st]
+  }
   let language = chat_language(line)
-  if language != null { return language }
-  if text == "list programs" or text == "list programs." { return chat_programs() }
-  if text == "read the screen" or text == "read the screen." { return chat_run("look",["screen"]) }
+  if language != null { return [language, st] }
+  if text == "list programs" or text == "list programs." { return [chat_programs(), st] }
+  if text == "read the screen" or text == "read the screen." { return [chat_run("look",["screen"]), st] }
   if slice(text,0,12) != "run program " { return null }
   let parts = split(slice(line,12,len(line)),"|")
   let args = []
   for i in range(1,len(parts)) { let args = append(args,trim(parts[i])) }
-  return chat_run(lower(trim(parts[0])),args)
+  return [chat_run(lower(trim(parts[0])),args), st]
+}
+
+# A generated-instrument world as one turn: probe the world's available settings (the quantity system's own
+# investigation, which measures settings until its fitted law validates twice) and estimate the two reserved
+# settings, 7 then 11, in order. The transcript lines are exactly what tools/w3_score.py reads
+# ("Measured ..." + "Estimated ..."). The reserved settings are never measured: the table omits them.
+# Device-scoped on purpose: the quantity system's models are keyed by unit pair, so two worlds sharing
+# units (w3c and w3d are both turns -> sparks) would collide in qty_answer's unit-based discovery.
+# This drives the selected device directly instead: investigate it, fit its law, evaluate the law.
+skill chat_world_check(st, name) -> Any {
+  if ends(name,".") or ends(name,"?") { let name = trim(slice(name,0,len(name)-1)) }
+  let device = null
+  for d in measure_inventory() {
+    if d["tool"]["id"] == "measure/" ++ name { let device = d }
+  }
+  if device == null {
+    let ids = []
+    for d in measure_inventory() { let ids = append(ids, d["tool"]["id"]) }
+    return ["Unknown world '" ++ name ++ "'. Available worlds: " ++ join(ids, ", ") ++ ".", st]
+  }
+  let from = device["from"]
+  let to = device["to"]
+  let report = measure_investigate(device)
+  # the investigation saved the new settings in this device's cache; re-read to get them
+  let device2 = null
+  for d in measure_inventory() {
+    if d["tool"]["id"] == "measure/" ++ name { let device2 = d }
+  }
+  let law = qty_law(measure_model(device2, device2["selected"]))
+  if law == null { return [join(report, "\n"), st] }
+  let lines = report
+  for setting in [7, 11] {
+    let v = poly_at(law, [[setting], 1])
+    let lines = append(lines, "Estimated " ++ str(v[0][0]) ++ " " ++ to ++ " from the assumptions.")
+  }
+  return [join(lines, "\n"), st]
 }
 
 # A research record carries its question, claim, source and evidence together.

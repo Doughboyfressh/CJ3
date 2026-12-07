@@ -1,0 +1,36 @@
+# Const-difference harvesting check. No golden: the suite ignores programs without a
+# golden file. Run from the repo root, after building:
+#   out/t_g2 examples/native/diffsense.pi out/t_diffsense
+#   out/t_diffsense
+# Prints, for every practice task and every never-practised task in every domain, the
+# constants diff_sense harvests from that task's own train pairs. The time tasks are
+# the ones that matter: "ninety minutes later" must show [90], "three hours later"
+# [180]; the HDPI time tasks' own pairs show [] (their differences vary) -- their
+# residual pairs are what carry [90]/[300], and that half is exercised by the HDPI
+# night, not here.
+import "mindcore.pi"
+
+skill show_cs(cs) -> Any {
+  let s = "["
+  for i in range(0, len(cs)) {
+    if i > 0 { let s = s ++ ", " }
+    let s = s ++ str(cs[i])
+  }
+  return s ++ "]"
+}
+
+skill main() -> Any {
+  let out = ""
+  let tasks = all_tasks(false)
+  for d in mind_domains() {
+    for t in tasks[d] {
+      let tr = examples_of(t[1], train_inputs(d))
+      let out = out ++ d ++ " | " ++ t[0] ++ ": " ++ show_cs(diff_sense(tr)) ++ "\n"
+    }
+    for t in unseen_of(d) {
+      let tr = examples_of(t[1], train_inputs(d))
+      let out = out ++ d ++ " | unseen " ++ t[0] ++ ": " ++ show_cs(diff_sense(tr)) ++ "\n"
+    }
+  }
+  return out
+}

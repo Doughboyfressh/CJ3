@@ -4,3 +4,9 @@ skill chat_data(name) -> Any {
   if read_file(".pi-profile/active") != null { return ".pi-profile/" ++ name }
   return "out/" ++ name
 }
+
+# True when a session profile is active (the ./pi launcher created it).
+# Organs use profile paths only then; standalone runs keep their old defaults.
+skill profile_active() -> Any {
+  return read_file(".pi-profile/active") != null
+}

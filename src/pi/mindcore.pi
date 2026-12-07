@@ -3,6 +3,7 @@
 import "interp.pi"
 import "json.pi"
 import "heedmemory.pi"
+import "chatprofile.pi"
 
 # ---- the language ----------------------------------------------------------------------------------------------
 skill optable() -> Any {
@@ -1471,6 +1472,35 @@ skill number_sense(train) -> Any {
   return cs
 }
 
+# minutes since the start of the week, computed in Pi code (tmins is a program primitive,
+# not callable from .pi): [day, hour, minute] -> day*1440 + hour*60 + minute
+skill mins_of(v) -> Any { return v[0] * 1440 + v[1] * 60 + v[2] }
+
+# difference sense: if every train pair differs by the same amount, that amount is a constant
+# the examples themselves point to. For moments the difference is a duration in minutes
+# (tmins(y) - tmins(x)); it is the one constant the clock magnitudes cannot supply -- the
+# failing time tasks all differ by exactly 90 or 180 minutes, and nothing harvests those.
+# Reads only this task's own train pairs, the same data solve() already sees. Scalar
+# differences are already harvested by number_sense; moment ratios are not a natural clock
+# quantity, so there is no ratio branch. -> [d] or [] (at most one constant per task)
+skill diff_sense(train) -> Any {
+  let cs = []
+  if len(train) == 0 { return cs }
+  let x0 = train[0][0]
+  let y0 = train[0][1]
+  if moment_ok(x0) and moment_ok(y0) {
+    let d = mins_of(y0) - mins_of(x0)
+    if d != 0 {
+      let all = true
+      for ex in train {
+        if moment_ok(ex[0]) == false or moment_ok(ex[1]) == false or mins_of(ex[1]) - mins_of(ex[0]) != d { let all = false }
+      }
+      if all { let cs = add_const(cs, d) }
+    }
+  }
+  return cs
+}
+
 # constants (beyond 0..3) a tree uses, added to acc (at most 6)
 skill consts_in(t, acc) -> Any {
   if t[0] == "q" {
@@ -1715,6 +1745,48 @@ skill group_c(levels, pl, ty, c, u) -> Any {
   return levels[c][ty]
 }
 
+# ---- best-program tracking (HDPI Stage 1): solve() keeps the closest program it built, so a failed search still
+# leaves something to invent from. Pure observation: it changes no candidate, no cost, no total, and no return on
+# success (best is null then). Distance is the Hamming distance on training outputs; ties break by smaller
+# tsize, then lower cost (earlier = cheaper, the search is cost-ordered).
+skill vec_dist(vec, target) -> Any {
+  let d = 0
+  for j in range(0, len(vec)) {
+    if vec[j] != target[j] { let d = d + 1 }
+  }
+  return d
+}
+
+skill best_consider(cur, prog, dist, size, cost) -> Any {
+  if cur == null { return [prog, dist, size, cost] }
+  if dist < cur[1] { return [prog, dist, size, cost] }
+  if dist == cur[1] and size < cur[2] { return [prog, dist, size, cost] }
+  if dist == cur[1] and size == cur[2] and cost < cur[3] { return [prog, dist, size, cost] }
+  return cur
+}
+
+# distance of a program on training examples: evaluate it and count mismatches (a null evaluation counts)
+skill prog_dist(prog, tr, lib) -> Any {
+  if prog == null { return 1000000 }
+  let d = 0
+  for ex in tr {
+    let y = sev(prog, null, ex[0], null, lib)
+    if y == null or y != ex[1] { let d = d + 1 }
+  }
+  return d
+}
+
+# the better of two failed-search bests: smaller distance, then smaller size (the first wins remaining ties)
+skill best_of_two(b1, b2, tr, lib) -> Any {
+  if b1 == null { return b2 }
+  if b2 == null { return b1 }
+  let d1 = prog_dist(b1, tr, lib)
+  let d2 = prog_dist(b2, tr, lib)
+  if d2 < d1 { return b2 }
+  if d2 == d1 and tsize(b2) < tsize(b1) { return b2 }
+  return b1
+}
+
 # active: which words are awake (not downscaled); -> [word-form tree or null, kept]
 skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
   let n = len(train)
@@ -1733,6 +1805,7 @@ skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
   # a memory budget for one search (kept candidates on 30x30 grids can outgrow the heap)
   let mem0 = memused()
   let total = 0
+  let bestrec = null
   let ops = optable()
   let counts = null
   if len(pl) > 3 { let counts = pl[3] }
@@ -1812,11 +1885,12 @@ skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
     # every program that fits the examples gets its held-out check -- before deduplication, not after
     if lf[1] == tty and vec == target and fits < 64 {
       let fits = fits + 1
-      if verify(lf[0], held, lib, pre) { return [lf[0], total] }
+      if verify(lf[0], held, lib, pre) { return [lf[0], total, null] }
     }
     let lc = min(maxcost, cost_bits(counts, leaf_key(lf[0]), T, K))
     if capx != null { let lc = min(lc, u + capx) }
     if hset_add(seen, vkey(vec, lf[1])) {
+      if lf[1] == tty { let bestrec = best_consider(bestrec, lf[0], vec_dist(vec, target), tsize(lf[0]), lc) }
       let lv = levels[lc]
       let lv = put(lv, lf[1], append(lv[lf[1]], [lf[0], vec]))
       let levels = slice(levels, 0, lc) ++ [lv] ++ slice(levels, lc + 1, len(levels))
@@ -1888,12 +1962,13 @@ skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
               if ok and fm[2] == tty and vec == target and fits < 64 {
                 let fits = fits + 1
                 let tree = [fm[0][0], fm[0][1], kids]
-                if verify(tree, held, lib, pre) { return [tree, total] }
+                if verify(tree, held, lib, pre) { return [tree, total, null] }
               }
               if ok {
                 if hset_add(seen, vkey(vec, fm[2])) {
                   let keep = true
                   let tree = [fm[0][0], fm[0][1], kids]
+                  if fm[2] == tty { let bestrec = best_consider(bestrec, tree, vec_dist(vec, target), tsize(tree), s) }
                   if fm[2] == "I" { let gi = gl_push(gi, [tree, vec]) } else {
                     if fm[2] == "G" { let gg = gl_push(gg, [tree, vec]) } else {
                       if fm[2] == "C" { let gcb = gl_push(gcb, [tree, vec]) } else { let gl = gl_push(gl, [tree, vec]) }
@@ -1922,7 +1997,7 @@ skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
     if len(pl0) > 5 { let alg = pl0[5] }
     let mt = mitm(levels, target, xs, held, lib, pre, alg)
     let total = total + mt[1]
-    if mt[0] != null { return [mt[0], total] }
+    if mt[0] != null { return [mt[0], total, null] }
   }
   # last resort: no program of the language explains the examples -- does a learned local rule?
   if len(lt) > 0 {
@@ -1932,10 +2007,11 @@ skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
       if sev(tree, null, xs[j], null, lib) != target[j] { let ok = false }
     }
     if ok {
-      if verify(tree, held, lib, pre) { return [tree, total] }
+      if verify(tree, held, lib, pre) { return [tree, total, null] }
     }
   }
-  return [null, total]
+  if bestrec == null { return [null, total, null] }
+  return [null, total, bestrec[0]]
 }
 
 # ---- meet in the middle: Pi's operators have inverses, so the search can run from both ends --------------------------
@@ -2510,6 +2586,87 @@ skill put_at(t, pth, x) -> Any {
   return [t[0], t[1], slice(kids, 0, i) ++ [put_at(kids[i], slice(pth, 1, len(pth)), x)] ++ slice(kids, i + 1, len(kids))]
 }
 
+# replace the task input variable (x / n / g) by a program; other variables (e.g. the element e) are untouched
+skill subst_in(t, prog) -> Any {
+  if t[0] == "v" {
+    if isinput(t[1]) { return prog }
+    return t
+  }
+  if t[0] == "q" or t[0] == "p" { return t }
+  let out = []
+  for a in t[2] { let out = append(out, subst_in(a, prog)) }
+  return [t[0], t[1], out]
+}
+
+# ---- anti-unification (HDPI Stage 3, Plotkin): the least general generalisation of a list of residual terms.
+# Same head and arity -> that head with the AU of the children. Otherwise a hole ["p", j], where j is shared
+# across positions whose subterm-tuples are identical (same tuple -> same hole index). All input-var leaves
+# (x / n / g) are the same token: the residual's input. -> [term, [[hole-index, [filling-per-task]], ...]]
+skill au_rec(ts, st) -> Any {
+  let same = true
+  for i in range(1, len(ts)) {
+    if ser(ts[i]) != ser(ts[0]) { let same = false }
+  }
+  if same { return [ts[0], st] }
+  let allin = true
+  for t in ts {
+    if t[0] != "v" or isinput(t[1]) == false { let allin = false }
+  }
+  if allin { return [["v", "x"], st] }
+  let allnode = true
+  for t in ts {
+    if t[0] == "v" or t[0] == "q" or t[0] == "p" { let allnode = false }
+  }
+  if allnode {
+    let h0 = ts[0][0]
+    let h1 = ts[0][1]
+    let ar = len(ts[0][2])
+    let ok = true
+    for t in ts {
+      if t[0] != h0 or t[1] != h1 or len(t[2]) != ar { let ok = false }
+    }
+    if ok {
+      let kids = []
+      for k in range(0, ar) {
+        let sub = []
+        for t in ts { let sub = append(sub, t[2][k]) }
+        let r = au_rec(sub, st)
+        let kids = append(kids, r[0])
+        let st = r[1]
+      }
+      return [[h0, h1, kids], st]
+    }
+  }
+  let key = ""
+  for t in ts { let key = key ++ ser(t) ++ "|" }
+  let idx = st["map"][key]
+  if idx == null {
+    let idx = st["next"]
+    let st = put(put(st, "next", idx + 1), "map", put(st["map"], key, idx))
+    let st = put(st, "holes", append(st["holes"], [idx, ts]))
+  }
+  return [["p", idx], st]
+}
+
+skill au_terms(ts) -> Any {
+  let st = {"next": 0, "map": {}, "holes": []}
+  let r = au_rec(ts, st)
+  return [r[0], r[1]["holes"]]
+}
+
+# lift an AU term to a word body: the residual input becomes ["p", 0], AU hole j becomes ["p", j+1]
+skill au_lift(t) -> Any {
+  if t[0] == "v" {
+    if isinput(t[1]) { return ["p", 0] }
+    return t
+  }
+  if t[0] == "p" { return ["p", t[1] + 1] }
+  if t[0] == "q" { return t }
+  let out = []
+  for a in t[2] { let out = append(out, au_lift(a)) }
+  return [t[0], t[1], out]
+}
+
 skill total_size(sols) -> Any {
   let s = 0
   for t in sols { let s = s + tsize(t) }
@@ -2543,9 +2700,16 @@ skill total_size(sols) -> Any {
 #     gated rotation does (next domain in fixed order that still has unsolved practice tasks).
 #   monotropic: 1 = one domain deep per day, no switching (the old behaviour); 0 = the day's attempts are
 #     interleaved round-robin across all domains. Domain switches and domains touched are counted.
+#   hdpi: 0 = the HDPI practice tasks stay out of the life (the control); 1 = they join practice, day-loop
+#     failures are recorded, and the night may invent at most one primitive from them (Stage 3).
+#   diffconst: 0 = no difference harvesting (the control); 1 = the constant difference between a
+#     task's own train pairs joins the attempt's constants (const-difference harvesting).
+#   comp: 0 = the compositional practice tasks stay out of the life (the control); 1 = they join practice
+#     (comp_tasks, Stage 4 data), day-loop attempts on them are tracked, and the report goes to
+#     out/comp-report.txt (never the diary, which is the golden).
 skill default_genome() -> Any {
   return {"nightwords": 3, "dreams": 4, "attempts": 8, "realw": 2, "floor": 4, "maxsize": 8, "cap": 100000,
-    "fallback": 1, "days": 18, "prior": 0, "surprise": 0, "hyperfocus": 0, "monotropic": 1}
+    "fallback": 1, "days": 18, "prior": 0, "surprise": 0, "hyperfocus": 0, "monotropic": 1, "timing": 0, "shards": 4, "shardfail": -1, "hdpi": 0, "analogy": 0, "diffconst": 0, "comp": 0}
 }
 
 skill genome_text(g) -> Any {
@@ -2577,6 +2741,59 @@ skill weighted_size(sols, real, rwt) -> Any {
 }
 
 skill learn(lib, sols, most, real) -> Any { return learn_g(lib, sols, most, real, 2, 4, null, null) }
+
+# ---- HDPI residual search (Stage 2): for a failed task's best program p*, find a small program e with
+# e(p*(x)) = target(x), verified on held inputs. Value-level residuals only: the target must be a function
+# of p*(x) alone (a target that also needs x has no such e, and the task simply contributes nothing --
+# the two-hole-context variant is out of scope). Ops only (no words awake): if the residual were
+# expressible in existing words, the failure was a search failure, not a missing primitive.
+# maxsize 9 / cap 5000 (widened experiment 2026-12-06: the smallest time residual is size 9 --
+# 90 must compose as 3*(60//2) -- so the maxsize-4 bound excluded it by 5 nodes): a size-<=9
+# ops-only search. -> [[p*, e]] (empty when nothing verifies)
+# diff: 1 = the residual pairs' own constant difference joins the attempt's constants
+# (const-difference harvesting); 0 = the original behaviour. The residual difference is the
+# decisive one: with 90 as a leaf the size-5 residual is found in 2,887 tries, without it the
+# capped search finds nothing at cap 5000 or 50000 (widening experiment, residprobe).
+skill residual_search(task, domain, best, lib, pl, pre, diff) -> Any {
+  if best == null { return [] }
+  let f = task[1]
+  let tr = []
+  let hl = []
+  for v in train_inputs(domain) {
+    let pv = sev(best, null, v, null, lib)
+    if pv == null { return [] }
+    let tr = append(tr, [pv, f(v)])
+  }
+  for v in held_inputs(domain) {
+    let pv = sev(best, null, v, null, lib)
+    if pv == null { return [] }
+    let hl = append(hl, [pv, f(v)])
+  }
+  # const-difference harvesting (see attempt_task_g): the residual pairs' own constant
+  # difference joins the attempt's constants. The residual pairs [best-output, true-output]
+  # differ by exactly 90 for the failing time tasks, and that is the const the search needs.
+  let pl2 = pl
+  if diff == 1 {
+    let dc = diff_sense(tr)
+    if len(dc) > 0 {
+      let c2 = []
+      for c in dc { let c2 = add_const(c2, c) }
+      if len(pl) > 2 {
+        for c in pl[2] { let c2 = add_const(c2, c) }
+      }
+      let tail = []
+      if len(pl) > 3 { let tail = slice(pl, 3, len(pl)) }
+      let pl2 = [pl[0], pl[1], c2] ++ tail
+    }
+  }
+  let none = []
+  for w in lib { let none = append(none, false) }
+  let m = mark()
+  let r = solve(tr, hl, lib, none, pl2, pre, 9, 5000)
+  let r = release(m, r)
+  if r[0] == null { return [] }
+  return [[best, r[0]]]
+}
 
 # effort probe (no reward): does this candidate word help or hurt real search?
 # Re-solve held-out probe tasks -- practice tasks not yet attempted, in the word's use
@@ -2620,6 +2837,7 @@ skill effort_probe(lib, word, use_doms, probe) -> Any {
   let s0 = 0
   let ew = 0
   let e0 = 0
+  let tp0 = ticks()
   for p in probes {
     let dd = p[0]
     let t = p[1]
@@ -2636,6 +2854,7 @@ skill effort_probe(lib, word, use_doms, probe) -> Any {
     let e0 = e0 + a0[1]
   }
   let keep = sw >= s0 and ew <= e0
+  do tlog(probe["g"], "probe|" ++ str(ticks() - tp0) ++ "|" ++ str(sw) ++ "|" ++ str(s0) ++ "|" ++ str(ew) ++ "|" ++ str(e0) ++ "|" ++ str(keep))
   return [keep, sw, s0, ew, e0, len(probes)]
 }
 
@@ -2731,6 +2950,214 @@ skill learn_g(lib, sols, most, real, rwt, wfloor, doms, probe) -> Any {
     }
   }
   return [lib, sols, added, rejected]
+}
+
+# ---- HDPI night phase (Stage 4). One head-group, one candidate, all gates, at most one primitive per night.
+# grp entries are [task-name, domain, task, p*, residual]. Gates, in order: (e) real structure + dedup,
+# (a) exact verification of the word call on train+held+extra, (b) >= 1 saving in the source domain
+# (widened experiment 2026-12-06: same-domain AU allowed -- broad only if >= 2 domains save),
+# (d) the effort probe unchanged. (c) locked transfer is measured outside the life.
+# The word has exactly two parameters (the residual input + one AU hole): sev / rw / wmatch support at
+# most two, so an AU with zero holes (a shared constant) or two or more holes is rejected, not truncated.
+# -> [word-or-null, diary-line]
+skill hdpi_try_group(grp, lib, sols, real, doms, probe, g, pre) -> Any {
+  let gdoms = {}
+  for pr in grp { let gdoms = put(gdoms, pr[1], true) }
+  let es = []
+  for pr in grp { let es = append(es, pr[4]) }
+  let au = au_terms(es)
+  let term = au[0]
+  let holes = au[1]
+  let head = "leaf"
+  if es[0][0] != "v" and es[0][0] != "q" and es[0][0] != "p" { let head = es[0][0] ++ "/" ++ es[0][1] }
+  let where = head ++ " (" ++ str(len(grp)) ++ " residuals, " ++ str(len(keys(gdoms))) ++ " domains)"
+  if len(holes) != 1 {
+    return [null, "  night: HDPI rejects " ++ where ++ ": AU has " ++ str(len(holes)) ++ " holes, need exactly 1\n"]
+  }
+  let body = au_lift(term)
+  if tsize(body) < 4 {
+    return [null, "  night: HDPI rejects " ++ where ++ ": body size " ++ str(tsize(body)) ++ " < 4\n"]
+  }
+  # types must agree across the group: one first-param type (the p* output type), one return type
+  let t0 = null
+  let rt = null
+  let types_ok = true
+  for pr in grp {
+    let v0 = sev(pr[3], null, train_inputs(pr[1])[0], null, lib)
+    if v0 == null { let types_ok = false }
+    let it = ""
+    if v0 != null { let it = valtype(v0) }
+    if t0 == null { let t0 = it } else { if it != t0 { let types_ok = false } }
+    let rty = ttype(pr[4], lib)
+    if rt == null { let rt = rty } else { if rty != rt { let types_ok = false } }
+  }
+  if types_ok == false {
+    return [null, "  night: HDPI rejects " ++ where ++ ": p* output types or return types disagree across the group\n"]
+  }
+  let hole = holes[0]
+  let word = [body, t0 ++ "," ++ ttype(hole[1][0], lib), rt]
+  let seen = {}
+  for w in lib { let seen = put(seen, wkey(w), true) }
+  if seen[wkey(word)] != null {
+    return [null, "  night: HDPI rejects " ++ where ++ ": word already in the library\n"]
+  }
+  # (a) exact verification of the word call on train+held+extra, per source task
+  let idx = len(lib)
+  let lib2 = append(lib, word)
+  let tiers = ["train", "held", "extra"]
+  for i in range(0, len(grp)) {
+    let pr = grp[i]
+    let call = ["w", idx, [pr[3], subst_in(hole[1][i], pr[3])]]
+    let exlists = [examples_of(pr[2][1], train_inputs(pr[1])), examples_of(pr[2][1], held_inputs(pr[1])), examples_of(pr[2][1], extra_inputs(pr[1]))]
+    for ti in range(0, 3) {
+      let m = mark()
+      let okv = verify(call, exlists[ti], lib2, pre)
+      let okv = release(m, [okv])[0]
+      if okv == false {
+        return [null, "  night: HDPI rejects " ++ where ++ ": word call fails " ++ tiers[ti] ++ " verification on " ++ pr[0] ++ "\n"]
+      }
+    }
+  }
+  # (b) compression: per-domain saving of the solved corpus rewritten with the word,
+  # the same measurement learn_g uses in weighted_size (real memories weigh g["realw"]).
+  # Widened experiment 2026-12-06: >= 1 saving in the source domain admits the word; it is
+  # broad only if >= 2 domains save (the cross-domain requirement cannot be met in this
+  # curriculum -- the graphs failure has no value-level residual at any size and probability
+  # solves everything -- so same-domain AU is allowed and the locked-transfer test is the judge).
+  let rwt = g["realw"]
+  let m = mark()
+  let save = []
+  for dd in keys(gdoms) {
+    let s = 0
+    for i in range(0, len(sols)) {
+      if doms[i] == dd {
+        let w = rwt
+        if real[i] == false { let w = 1 }
+        let s = s + w * (tsize(sols[i]) - tsize(rw(sols[i], idx, body)))
+      }
+    }
+    let save = append(save, [dd, s])
+  }
+  let save = release(m, save)
+  let good = 0
+  let savetxt = ""
+  for pair in save {
+    if pair[1] >= 1 { let good = good + 1 }
+    if savetxt != "" { let savetxt = savetxt ++ ", " }
+    let savetxt = savetxt ++ pair[0] ++ " " ++ str(pair[1])
+  }
+  if good < 1 {
+    return [null, "  night: HDPI rejects " ++ where ++ ": compression " ++ savetxt ++ " (need >= 1 in >= 1 domain)\n"]
+  }
+  let broad = good >= 2
+  # (d) the effort probe, unchanged
+  let pr = effort_probe(lib, word, gdoms, probe)
+  if pr[0] == false {
+    return [null, "  night: HDPI rejects " ++ where ++ ": probe rejects (solves " ++ str(pr[1]) ++ "/" ++ str(pr[5]) ++ " vs " ++ str(pr[2]) ++ "/" ++ str(pr[5]) ++ ", effort " ++ str(pr[3]) ++ " vs " ++ str(pr[4]) ++ ")\n"]
+  }
+  return [word, "", broad]
+}
+
+# at most one primitive per night, from the day's unconsumed failures. Order: (1) re-attempt failures with
+# the post-learn_g library -- a word may have fixed them already; (2) residual search + anti-unification
+# within head-groups (>= 3 residuals in one domain -- widened experiment 2026-12-06: same-domain AU allowed,
+# broad only if >= 2 domains compress); (3) gates in hdpi_try_group. Every failure
+# considered tonight is consumed afterwards, whether or not a primitive results.
+# -> [lib, active, nstate, diary-text]
+skill hdpi_night(nstate, lib, active, sols, real, doms, probe, g) -> Any {
+  let failures = nstate["failures"]
+  let used = nstate["used"]
+  let names = []
+  for nm in sort(keys(failures)) {
+    let f = failures[nm]
+    if f != null and used[nm] == null { let names = append(names, nm) }
+  }
+  if len(names) == 0 { return [lib, active, nstate, ""] }
+  let diary = ""
+  let pl = probe["pl"]
+  let pre = probe["pre"]
+  # (1) re-attempt with the post-learn_g library (new words awake: the night has not downscaled yet)
+  let still = []
+  let solved_n = 0
+  for nm in names {
+    let f = failures[nm]
+    let dd = f[0]
+    let t = f[1]
+    let act = active[dd]
+    if act == null { let act = [] }
+    while len(act) < len(lib) { let act = append(act, true) }
+    let fc = null
+    if g["prior"] == 1 { let fc = probe["fcounts"][dd] }
+    if g["prior"] == 2 { let fc = ["bysig", probe["sigcounts"]] }
+    let r = attempt_task_g(t, dd, lib, act, [pl[0], pl[1], probe["consts"][dd], fc], pre, g)
+    if r[0] != null {
+      let used = put(used, nm, true)
+      let solved_n = solved_n + 1
+    } else {
+      let still = append(still, nm)
+    }
+  }
+  let nstate = put(nstate, "used", used)
+  if solved_n > 0 { let diary = diary ++ "  night: HDPI re-attempt: " ++ str(solved_n) ++ " failure(s) solved by new words, " ++ str(len(still)) ++ " still failing\n" }
+  if len(still) == 0 { return [lib, active, nstate, diary] }
+  # (2) residual search on what is left
+  let pairs = []
+  for nm in still {
+    let f = failures[nm]
+    let fc = null
+    if g["prior"] == 1 { let fc = probe["fcounts"][f[0]] }
+    if g["prior"] == 2 { let fc = ["bysig", probe["sigcounts"]] }
+    let found = residual_search(f[1], f[0], f[2], lib, [pl[0], pl[1], probe["consts"][f[0]], fc], pre, g["diffconst"])
+    for pr in found { let pairs = append(pairs, [nm, f[0], f[1], pr[0], pr[1]]) }
+  }
+  if len(pairs) == 0 {
+    let diary = diary ++ "  night: HDPI: no residuals found from " ++ str(len(still)) ++ " failure(s)\n"
+    for nm in still { let used = put(used, nm, true) }
+    return [lib, active, put(nstate, "used", used), diary]
+  }
+  let groups = {}
+  let order = []
+  for pr in pairs {
+    let e = pr[4]
+    let key = "leaf/" ++ ser(e)
+    if e[0] != "v" and e[0] != "q" and e[0] != "p" { let key = e[0] ++ "/" ++ e[1] }
+    let grp = groups[key]
+    if grp == null {
+      let grp = []
+      let order = append(order, key)
+    }
+    let groups = put(groups, key, append(grp, pr))
+  }
+  let diary = diary ++ "  night: HDPI: " ++ str(len(pairs)) ++ " residual(s) from " ++ str(len(still)) ++ " failure(s) in " ++ str(len(order)) ++ " head-group(s)\n"
+  # (3) try head-groups in order; the first candidate to pass every gate is admitted, at most one per night
+  for key in order {
+    let grp = groups[key]
+    let gdoms = {}
+    for pr in grp { let gdoms = put(gdoms, pr[1], true) }
+    if len(grp) < 3 { continue }
+    let tried = hdpi_try_group(grp, lib, sols, real, doms, probe, g, pre)
+    if tried[0] != null {
+      let word = tried[0]
+      let idx = len(lib)
+      let lib = append(lib, word)
+      for dd in keys(active) {
+        let active = put(active, dd, append(active[dd], true))
+      }
+      for nm in still { let used = put(used, nm, true) }
+      let nstate = put(put(nstate, "used", used), "hdpi_words", nstate["hdpi_words"] + 1)
+      let dlist = []
+      for dd in mind_domains() {
+        if gdoms[dd] != null { let dlist = append(dlist, dd) }
+      }
+      let btxt = ""
+      if tried[2] == false { let btxt = ", single-domain" }
+      let diary = diary ++ "  night: HDPI word w" ++ str(idx) ++ "(a: " ++ word[1] ++ ") -> " ++ word[2] ++ " = " ++ show(word[0]) ++ " (from " ++ str(len(grp)) ++ " failures, " ++ join(dlist, ", ") ++ btxt ++ ")\n"
+      return [lib, active, nstate, diary]
+    }
+    let diary = diary ++ tried[1]
+  }
+  for nm in still { let used = put(used, nm, true) }
+  return [lib, active, put(nstate, "used", used), diary]
 }
 
 # downscaling: how often each word is used by the episodes (and by other words that are used)
@@ -3022,6 +3449,117 @@ skill t_mins(x) -> Any { return ((x[0] * 24) + x[1]) * 60 + x[2] }
 skill t_moment(k) -> Any { return [k // 1440, (k % 1440) // 60, k % 60] }
 skill t_shift(x, k) -> Any { return t_moment(t_mins(x) + k) }
 
+# ---- HDPI practice tasks (Stage 0): compositions of two practice solutions, plain form past maxsize 8, so the
+# raw search cannot reach them -- genuine failures for HDPI to mine. Distinct from every frontier and every locked
+# task by name and by output vector on train+held+extra inputs (checked mechanically at build time,
+# ~/workspace/pi-hdpi-check.py). Only appended to practice when g["hdpi"] == 1, so the control life is unchanged.
+skill hdpi_tasks(d) -> Any {
+  if d == "time" {
+    return [
+      ["next midnight, ninety minutes later", fn(x) => t_moment(t_mins(x) + (1440 - t_mins(x) % 1440) + 90)],
+      ["next midnight, five hours later", fn(x) => t_moment(t_mins(x) + (1440 - t_mins(x) % 1440) + 300)],
+      ["start of today, ninety minutes later", fn(x) => t_shift(t_moment(t_mins(x) - t_mins(x) % 1440), 90)]
+    ]
+  }
+  if d == "probability" {
+    return [
+      ["first, second and third shares added", fn(xs) => t_pshare(0, xs) + t_pshare(1, xs) + t_pshare(2, xs)],
+      ["most plus least likely numerators", fn(xs) => t_pnum(t_pmode(xs), xs) + t_pnum(t_prare(xs), xs)],
+      ["second most likely share minus least likely share", fn(xs) => t_pshare(2, sort(xs)) - t_pshare(0, sort(xs))]
+    ]
+  }
+  if d == "graphs" {
+    return [
+      ["degrees of nodes 0, 1 and 2 added, times edges", fn(xs) => (len(graph_neigh(0, xs)) + len(graph_neigh(1, xs)) + len(graph_neigh(2, xs))) * (sum(xs) // 2)],
+      ["edges times degree of node 1, plus components", fn(xs) => (sum(xs) // 2) * len(graph_neigh(1, xs)) + graph_comp(xs)],
+      ["reachable from 0 plus reachable from 1, times edges", fn(xs) => (len(graph_reach(0, xs)) + len(graph_reach(1, xs))) * (sum(xs) // 2)]
+    ]
+  }
+  return []
+}
+
+# Compositional practice tasks (comp_tasks): 50 tasks, 10 per domain, each the
+# composition of two practice solutions from the same domain. The unseen tasks
+# are compositions of two practice shapes and no single transported program
+# solves them, so practice needs compositional data in Pi's own format.
+# Plain forms are size 9-14 (Pi's tsize), past the raw search (maxsize 8).
+# Distinct from every practice, unseen, hdpi, frontier and locked task by name
+# and by output vector on train+held+extra inputs (checked mechanically at
+# build time, ~/workspace/pi-comp-check.py). Gated behind g["comp"]; live() appends them to practice when comp==1.
+skill comp_tasks(d) -> Any {
+  if d == "time" {
+    return [
+      ["two hours later", fn(x) => t_shift(t_shift(x, 60), 60)],
+      ["tomorrow, one hour later", fn(x) => t_shift(t_shift(x, 60), 1440)],
+      ["two days later", fn(x) => t_shift(t_shift(x, 1440), 1440)],
+      ["start of today, one hour later", fn(x) => t_shift(t_moment(t_mins(x) - t_mins(x) % 1440), 60)],
+      ["weekday in three days, one hour later", fn(x) => ((t_mins(x) + 60) // 1440 + 3) % 7],
+      ["minutes since the start of today", fn(x) => t_mins(t_moment(t_mins(x) - t_mins(x) % 1440))],
+      ["minutes until midnight, one hour later", fn(x) => 1440 - (t_mins(x) + 60) % 1440],
+      ["days until weekday 0, one hour later", fn(x) => (7 - ((t_mins(x) + 60) // 1440) % 7) % 7],
+      ["days until weekday 0 tomorrow", fn(x) => (7 - ((t_mins(x) + 1440) // 1440) % 7) % 7],
+      ["weekday in four days", fn(x) => (x[0] + 4) % 7]
+    ]
+  }
+  if d == "lists" {
+    return [
+      ["squares of evens", fn(xs) => tmap(tfilter(xs, fn(v) => v % 2 == 0), fn(v) => v * v)],
+      ["doubles of positives", fn(xs) => tmap(tfilter(xs, fn(v) => v > 0), fn(v) => v * 2)],
+      ["add one to evens", fn(xs) => tmap(tfilter(xs, fn(v) => v % 2 == 0), fn(v) => v + 1)],
+      ["keep positives after adding one", fn(xs) => tfilter(tmap(xs, fn(v) => v + 1), fn(v) => v > 0)],
+      ["keep evens among positives", fn(xs) => tfilter(tfilter(xs, fn(v) => v > 0), fn(v) => v % 2 == 0)],
+      ["sum of squares of positives", fn(xs) => sum(tmap(tfilter(xs, fn(v) => v > 0), fn(v) => v * v))],
+      ["count evens among positives", fn(xs) => len(tfilter(tfilter(xs, fn(v) => v > 0), fn(v) => v % 2 == 0))],
+      ["squares of evens, sorted", fn(xs) => sort(tmap(tfilter(xs, fn(v) => v % 2 == 0), fn(v) => v * v))],
+      ["product after adding one", fn(xs) => t_prod(tmap(xs, fn(v) => v + 1))],
+      ["sum of evens among two smallest", fn(xs) => sum(tfilter(ttake(2, sort(xs)), fn(v) => v % 2 == 0))]
+    ]
+  }
+  if d == "numbers" {
+    return [
+      ["square of two x plus one", fn(x) => (2 * x + 1) * (2 * x + 1)],
+      ["square of x halved plus one", fn(x) => (x // 2 + 1) * (x // 2 + 1)],
+      ["two times x squared plus one, plus one", fn(x) => 2 * (x * x + 1) + 1],
+      ["two times x cubed, plus one", fn(x) => 2 * x * x * x + 1],
+      ["square of x mod three, plus one", fn(x) => (x % 3) * (x % 3) + 1],
+      ["two times even-or-zero, plus one", fn(x) => 2 * t_evenor0(x) + 1],
+      ["cube of x mod three", fn(x) => (x % 3) * (x % 3) * (x % 3)],
+      ["cube of max of x and two", fn(x) => max(x, 2) * max(x, 2) * max(x, 2)],
+      ["x squared plus one, halved, plus one", fn(x) => (x * x + 1) // 2 + 1],
+      ["even-or-zero of x mod three", fn(x) => t_evenor0(x % 3)]
+    ]
+  }
+  if d == "probability" {
+    return [
+      ["most likely numerator plus most likely denominator", fn(xs) => t_pnum(t_pmode(xs), xs) + t_pden(t_pmode(xs), xs)],
+      ["least likely numerator plus least likely denominator", fn(xs) => t_pnum(t_prare(xs), xs) + t_pden(t_prare(xs), xs)],
+      ["most likely share plus most likely numerator", fn(xs) => t_pshare(t_pmode(xs), xs) + t_pnum(t_pmode(xs), xs)],
+      ["least likely share plus least likely numerator", fn(xs) => t_pshare(t_prare(xs), xs) + t_pnum(t_prare(xs), xs)],
+      ["second most likely share plus least likely share", fn(xs) => t_pshare(2, sort(xs)) + t_pshare(0, sort(xs))],
+      ["second most likely share minus second least likely share", fn(xs) => t_pshare(2, sort(xs)) - t_pshare(1, sort(xs))],
+      ["most likely numerator times most likely denominator", fn(xs) => t_pnum(t_pmode(xs), xs) * t_pden(t_pmode(xs), xs)],
+      ["least likely numerator times least likely denominator", fn(xs) => t_pnum(t_prare(xs), xs) * t_pden(t_prare(xs), xs)],
+      ["share of the second outcome plus outcomes that are not the first", fn(xs) => t_pshare(1, xs) + (sum(xs) - xs[0])],
+      ["most likely numerator plus outcomes that are not the first", fn(xs) => t_pnum(t_pmode(xs), xs) + (sum(xs) - xs[0])]
+    ]
+  }
+  if d == "graphs" {
+    return [
+      ["reachable from 0 and 1, counted", fn(xs) => len(sort(graph_reach(0, xs) ++ graph_reach(1, xs)))],
+      ["neighbours of 0 and 1, counted", fn(xs) => len(sort(graph_neigh(0, xs) ++ graph_neigh(1, xs)))],
+      ["neighbours of 0 and 2, counted", fn(xs) => len(sort(graph_neigh(0, xs) ++ graph_neigh(2, xs)))],
+      ["largest node reachable from 0 or 1", fn(xs) => tmax(sort(graph_reach(0, xs) ++ graph_reach(1, xs)))],
+      ["neighbours of 0 and 2, biggest first", fn(xs) => reverse(sort(graph_neigh(0, xs) ++ graph_neigh(2, xs)))],
+      ["reachable from 0 and 1, biggest first", fn(xs) => reverse(sort(graph_reach(0, xs) ++ graph_reach(1, xs)))],
+      ["neighbours of 0 and 1, biggest first", fn(xs) => reverse(sort(graph_neigh(0, xs) ++ graph_neigh(1, xs)))],
+      ["two smallest reachable from 0 or 1", fn(xs) => ttake(2, sort(graph_reach(0, xs) ++ graph_reach(1, xs)))],
+      ["two largest neighbours of 0 or 2", fn(xs) => ttake(2, reverse(sort(graph_neigh(0, xs) ++ graph_neigh(2, xs))))],
+      ["three smallest reachable from 0 or 1", fn(xs) => ttake(3, sort(graph_reach(0, xs) ++ graph_reach(1, xs)))]
+    ]
+  }
+  return []
+}
+
 skill time_tasks() -> Any {
   # harder than the first time curriculum (which was saturated 5/5 by the primitives alone): intervals to
   # boundaries (midnight, week end), weekday arithmetic, and compositions whose plain form is near or past
@@ -3207,6 +3745,180 @@ skill examples_of(f, ins) -> Any {
 
 skill attempt_task(task, domain, lib, active, pl, pre) -> Any { return attempt_task_g(task, domain, lib, active, pl, pre, default_genome()) }
 
+# ---- A1 analogy transport (Stage 4): a solved shape from a sibling domain, tried as a proposal -----------------
+# Transport is proposal-only: a candidate is accepted only by exact verification on train + held-out (the same
+# gate solve() uses). A failed transport costs at most the budget below in checks and the solver falls back to
+# full search. No score, no ranking by gain: candidates are tried in a fixed order (same task signature first,
+# then same input/output type pair, then the rest), and the first verified candidate wins. Constants that do
+# not transport become holes, filled one at a time from the target task's sensed constants (the same set
+# solve() builds: number sense + clock magnitudes + remembered constants). The eval's without-arm never
+# transports: it is called with no source (g["__solved"] null), and the guard below requires a source.
+skill analogy_budget() -> Any { return 64 }
+
+# the solved shapes a life has so far: [domain, name, program, task-signature], in domain order, names sorted,
+# so the transport order is deterministic. Built by live() from episodes + taskdom + sigof.
+skill solved_list(episodes, taskdom, sigof) -> Any {
+  let out = []
+  for dd in mind_domains() {
+    let names = []
+    for nm in keys(episodes) {
+      if taskdom[nm] == dd { let names = append(names, nm) }
+    }
+    let names = sort(names)
+    for nm in names {
+      let sg = sigof[nm]
+      if sg == null { let sg = "" }
+      let out = append(out, [dd, nm, episodes[nm], sg])
+    }
+  }
+  return out
+}
+
+# the input variable of a tree, remapped to the target domain's input variable ("e" and ["p", i] untouched).
+skill remap_input(t, var) -> Any {
+  if t[0] == "v" {
+    if isinput(t[1]) { return ["v", var] }
+    return t
+  }
+  if t[0] == "q" or t[0] == "p" { return t }
+  let out = []
+  for a in t[2] { let out = append(out, remap_input(a, var)) }
+  return [t[0], t[1], out]
+}
+
+# abstract the constants of a tree to holes: -> [tree with ["hole", k] leaves, distinct int constants in
+# first-occurrence order]. Non-int ["q"] leaves (list constants) pass through unchanged, like consts_in.
+skill abstract_consts(t) -> Any { return abstract_consts_acc(t, []) }
+skill abstract_consts_acc(t, consts) -> Any {
+  if t[0] == "q" {
+    if typeof(t[1]) == "int" {
+      let k = -1
+      for j in range(0, len(consts)) {
+        if consts[j] == t[1] {
+          if k == -1 { let k = j }
+        }
+      }
+      if k == -1 {
+        let consts = append(consts, t[1])
+        let k = len(consts) - 1
+      }
+      return [["hole", k], consts]
+    }
+    return [t, consts]
+  }
+  if t[0] == "v" or t[0] == "p" { return [t, consts] }
+  let out = []
+  for a in t[2] {
+    let r = abstract_consts_acc(a, consts)
+    let out = append(out, r[0])
+    let consts = r[1]
+  }
+  return [[t[0], t[1], out], consts]
+}
+
+# fill every hole with its value from values (indexed by hole number). Only fully-filled trees are ever checked.
+skill fill_holes(t, values) -> Any {
+  if t[0] == "hole" { return ["q", values[t[1]]] }
+  if t[0] == "v" or t[0] == "q" or t[0] == "p" { return t }
+  let out = []
+  for a in t[2] { let out = append(out, fill_holes(a, values)) }
+  return [t[0], t[1], out]
+}
+
+# the constants a hole may be filled with: the same set solve() builds for this task (number sense, clock
+# magnitudes on moment inputs, remembered constants from pl[2]).
+skill transport_consts(tr, pl) -> Any {
+  # 0..3 are always leaves in solve(), so they are always fillable; the rest mirrors solve()'s cs
+  # (number sense, clock magnitudes, remembered constants) -- but without add_const's cap, which would
+  # stop after two more once 0..3 are in the list.
+  let cs = [0, 1, 2, 3]
+  for c in number_sense(tr) {
+    if has_el(cs, c) == false { let cs = append(cs, c) }
+  }
+  let xs = []
+  for ex in tr { let xs = append(xs, ex[0]) }
+  if moment_shaped(xs) {
+    for c in [7, 24, 60, 1440] {
+      if has_el(cs, c) == false { let cs = append(cs, c) }
+    }
+  }
+  if len(pl) > 2 {
+    for c in pl[2] {
+      if has_el(cs, c) == false { let cs = append(cs, c) }
+    }
+  }
+  return cs
+}
+
+# one transport check: the candidate must reproduce every training example and pass exact verification on
+# held-out inputs -- the same gate solve() uses. sev returns null on any type error, so a foreign tree that
+# does not fit the target domain simply fails here; it cannot crash the search.
+skill check_candidate(cand, tr, hl, lib, pre) -> Any {
+  for ex in tr {
+    let y = sev(cand, null, ex[0], null, lib)
+    if y == null or y != ex[1] { return false }
+  }
+  return verify(cand, hl, lib, pre)
+}
+
+# try to solve this task by transporting a solved shape from a sibling domain.
+# -> [program-or-null, checks, verbatim(1)/hole-filled(0), source-domain, source-name]. Checks count every
+# realised candidate tried (verbatim + hole-filled); the budget caps them. A source is eligible only when its
+# program's input type fits the target input (or it uses no input) and its return type is the target output
+# type. Order is fixed: same task signature first, then same input/output type pair, then the rest.
+skill try_transport(task, domain, tr, hl, lib, pre, pl, g) -> Any {
+  let srcs = g["__solved"]
+  if g["analogy"] != 1 or srcs == null or len(srcs) == 0 { return [null, 0, 0, "", ""] }
+  let xty = valtype(tr[0][0])
+  let tty = valtype(tr[0][1])
+  let tsig = task_sig(tr)
+  let tpair = split(tsig, ":")[0]
+  let xin = "n"
+  if xty == "L" { let xin = "x" }
+  if xty == "G" { let xin = "g" }
+  let cand0 = []
+  let cand1 = []
+  let cand2 = []
+  for s in srcs {
+    if s[0] != domain and s[1] != task[0] {
+      let ity = input_ty(s[2], lib)
+      if (ity == "" or ity == xty) and ttype(s[2], lib) == tty {
+        if s[3] == tsig { let cand0 = append(cand0, s) }
+        else if split(s[3], ":")[0] == tpair { let cand1 = append(cand1, s) }
+        else { let cand2 = append(cand2, s) }
+      }
+    }
+  }
+  let cands = cand0 ++ cand1 ++ cand2
+  let fillcs = transport_consts(tr, pl)
+  let checks = 0
+  for s in cands {
+    if checks >= analogy_budget() { return [null, checks, 0, "", ""] }
+    let verb = remap_input(s[2], xin)
+    let checks = checks + 1
+    if check_candidate(verb, tr, hl, lib, pre) { return [verb, checks, 1, s[0], s[1]] }
+    let ab = abstract_consts(s[2])
+    let consts = ab[1]
+    if len(consts) > 0 and len(fillcs) > 0 {
+      for k in range(0, len(consts)) {
+        for c in fillcs {
+          if checks >= analogy_budget() { return [null, checks, 0, "", ""] }
+          if c != consts[k] {
+            let vals = []
+            for j in range(0, len(consts)) {
+              if j == k { let vals = append(vals, c) } else { let vals = append(vals, consts[j]) }
+            }
+            let cand = remap_input(fill_holes(ab[0], vals), xin)
+            let checks = checks + 1
+            if check_candidate(cand, tr, hl, lib, pre) { return [cand, checks, 0, s[0], s[1]] }
+          }
+        }
+      }
+    }
+  }
+  return [null, checks, 0, "", ""]
+}
+
 skill attempt_task_g(task, domain, lib, active, pl, pre, g) -> Any {
   # time transfer saturates at the cap, not the size: "minutes into the week tomorrow" is a size-8 form
   # ((1440 + tmins(x)) % (7 * 1440)) the 100000 cap never reaches -- measured found at effort 384197 with
@@ -3219,9 +3931,43 @@ skill attempt_task_g(task, domain, lib, active, pl, pre, g) -> Any {
   let m = mark()
   let tr = examples_of(f, train_inputs(domain))
   let hl = examples_of(f, held_inputs(domain))
+  # const-difference harvesting: when the genome key is on, the constant difference between
+  # this task's own train pairs joins the attempt's constants -- first, so it survives
+  # solve()'s six-const cap (number sense + clock magnitudes already take up to four slots
+  # for moment tasks). The eval's without-arm gets it too: it is part of the base language,
+  # not the learned library. Reads only this task's own train pairs. (2026-12-06: the
+  # widening experiment proved the binding constraint is const availability -- with 90 as
+  # a leaf the time residual is found in 2,887 tries; without it the capped search finds
+  # nothing at cap 5000 or 50000.)
+  let pl2 = pl
+  if g["diffconst"] == 1 {
+    let dc = diff_sense(tr)
+    if len(dc) > 0 {
+      let c2 = []
+      for c in dc { let c2 = add_const(c2, c) }
+      if len(pl) > 2 {
+        for c in pl[2] { let c2 = add_const(c2, c) }
+      }
+      let tail = []
+      if len(pl) > 3 { let tail = slice(pl, 3, len(pl)) }
+      let pl2 = [pl[0], pl[1], c2] ++ tail
+    }
+  }
+  # A1: try a transported shape from a sibling domain first. Proposal-only: a candidate counts only if it
+  # passes exact verification on train + held-out. On failure the cost (at most the analogy budget in
+  # checks) joins the search total below and the solver falls back to full search as before.
+  let tcost = 0
+  if g["analogy"] == 1 {
+    let tp = try_transport(task, domain, tr, hl, lib, pre, pl2, g)
+    let tcost = tp[1]
+    if tp[0] != null {
+      do tlog(g, "analogy|" ++ domain ++ "|" ++ task[0] ++ "|" ++ tp[3] ++ "|" ++ tp[4] ++ "|" ++ str(tp[1]) ++ "|" ++ str(tp[2]))
+      return release(m, [tp[0], tp[1], null, 2])
+    }
+  }
   # each search in its own region: a failed search's memory is given back before the fallback search starts
   let m1 = mark()
-  let r = solve(tr, hl, lib, active, pl, pre, g["maxsize"], g["cap"])
+  let r = solve(tr, hl, lib, active, pl2, pre, g["maxsize"], g["cap"])
   let r = release(m1, r)
   # when the learned shortcuts fail, think from first principles: the same search with no words awake
   # (habit vs planning, arbitrated by how well the habits are doing -- Daw, Niv, Dayan)
@@ -3229,12 +3975,15 @@ skill attempt_task_g(task, domain, lib, active, pl, pre, g) -> Any {
     let none = []
     for w in lib { let none = append(none, false) }
     let m2 = mark()
-    let r2 = solve(tr, hl, lib, none, pl, pre, g["maxsize"], g["cap"])
+    let r2 = solve(tr, hl, lib, none, pl2, pre, g["maxsize"], g["cap"])
     let r2 = release(m2, r2)
-    if r2[0] != null { let r = [r2[0], r[1] + r2[1]] }
-    if r2[0] == null { let r = [null, r[1] + r2[1]] }
+    if r2[0] != null { let r = [r2[0], r[1] + r2[1], null] }
+    if r2[0] == null { let r = [null, r[1] + r2[1], best_of_two(r[2], r2[2], tr, lib)] }
   }
-  return release(m, r)
+  # the transport status rides in a fourth element: 0 not attempted, 1 attempted and failed, 2 won by
+  # transport. Callers that read [prog, total, best] are unaffected.
+  if tcost == 0 { return release(m, [r[0], r[1], r[2], 0]) }
+  return release(m, [r[0], r[1] + tcost, r[2], 1])
 }
 
 # ---- a life: days and nights over a curriculum, run on a genome -----------------------------------------------------
@@ -3330,14 +4079,50 @@ skill trigger_text(tr) -> Any {
     str(tr["cap_bound_searches"]) ++ ", searches past base cap " ++ str(tr["cap_over_base_searches"])
 }
 
+# timing instrumentation (mind-speed build, Phase 1): when the genome key
+# "timing" is on, append one record per line to out/mind-timing.txt -- a
+# separate file, never the diary stdout, which is the golden. Default off:
+# the golden is unaffected. Records are "phase|label|ticks" (absolute ms),
+# "attempt|day|domain|name|effort|ms", "probe|ms|sw|s0|ew|e0|keep", or
+# "eval|domain|name|arm|effort|ms" (score_unseen, in judge.pi).
+skill tlog(g, line) -> Any {
+  if g["timing"] == null or g["timing"] == 0 { return null }
+  do rt_append_file("out/mind-timing.txt", line ++ "\n")
+  return null
+}
+
+# one diary line per night listing today's failures, by domain -- the HDPI input, visible in the life output.
+# Empty when nothing failed today, so a life with no failures (the control) prints nothing here.
+skill failures_line(nstate, day) -> Any {
+  let total = 0
+  let bydom = {}
+  for nm in keys(nstate["failures"]) {
+    let f = nstate["failures"][nm]
+    if f != null and f[5] == day {
+      let total = total + 1
+      let lst = bydom[f[0]]
+      if lst == null { let lst = [] }
+      let bydom = put(bydom, f[0], append(lst, nm))
+    }
+  }
+  if total == 0 { return "" }
+  let parts = []
+  for dd in mind_domains() {
+    if bydom[dd] != null { let parts = append(parts, dd ++ " " ++ join(bydom[dd], ", ")) }
+  }
+  return "  failures today: " ++ str(total) ++ " (" ++ join(parts, "; ") ++ ")\n"
+}
+
 skill live(g, mem, tasks) -> Any {
   if g["surprise"] == null { let g = put(g, "surprise", 0) }
   if g["hyperfocus"] == null { let g = put(g, "hyperfocus", 0) }
   if g["monotropic"] == null { let g = put(g, "monotropic", 1) }
   if g["lp"] == null { let g = put(g, "lp", 0) }
   if g["retrieval"] == null { let g = put(g, "retrieval", 0) }
+  let t_setup = ticks()
   let pl = pools()
   let pre = prelude()
+  if g["timing"] != null and g["timing"] > 0 { do write_file("out/mind-timing.txt", "timing v1\nphase|setup|" ++ str(ticks() - t_setup) ++ "\n") }
   let lib = []
   if mem != null {
     let text = read_file(mem)
@@ -3348,6 +4133,10 @@ skill live(g, mem, tasks) -> Any {
   let active = {}
   for dd in domains { let active = put(active, dd, all_awake(lib)) }
   let taskdom = {}
+  # HDPI night-phase state (Stage 5 chunking: this lives in one record, not in live()'s locals, so live_night
+  # can take it as its state argument): failures = task name -> [domain, task, best, distance, effort, day]
+  # (latest failure per task; a later success deletes the entry), used = task names already mined.
+  let nstate = {"failures": {}, "used": {}, "hdpi_words": 0}
   let dreaming = g["dreams"] > 0
   let seed = 12345
   let dreamt = 0
@@ -3405,6 +4194,11 @@ skill live(g, mem, tasks) -> Any {
   let queue_gt_budget_days = 0
   let cap_bound_searches = 0
   let cap_over_base_searches = 0
+  # A1 transport accounting: attempts where transport was tried, tasks won by transport, wins by domain.
+  let ana_tried = 0
+  let ana_won = 0
+  let ana_by = {}
+  for dd in domains { let ana_by = put(ana_by, dd, 0) }
   let retrieval_tried = 0
   let retrieval_won = 0
   let retrieval_failed = 0
@@ -3459,7 +4253,29 @@ skill live(g, mem, tasks) -> Any {
   # that have already had that retry (at most one retry per task, ever)
   let nearmiss = []
   let nm_done = {}
+  # HDPI practice (Stage 0): the compositional tasks join practice only when the genome asks, so the control
+  # life (hdpi 0) is byte-identical. Appended at the end, so the day queue reaches them on each domain's
+  # second visit (days 13/15/16 for time/probability/graphs in the 18-day life).
+  if g["hdpi"] == 1 {
+    for dd in ["time", "probability", "graphs"] {
+      let tasks = put(tasks, dd, tasks[dd] ++ hdpi_tasks(dd))
+    }
+  }
+  # Compositional practice (Stage 4 data): comp_tasks join practice only when the genome asks, so the control
+  # life (comp 0) is byte-identical. Appended at the end, after the HDPI tasks, so the day queue reaches
+  # them on each domain's later visits. Their names are tracked (comp_set) so the life can report how many
+  # were attempted and how many solved by composing two library words.
+  let comp_set = {}
+  if g["comp"] == 1 {
+    for dd in ["time", "lists", "numbers", "probability", "graphs"] {
+      let ct = comp_tasks(dd)
+      let tasks = put(tasks, dd, tasks[dd] ++ ct)
+      for t in ct { let comp_set = put(comp_set, t[0], dd) }
+    }
+  }
+  let comp_tried = {}
   for day in range(1, g["days"] + 1) {
+    do tlog(g, "phase|day " ++ str(day) ++ " start|" ++ str(ticks()))
     # the day's domain: the next domain in fixed rotation order that still has
     # unsolved practice tasks. Learning progress and raw gain are measurements
     # only (updated at the end of the day for the record) and never steer the
@@ -3489,6 +4305,9 @@ skill live(g, mem, tasks) -> Any {
     let base_budget = g["attempts"]
     let budget = base_budget
     let day_g = g
+    # A1: today's solved shapes ride into every attempt as the transport source (rebuilt below as tasks are
+    # solved, so a shape learned this morning can transport this afternoon).
+    if g["analogy"] == 1 { let day_g = put(day_g, "__solved", solved_list(episodes, taskdom, sigof)) }
     let hyper_delta = 0
     let day_budget_start = budget
     let surprise_granted_day = 0
@@ -3558,13 +4377,31 @@ skill live(g, mem, tasks) -> Any {
         let fc = null
         if g["prior"] == 1 { let fc = fcounts[dd] }
         if g["prior"] == 2 { let fc = ["bysig", sigcounts] }
+        let ta0 = ticks()
         let r = attempt_task_g(t, dd, lib, active[dd], [pl[0], pl[1], consts[dd], fc], pre, day_g)
+        do tlog(g, "attempt|" ++ str(day) ++ "|" ++ dd ++ "|" ++ t[0] ++ "|" ++ str(r[1]) ++ "|" ++ str(ticks() - ta0))
         let work = work + r[1]
+        if r[3] != null and r[3] >= 1 {
+          let ana_tried = ana_tried + 1
+          if r[3] == 2 {
+            let ana_won = ana_won + 1
+            let ana_by = put(ana_by, dd, ana_by[dd] + 1)
+          }
+        }
         let attempts = attempts + 1
+        if comp_set[t[0]] != null { let comp_tried = put(comp_tried, t[0], true) }
         let tried = put(tried, dd, tried[dd] + 1)
         let task_tried = put(task_tried, t[0], tt + 1)
         let got = r[0] != null
         if got { let pred_abs_err = pred_abs_err + (1000 - p) } else { let pred_abs_err = pred_abs_err + p }
+        # HDPI input (Stage 0): a failed day-loop attempt is kept -- its best program, distance and effort --
+        # so the night can mine it. Only day-loop practice attempts are recorded: never-practised, frontier
+        # and locked tasks are never attempted during the life, so they can never enter here.
+        if got == false and r[2] != null {
+          let ftr = examples_of(t[1], train_inputs(dd))
+          let fdist = prog_dist(r[2], ftr, lib)
+          let nstate = put(nstate, "failures", put(nstate["failures"], t[0], [dd, t, r[2], fdist, r[1], day]))
+        }
         if got == false and r[1] >= day_g["cap"] { let cap_bound_searches = cap_bound_searches + 1 }
         if day_g["cap"] > g["cap"] and r[1] > g["cap"] { let cap_over_base_searches = cap_over_base_searches + 1 }
         # a clear prediction error is a surprise, and a surprise is a classification,
@@ -3589,15 +4426,21 @@ skill live(g, mem, tasks) -> Any {
           if got { let surprise_retry_won = surprise_retry_won + 1 }
         }
         if got {
+          if nstate["failures"][t[0]] != null { let nstate = put(nstate, "failures", put(nstate["failures"], t[0], null)) }
           let episodes = put(episodes, t[0], r[0])
           let taskdom = put(taskdom, t[0], dd)
           let sigof = put(sigof, t[0], task_sig(examples_of(t[1], train_inputs(dd))))
+          if g["analogy"] == 1 { let day_g = put(day_g, "__solved", solved_list(episodes, taskdom, sigof)) }
           let won = put(won, dd, won[dd] + 1)
           let tw2 = task_won[t[0]]
           if tw2 == null { let tw2 = 0 }
           let task_won = put(task_won, t[0], tw2 + 1)
           let gained = gained + 1
           let gained_by = put(gained_by, dd, gained_by[dd] + 1)
+          # the day's episodes are written as they are solved, not only at the
+          # end of the night: a life that crashes loses nothing already learned.
+          # Inert when no episode file is set (standalone runs).
+          if g["__epi_out"] != null { do write_file(g["__epi_out"], save_episodes(episodes, taskdom, task_tried, task_won, episode_age, episode_retrieved)) }
         }
       }
     }
@@ -3649,6 +4492,7 @@ skill live(g, mem, tasks) -> Any {
         let out = out ++ "day " ++ str(day) ++ " (interleaved): " ++ str(attempts) ++ " tried, " ++ str(gained) ++ " new, " ++ str(len(keys(episodes))) ++ " memories (with dreams)\n"
       }
     }
+    do tlog(g, "phase|day " ++ str(day) ++ " done|" ++ str(ticks()))
     # a teacher's rewrites: a memory said another way, kept only if it computes exactly what the task does
     for rwl in rewrites {
       let nm = rwl[1]
@@ -3692,6 +4536,8 @@ skill live(g, mem, tasks) -> Any {
       let doms = append(doms, dd)
     }
     do print("  night " ++ str(day) ++ ": learning from " ++ str(len(sols)) ++ " memories")
+    let fline = failures_line(nstate, day)
+    if fline != "" { let out = out ++ fline }
     # a night after lessons were accepted may learn two more words, so taught words do not crowd out Pi's own
     let nw = g["nightwords"]
     if taught_rewrites > taught_seen {
@@ -3701,7 +4547,9 @@ skill live(g, mem, tasks) -> Any {
     # effort probe bundle: the night's word gate measures each winning word on held-out
     # practice tasks (not yet attempted) before keeping it; see effort_probe.
     let probe = {"tasks": tasks, "tried": task_tried, "active": active, "pl": pl, "pre": pre, "g": g, "consts": consts, "fcounts": fcounts, "sigcounts": sigcounts}
+    let tl0 = ticks()
     let l = learn_g(lib, sols, nw, real, g["realw"], g["floor"], doms, probe)
+    do tlog(g, "phase|learn " ++ str(day) ++ "|" ++ str(ticks() - tl0))
     let lib = l[0]
     for a in l[2] {
       let w = lib[a[0]]
@@ -3710,8 +4558,18 @@ skill live(g, mem, tasks) -> Any {
     for rj in l[3] {
       let out = out ++ "  night: probe rejects " ++ show(rj[0]) ++ " (solves " ++ str(rj[1]) ++ "/" ++ str(rj[5]) ++ " vs " ++ str(rj[2]) ++ "/" ++ str(rj[5]) ++ ", effort " ++ str(rj[3]) ++ " vs " ++ str(rj[4]) ++ ")\n"
     }
+    # HDPI (Stage 4): invent at most one primitive from the day's failures, after learn_g and before replay,
+    # so the new word is replayed and downscaled by the existing machinery. Gated by the genome key.
+    if g["hdpi"] == 1 {
+      let hr = hdpi_night(nstate, lib, active, l[1], real, doms, probe, g)
+      let lib = hr[0]
+      let active = hr[1]
+      let nstate = hr[2]
+      let out = out ++ hr[3]
+    }
     # replay: every memory is re-expressed with every word Pi has, so a dormant word whose pattern appears again
     # in what Pi knows is strengthened back to awake (downscaling is reversible, as in the brain)
+    let tr0 = ticks()
     let replayed = l[1]
     for wi in range(0, len(lib)) {
       let ns = []
@@ -3721,7 +4579,9 @@ skill live(g, mem, tasks) -> Any {
     let l = [lib, replayed, l[2]]
     let episodes = {}
     for j in range(0, len(names)) { let episodes = put(episodes, names[j], l[1][j]) }
+    do tlog(g, "phase|replay " ++ str(day) ++ "|" ++ str(ticks() - tr0))
     # downscaling: in each domain, words that domain's memories do not use go dormant there
+    let td0 = ticks()
     let notes = []
     for dd in domains {
       let sd = []
@@ -3737,7 +4597,9 @@ skill live(g, mem, tasks) -> Any {
       let notes = append(notes, dd ++ " " ++ str(on))
     }
     if idle == false { let out = out ++ "  night: awake words -- " ++ join(notes, ", ") ++ " (of " ++ str(len(lib)) ++ ")\n" }
+    do tlog(g, "phase|downscale " ++ str(day) ++ "|" ++ str(ticks() - td0))
     # dreaming: made-up tasks from today's domain (from all, on a rest day), kept as episodes for the next night
+    let tdr0 = ticks()
     if dreaming {
       let dds = [d]
       if idle { let dds = domains }
@@ -3757,7 +4619,9 @@ skill live(g, mem, tasks) -> Any {
       }
       if len(got) > 0 { let out = out ++ "  dreams: " ++ join(got, "; ") ++ "\n" }
     }
+    do tlog(g, "phase|dream " ++ str(day) ++ "|" ++ str(ticks() - tdr0))
     # remembered magnitudes: constants beyond 0..3 that this domain's (real) memories use
+    let tc0 = ticks()
     for dd in domains {
       let cl = []
       for j in range(0, len(names)) {
@@ -3771,6 +4635,7 @@ skill live(g, mem, tasks) -> Any {
       }
       let fcounts = put(fcounts, dd, form_counts(mine))
     }
+    do tlog(g, "phase|consts " ++ str(day) ++ "|" ++ str(ticks() - tc0))
     # experience by shape: forms used by real memories of each task shape (only shapes seen at least twice)
     let bysig = {}
     for j in range(0, len(names)) {
@@ -3855,7 +4720,7 @@ skill live(g, mem, tasks) -> Any {
     "retrieval_tried": retrieval_tried, "retrieval_won": retrieval_won,
     "retrieval_failed": retrieval_failed}
   let out = out ++ "gene triggers: " ++ trigger_text(triggers) ++ "\n"
-  return {"out": out, "lib": lib, "active": active, "consts": consts, "episodes": episodes, "work": work, "pl": pl, "pre": pre, "counts": prior_counts(g, fcounts, sigcounts), "taskdom": taskdom, "triggers": triggers}
+  return {"out": out, "lib": lib, "active": active, "consts": consts, "episodes": episodes, "work": work, "pl": pl, "pre": pre, "counts": prior_counts(g, fcounts, sigcounts), "taskdom": taskdom, "triggers": triggers, "solved": solved_list(episodes, taskdom, sigof), "analogy": {"tried": ana_tried, "won": ana_won, "by": ana_by}, "comp_tried": comp_tried}
 }
 
 # the experience passed to searches: the learned counts, or none when the genome turns guided search off

@@ -19,15 +19,30 @@
 #
 #   out\mind.exe [vocabulary-file] [half|full] [nodream] [genome-file] [lesson-file]
 import "mindcore.pi"
+import "judge.pi"
 
 skill main() -> Any {
+  if arg(1) == "shard" { return shard_main() }
   let g = default_genome()
   if arg(4) != null { let g = genome_of(read_file(arg(4))) }
   if arg(3) == "nodream" { let g = put(g, "dreams", 0) }
-  # a lesson file from the teacher (out\mind.exe vocab full x genome lessons.txt; "-" for none)
-  if arg(5) != null { let g = put(g, "__lessons", load_lessons(read_file(arg(5)))) }
+  # the shared lesson book: a lesson file (out\mind.exe vocab full x genome lessons.txt; "-" for none).
+  # Talk teaches it (chat_lessons.txt); the night reads it as seed vocabulary. No teacher: the book is
+  # Pi's own record of what it was told, and its words are verified by exact search, not by trust.
+  let lesson_path = arg(5)
+  if lesson_path == null and profile_active() { let lesson_path = chat_data("chat_lessons.txt") }
+  if lesson_path != null { let g = put(g, "__lessons", load_lessons(read_file(lesson_path))) }
+  # the profile is the single memory: the library and the episodes live there when a session is active.
+  # Standalone (no profile) keeps the old behaviour: no vocabulary file, no episode file.
+  let vocab = arg(1)
+  if vocab == null and profile_active() { let vocab = chat_data("pi_vocab.txt") }
+  if profile_active() { let g = put(g, "__epi_out", chat_data("pi_episodes.txt")) }
   let tasks = all_tasks(arg(2) == "half")
-  let life = live(g, arg(1), tasks)
+  let life = live(g, vocab, tasks)
+  do tlog(g, "phase|live done|" ++ str(ticks()))
+  if g["timing"] != null and g["timing"] > 0 {
+    do write_file("out/mind-state.txt", "state v1\n--genome--\n" ++ genome_text(g) ++ "\n--lib--\n" ++ save_lib(life["lib"]) ++ "\n--json--\n" ++ json_text({"active": life["active"], "consts": life["consts"], "counts": life["counts"]}) ++ "\n")
+  }
   let out = life["out"]
   let lib = life["lib"]
   let active = life["active"]
@@ -43,40 +58,281 @@ skill main() -> Any {
       if r == null { let out = out ++ "  " ++ t[0] ++ ": not yet\n" } else { let out = out ++ "  " ++ t[0] ++ ": " ++ show(r) ++ "\n" }
     }
   }
+  # A1: the finished life's solved shapes are the with-arm's transport source (the without-arm is called
+  # with the source removed inside score_unseen/score_unit).
+  if g["analogy"] == 1 and life["solved"] != null { let g = put(g, "__solved", life["solved"]) }
   # the measure: tasks never practised, with and without the language Pi grew
+  # (the per-domain scoring lives in judge.pi: score_unseen).
   let out = out ++ "\nnever practised:\n"
   let tot0 = 0
   let tot1 = 0
   let totn = 0
+  let scores = eval_scores(life, g, domains)
+  for pair in scores {
+    let d = pair[0]
+    let sc = pair[1]
+    let out = out ++ sc[5]
+    let tot0 = tot0 + sc[0]
+    let tot1 = tot1 + sc[1]
+    let totn = totn + sc[2]
+    let out = out ++ "  [" ++ d ++ "] never practised without " ++ str(sc[0]) ++ "/" ++ str(sc[2]) ++
+      " (effort " ++ str(sc[3]) ++ "), with " ++ str(sc[1]) ++ "/" ++ str(sc[2]) ++ " (effort " ++ str(sc[4]) ++ ")\n"
+  }
+  do tlog(g, "phase|eval done|" ++ str(ticks()))
+  # A1: the transport record goes to a separate file, never the diary (which is the golden).
+  if g["analogy"] == 1 {
+    let rep = "analogy report\nlife: tried " ++ str(life["analogy"]["tried"]) ++ " won " ++ str(life["analogy"]["won"]) ++ "\n"
+    for dd in domains {
+      let rep = rep ++ "  life " ++ dd ++ ": " ++ str(life["analogy"]["by"][dd]) ++ "\n"
+    }
+    for pair in scores {
+      let rep = rep ++ "  eval " ++ pair[0] ++ ": transported " ++ str(pair[1][6]) ++ " of " ++ str(pair[1][2]) ++ "\n"
+    }
+    do write_file("out/analogy-report.txt", rep)
+  }
+  # Compositional practice: the report goes to a separate file, never the diary (which is the golden).
+  # A compositional task counts as composed when its solution tree uses at least two distinct library words
+  # (tree_words, judge.pi); a task solved by a single flat program is solved, not composed.
+  if g["comp"] == 1 {
+    let rep = "compositional practice report\n"
+    let tot_solved = 0
+    let tot_tried = 0
+    let tot_composed = 0
+    for dd in domains {
+      let ct = comp_tasks(dd)
+      let s = 0
+      let tr = 0
+      let co = 0
+      for t in ct {
+        if life["comp_tried"][t[0]] != null { let tr = tr + 1 }
+        if episodes[t[0]] != null {
+          let s = s + 1
+          let ws = tree_words(episodes[t[0]], [])
+          if len(ws) >= 2 { let co = co + 1 }
+        }
+      }
+      let rep = rep ++ "  " ++ dd ++ ": solved " ++ str(s) ++ "/" ++ str(len(ct)) ++ ", tried " ++ str(tr) ++ ", composed " ++ str(co) ++ "\n"
+      let tot_solved = tot_solved + s
+      let tot_tried = tot_tried + tr
+      let tot_composed = tot_composed + co
+    }
+    let rep = rep ++ "total: solved " ++ str(tot_solved) ++ ", tried " ++ str(tot_tried) ++ ", composed " ++ str(tot_composed) ++ "\n"
+    do write_file("out/comp-report.txt", rep)
+  }
+  return out ++ "never practised -- without Pi's words: " ++ str(tot0) ++ " of " ++ str(totn) ++ ", with them: " ++ str(tot1) ++ " of " ++ str(totn)
+}
+
+# ---- the sharded evaluation (mind-speed build, Option 1) ----------------------------------
+# The 98 (task, arm) units are independent and solve() is deterministic, so
+# sharding is exact by construction. Units are ordered time-first, all
+# without-arm units of a domain before its with-arm units (the two unsolved
+# time tasks sit at unseen_time() indices 1 and 3, and interleaving arms
+# would put all four of their arms on two shards). The parent aggregates in
+# fixed domain/task order, so the diary is identical to the sequential run.
+# Any shard problem falls back to the full sequential loop (all-or-nothing):
+# a speedup must never fail the life. The shard-balance report goes to
+# out/mind-shard-report.txt, never stdout (which is the golden).
+
+# the life state, serialised for the eval shards (and the round-trip check):
+# genome as genome_text lines, library as save_lib lines, active/consts/
+# counts as one JSON line. Section markers are lines that can never appear
+# in the other sections (save_lib lines are "name type tree" or "[...]").
+# the solved shapes ride along for the sharded eval's with-arm (one line per shape:
+# domain|name|task-signature|program). "|" never appears in a name, a signature, or a serialised program.
+skill write_mind_state(path, g, life) -> Any {
+  let slines = []
+  if life["solved"] != null {
+    for s in life["solved"] { let slines = append(slines, s[0] ++ "|" ++ s[1] ++ "|" ++ s[3] ++ "|" ++ ser(s[2])) }
+  }
+  do write_file(path, "state v1\n--genome--\n" ++ genome_text(g) ++ "\n--lib--\n" ++ save_lib(life["lib"]) ++ "\n--json--\n" ++ json_text({"active": life["active"], "consts": life["consts"], "counts": life["counts"]}) ++ "\n--solved--\n" ++ join(slines, "\n") ++ "\n")
+  return null
+}
+
+skill read_mind_state(path) -> Any {
+  let text = read_file(path)
+  if text == null { return null }
+  let lines = split(text, "\n")
+  let section = ""
+  let glines = []
+  let llines = []
+  let jline = ""
+  let slines = []
+  for ln in lines {
+    if ln == "" { continue }
+    if ln == "--genome--" { let section = "g" }
+    else if ln == "--lib--" { let section = "l" }
+    else if ln == "--json--" { let section = "j" }
+    else if ln == "--solved--" { let section = "s" }
+    else if ln == "state v1" { let section = "" }
+    else if section == "g" { let glines = append(glines, ln) }
+    else if section == "l" { let llines = append(llines, ln) }
+    else if section == "j" { let jline = ln }
+    else if section == "s" { let slines = append(slines, ln) }
+  }
+  if jline == "" or len(glines) == 0 { return null }
+  let g = genome_of(join(glines, "\n"))
+  let lib = load_lib(join(llines, "\n"))
+  let st = json_parse(jline)
+  if st == null { return null }
+  let solved = []
+  for ln in slines {
+    let f = split(ln, "|")
+    if len(f) == 4 {
+      let back = parse_at(split(f[3], " "), 0, [])
+      if back != null and back[0] != null { let solved = append(solved, [f[0], f[1], back[0], f[2]]) }
+    }
+  }
+  return {"g": g, "lib": lib, "active": st["active"], "consts": st["consts"], "counts": st["counts"], "solved": solved}
+}
+
+# shard mode: one worker of the sharded evaluation. Args: state file, unit
+# file, result file. Loads the life state, runs its units, writes one JSON
+# record per unit plus a summary line. Returns a short string (goes to the
+# per-shard log via rt_spawn_out). Writes nothing to the diary.
+skill shard_main() -> Any {
+  let t0 = ticks()
+  let st = read_mind_state(arg(2))
+  if st == null { return "shard failed: no state" }
+  let st = put(st, "pl", pools())
+  let st = put(st, "pre", prelude())
+  # CREP: the shard reads the certificate store (read-only; only the parent
+  # writes it, after all shards have finished).
+  let st = put(st, "certs", crep_load("out/crep.txt"))
+  let text = read_file(arg(3))
+  if text == null { return "shard failed: no units" }
+  let recs = []
+  for ln in split(text, "\n") {
+    if ln != "" {
+      let f = split(ln, "|")
+      let r = score_unit(st, f[0], num(f[1]), num(f[2]))
+      let recs = append(recs, json_text(r))
+    }
+  }
+  let recs = append(recs, json_text({"ms": ticks() - t0, "units": len(recs)}))
+  do write_file(arg(4), join(recs, "\n"))
+  return "shard done: " ++ str(len(recs) - 1) ++ " units in " ++ str(ticks() - t0) ++ " ms"
+}
+
+# the never-practised evaluation, sharded over g["shards"] processes.
+# Returns [[domain, score], ...] in domain order (score shaped like
+# score_unseen's return), or null on any shard problem.
+skill eval_sharded(life, g, domains) -> Any {
+  let n = g["shards"]
+  if n == null or n < 2 { return null }
+  if n > 8 { let n = 8 }
+  let spath = "out/mind-state.txt"
+  do write_mind_state(spath, g, life)
+  if read_file(spath) == null { return null }
+  let order = ["time"]
+  for d in domains { if d != "time" { let order = append(order, d) } }
+  let units = []
+  for d in order {
+    for i in range(0, len(unseen_of(d))) { let units = append(units, [d, i, 0]) }
+    for i in range(0, len(unseen_of(d))) { let units = append(units, [d, i, 1]) }
+  }
+  let upaths = []
+  for s in range(0, n) {
+    let lines = []
+    for i in range(0, len(units)) {
+      if i % n == s { let lines = append(lines, units[i][0] ++ "|" ++ str(units[i][1]) ++ "|" ++ str(units[i][2])) }
+    }
+    let upath = "out/mind-shard-" ++ str(s) ++ ".units"
+    do write_file(upath, join(lines, "\n"))
+    let upaths = append(upaths, upath)
+  }
+  let hs = []
+  for s in range(0, n) {
+    let sp = spath
+    if g["shardfail"] != null and g["shardfail"] == s { let sp = "out/mind-state-missing.txt" }
+    let cmd = arg(0) ++ " shard " ++ sp ++ " " ++ upaths[s] ++ " out/mind-shard-" ++ str(s) ++ ".json"
+    let h = rt_spawn_out(cmd, "out/mind-shard-" ++ str(s) ++ ".log")
+    if h == null or h == 0 { return null }
+    let hs = append(hs, h)
+  }
+  let t_start = ticks()
+  for h in hs {
+    let rc = wait(h, 60000)
+    while rc == null {
+      let rc = wait(h, 60000)
+      if rc == null and ticks() - t_start > 900000 { return null }
+    }
+    if rc != 0 { return null }
+  }
+  let recs = {}
+  let shard_ms = []
+  for s in range(0, n) {
+    let text = read_file("out/mind-shard-" ++ str(s) ++ ".json")
+    if text == null { return null }
+    for ln in split(text, "\n") {
+      if ln != "" {
+        let r = json_parse(ln)
+        if r == null { return null }
+        if r["d"] == null {
+          if r["ms"] == null { return null }
+          let shard_ms = append(shard_ms, r["ms"])
+        } else {
+          if r["effort"] == null or r["show"] == null or r["solved"] == null { return null }
+          if r["prog"] == null or r["replayed"] == null { return null }
+          if r["transported"] == null { return null }
+          let recs = put(recs, r["d"] ++ "|" ++ str(r["i"]) ++ "|" ++ str(r["arm"]), r)
+        }
+      }
+    }
+  }
+  let out = []
   for d in domains {
     let d0 = 0
     let d1 = 0
     let dn = 0
     let dw0 = 0
     let dw1 = 0
-    for t in unseen_of(d) {
-      let r0 = attempt_task_g(t, d, [], [], pl, pre, g)
-      let r1 = attempt_task_g(t, d, lib, active[d], [pl[0], pl[1], consts[d], life["counts"][d]], pre, g)
-      let a = "not found"
-      if r0[0] != null {
-        let a = show(r0[0])
-        let tot0 = tot0 + 1
-      }
-      let b = "not found"
-      if r1[0] != null {
-        let b = show(r1[0])
-        let tot1 = tot1 + 1
-      }
-      let totn = totn + 1
+    let transported = 0
+    let detail = ""
+    for i in range(0, len(unseen_of(d))) {
+      let t = unseen_of(d)[i]
+      let r0 = recs[d ++ "|" ++ str(i) ++ "|0"]
+      let r1 = recs[d ++ "|" ++ str(i) ++ "|1"]
+      if r0 == null or r1 == null { return null }
       let dn = dn + 1
-      let dw0 = dw0 + r0[1]
-      let dw1 = dw1 + r1[1]
-      if r0[0] != null { let d0 = d0 + 1 }
-      if r1[0] != null { let d1 = d1 + 1 }
-      let out = out ++ "  " ++ t[0] ++ ":  without: " ++ a ++ "   with: " ++ b ++ "\n"
+      let dw0 = dw0 + r0["effort"]
+      let dw1 = dw1 + r1["effort"]
+      if r0["solved"] != 0 { let d0 = d0 + 1 }
+      if r1["solved"] != 0 { let d1 = d1 + 1 }
+      if r1["transported"] != null and r1["transported"] != 0 { let transported = transported + 1 }
+      let detail = detail ++ "  " ++ t[0] ++ ":  without: " ++ r0["show"] ++ "   with: " ++ r1["show"] ++ "\n"
     }
-    let out = out ++ "  [" ++ d ++ "] never practised without " ++ str(d0) ++ "/" ++ str(dn) ++
-      " (effort " ++ str(dw0) ++ "), with " ++ str(d1) ++ "/" ++ str(dn) ++ " (effort " ++ str(dw1) ++ ")\n"
+    let out = append(out, [d, [d0, d1, dn, dw0, dw1, detail, transported]])
   }
-  return out ++ "never practised -- without Pi's words: " ++ str(tot0) ++ " of " ++ str(totn) ++ ", with them: " ++ str(tot1) ++ " of " ++ str(totn)
+  # CREP: store the without-arm certificates found by this eval. Shards read
+  # the file, only the parent writes it, after all shards have finished.
+  # A unit that was replayed is already stored; a searched unit is stored now.
+  let certs = crep_load("out/crep.txt")
+  for d in domains {
+    for i in range(0, len(unseen_of(d))) {
+      let r0 = recs[d ++ "|" ++ str(i) ++ "|0"]
+      if r0 != null {
+        if r0["replayed"] == 0 {
+          let t = unseen_of(d)[i]
+          let certs = crep_add(certs, g, d, i, t, r0["prog"], r0["effort"], r0["solved"])
+        }
+      }
+    }
+  }
+  do crep_save("out/crep.txt", certs)
+  let report = "shards " ++ str(n) ++ " wall " ++ str(ticks() - t_start) ++ " ms\n"
+  for s in range(0, len(shard_ms)) { let report = report ++ "shard " ++ str(s) ++ ": " ++ str(shard_ms[s]) ++ " ms\n" }
+  do write_file("out/mind-shard-report.txt", report)
+  return out
+}
+
+# sharded if possible, sequential otherwise. Returns [[domain, score], ...]
+# in domain order (score shaped like score_unseen's return).
+skill eval_scores(life, g, domains) -> Any {
+  if g["shards"] != null and g["shards"] > 1 {
+    let out = eval_sharded(life, g, domains)
+    if out != null { return out }
+  }
+  let out = []
+  for d in domains { let out = append(out, [d, score_unseen(life, g, d)]) }
+  return out
 }

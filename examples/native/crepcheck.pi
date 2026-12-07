@@ -1,0 +1,125 @@
+# CREP round-trip + genome-change check (B2). No golden: the suite ignores
+# programs without a golden file. Run from the repo root, after building:
+#   out/t_g2 examples/native/crepcheck.pi out/t_crepcheck
+#   out/t_crepcheck unit     (isolated file out/crep-check.txt, never the real one)
+#   out/t_crepcheck full     (sequential path + real cert file, no life needed)
+# unit: one task per domain (time: indices 0, 1, 3 -- the solved one and both
+# unsolved ones), both arms, against an isolated certificate file. Populates
+# the file by searching, reloads it from disk, replays, and requires replayed
+# efforts to equal re-searched efforts exactly; then changes the genome
+# (cap 100000 -> 50000) and requires re-search, not replay.
+# full: builds an empty-library life and runs the sequential path
+# (score_unseen) on lists and time against direct re-search, both arms;
+# then counts the records in the real out/crep.txt and lists any of the 49
+# expected without-arm certificates that are missing (a missing one means
+# its program did not round-trip through parse_at and was never stored).
+import "mindcore.pi"
+import "judge.pi"
+
+skill empty_life(g) -> Any {
+  let domains = mind_domains()
+  let active = {}
+  let consts = {}
+  let counts = {}
+  for d in domains {
+    let active = put(active, d, [])
+    let consts = put(consts, d, [])
+    let counts = put(counts, d, {})
+  }
+  return {"lib": [], "active": active, "consts": consts, "counts": counts, "pl": pools(), "pre": prelude()}
+}
+
+skill check_unit() -> Any {
+  let g = default_genome()
+  let pl = pools()
+  let pre = prelude()
+  let path = "out/crep-check.txt"
+  do write_file(path, "")
+  let tasks = [["numbers", 0], ["lists", 0], ["text", 0], ["grids", 0], ["time", 0], ["time", 1], ["time", 3], ["sets", 0], ["probability", 0], ["graphs", 0]]
+  let out = "CREP round-trip check (isolated file out/crep-check.txt)\n"
+  let bad = 0
+  for di in tasks {
+    let d = di[0]
+    let i = di[1]
+    let t = unseen_of(d)[i]
+    let certs = crep_load(path)
+    let st = {"pl": pl, "pre": pre, "g": g, "certs": certs, "lib": [], "active": {}, "consts": {}, "counts": {}}
+    let r1 = score_unit(st, d, i, 0)
+    if r1["replayed"] != 0 { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": first run replayed (store was empty)\n"; let bad = bad + 1 }
+    let certs = crep_add(certs, g, d, i, t, r1["prog"], r1["effort"], r1["solved"])
+    do crep_save(path, certs)
+    let certs2 = crep_load(path)
+    let st2 = {"pl": pl, "pre": pre, "g": g, "certs": certs2, "lib": [], "active": {}, "consts": {}, "counts": {}}
+    let r2 = score_unit(st2, d, i, 0)
+    if r2["replayed"] != 1 { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": second run did not replay\n"; let bad = bad + 1 }
+    if r2["effort"] != r1["effort"] { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": replayed effort " ++ str(r2["effort"]) ++ " != searched " ++ str(r1["effort"]) ++ "\n"; let bad = bad + 1 }
+    if r2["solved"] != r1["solved"] { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": replayed solved " ++ str(r2["solved"]) ++ " != searched " ++ str(r1["solved"]) ++ "\n"; let bad = bad + 1 }
+    if r2["show"] != r1["show"] { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": replayed show differs from searched\n"; let bad = bad + 1 }
+    let rd = attempt_task_g(t, d, [], [], pl, pre, g)
+    if rd[1] != r1["effort"] { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": direct re-search effort " ++ str(rd[1]) ++ " != stored " ++ str(r1["effort"]) ++ "\n"; let bad = bad + 1 }
+    if rd[0] == null and r1["solved"] != 0 { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": direct re-search unsolved but stored solved\n"; let bad = bad + 1 }
+    if rd[0] != null and r1["solved"] != 1 { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": direct re-search solved but stored unsolved\n"; let bad = bad + 1 }
+    if rd[0] != null and ser(rd[0]) != r1["prog"] { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": direct re-search program differs from stored\n"; let bad = bad + 1 }
+    let g2 = put(g, "cap", 50000)
+    let st3 = {"pl": pl, "pre": pre, "g": g2, "certs": certs2, "lib": [], "active": {}, "consts": {}, "counts": {}}
+    let r3 = score_unit(st3, d, i, 0)
+    if r3["replayed"] != 0 { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": genome change still replayed\n"; let bad = bad + 1 }
+    let stw = {"pl": pl, "pre": pre, "g": g, "certs": certs2, "lib": [], "active": {}, "consts": {}, "counts": {}}
+    let rw = score_unit(stw, d, i, 1)
+    let rdw = attempt_task_g(t, d, [], [], [pl[0], pl[1], [], {}], pre, g)
+    if rw["effort"] != rdw[1] { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": with-arm effort " ++ str(rw["effort"]) ++ " != direct " ++ str(rdw[1]) ++ "\n"; let bad = bad + 1 }
+    let out = out ++ "ok " ++ d ++ "/" ++ str(i) ++ " (" ++ t[0] ++ "): effort " ++ str(r1["effort"]) ++ " solved " ++ str(r1["solved"]) ++ "\n"
+  }
+  if bad == 0 { return out ++ "CREP CHECK PASS\n" }
+  return out ++ "CREP CHECK FAIL: " ++ str(bad) ++ " problems\n"
+}
+
+skill check_full() -> Any {
+  let g = default_genome()
+  let pl = pools()
+  let pre = prelude()
+  let life = empty_life(g)
+  let out = "CREP full check (sequential path, empty-library life)\n"
+  let bad = 0
+  for d in ["lists", "time"] {
+    let sc = score_unseen(life, g, d)
+    let d0 = 0
+    let d1 = 0
+    let dw0 = 0
+    let dw1 = 0
+    for t in unseen_of(d) {
+      let r0 = attempt_task_g(t, d, [], [], pl, pre, g)
+      let r1 = attempt_task_g(t, d, [], [], [pl[0], pl[1], [], {}], pre, g)
+      if r0[0] != null { let d0 = d0 + 1 }
+      if r1[0] != null { let d1 = d1 + 1 }
+      let dw0 = dw0 + r0[1]
+      let dw1 = dw1 + r1[1]
+    }
+    if sc[0] != d0 { let out = out ++ "FAIL " ++ d ++ ": without solved " ++ str(sc[0]) ++ " != direct " ++ str(d0) ++ "\n"; let bad = bad + 1 }
+    if sc[1] != d1 { let out = out ++ "FAIL " ++ d ++ ": with solved " ++ str(sc[1]) ++ " != direct " ++ str(d1) ++ "\n"; let bad = bad + 1 }
+    if sc[3] != dw0 { let out = out ++ "FAIL " ++ d ++ ": without effort " ++ str(sc[3]) ++ " != direct " ++ str(dw0) ++ "\n"; let bad = bad + 1 }
+    if sc[4] != dw1 { let out = out ++ "FAIL " ++ d ++ ": with effort " ++ str(sc[4]) ++ " != direct " ++ str(dw1) ++ "\n"; let bad = bad + 1 }
+    let out = out ++ "ok " ++ d ++ ": without " ++ str(sc[0]) ++ "/" ++ str(len(unseen_of(d))) ++ " effort " ++ str(sc[3]) ++ ", with " ++ str(sc[1]) ++ "/" ++ str(len(unseen_of(d))) ++ " effort " ++ str(sc[4]) ++ "\n"
+  }
+  let certs = crep_load("out/crep.txt")
+  let n = len(keys(certs))
+  let missing = []
+  for d in mind_domains() {
+    for i in range(0, len(unseen_of(d))) {
+      let t = unseen_of(d)[i]
+      let key = crep_key(g, d, i, t)
+      if certs[key] == null { let missing = append(missing, d ++ "/" ++ str(i)) }
+    }
+  }
+  let out = out ++ "real cert file out/crep.txt: " ++ str(n) ++ " records, missing " ++ str(len(missing)) ++ " of 49 expected"
+  if len(missing) > 0 { let out = out ++ " (" ++ join(missing, ", ") ++ ")" }
+  let out = out ++ "\n"
+  if n == 0 { let out = out ++ "FAIL: no certificates stored\n"; let bad = bad + 1 }
+  if bad == 0 { return out ++ "CREP CHECK PASS\n" }
+  return out ++ "CREP CHECK FAIL: " ++ str(bad) ++ " problems\n"
+}
+
+skill main() -> Any {
+  if arg(1) == "full" { return check_full() }
+  return check_unit()
+}

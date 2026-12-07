@@ -23,6 +23,13 @@ skill main() -> Any {
     if gtext == null { fail("selfmodel: cannot read genome file " ++ arg(2)) }
     let genome = genome_of(gtext)
     let genome_source = arg(2)
+  } else {
+    # the profile genome (the current champion) is the temperament when no file is given.
+    let gtext = read_file(chat_data("pi.genome"))
+    if gtext != null {
+      let genome = genome_of(gtext)
+      let genome_source = chat_data("pi.genome")
+    }
   }
   let hist = sm_hist(text)
   let measured = sm_measured(text)

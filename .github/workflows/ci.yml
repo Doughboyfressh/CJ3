@@ -27,4 +27,4 @@ jobs:
       # The same suite with the Linux compiler: its own fixpoint, the Windows compiler cross-built and
       # compared with seed/pic.exe, and the same golden files.
       - name: Self-compile fixpoint and golden programs
-        run: ./test.sh
+        run: bash test.sh

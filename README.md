@@ -1,18 +1,42 @@
 # Pi
 
-Pi is an experimental AI system built in its own self-hosting programming language. Its native learner, Heed, turns examples into executable rules, asks questions when several rules fit, and reuses saved observations on later tasks. The Heed examples below run from a fresh checkout with the bundled compiler.
+Pi is an experimental AI that learns on its own, in its own self-hosting programming language. It searches for small programs that explain what it sees, compresses what it learns into reusable words, and verifies everything exactly against held-out examples. It has no teacher, no borrowed language-model brain, and no reward system — only hard exact-verification gates and lexicographic solve / effort / size criteria, so it cannot fool itself by maximising a score.
 
-The shared chat handler and its learning, planning, and memory modules live in [src/pi](src/pi). The native entry points in `examples/native/` also use these modules.
+Pi is one AI: one profile (`.pi-profile/`), one session (talk → learn → sleep → improve → investigate → report), one shared judge, and background jobs. The shared chat handler and its learning, planning, and memory modules live in [src/pi](src/pi). The native entry points in `examples/native/` also use these modules.
+
+Softwell is Pi's machine. Pi's programs are the VM instructions; a language model is only one kind of program that can run on it, not its purpose. Pi drives its own modeled chip from chat — `check the chip`, `run chipworld`, `run the chip search` — and the machine runs on the user's own devices only, with no donors and no pooled nodes.
 
 ## How the pieces fit
 
 | Component | Role |
 | --- | --- |
 | [Heed](examples/native/heed.pi) and [Mind](src/pi/mindcore.pi) | Heed learns from lessons and chooses questions. Mind represents and evaluates the programs that explain those lessons. |
-| [Softwell](softwell/README.md) | Pi’s software-defined CPU, GPU, RAM, and SSD. It models execution and data movement on a shared clock, with 64 KB of modeled RAM and an 8 MB modeled SSD. |
+| [Softwell](softwell/README.md) | Pi's machine: a virtual vCPU, vGPU, vNPU, vRAM and vSSD on Pi's own modeled chip (64 KiB RAM, 8 MB SSD, 4 KiB TMEM, 32-byte bus, 256 SMs). It models execution and data movement on a shared clock. Pi drives it from chat: `check the chip`, `run chipworld`, `run the chip search`. No physical GPU backend, no donors. |
 | [Compiler](examples/pic.pi) and [runtime](examples/native/rt.pi) | The compiler builds native x64 executables for Linux and Windows, including itself. The runtime supplies text, collections, exact integers, files, and region-based memory management. |
 
-The repository also includes neural models and language-model experiments. The native Heed learning path uses examples, program search, and feedback. For the learning design and language reference, see [BRAIN.md](BRAIN.md) and [LANGUAGE.md](LANGUAGE.md).
+## Pi as one AI
+
+One entry point (`./pi`), one session = one Pi day, one memory, one library, one genome, one profile. Chat phrases run the organs that used to be standalone programs: `live a day`, `sleep`, `improve yourself`, `run the frontier check`, `grow the language`, `run a population`, `check yourself`, `what did you learn?`, `what's running?`. Slow work runs as background jobs and reports into `pi_report.txt`.
+
+The locked test — 15 tasks outside the repo — is read only by the frontier check after selection, never by learning, and never printed. It is the untainted judge of whether Pi actually got better.
+
+## Where Pi stands — measured
+
+Measured 2026-12-06, on the locked test and held-out tasks. No hype, no projections.
+
+| Measure | Result |
+| --- | --- |
+| Locked test | **13/15** (time 3/5) |
+| Validation | **25/28** (lists 3/6) |
+| Frontier | **12/15** (time 4/5) |
+| Life, never-practised | **48/49** with Pi's words, 39/49 without |
+| Suite | ALL PASS, 49 programs |
+
+Composition is the open bottleneck: Pi's unseen tasks compose two practice shapes, and no single transported program solves them. Analogy transfer scored 0/49; primitive invention from failures found 0 residuals. Const-difference harvesting moved locked 12/15 → 13/15 — the first locked move from Pi noticing something in its own data.
+
+Next: replay-dreaming (test day-loop policies against recorded life diaries, never worse by gate), the learnability gate (practice at the frontier Pi can sometimes but not always solve), novel composition (words as the atoms of search, higher-order words, mining the library from successes), and eating language models — warm eating verified exactly on a tiny donor; cold eating from weights alone is still open after fifteen measured failures.
+
+An earlier experiment plugged a foreign language model in as a chat brain on Pi's own engine; that was a separate experiment, not Pi's brain. Pi's brain is Mind: it learns by brute-force search over small programs, verified exactly. The native learning path uses examples, program search, and feedback. For the learning design and language reference, see [BRAIN.md](BRAIN.md) and [LANGUAGE.md](LANGUAGE.md).
 
 Two other experiments approach language learning differently. Tongue induces readable rules from example sentences and evaluates them on SCAN. Langgrow uses compile failures to propose grammar changes and tests them before promoting a new compiler seed. [Tongue](examples/native/tongue.pi) · [Langgrow](examples/native/langgrow.pi)
 

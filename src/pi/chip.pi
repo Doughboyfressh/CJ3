@@ -1,0 +1,71 @@
+# chip: the in-process bridge to Pi's modeled Softwell chip (rt.pi).
+#
+# The chip is compiled into chat's own binary, so these calls never leave the
+# process: no compile, no subprocess, no 64 KiB limit. chip_status() is the
+# organ behind the `check the chip` phrase. chip_verify_path_ok() is the guard
+# behind `run chipworld verify FILE [VARIANT]`: chip inputs come only from
+# generated practice data or from profile-local / committed-golden fixtures,
+# never from an arbitrary path (the locked file lives outside the checkout,
+# so no valid verify argument can name it).
+#
+# Chip cycles/bytes are measurements reported to the user, not a scalar for Pi
+# to maximise: nothing here feeds live(), learn_g, judge.pi, or selection.
+#
+# Raw-dialect note: rt_* skills compile raw and return TAGGED Pi values
+# (rt_sw_clock/rt_sw_bus/rt_sw_gpu return rt_tag(...); rt_softwell's list
+# holds tagged ints), so they are used directly here -- never rt_untag'd.
+# (rt_untag strips the tag and hands back a bare machine word, which str()
+# then reads as a pointer: that segfaults. chipworld uses rt_untag only on
+# raw addresses, never on values it prints.) A register no kernel has yet
+# touched reads as null, not 0; chip_num maps that to 0.
+
+# A chip register value as a Pi int: null (untouched) reads as 0.
+skill chip_num(v) -> Any {
+  if v == null { return 0 }
+  return v
+}
+
+# The chip's constants and registers, as one line:
+#   chip: RAM 65536 bytes, SSD 8388608 bytes, page 4096 bytes, bus 32 bytes,
+#   SMs 256. clock <N>, bus <N>, gpu-wait <N>.
+# The five constants come from rt_softwell(); clock from rt_sw_clock();
+# bus is the bus register total (rt_sw_bus(0) reads it without adding);
+# gpu-wait from rt_sw_gpu(). In a fresh chat all three registers read 0:
+# chat itself launches no kernels.
+skill chip_status() -> Any {
+  let sw = rt_softwell()
+  let ram = sw[0]
+  let ssd = sw[1]
+  let page = sw[2]
+  let busbytes = sw[3]
+  let sms = sw[4]
+  let clock = chip_num(rt_sw_clock())
+  let bus = chip_num(rt_sw_bus(0))
+  let gpu = chip_num(rt_sw_gpu())
+  return "chip: RAM " ++ str(ram) ++ " bytes, SSD " ++ str(ssd) ++ " bytes, page "
+    ++ str(page) ++ " bytes, bus " ++ str(busbytes) ++ " bytes, SMs " ++ str(sms)
+    ++ ". clock " ++ str(clock) ++ ", bus " ++ str(bus) ++ ", gpu-wait " ++ str(gpu) ++ "."
+}
+
+# Resolve a verify argument to the path chipworld reads: a leading golden/
+# is shorthand for the committed fixture directory examples/native/golden/.
+# Anything else is unchanged.
+skill chip_resolve_path(path) -> Any {
+  if slice(path, 0, 7) == "golden/" { return "examples/native/golden/" ++ slice(path, 7, len(path)) }
+  return path
+}
+
+# True only for paths chipworld may read: under .pi-profile/ or out/ (the
+# profile, via chat_data), or under examples/native/golden/ (committed,
+# read-only input fixtures). Rejects absolute paths, parent-directory
+# escapes, and everything else.
+skill chip_verify_path_ok(path) -> Any {
+  let p = chip_resolve_path(path)
+  if len(p) == 0 { return false }
+  if slice(p, 0, 1) == "/" { return false }
+  if contains(p, "..") { return false }
+  if slice(p, 0, 12) == ".pi-profile/" { return true }
+  if slice(p, 0, 4) == "out/" { return true }
+  if slice(p, 0, 23) == "examples/native/golden/" { return true }
+  return false
+}

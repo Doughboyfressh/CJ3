@@ -24,7 +24,7 @@ progress is recorded, never followed) -> answer known tasks from episodic memory
 in the current language (plan) -> every answer must predict unseen examples -> store episodes; log surprise as a
 measurement (an unexpected failure marks a near-miss, retried once at the normal cap in the next cycle).
 Night: replay ALL episodes interleaved -> learn words that pass the effort gate (used by a real exactly-verified
-solution, saves description, and does not slow held-out search) -> downscale: words nothing uses go dormant -> save the language.
+solution, saves description, and does not slow held-out search) -> invent at most one primitive from the day's failures (HDPI) -> downscale: words nothing uses go dormant -> save the language.
 Repeat. Measure on tasks never practised, with and without the words.
 
 ## Sources

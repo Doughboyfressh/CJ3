@@ -1,0 +1,178 @@
+# qwenblock: one Qwen2 decoder block on the Softwell ISA.
+# The program is examples/native/qwenblock.s, assembled to out/qwenblock.sw
+# (tools/swgen_qwen.py 1 4). This driver is the check, not a 7B run.
+#
+# Shape, small enough for the interpreter: hidden 16, 4 query heads, 2 key/value
+# heads, head dim 4, ffn 24, cache of 4. That is still a Qwen2 block: RMSNorm
+# eps 1e-6, a bias on q, on k, and on v, RoPE with theta 1000000 at vRAM 3916,
+# GQA, SwiGLU, and a cache that already holds earlier keys.
+#
+# Three checks, each against the same weights:
+#   bias   — zeroing bq/bk/bv changes y at position 0
+#   theta  — theta 10000 changes q at position 1 (position 0 is a no-op rope)
+#   cache  — y at position 2 with keys 0 and 1 filled differs from y at
+#            position 2 when those slots are still zero
+# A dequantized Qwen2.5-7B layer does not fit in 512 MiB, so this does not
+# yet read the packed shards. The block math is what those shards will run.
+import "swisa.pi"
+
+skill row_desc(idx, base, n) -> Any {
+  let d = sw_desc_base() + 48 * idx
+  do sw_vec(d, base, n)
+  do sw_arg(idx, d)
+  return 0
+}
+
+skill mat_desc(idx, base, rows, cols) -> Any {
+  let d = sw_desc_base() + 48 * idx
+  do sw_desc(d, base, rows, cols, cols, 1)
+  do sw_arg(idx, d)
+  return 0
+}
+
+skill differ(a, b, n) -> Any {
+  let xs = rt_sw_get_f32s(a, n)
+  let ys = rt_sw_get_f32s(b, n)
+  let i = 0
+  while i < n {
+    if xs[i] != ys[i] { return 1 }
+    let i = i + 1
+  }
+  return 0
+}
+
+skill main() -> Any {
+  # Widths. HEAD is also the immediate in qwenblock.s; keep them together.
+  let n = 16
+  let qdim = 16
+  let kdim = 8
+  let ff = 24
+  let cap = 4
+  let rowb = kdim * 4
+  # vRAM. Weights, then one token of activations, then the cache.
+  let ln1 = 65536
+  let wq = ln1 + n * 4
+  let wk = wq + qdim * n * 4
+  let wv = wk + kdim * n * 4
+  let wo = wv + kdim * n * 4
+  let ln2 = wo + qdim * qdim * 4
+  let wg = ln2 + n * 4
+  let wu = wg + ff * n * 4
+  let wd = wu + ff * n * 4
+  let bq = wd + qdim * ff * 4
+  let bk = bq + qdim * 4
+  let bv = bk + kdim * 4
+  let x = bv + kdim * 4
+  let h = x + n * 4
+  let q = h + n * 4
+  let attn = q + qdim * 4
+  let o = attn + qdim * 4
+  let h2 = o + qdim * 4
+  let g = h2 + n * 4
+  let u = g + ff * 4
+  let m = u + ff * 4
+  let d = m + ff * 4
+  let y = d + qdim * 4
+  let kv = y + qdim * 4
+  let snapq = 200000
+  let snapy = 210000
+  let blank = 220000
+  do rt_sw_fill_lcg(ln1, n, 11)
+  do rt_sw_fill_lcg(wq, qdim * n, 12)
+  do rt_sw_fill_lcg(wk, kdim * n, 13)
+  do rt_sw_fill_lcg(wv, kdim * n, 14)
+  do rt_sw_fill_lcg(wo, qdim * qdim, 15)
+  do rt_sw_fill_lcg(ln2, n, 16)
+  do rt_sw_fill_lcg(wg, ff * n, 17)
+  do rt_sw_fill_lcg(wu, ff * n, 18)
+  do rt_sw_fill_lcg(wd, qdim * ff, 19)
+  do rt_sw_fill_lcg(bq, qdim, 20)
+  do rt_sw_fill_lcg(bk, kdim, 21)
+  do rt_sw_fill_lcg(bv, kdim, 22)
+  # Rows and weights that do not move. k, v, and Kblock move with the position.
+  do row_desc(0, x, n)
+  do row_desc(1, h, n)
+  do row_desc(2, q, qdim)
+  do row_desc(5, attn, qdim)
+  do row_desc(6, o, qdim)
+  do row_desc(7, h2, n)
+  do row_desc(8, g, ff)
+  do row_desc(9, u, ff)
+  do row_desc(10, m, ff)
+  do row_desc(11, d, qdim)
+  do row_desc(12, y, qdim)
+  do row_desc(13, ln1, n)
+  do mat_desc(14, wq, qdim, n)
+  do mat_desc(15, wk, kdim, n)
+  do mat_desc(16, wv, kdim, n)
+  do mat_desc(17, wo, qdim, qdim)
+  do row_desc(18, ln2, n)
+  do mat_desc(19, wg, ff, n)
+  do mat_desc(20, wu, ff, n)
+  do mat_desc(21, wd, qdim, ff)
+  do row_desc(22, bq, qdim)
+  do row_desc(23, bk, kdim)
+  do row_desc(24, bv, kdim)
+  do mat_desc(25, q, 1, qdim)
+  do mat_desc(26, kv, 2 * cap, kdim)
+  do mat_desc(27, attn, 1, qdim)
+  do sw_arg(29, 3900)
+  do rt_sw_poke64(3916, 1000000)
+  let entry = sw_load_file("out/qwenblock.sw")
+  # bias, at position 0
+  do rt_sw_memcpy(kv, blank, 2 * cap * rowb)
+  do rt_sw_fill_lcg(x, n, 100)
+  do row_desc(3, kv, kdim)
+  do row_desc(4, kv + cap * rowb, kdim)
+  do mat_desc(28, kv, 1, kdim)
+  do rt_sw_poke64(3900, 0)
+  let r = sw_run(entry, 1000000)
+  if r[0] != sw_ok() { do fail("qwenblock: status " ++ str(r[0])) }
+  do rt_sw_memcpy(snapy, y, qdim * 4)
+  do rt_sw_memcpy(bq, blank, qdim * 4 + kdim * 4 + kdim * 4)
+  let r = sw_run(entry, 1000000)
+  if r[0] != sw_ok() { do fail("qwenblock: bias rerun status " ++ str(r[0])) }
+  if differ(y, snapy, qdim) == 0 { do fail("qwenblock: bias did not change y") }
+  do rt_sw_fill_lcg(bq, qdim, 20)
+  do rt_sw_fill_lcg(bk, kdim, 21)
+  do rt_sw_fill_lcg(bv, kdim, 22)
+  # theta, at position 1
+  do rt_sw_fill_lcg(x, n, 101)
+  do row_desc(3, kv + rowb, kdim)
+  do row_desc(4, kv + (cap + 1) * rowb, kdim)
+  do mat_desc(28, kv + rowb, 1, kdim)
+  do rt_sw_poke64(3900, 1)
+  let r = sw_run(entry, 1000000)
+  if r[0] != sw_ok() { do fail("qwenblock: theta run status " ++ str(r[0])) }
+  do rt_sw_memcpy(snapq, q, qdim * 4)
+  do rt_sw_poke64(3916, 10000)
+  let r = sw_run(entry, 1000000)
+  if r[0] != sw_ok() { do fail("qwenblock: theta rerun status " ++ str(r[0])) }
+  if differ(q, snapq, qdim) == 0 { do fail("qwenblock: theta did not change q") }
+  do rt_sw_poke64(3916, 1000000)
+  # cache: three steps, then position 2 alone on a zero cache
+  do rt_sw_memcpy(kv, blank, 2 * cap * rowb)
+  let p = 0
+  while p < 3 {
+    do rt_sw_fill_lcg(x, n, 100 + p)
+    do row_desc(3, kv + p * rowb, kdim)
+    do row_desc(4, kv + (cap + p) * rowb, kdim)
+    do mat_desc(28, kv + p * rowb, 1, kdim)
+    do rt_sw_poke64(3900, p)
+    let r = sw_run(entry, 1000000)
+    if r[0] != sw_ok() { do fail("qwenblock: step " ++ str(p) ++ " status " ++ str(r[0])) }
+    let p = p + 1
+  }
+  do rt_sw_memcpy(snapy, y, qdim * 4)
+  do rt_sw_memcpy(kv, blank, 2 * cap * rowb)
+  do rt_sw_fill_lcg(x, n, 102)
+  do row_desc(3, kv + 2 * rowb, kdim)
+  do row_desc(4, kv + (cap + 2) * rowb, kdim)
+  do mat_desc(28, kv + 2 * rowb, 1, kdim)
+  do rt_sw_poke64(3900, 2)
+  let r = sw_run(entry, 1000000)
+  if r[0] != sw_ok() { do fail("qwenblock: cold cache status " ++ str(r[0])) }
+  if differ(y, snapy, qdim) == 0 { do fail("qwenblock: cache did not change y") }
+  do print("qwenblock pass  bias theta cache  hidden 16 heads 4 kv 2 dim 4")
+  return 0
+}

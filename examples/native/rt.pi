@@ -7575,17 +7575,22 @@ skill rt_sw_attn_gqa(qt, kvt, yt, dt, tt, ht, kt, qpost, capt) -> Any {
 }
 
 # ROPE firmware: apply rotary embedding to X in place (HF Llama convention:
-# pairs are (i, D/2 + i), angle pos * theta^(-2i/D), theta = 10000).
+# pairs are (i, D/2 + i), angle pos * theta^(-2i/D)).
 # X is T rows x (H*D) raw f32; row t is at position (pos_off + t).
 # Angles computed on the fly with rt_sin/rt_cos (no table).
-skill rt_sw_rope_f32(xt, tt, dt, ht, post) -> Any {
+# theta is the integer base. 0 means 10000, which is what every SmolLM layer
+# uses: nothing in those programs writes vRAM 3916, and that cell starts at 0.
+# Qwen2.5 writes 1000000 there.
+skill rt_sw_rope_f32(xt, tt, dt, ht, post, thetat) -> Any {
   let X = rt_untag(xt)
   let T = rt_untag(tt)
   let D = rt_untag(dt)
   let H = rt_untag(ht)
   let poff = rt_untag(post)
+  let theta = rt_untag(thetat)
+  if theta == 0 { let theta = 10000 }
   do rt_sw_note(4 * T * H * D)
-  let lnth = fmul(rt_sw_log2(i2f(10000)), 4604418534313441775)
+  let lnth = fmul(rt_sw_log2(i2f(theta)), 4604418534313441775)
   let half = D // 2
   let i = 0
   while i < half {
@@ -8713,7 +8718,8 @@ skill rt_sw_exec_loop(regst, ramt, budgett, pct, spt, partt, outt) -> Any {
           let T = peek(ram + xd + 16)
           let H = peek(ram + xd + 24) // imm
           let poff = peek(ram + peek(regs + 8 * sb))
-          do rt_sw_rope_f32(rt_tag(X), rt_tag(T), rt_tag(imm), rt_tag(H), rt_tag(poff))
+          let theta = peek(ram + 3916)
+          do rt_sw_rope_f32(rt_tag(X), rt_tag(T), rt_tag(imm), rt_tag(H), rt_tag(poff), rt_tag(theta))
           }
           let handled = 1
         }

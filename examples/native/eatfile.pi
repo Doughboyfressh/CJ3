@@ -1,0 +1,35 @@
+# eatfile PATH TENSOR
+# The checkpoint is a file. This indexes it and reads one packed row at a time.
+# It does not copy the tensor into RAM and it does not start another runtime.
+# Each printed number is that row dotted with ones, in the reader's units (x 2^24).
+import "ggufl.pi"
+
+skill main() -> Any {
+  let path = arg(1)
+  let name = arg(2)
+  if name == null { return "usage: eatfile PATH TENSOR" }
+  let m = open_model(path)
+  let t = tensor(m, name)
+  if t == null { do fail("eatfile: no tensor " ++ name) }
+  let n = t[1][0]
+  let rows = 1
+  let d = 1
+  while d < len(t[1]) {
+    let rows = rows * t[1][d]
+    let d = d + 1
+  }
+  let out = []
+  let i = 0
+  while i < rows {
+    let r = row(m, t, i)
+    let s = 0
+    let j = 0
+    while j < n {
+      let s = s + aget(r, j)
+      let j = j + 1
+    }
+    let out = append(out, str(s))
+    let i = i + 1
+  }
+  return name ++ " " ++ str(rows) ++ " rows, one read each, " ++ join(out, " ")
+}

@@ -34,7 +34,7 @@ Measured 2026-12-06, on the locked test and held-out tasks. No hype, no projecti
 
 Composition is the open bottleneck: Pi's unseen tasks compose two practice shapes, and no single transported program solves them. Analogy transfer scored 0/49; primitive invention from failures found 0 residuals. Const-difference harvesting moved locked 12/15 → 13/15 — the first locked move from Pi noticing something in its own data.
 
-Next: the Softwell software stack — the mind layer as services (Mind as the main process, the dream job as a night daemon, the word library as shared libraries, episodic memory as a database); the learnability gate (practice at the frontier Pi can sometimes but not always solve); and eating language models — see [Eating language models](#eating-language-models) below. The system layer is done and merged. Novel composition is paused.
+Next: the Softwell software stack — the mind layer as services (Mind as the main process, the dream job as a night daemon, the word library as shared libraries, episodic memory as a database); the learnability gate (practice at the frontier Pi can sometimes but not always solve); and eating language models. The saved eating goal is to ingest a whole checkpoint on Softwell — see [Goal: ingest a whole checkpoint](#goal-ingest-a-whole-checkpoint). The system layer is done and merged. Novel composition is paused.
 
 An earlier experiment plugged a foreign language model in as a chat brain on Pi's own engine; that was a separate experiment, not Pi's brain. Pi's brain is Mind: it learns by brute-force search over small programs, verified exactly. The native learning path uses examples, program search, and feedback. For the learning design and language reference, see [BRAIN.md](BRAIN.md) and [LANGUAGE.md](LANGUAGE.md).
 
@@ -50,9 +50,41 @@ Cold eating (from the weights alone, of a gradient-trained model) is still open,
 
 The eating prototypes live in [research/eating/](research/eating/) — code, reports, and verify data for every round (files over 50 MB are excluded and reproducible from the scripts; see that directory's README). This section is the measured record of what they found.
 
+## Goal: ingest a whole checkpoint
+
+Saved 2026-12-07. Piece-by-piece eating, above, stays the measured record. The goal saved here is the next one: Pi ingests an entire open-weight checkpoint — Qwen2.5-7B-Instruct, GGUF — without first rediscovering its abilities one prompt at a time. The file already holds the learned parameters. The engineering problem is to preserve them and execute their computation on Softwell. The research problem is what Mind can later run with the donor switched off.
+
+A checkpoint is files, and Pi is a language with its own machine. Pi does not launch Qwen as a separate program, and it does not expand the weights into Pi source or hold the whole model in RAM. `eat qwen.gguf` indexes the files once and leaves direct access: inspect a tensor, execute one block, or run the full network. Reading a stored value is not the same question as what the model would say. Softwell computes that once the Qwen path exists. An external runtime is a reference for checking the work, not part of the design.
+
+Whole-model execution keeps every capability available before Mind understands it. It is not the price of admission. Mind can read a group of weights, test that computation alone, and try to name it as a word. The import does not turn billions of weights into source statements. Compile the execution plan once and address the packed tensor bytes. A fast attach uses the original files as backing storage. A self-contained import copies those bytes into a Pi package and still works after the originals are gone.
+
+The start is already on main: a GGUF reader ([gguf.pi](examples/native/gguf.pi)), a quantized row decoder ([ggufl.pi](examples/native/ggufl.pi)), a token drafter ([pidraft.pi](examples/native/pidraft.pi)), and the Softwell runner that already pages layers ([swmodel.pi](examples/native/swmodel.pi)).
+
+Inspected 2026-12-07 on the real Qwen2.5-7B-Instruct shards. These are directory reads and two row spot checks. Full inference on Softwell is not done, and these figures are not part of the test suite.
+
+| Check | Result |
+| --- | --- |
+| Shard 1 tensor directory | 280 tensors, 1.70 s |
+| Shard 2 tensor directory | 59 tensors, 1.18 s |
+| Both shards | 339 tensors, about 2.88 s |
+| One attention-query row, `Q4_K` | 12 decoded weights matched the GGML reference |
+| One feed-forward row, `Q6_K` | 12 decoded weights matched the GGML reference |
+
+Two facts constrain the importer. Decoder block 23 crosses the shard boundary: shard 2 begins at `blk.23.ffn_gate.weight`, so one logical directory has to span both files, each tensor keeping its shard, byte offset, shape, and encoding. The two shards are 4.68 GB against Softwell's 512 MiB of modeled RAM and 1 GiB of modeled SSD, so the runner pages; it does not reside the model. Qwen's cache is part of that budget: 28 layers, 4 key/value heads, and 128 values per head, at 16 bits, is 56 KiB per token — 448 MiB at 8,192 tokens — before weights and scratch. A fast metadata import and fast token generation are separate measurements.
+
+Three stages. Mind chooses which recurring computation is worth learning. The tests are fixed.
+
+| Stage | What Pi does | What counts as done |
+| --- | --- | --- |
+| **Import** | Mount both shards as one read-only model and compile the Qwen graph for Softwell. | With `llama.cpp` off, match reference intermediates and next-token scores within a declared tolerance, across the shard boundary and with a populated cache. |
+| **Accelerate** | The existing drafter, and Mind's words, propose continuations. The donor accepts or rejects them. Start with greedy decoding, where the check is simpler. | Lower end-to-end latency on fresh prompts, with the specified decoding preserved and the verification cost counted. A draft that costs more than it saves has failed, even when its tokens are right. |
+| **Internalize** | Rerun a learned word in a fresh process with donor weights and donor-derived caches disabled. | It solves a fresh task that the same Mind failed with the word disabled. Record the task, the verified domain, the search cost, and the donor bytes read. |
+
+Skip another GGUF parser, and pause the hand-picked arithmetic extractions. The next build uses the reader and quantized kernels already on main to execute one real Qwen block from the original packed shards — attention biases, rotary positions, and a nonempty key/value cache — then block 23 across the shard boundary, then all 28 layers. The first whole-model milestone is a fresh prompt whose next-token scores match on Softwell with the external runtime closed. That gives Pi the donor's executable computation, and gives Mind something substantial to learn from. A faithful import gives Pi, as a system, the capabilities in the checkpoint. Those capabilities still depend on the imported weights until a word passes Internalize.
+
 ## Current research
 
-The current work is the Softwell software stack: the tensor path and the system layer are on main, the mind layer as services is next — plus eating language models and the learnability gate, queued after it. Composition is paused and replay-dreaming is merged — see "Where Pi stands" above. The `pi/neural-list-router` branch holds earlier Heed research (hidden states, planning, repair strategies); its repair driver now lives in `tools/` on main.
+The saved goal is [ingest a whole checkpoint](#goal-ingest-a-whole-checkpoint): run Qwen2.5-7B-Instruct on Softwell from the packed GGUF files, then let Mind internalize pieces with the donor off. The Softwell tensor path and system layer are on main; the mind layer as services remains the engineering milestone beside that goal. The learnability gate stays queued. Composition is paused and replay-dreaming is merged — see "Where Pi stands" above. The `pi/neural-list-router` branch holds earlier Heed research (hidden states, planning, repair strategies); its repair driver now lives in `tools/` on main.
 
 ## Start Pi
 

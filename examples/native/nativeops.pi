@@ -1,0 +1,71 @@
+# Compare literal divisors with the general division path, including
+# negative inputs, mask widths on either side of 32 bits and boxed values.
+skill divisions(x) -> Any {
+  let literal = [x // 1, x % 1, x // 2, x % 2, x // 256, x % 256,
+                 x // 2147483648, x % 2147483648, x // 4294967296, x % 4294967296,
+                 x // 2305843009213693952, x % 2305843009213693952]
+  let i = 0
+  for d in [1, 2, 256, 2147483648, 4294967296, 2305843009213693952] {
+    if literal[i] != x // d or literal[i + 1] != x % d { return 0 }
+    if typeof(literal[i]) != typeof(x // d) or typeof(literal[i + 1]) != typeof(x % d) { return 0 }
+    let i = i + 2
+  }
+  return 1
+}
+
+# The runtime uses raw words, without the low tag bit.
+skill rt_raw_divisions(v) -> Any {
+  let x = rt_untag(v)
+  let a = 4294967296
+  let b = 1099511627776
+  if x // a != x // 4294967296 or x % a != x % 4294967296 { return rt_tag(0) }
+  if x // b != x // 1099511627776 or x % b != x % 1099511627776 { return rt_tag(0) }
+  if (x % 256) + 256 * (x // 256) != x { return rt_tag(0) }
+  return rt_tag(1)
+}
+
+# Exercise short and long frame displacements, argument cleanup and
+# initialization on calls that skip assignments from the previous call.
+skill wide(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p) -> Any {
+  if p {
+    let a1 = a
+    let a2 = b
+    let a3 = c
+    let a4 = d
+    let a5 = e
+    let a6 = f
+    let a7 = g
+    let a8 = h
+    let a9 = i
+    let a10 = j
+    let a11 = k
+    let a12 = l
+    let a13 = m
+    let a14 = n
+    let a15 = o
+    let a16 = p
+    let a17 = a + b
+  }
+  return [a1, a2, a15, a16, a17]
+}
+
+skill narrow(fill, k) -> Any {
+  if fill { let x = 99 }
+  let f = fn(v) => v + k
+  let y = 2147483647
+  return [x, x == null, null != x, f(5) + y, f(4) - f(1)]
+}
+
+skill main() -> Any {
+  let ok = 0
+  for x in [0, 1, -1, -513, 257, -11.5, 0.5, 4611686018427387903,
+            -4611686018427387904, 2 ^ 100 + 5, 0 - 2 ^ 100 - 3] {
+    let ok = ok + divisions(x)
+  }
+  do print([ok, rt_raw_divisions(-513), rt_raw_divisions(4294967297)])
+  for fill in [1, 0] {
+    do print(wide(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,fill))
+    do print(narrow(fill, 7))
+  }
+  return 0
+}

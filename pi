@@ -8,12 +8,13 @@ import sys
 import tempfile
 
 from tools.repair_memory import repair_history
+from tools.profile_checkpoint import ProfileStore, CheckpointError
 
 root = Path(__file__).resolve().parent
 os.chdir(root)
 windows = os.name == "nt"
 binary = root / "out" / ("pi-chat.exe" if windows else "pi-chat")
-chat_sources = [root / "examples/native/chat.pi", root / "examples/native/chatentry.pi",
+chat_sources = [root / "examples/native/chat.pi", root / "examples/native/chatentry.pi", root / "examples/native/rt.pi",
                 *(root / "src/pi").glob("*.pi")]
 if not binary.is_file() or any(source.stat().st_mtime_ns > binary.stat().st_mtime_ns
                                for source in chat_sources):
@@ -21,21 +22,34 @@ if not binary.is_file() or any(source.stat().st_mtime_ns > binary.stat().st_mtim
     subprocess.run([*build, "examples/native/chat.pi", str(binary.relative_to(root))], check=True)
 
 profile = root / ".pi-profile"
-if not (profile / "active").is_file():
-    with tempfile.TemporaryDirectory(dir=root) as tmp:
-        staged = Path(tmp) / "profile"
-        staged.mkdir()
-        legacy = root / "out"
-        for pattern in ("chat_facts.txt", "chat_questions.txt", "chat_lessons.txt",
-                        "demonstrations.txt", "cognition.txt", "chat_language.txt", "chat_curve_*.txt", "chat_neuron.log",
-                        "brain_memory.txt", "research.kb", "quantity_observations.txt", "stock_effects.txt", "attributed_facts.txt", "sensor_*.txt", "measurement_*.txt", "probes_*.txt", "cohort_groups.txt"):
-            for source in legacy.glob(pattern):
-                shutil.copy2(source, staged / source.name)
-        (staged / "active").write_text("1\n")
-        try:
-            staged.rename(profile)
-        except OSError:
-            if not (profile / "active").is_file():
-                raise
-repair_history()
-sys.exit(subprocess.call([str(binary), *sys.argv[1:]]))
+def prepare_profile():
+    if not (profile / "active").is_file():
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            staged = Path(tmp) / "profile"
+            staged.mkdir()
+            legacy = root / "out"
+            for pattern in ("chat_facts.txt", "chat_questions.txt", "chat_lessons.txt",
+                            "demonstrations.txt", "cognition.txt", "pi_vocab.txt", "pi_episodes.txt", "pi.genome", "chat_language.txt", "chat_curve_*.txt", "chat_neuron.log",
+                            "brain_memory.txt", "research.kb", "quantity_observations.txt", "stock_effects.txt", "attributed_facts.txt", "sensor_*.txt", "measurement_*.txt", "probes_*.txt", "cohort_groups.txt"):
+                for source in legacy.glob(pattern):
+                    shutil.copy2(source, staged / source.name)
+            (staged / "active").write_text("1\n")
+            try:
+                staged.rename(profile)
+            except OSError:
+                if not (profile / "active").is_file():
+                    raise
+
+try:
+    store = ProfileStore(root)
+    with store.session(prepare_profile):
+        repair_history()
+        result = store.run_chat([str(binary), *sys.argv[1:]])
+        if result:
+            # Leave SESSION present. The next launch restores the last
+            # complete generation instead of accepting a partial run.
+            raise CheckpointError("Pi exited before its final checkpoint (exit " + str(result) + ").")
+    sys.exit(0)
+except (CheckpointError, OSError, ValueError) as exc:
+    print(str(exc), file=sys.stderr)
+    sys.exit(1)

@@ -1,0 +1,87 @@
+# Versioned native values. Text is encoded as UTF-8 bytes because the
+# legacy json_text writer does not escape arbitrary dialogue/diary strings.
+# The digest is checked before the legacy JSON parser sees a saved payload.
+import "json.pi"
+import "chatprofile.pi"
+
+skill checkpoint_pack(v) -> Any {
+  let t = typeof(v)
+  if t == "text" {
+    let codes = []
+    for c in chars(v) { let codes = append(codes,ord(c)) }
+    return ["t",codes]
+  }
+  if t == "list" {
+    let items = []
+    for x in v { let items = append(items,checkpoint_pack(x)) }
+    return ["l",items]
+  }
+  if t == "array" {
+    let items = []
+    for i in range(0,len(v)) { let items = append(items,aget(v,i)) }
+    return ["a",items]
+  }
+  if t == "map" {
+    let items = []
+    # Insertion order is part of Mind's deterministic replay schedule.
+    for k in keys(v) { let items = append(items,[checkpoint_pack(k),checkpoint_pack(v[k])]) }
+    return ["m",items]
+  }
+  if t == "real" { return ["r",rt_checkpoint_real_bytes(v)] }
+  if t == "int" or t == "bool" or t == "null" { return ["v",v] }
+  do fail("checkpoint: unsupported native value " ++ t)
+}
+
+skill checkpoint_unpack(v) -> Any {
+  if v[0] == "t" {
+    return rt_sw_list_to_text(v[1])
+  }
+  if v[0] == "r" { return rt_checkpoint_real_from(v[1]) }
+  if v[0] == "a" {
+    let out = arr(len(v[1]))
+    for i in range(0,len(v[1])) { do aset(out,i,v[1][i]) }
+    return out
+  }
+  if v[0] == "l" {
+    let out = []
+    for x in v[1] { let out = append(out,checkpoint_unpack(x)) }
+    return out
+  }
+  if v[0] == "m" {
+    let out = {}
+    for pair in v[1] { let out = put(out,checkpoint_unpack(pair[0]),checkpoint_unpack(pair[1])) }
+    return out
+  }
+  return v[1]
+}
+
+skill checkpoint_text(v) -> Any {
+  let payload = json_text(checkpoint_pack(v))
+  return "pi-state-1\n" ++ str(rt_sw_sha256_words(payload)) ++ "\n" ++ payload
+}
+
+skill checkpoint_parse(text) -> Any {
+  if text == null { return null }
+  let lines = split(text,"\n")
+  if len(lines) != 3 or lines[0] != "pi-state-1" { do fail("checkpoint: incomplete or unsupported state") }
+  if str(rt_sw_sha256_words(lines[2])) != lines[1] { do fail("checkpoint: state digest mismatch") }
+  return checkpoint_unpack(json_parse(lines[2]))
+}
+
+skill checkpoint_write(path,value) -> Any {
+  let text = checkpoint_text(value)
+  let staged = path ++ ".next-" ++ str(rt_chat_pid())
+  if write_file(staged,text) == null { return false }
+  if read_file(staged) != text { do rt_chat_unlink(staged) return false }
+  if not rt_move(staged,path) { do rt_chat_unlink(staged) return false }
+  return true
+}
+
+skill checkpoint_managed() -> Any {
+  return profile_active() and read_file(".pi-checkpoints/SESSION") != null
+}
+
+skill checkpoint_command(op) -> Any {
+  let python = if platform() == "windows" { "python" } else { "python3" }
+  return python ++ " tools/profile_checkpoint.py " ++ op
+}

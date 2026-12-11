@@ -20,5 +20,5 @@ skill main() -> Any {
   if pending != null {
     do print(hm_prompt(pending[0][1],[pending[0][0],pending[1]]))
   }
-  return converse_with(chat_data("chat_facts.txt"),chat_respond,st)
+  return chat_converse(st)
 }

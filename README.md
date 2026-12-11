@@ -98,6 +98,17 @@ counts, age and retrieval history. Current tasks and observations can reject
 stale memories. Host checkpoint writes stage and verify each file before
 replacement. See [restart behavior and limits](ARCHITECTURE_PROGRESS.md#verified-memory-across-restart).
 
+The `./pi` launcher now coordinates a complete profile checkpoint. Say
+`Checkpoint Pi` to keep a rollback point, `Checkpoint status` to inspect it,
+or `Rollback Pi` to restore it. Full rollback also rewinds observations,
+facts, notes, learned procedures, and saved machine images to that point.
+The narrower `Rollback search` command continues to retain observations.
+Normal turns checkpoint automatically when no background writer is active;
+closing chat waits for its learning jobs before publishing the final state.
+`Sleep` retains the learning schedule across runs. In managed chat,
+`run program mindsvc` keeps its Softwell image in the same profile and
+checkpoint. See [coordinated recovery](ARCHITECTURE_PROGRESS.md#coordinated-profile-checkpoints).
+
 A candidate neuron is $N_i=(S_i,M_i,F_i,L_i,C_i)$, with state, memory, executable function, learning rule and connections. A change to any component is a proposal. Start with a fixed update rule so the effect of changing the connections can be measured separately.
 
 **Representation.** Extend the current representation by one feature, $S_{t+1}=S_t \oplus \phi^*$. Rank candidate features by

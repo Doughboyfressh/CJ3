@@ -11439,3 +11439,24 @@ skill rt_lx_accept(s, a, b) -> Any {
   if c < 0 { return 0 - 1 }
   return c
 }
+
+# Checkpoint floating point values without decimal rounding or integer-only
+# JSON parsing. The native boundary exchanges exactly eight little-endian bytes.
+skill rt_checkpoint_real_bytes(v) -> Any {
+  let p = rt_alloc(8)
+  do poke(p, rt_realbits(v))
+  let out = rt_list_new(8)
+  for i in range(0, 8) { do poke(out + 16 + 8*i, rt_tag(peekb(p+i))) }
+  return out
+}
+
+skill rt_checkpoint_real_from(bytes) -> Any {
+  if rt_kind(bytes) != 2 or peek(bytes+8) != 8 { do rt_fail("checkpoint: invalid real encoding") }
+  let p = rt_alloc(8)
+  for i in range(0, 8) {
+    let v = peek(bytes + 16 + 8*i)
+    if rt_kind(v) != 4 or rt_untag(v) < 0 or rt_untag(v) > 255 { do rt_fail("checkpoint: invalid real byte") }
+    do pokeb(p+i, rt_untag(v))
+  }
+  return rt_mkreal(peek(p))
+}

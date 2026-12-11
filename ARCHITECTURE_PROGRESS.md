@@ -28,7 +28,7 @@ candidates must pass the new task's evidence and independent verifier.
 | 5. Internal universe | Competing programs simulate outputs to select observations; Imagine executes a verified program without creating evidence. | This is a bounded numeric world, not general causal simulation. |
 | 6. Algorithm invention | Pi synthesizes executable arithmetic inverse routines from verified-program traces. Those routines derive unknown parameters in new tasks, pass independent checks, and improve coverage under equal candidate caps. | The inverse-search scaffold, operator grammar, and promotion curriculum are supplied by us. This is bounded procedure synthesis, not general invention of learning algorithms. |
 | 7. Recursive self-improvement | Successive inverse-search generations inherit earlier routines and must solve additional selection tasks without losing previous successes. Tests freeze two generations, check new families, and restore the discovery/replay checkpoint on rollback. | The generator does not redesign itself or neuron connections. The checked changes concern a small solver, not general recursive architectural improvement. |
-| 8. Unified cognition | Discovery, instruments, clarification, Mind verification, nightly word learning, prediction feedback, explanation and simulation share the runtime/profile. Host and Softwell now use one verified episode-restoration routine, preserving programs and learning records across restart. | The physical storage backends, scheduler checkpoints and architecture-wide rollback remain separate; broad cross-domain transfer is unfinished. |
+| 8. Unified cognition | Discovery, instruments, clarification, verification, nightly word learning, prediction feedback and simulation share the runtime/profile. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
 
 These are bounded engineering mechanisms. The eight research goals are not
 marked complete. General or superhuman intelligence is not established.
@@ -294,5 +294,91 @@ verified-memory tests and the newly added nightly driver-rebuild check.
 3. Demonstrate cross-domain conversation using those same discoveries.
 4. Extend neuron function and connection evolution beyond the existing
    specialization/merge mechanism, with held-out retention checks.
-5. Extend the shared verified-restoration path into a single transactional
-   host/Softwell checkpoint, including scheduling and rollback state.
+5. Extend coordinated profile recovery to future architecture changes whose
+   state or code lives outside the managed profile, without reverting unrelated
+   user edits or treating external observations as reversible effects.
+
+## Coordinated profile checkpoints
+
+`./pi` now owns an exclusive managed session. After a completed chat turn with
+no background writer, Pi commits the entire profile as one immutable generation.
+The generation manifest records every file's SHA-256 and size, including
+binary files; unchanged files share storage with earlier generations. A single
+atomic `HEAD` replacement publishes the generation. An unchanged profile reuses
+its current generation. These archives are local runtime data, excluded from git.
+
+Commands in ordinary chat:
+
+- `Checkpoint Pi` bookmarks the current consistent generation.
+- `Checkpoint status` reports the latest committed generation's file count.
+- `Rollback Pi` restores the bookmark, including observations added or corrected
+  since that point. This differs deliberately from `Rollback search`, which
+  retains observations while rewinding the bounded solver.
+
+The native dialogue state is saved alongside the existing journals: facts,
+pending interactions, prediction context and trial settings survive restart.
+Process handles and Softwell page addresses are not replayed as if they were
+valid; the predictor reconstructs its machine page from its saved feedback.
+The Python coordinator copies bytes and manages transactions and worker leases.
+It does not implement a learner or supply admission certificates.
+
+Before restoration, every archived file is checked. A durable redo record is
+then published; the coordinator restores files and removes entries absent from
+that generation. If interrupted, the next managed launch finishes the restore
+before starting native Pi. A failed restore stops the current chat before it
+can handle another request. If a session stops without its final commit, the
+next launch returns to its last complete generation. No profile reader/writer
+using this managed path is allowed to observe a half-restored profile.
+
+Synchronous tools and background learning workers hold leases. Checkpoint and
+rollback refuse while a writer is active, and closing chat joins its jobs before
+the final commit.
+A surviving worker remains a blocker if its supervisor dies. An interrupted
+worker launch with no recorded child identity fails closed and requires process
+inspection rather than assuming that it is safe to overwrite the profile.
+Recovery revokes the previous session's worker token before initialization, so
+a delayed old supervisor cannot acquire its first lease during restoration.
+
+`mindcheckpoint.pi` preserves the complete logical Mind state at phase
+boundaries: episode accounting, word activation, scheduling, PRNG/dream state,
+failure and retry queues, search counts and history, and the diary. Native
+task closures are reconstructed by task identity rather than stored as process
+addresses. Text is preserved as UTF-8 bytes and reals as exact IEEE-754 bytes.
+The payload digest is checked before decoding. Within an unfinished run,
+curriculum and genome changes are refused; completed runs can accept new lessons
+and settings before the next day. Restored real memories are independently
+reverified, and stale episodes and their accounting are withdrawn together.
+Dreams remain explicitly labelled simulations, not observations.
+
+Ordinary managed `Sleep` uses this state and resumes its day numbering instead
+of starting again at day one. The Softwell `mindsvc run` entry stores the same
+logical checkpoint inside the image with its registry, episode database and
+diary, then atomically replaces the image. `run program mindsvc` in managed
+chat uses `pi_softwell.swssd` inside the profile, so profile rollback includes
+that image automatically. Images with active, blocked or unstarted machine
+processes are refused: this is a quiescent Mind checkpoint, not a suspended-OS
+snapshot. Empty word registries now save correctly even when a night admits
+no words; real word admissions still use their existing certificates.
+
+The transaction covers the managed profile. It does not undo source edits,
+external instrument tables, network actions, arbitrary files in `out/`, or
+arbitrary live OS/GPU state. Direct tools that bypass the launcher and write
+profile files concurrently are outside its exclusion protocol. During a
+background job, automatic profile publication waits for quiescence; a crash
+returns the whole profile to the last committed generation rather than mixing
+new phase files with older dialogue state. Native phase files separately
+support exact day/night continuation. Archives currently retain their history;
+there is no automatic retention/garbage-collection policy. Files and supported
+directory metadata are flushed, but power-loss durability depends on the host
+filesystem; Windows directory flushing is not claimed.
+
+Validation: `bash test.sh` passed the compiler fixpoint, all 64 golden programs,
+the native dialogue integration checks, and 76 focused tests. After the final
+rollback failure guard, native chat was rebuilt and all 26 checkpoint tests
+passed again. This covers 77 distinct focused tests in total: the 51 existing
+cases and 26 checkpoint cases. The new cases include actual launcher recovery,
+interruptions during and after restoration, surviving child processes, exact
+host continuation, managed learning jobs, and saved Softwell image replay.
+`git diff --check` and Python compilation checks also passed. The checkpoint
+driver cross-compiled to a Windows PE32+ executable; Windows execution was not
+performed here. `test.cmd` includes the new suite for Windows CI.

@@ -1,0 +1,94 @@
+import "checkpoint.pi"
+
+skill chat_checkpoint_busy(st) -> Any {
+  if st["jobs"] != null {
+    for job in st["jobs"] { if job[6] == "running" { return true } }
+  }
+  return false
+}
+
+skill chat_checkpoint_state(st) -> Any {
+  let data = {}
+  for key in keys(st) {
+    if key != "jobs" and key != "neuron_slot" { let data = put(data,key,st[key]) }
+  }
+  return data
+}
+
+skill chat_checkpoint_save(st) -> Any {
+  if write_file(chat_data("chat_facts.txt"),join(st["said"],"\n")) == null { return false }
+  return checkpoint_write(chat_data("pi_chat.state"),chat_checkpoint_state(st))
+}
+
+skill chat_checkpoint_call(op) -> Any {
+  let log = "out/checkpoint-" ++ str(rt_chat_pid()) ++ ".log"
+  let r = chat_exec_raw(checkpoint_command(op),log)
+  do rt_chat_unlink(log)
+  if (op == "rollback" and not r[0]) or read_file(".pi-checkpoints/RESTORE") != null {
+    do fail("Pi could not confirm the restore. Restart ./pi to recover before continuing.\n" ++ r[1])
+  }
+  return r
+}
+
+skill chat_session_turn(st,line) -> Any {
+  let text = lower(trim(line))
+  if not checkpoint_managed() {
+    if contains(["checkpoint pi","rollback pi","checkpoint status"],text) { return ["Start Pi through ./pi to use coordinated checkpoints.",st,false] }
+    return chat_respond(st,line)
+  }
+  let polled = chat_poll(st)
+  let st = polled[1]
+  if contains(["checkpoint pi","rollback pi","checkpoint status"],text) {
+    if text != "checkpoint status" {
+      if chat_checkpoint_busy(st) { return ["Pi is still learning in a background job. Checkpoint and rollback are available after it finishes.",st,false] }
+      if not chat_checkpoint_save(st) { return ["Could not save Pi's conversation state.",st,false] }
+    }
+    let op = if text == "checkpoint pi" { "checkpoint" } else if text == "rollback pi" { "rollback" } else { "status" }
+    let r = chat_checkpoint_call(op)
+    if r[0] and op == "rollback" { let st = chat_state() }
+    return [r[1],st,false]
+  }
+  let r = chat_handle(st,line)
+  let reply = r[0]
+  let st = r[1]
+  if polled[0] != "" { let reply = polled[0] ++ "\n" ++ reply }
+  if not chat_checkpoint_save(st) { return [reply ++ "\nCould not save Pi's conversation checkpoint.",st,false] }
+  if not chat_checkpoint_busy(st) {
+    let saved = chat_checkpoint_call("commit")
+    if not saved[0] { let reply = reply ++ "\n" ++ saved[1] }
+  }
+  return [reply,st,false]
+}
+
+skill chat_session_finish(st) -> Any {
+  if not checkpoint_managed() { return st }
+  while chat_checkpoint_busy(st) {
+    let polled = chat_poll_wait(st,1000)
+    let st = polled[1]
+    if polled[0] != "" { do print(polled[0]) }
+  }
+  if not chat_checkpoint_save(st) { do fail("chat: final conversation checkpoint failed") }
+  let saved = chat_checkpoint_call("commit")
+  if not saved[0] { do fail(saved[1]) }
+  return st
+}
+
+skill chat_converse(st) -> Any {
+  let going = true
+  while going {
+    let m = mark()
+    let line = input()
+    if line == null { let going = false }
+    else {
+      let r = chat_session_turn(st,line)
+      if r[0] != "" { do print(r[0]) }
+      let r = release(m,r)
+      let st = r[1]
+      if r[2] {
+        if write_file(chat_data("chat_facts.txt"),join(st["said"],"\n")) == null { do fail("chat: could not save facts") }
+      }
+    }
+  }
+  let st = chat_session_finish(st)
+  return "Goodbye. I know " ++ str(len(st["facts"])) ++ " facts."
+}

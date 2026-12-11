@@ -40,6 +40,7 @@ skill main() -> Any {
   if profile_active() {
     let g = put(put(g, "__epi_out", chat_data("pi_episodes.txt")), "__epi_in", chat_data("pi_episodes.txt"))
   }
+  if checkpoint_managed() { let g = put(g,"__checkpoint",chat_data("pi_mind.state")) }
   let tasks = all_tasks(arg(2) == "half")
   let life = live(g, vocab, tasks)
   do tlog(g, "phase|live done|" ++ str(ticks()))

@@ -81,7 +81,15 @@ skill md_build_state(g, tasks) -> Any {
   let st = put(st, "active", active)
   let records = []
   for d in mind_domains() { let records = records ++ db_load(d) }
-  return memory_trace_start(memory_apply(st,records))
+  let st = memory_apply(st,records)
+  let checkpoint = fs_read("mind.state")
+  if checkpoint == null and fs_stat("mind.state") != null { do fail("minddriver: complete checkpoint is unreadable") }
+  if checkpoint != null {
+    let value = checkpoint_parse(swmem_bytes_text(checkpoint))
+    if value["state"]["lib"] != lib { do fail("minddriver: checkpoint and word registry disagree") }
+    let st = mind_checkpoint_restore(st,value)
+  }
+  return memory_trace_start(st)
 }
 
 # ---- night admission ----
@@ -363,6 +371,12 @@ skill md_induction_night(st, g) -> Any {
 # on any night-service failure.
 skill md_run_days(st, g, first, last, diary_len, saved) -> Any {
   let facts = []
+  if g["__driver_checkpoint"] == 1 and st["checkpoint_day"] != null {
+    let first = st["checkpoint_day"]
+    let last = st["checkpoint_end"]
+    if first > last { let last = first + g["days"] - 1 }
+    let diary_len = st["checkpoint_diary_len"]
+  }
   for day in range(first, last + 1) {
     do sys_set_phase(sys_phase_day())
     let st = live_day(st, day)
@@ -379,9 +393,33 @@ skill md_run_days(st, g, first, last, diary_len, saved) -> Any {
     if comp == 0 - 1 { do fail("minddriver: compact failed") }
     let diary_len = md_diary_append(st, diary_len)
     if diary_len == 0 - 1 { do fail("minddriver: diary append failed") }
+    if g["__driver_checkpoint"] == 1 {
+      let st = put(st,"checkpoint_diary_len",diary_len)
+      if swmem_ensure("mind.state",fs_type_data()) < 0 { do fail("minddriver: cannot create complete checkpoint") }
+      let text = checkpoint_text(mind_checkpoint_value(st,day+1,"day",last))
+      if fs_write("mind.state",swmem_text_bytes(text)) < 0 { do fail("minddriver: complete checkpoint write failed") }
+      if swmem_bytes_text(fs_read("mind.state")) != text { do fail("minddriver: complete checkpoint readback failed") }
+      if g["__image_out"] != null {
+        if not md_save_image(g["__image_out"]) { do fail("minddriver: complete image checkpoint failed") }
+      }
+    }
     let facts = append(facts, "day " ++ str(day) ++ " lib " ++ str(len(st["lib"])) ++ " episodes " ++ str(len(keys(st["episodes"]))) ++ " diary " ++ str(diary_len) ++ " saved " ++ str(r[1]))
   }
   return [st, diary_len, saved, facts]
+}
+
+# The image contains the registry, episode databases, diary, and full logical
+# Mind state. Publish it only after all of those writes have succeeded.
+skill md_save_image(path) -> Any {
+  # Native Mind's boundary is restartable; arbitrary suspended machine
+  # processes are not. Never save an image that would silently lose them.
+  for pid in range(0,sw_sys_maxproc()) {
+    if not contains([sw_st_free(),sw_st_done(),sw_st_faulted()],sys_state(pid)) { return false }
+  }
+  let staged = path ++ ".next-" ++ str(rt_chat_pid())
+  if fs_save(staged) <= 0 { do rt_chat_unlink(staged) return false }
+  if not rt_move(staged,path) { do rt_chat_unlink(staged) return false }
+  return true
 }
 
 # ---- finishing a life (live()'s ending + mind.pi's suffix, verbatim) ----

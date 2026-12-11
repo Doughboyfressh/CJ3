@@ -175,6 +175,7 @@ skill wordlib_save_all(cur) -> Any {
   for m in reg { let lines = append(lines, json_text(m)) }
   let rbytes = swmem_text_bytes(join(lines, "\n") ++ "\n")
   if len(reg) == 0 { let rbytes = [] }
+  if swmem_ensure(wordlib_regfile(),fs_type_data()) < 0 { return 0 - 6 }
   if fs_write(wordlib_regfile(), rbytes) < 0 { return 0 - 6 }
   for home in keys(libs) {
     let lbytes = swmem_text_bytes(save_lib(libs[home]) ++ "\n")

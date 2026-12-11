@@ -401,6 +401,34 @@ class Checkpoints(unittest.TestCase):
             self.assertNotIn("ship", (self.profile / "demonstrations.txt").read_text())
 
     @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_neuron_rule_and_pending_feedback_restore_together(self):
+        link_or_copy(ROOT / "tools", self.root / "tools")
+        log = self.profile / "chat_neuron.log"
+        original = b"@curve\n1\n@curve\n0\n"*32
+        log.write_bytes(original)
+
+        def chat(*turns):
+            r = subprocess.run([CHAT], cwd=self.root, input="\n".join(turns)+"\n",
+                               text=True, capture_output=True, timeout=45, check=True)
+            self.assertNotIn("Checkpoint unavailable", r.stdout)
+            return r.stdout
+
+        with self.store.session():
+            self.assertIn("Pi checkpoint saved", chat("Teach curve ramp 0=0 4=4",
+                          "Curve ramp at 2", "Neuron trial off", "Checkpoint Pi"))
+            # A pending correction survives process exit. Session overrides do not.
+            self.assertIn("retired 1", chat("Teach curve ramp 2=2", "Curve ramp at 2",
+                          "Teach curve ramp 2=2", "Curve ramp at 2", "Teach curve ramp 2=2",
+                          "Neuron evolution"))
+            self.assertEqual(log.read_bytes(), original + b"@curve\n0\n"*3)
+            restored = chat("Rollback Pi", "Neuron evolution", "Curve ramp at 3")
+            self.assertIn("Curve active using last curve", restored)
+            self.assertIn("3. Can you check it?", restored)
+            self.assertEqual(log.read_bytes(), original)
+            muted = chat("Neuron trial off", "Rollback Pi", "Curve ramp at 3")
+            self.assertNotIn("check it", muted)
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
     def test_curve_arrays_and_prediction_context_survive_restart(self):
         link_or_copy(ROOT / "tools", self.root / "tools")
         with self.store.session():

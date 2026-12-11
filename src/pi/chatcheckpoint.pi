@@ -10,7 +10,11 @@ skill chat_checkpoint_busy(st) -> Any {
 skill chat_checkpoint_state(st) -> Any {
   let data = {}
   for key in keys(st) {
-    if key != "jobs" and key != "neuron_slot" { let data = put(data,key,st[key]) }
+    # Rebuild Softwell and rule state together from the checkpointed log.
+    # Preserve pending predictions, but never persist session-only switches.
+    if not contains(["jobs","neuron_slot","neuron_stats","neuron_trial","neuron_partial","neuron_unsaved"],key) {
+      let data = put(data,key,st[key])
+    }
   }
   return data
 }
@@ -45,7 +49,9 @@ skill chat_session_turn(st,line) -> Any {
     }
     let op = if text == "checkpoint pi" { "checkpoint" } else if text == "rollback pi" { "rollback" } else { "status" }
     let r = chat_checkpoint_call(op)
-    if r[0] and op == "rollback" { let st = chat_state() }
+    if r[0] and op == "rollback" {
+      let st = put(chat_state(),"neuron_trial",st["neuron_trial"])
+    }
     return [r[1],st,false]
   }
   let r = chat_handle(st,line)

@@ -502,14 +502,20 @@ probability for a new domain.
 
 ### Evolving the prediction unit
 
-Stage 1 is an experiment in choosing between shared and specialized predictions. The [native implementation](src/pi/chatneuron.pi) keeps the original estimate and two candidates, one for curve errors and one for planner errors. The three numbers occupy 24 bytes on the same Softwell page, up from 8. Pi also keeps counters in the session. Each new curve or plan observation adds a domain tag on a separate line before its bit in `chat_neuron.log`. Older builds can read the bits. Existing untagged history, inventory and repair feedback train only the shared unit.
+The [prediction unit](src/pi/chatneuron.pi) keeps a shared estimate, two specialist estimates and the last two curve and planning errors on one Softwell page (56 bytes). The profile journal stores tagged feedback. Untagged history, inventory and repair observations continue to train the shared estimate.
+
+Pi can [learn a rule](src/pi/neuronrule.pi) for requesting an extra check during ordinary chat. It fits one or two connections from those four past errors on 32 observations of the target task. Mind checks the generated program on all four binary input combinations. Pi then freezes the rule for two further blocks of 16 observations. In each block it must predict at least 13 outcomes correctly, improve squared error over the existing predictors and identify more useful than unnecessary extra checks. Feedback delayed across another observation updates the history but stays out of fitting and scoring.
+
+An accepted rule can ask for an additional curve observation or planner probe. The answer still requires the usual evidence. Pi retires the rule after a weak block or three net false alarms within a block. Restart and profile rollback reconstruct the rule from the journal.
 
 | Chat command | Effect |
 | --- | --- |
 | `Neuron status` | Show the original shared estimate. |
-| `Neuron evolution` | Show the proposed routing, candidate estimates, split and merge counts, and average squared prediction errors in millionths. Lower error is better. |
-| `Neuron trial on` | Use the proposed routing for this conversation's curve checks and optional planner probes. The feedback remains in the profile. |
-| `Neuron trial off` | Immediately use the shared estimate again. This is also the default on every restart. |
+| `Neuron evolution` | Show learned inputs, outputs, validation progress, retirements and prediction errors. |
+| `Neuron trial on` | Also enable the experimental split routing for this session. |
+| `Neuron trial off` | Use only the shared estimate for this session. Feedback still trains the predictors. |
+
+On restart, verified extra checks are enabled and experimental split routing is off.
 
 Pi scores each tagged bit using the estimates from before that observation. It keeps training all three estimates in the background. Every 16 tagged observations it checks whether each source has at least four examples and each candidate reduces its own mean squared error by more than 1/16 relative to the shared unit. Two consecutive qualifying blocks enable separate predictions starting on the next observation. While split, one block with insufficient coverage or either gain at or below 1/64 restores shared predictions and resets the candidates to the parent. These thresholds and source labels are hand chosen. The trial changes which estimate controls a check. It never changes the verifier.
 
@@ -522,7 +528,7 @@ Pi scores each tagged bit using the estimates from before that observation. It k
 | 50% and 50% | 0.285024 | 0.285024 | 0.284952 | 0 / 100 / 0 |
 | 90% and 10%, then both 50% halfway through | 0.285394 | 0.238706 | 0.200308 | 99 / 0 / 1 |
 
-The adaptive unit never split on the 100 fresh noise streams. **Permanently separate predictors had lower average error in all four conditions.** The extra delay before a split has a cost. The shared unit remains the default. These tests measure error prediction, and leave open whether switching improves task completion, preserves useful transfer or saves questions in real conversations.
+The adaptive unit never split on the 100 fresh noise streams. **Permanently separate predictors had lower average error in all four conditions.** The extra delay before a split has a cost. The shared unit remains the baseline for these split tests. These tests measure error prediction, and leave open whether switching improves task completion, preserves useful transfer or saves questions in real conversations.
 
 To reproduce on Linux, run `./build.sh examples/native/chat.pi` then `python3 tools/test_neuron_evolution.py out/chat`. On Windows use `build.cmd examples\native\chat.pi` then `python tools\test_neuron_evolution.py out\chat.exe`. The [tests](tools/test_neuron_evolution.py) use temporary profiles. They also exercise live chat feedback, restart, rollback, partial logs and both decision paths.
 

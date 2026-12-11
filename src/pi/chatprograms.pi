@@ -804,6 +804,7 @@ skill chat_plan_advance(st,raw,goal,prefix,witness,probed) -> Any {
     let question = if st["plan_subject"] == null { answer } else { chat_probe_question(st["plan_subject"],probe) }
     let updated = goal_request(updated,question,st["plan_subject"],probe,chat_plan_observed)
   } else { let updated = put(updated,"goal_request",null) }
+  let updated = put(updated,"neuron_expected_at",st["neuron_stats"]["events"])
   let updated = put(put(updated,"neuron_expected",expected),"neuron_probed",probed)
   return [answer,put(updated,"program_result",answer),false]
 }

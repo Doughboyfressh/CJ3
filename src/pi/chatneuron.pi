@@ -1,4 +1,5 @@
 import "chatprofile.pi"
+import "neuronrule.pi"
 
 # Every stream still trains the original scalar. Two candidate estimates live
 # on its Softwell page, at byte offsets 8 (curve) and 16 (plan).
@@ -14,7 +15,8 @@ skill neuron_offset(domain) -> Any {
 
 skill neuron_stats() -> Any {
   return {"split":false,"pending":false,"splits":0,"merges":0,"n":0,"shared":0,"adaptive":0,
-          "curve":[0,0],"plan":[0,0]}
+          "curve":[0,0],"plan":[0,0],"events":0,"late":0,
+          "rules":{"curve":neuron_rule_state(),"plan":neuron_rule_state()}}
 }
 
 # Each domain tracks [observations, shared squared loss - local squared loss]
@@ -24,7 +26,8 @@ skill neuron_wins(pair,margin) -> Any {
   return pair[0] >= 4 and pair[1] > pair[0]*margin
 }
 
-skill neuron_step(slot,stats,domain,error) -> Any {
+skill neuron_step(slot,stats,domain,error,late) -> Any {
+  let stats = put(stats,"events",stats["events"]+1)
   let shared = int(rt_sw_ssd_real(slot,0))
   let next = neuron_update(shared,error)
   do rt_sw_ssd_put(slot,0,next)
@@ -37,6 +40,19 @@ skill neuron_step(slot,stats,domain,error) -> Any {
   let a = shared - 1024*error
   let b = local - 1024*error
   let used = if stats["split"] { b } else { a }
+  # A correction can arrive after another prediction has been scored.
+  # In that case the current inputs were not available at prediction time.
+  let bits = neuron_history(slot)
+  if late {
+    let stats = put(stats,"late",stats["late"]+1)
+  } else {
+    let rules = stats["rules"]
+    let updated = neuron_learn(rules[domain],bits,error,shared,b*b,used*used)
+    let stats = put(stats,"rules",put(rules,domain,updated))
+  }
+  let index = if domain == "curve" { 0 } else { 2 }
+  do rt_sw_ssd_put(slot,32+8*index,bits[index])
+  do rt_sw_ssd_put(slot,24+8*index,error)
   let pair = stats[domain]
   let stats = put(stats,domain,[pair[0]+1,pair[1]+a*a-b*b])
   let stats = put(stats,"shared",stats["shared"]+a*a)
@@ -67,22 +83,25 @@ skill neuron_step(slot,stats,domain,error) -> Any {
 
 skill neuron_start(st) -> Any {
   if st["neuron_slot"] != null { return st }
-  let slot = rt_sw_ssd_alloc(24)
+  let slot = rt_sw_ssd_alloc(56)
   let st = put(st,"neuron_slot",slot)
   if slot < 0 { return st }
   for offset in [0,8,16] { do rt_sw_ssd_put(slot,offset,512) }
+  for offset in [24,32,40,48] { do rt_sw_ssd_put(slot,offset,-1) }
   let stats = neuron_stats()
   let log = read_file(chat_data("chat_neuron.log"))
   if log != null {
     # A tag belongs only to the immediately following bit. Older builds
     # ignore tag lines and still reconstruct exactly the same shared unit.
+    let late = false
     let domain = ""
     for row in split(log,"\n") {
       if row == "0" or row == "1" {
         let m = mark()
-        let stats = release(m,neuron_step(slot,stats,domain,int(row)))
+        let stats = release(m,neuron_step(slot,stats,domain,int(row),late))
       }
-      let domain = if row == "@curve" { "curve" } else if row == "@plan" { "plan" } else { "" }
+      let late = row == "@late-curve" or row == "@late-plan"
+      let domain = if row == "@curve" or row == "@late-curve" { "curve" } else if row == "@plan" or row == "@late-plan" { "plan" } else { "" }
     }
     # Separate the next append from an unfinished row or an orphan tag.
     if domain != "" or (len(log) > 0 and slice(log,len(log)-1,len(log)) != "\n") {
@@ -93,11 +112,17 @@ skill neuron_start(st) -> Any {
 }
 
 skill neuron_feedback(st,domain,error) -> Any {
+  let st = neuron_start(st)
   let slot = st["neuron_slot"]
   if slot < 0 { return st }
-  let stats = neuron_step(slot,st["neuron_stats"],domain,error)
+  let previous = st["neuron_stats"]
+  let late = false
+  if domain == "curve" { let late = st["neuron_curve_prediction"][4] != previous["events"] }
+  if domain == "plan" { let late = st["neuron_expected_at"] != previous["events"] }
+  let stats = neuron_step(slot,previous,domain,error,late)
   let st = put(st,"neuron_stats",stats)
   let tag = if neuron_offset(domain) == 0 { "" } else { "@" ++ domain ++ "\n" }
+  if late { let tag = "@late-" ++ domain ++ "\n" }
   if st["neuron_partial"] { let tag = "\n" ++ tag }
   if not rt_append_file(chat_data("chat_neuron.log"),tag ++ str(error) ++ "\n") {
     return put(put(st,"neuron_unsaved",true),"neuron_partial",true)
@@ -115,6 +140,15 @@ skill neuron_domain_gate(st,domain) -> Any {
   if st["neuron_trial"] and st["neuron_stats"]["split"] { let offset = neuron_offset(domain) }
   let before = rt_sw_pg()
   let value = int(rt_sw_ssd_real(slot,offset))
+  # A validated rule can request an extra check in ordinary chat. Never
+  # suppress an existing probe or use it as evidence for the answer.
+  if domain != "" and st["neuron_trial"] != false {
+    let learned = st["neuron_stats"]["rules"][domain]
+    if learned["passed"] == 2 {
+      let predicted = neuron_predict(learned["rule"],neuron_history(slot))
+      if predicted != null { let value = max(value,predicted) }
+    }
+  }
   # A cold 1024-cycle Softwell page read adds 1/8 to the probe threshold.
   return value > 512 + (rt_sw_pg()-before) // 8
 }
@@ -133,6 +167,7 @@ skill neuron_report(st) -> Any {
   let s = st["neuron_stats"]
   let mode = if s["split"] { "split" } else { "shared" }
   let trial = if st["neuron_trial"] { "on" } else { "off" }
+  let checks = if st["neuron_trial"] == false { "off" } else { "on" }
   let note = if st["neuron_unsaved"] { " Some feedback is session-only." } else { "" }
   let loss = "No tagged observations yet."
   if s["n"] > 0 {
@@ -140,5 +175,7 @@ skill neuron_report(st) -> Any {
   }
   return "Adaptive predictor " ++ mode ++ ". Session trial " ++ trial ++ ".\n" ++
     "Candidates out of 1024, curve " ++ str(int(rt_sw_ssd_real(slot,8))) ++ ", plan " ++ str(int(rt_sw_ssd_real(slot,16))) ++ ".\n" ++
-    "Tagged observations " ++ str(s["n"]) ++ ", splits " ++ str(s["splits"]) ++ ", merges " ++ str(s["merges"]) ++ ".\n" ++ loss ++ note
+    "Tagged observations " ++ str(s["n"]) ++ ", splits " ++ str(s["splits"]) ++ ", merges " ++ str(s["merges"]) ++ ".\n" ++ loss ++ note ++ "\n" ++
+    "Learned checks " ++ checks ++ ". Delayed feedback excluded from rule scoring " ++ str(s["late"]) ++ ".\n" ++
+    neuron_rule_report(s["rules"]["curve"],"Curve") ++ "\n" ++ neuron_rule_report(s["rules"]["plan"],"Plan")
 }

@@ -158,7 +158,7 @@ skill chat_handle(st,line) -> Any {
   if text == "neuron trial on" or text == "neuron trial off" {
     if st["neuron_slot"] < 0 { return ["Shared unit unavailable: Softwell SSD is full.",st,false] }
     let enabled = text == "neuron trial on"
-    let reply = if enabled { "Adaptive trial on for this session. Only split units change curve and plan checks." } else { "Adaptive trial off. Using the shared unit." }
+    let reply = if enabled { "Adaptive trial on for this session. Use specialist estimates and verified rules for curve and plan checks." } else { "Adaptive trial off. Using the shared unit." }
     return [reply,put(st,"neuron_trial",enabled),false]
   }
   if text == "neuron status" {

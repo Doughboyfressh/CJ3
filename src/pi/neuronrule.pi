@@ -1,0 +1,161 @@
+# Learn the connections and response of a prediction-error unit from actual
+# feedback. The four inputs are the last two bits from each tagged source.
+# Never substitute an agreement for missing history.
+import "cognition.pi"
+
+skill neuron_history(slot) -> Any {
+  let bits = []
+  for offset in [24,32,40,48] { let bits = append(bits,int(rt_sw_ssd_real(slot,offset))) }
+  return bits
+}
+
+skill neuron_scores() -> Any {
+  return {"n":0,"loss":0,"shared":0,"local":0,"adaptive":0,"high":0,"extra":0,"correct":0}
+}
+
+skill neuron_rule_state() -> Any {
+  return {"rows":[],"rule":null,"passed":0,"block":neuron_scores(),
+          "promoted":0,"retired":0,"rejected":0,"scored":0,"loss":0,"base":0}
+}
+
+skill neuron_inputs(bits,links) -> Any {
+  return [bits[links[0]],bits[links[1]]]
+}
+
+# Equal indices mean a single connection. Fit a smoothed surprise estimate
+# in each observed cell. Penalize a second input to prefer simpler rules.
+skill neuron_fit(rows,i,j) -> Any {
+  let n = if i == j { 2 } else { 4 }
+  let counts = [0,0,0,0]
+  let ones = [0,0,0,0]
+  let missing = 0
+  for row in rows {
+    let a = row[0][i]
+    let b = row[0][j]
+    if a < 0 or b < 0 { let missing = missing + 1 continue }
+    let k = if i == j { a } else { 2*a+b }
+    counts[k] = counts[k]+1
+    ones[k] = ones[k]+row[1]
+  }
+  if missing > 2 { return null }
+  let outputs = []
+  let lowest = 1024
+  let highest = 0
+  let loss = missing*262144
+  if n == 4 { let loss = loss + len(rows)*16384 }
+  for k in range(0,n) {
+    if counts[k] < 4 { return null }
+    let y = 1024*(ones[k]+1)//(counts[k]+2)
+    let outputs = append(outputs,y)
+    let lowest = min(lowest,y)
+    let highest = max(highest,y)
+    let loss = loss + ones[k]*(1024-y)*(1024-y) + (counts[k]-ones[k])*y*y
+  }
+  # The proposed function must make a distinction that changes a check.
+  if lowest >= 512 or highest <= 512 { return null }
+  return [loss,[i,j],outputs]
+}
+
+skill neuron_branch(index,low,high) -> Any {
+  if low == high { return low }
+  return ["if",["=",["v",index],["k",1]],high,low]
+}
+
+# At most four single inputs and six pairs. Generate a Mind expression
+# for the winner and independently check its entire two-bit domain.
+skill neuron_propose(rows) -> Any {
+  let best = null
+  for i in range(0,4) {
+    for j in range(i,4) {
+      let fit = neuron_fit(rows,i,j)
+      if fit != null and (best == null or fit[0] < best[0]) { let best = fit }
+    }
+  }
+  if best == null or best[0] >= len(rows)*196608 { return null }
+  let y = best[2]
+  let tree = neuron_branch(0,["k",y[0]],["k",y[1]])
+  if len(y) == 4 {
+    let low = neuron_branch(1,["k",y[0]],["k",y[1]])
+    let high = neuron_branch(1,["k",y[2]],["k",y[3]])
+    let tree = neuron_branch(0,low,high)
+  }
+  let cases = []
+  for a in [0,1] { for b in [0,1] {
+    let k = if len(y) == 2 { a } else { 2*a+b }
+    let cases = append(cases,[[a,b],y[k]])
+  } }
+  if not cog_verified(tree,cases) { return null }
+  let program = cog_mind(tree)
+  for r in cases { if sev(program,null,r[0],null,[]) != r[1] { return null } }
+  return {"links":best[1],"outputs":y,"program":program}
+}
+
+skill neuron_predict(rule,bits) -> Any {
+  let x = neuron_inputs(bits,rule["links"])
+  if x[0] < 0 or x[1] < 0 { return null }
+  return sev(rule["program"],null,x,null,[])
+}
+
+# Collect 32 training rows, freeze one candidate, then score future
+# observations before writing their bits. The original predictors keep
+# training even when the new program is active.
+skill neuron_learn(s,bits,error,parent,local,adaptive) -> Any {
+  let rule = s["rule"]
+  if rule == null {
+    let rows = append(s["rows"],[bits,error])
+    if len(rows) < 32 { return put(s,"rows",rows) }
+    return put(put(s,"rows",[]),"rule",neuron_propose(rows))
+  }
+  let y = neuron_predict(rule,bits)
+  if y == null { return s }
+  let delta = y - 1024*error
+  let loss = delta*delta
+  let shared = (parent-1024*error)*(parent-1024*error)
+  let active = s["passed"] == 2
+  if active {
+    let s = put(s,"scored",s["scored"]+1)
+    let s = put(s,"loss",s["loss"]+loss)
+    let s = put(s,"base",s["base"]+shared)
+  }
+  # Score the additional checks that would be requested at the ordinary
+  # threshold. A good overall forecast alone need not improve these checks.
+  let b = s["block"]
+  let extra = b["extra"]
+  if y > 512 and parent <= 512 { let extra = extra + 2*error - 1 }
+  let b = {"n":b["n"]+1,"loss":b["loss"]+loss,"shared":b["shared"]+shared,
+           "local":b["local"]+local,"adaptive":b["adaptive"]+adaptive,
+           "high":b["high"]+(y > 512),"extra":extra,"correct":b["correct"]+((y > 512) == error)}
+  # Retire early on three net false alarms. A new connection must also
+  # predict at least 13 of 16 outcomes in each of two disjoint blocks.
+  if b["n"] < 16 and (not active or extra > -3) { return put(s,"block",b) }
+  let s = put(s,"block",neuron_scores())
+  let margin = if active { 16384 } else { 65536 }
+  let reference = min(b["shared"],b["local"],b["adaptive"],16*262144)
+  let weak = extra <= 0 or b["high"] < 2 or b["high"] > 14 or b["loss"]+16*margin >= reference
+  if weak or (not active and b["correct"] < 13) {
+    let counter = if active { "retired" } else { "rejected" }
+    let s = put(s,counter,s[counter]+1)
+    return put(put(s,"passed",0),"rule",null)
+  }
+  if active { return s }
+  if s["passed"] == 1 { let s = put(s,"promoted",s["promoted"]+1) }
+  return put(s,"passed",s["passed"]+1)
+}
+
+skill neuron_rule_report(s,domain) -> Any {
+  let rule = s["rule"]
+  let summary = domain ++ " learning " ++ str(len(s["rows"])) ++ "/32"
+  if rule != null {
+    let names = ["last curve","previous curve","last plan","previous plan"]
+    let links = rule["links"]
+    let inputs = names[links[0]]
+    if links[0] != links[1] { let inputs = inputs ++ " and " ++ names[links[1]] }
+    let stage = if s["passed"] == 2 { "active" } else { "validating " ++ str(16*s["passed"]+s["block"]["n"]) ++ "/32" }
+    let summary = domain ++ " " ++ stage ++ " using " ++ inputs ++ ", outputs " ++ str(rule["outputs"]) ++ "/1024"
+  }
+  let summary = summary ++ ", promoted " ++ str(s["promoted"]) ++ ", retired " ++ str(s["retired"]) ++ ", rejected " ++ str(s["rejected"]) ++ "."
+  if s["scored"] > 0 {
+    let summary = summary ++ " After promotion on " ++ str(s["scored"]) ++ " observations, MSE in millionths " ++ str(neuron_mse(s["loss"],s["scored"])) ++ " vs shared " ++ str(neuron_mse(s["base"],s["scored"])) ++ "."
+  }
+  return summary
+}

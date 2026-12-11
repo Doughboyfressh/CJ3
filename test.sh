@@ -136,6 +136,8 @@ fi
   python3 tools/test_learning_procedures.py "$profile/chat" "$profile/procedurecheck"
   out/t_g2 examples/native/discoverynight.pi "$profile/discoverynight" >/dev/null
   python3 tools/test_discovery_night.py "$profile/chat" "$profile/discoverynight"
+  out/t_g2 examples/native/memorycheck.pi "$profile/memorycheck" >/dev/null
+  python3 tools/test_mind_memory.py "$profile/memorycheck" "$profile/chat" "$root/out/t_mind"
   cd "$profile"
   ./chat < "$root/examples/native/golden/agent_teach.in" >/dev/null
   ./chat < "$root/examples/native/golden/agent_recall.in" > recall.txt

@@ -25,6 +25,8 @@ skill main() -> Any {
   if write_file(chat_data("pi_vocab.txt"),save_lib(st["lib"])) == null { return "Could not save vocabulary." }
   let reg = wordlib_load()
   let report = {"imported":st["chat_imported"],"library":st["lib"],"registry":reg[0],"probes":st["night_probes"],"episodes":st["episodes"],"facts":r[3],"database":db_load("lists")}
+  let reloaded = md_build_state(g,tasks)
+  let report = put(report,"restored_after_rebuild",reloaded["memory_restored"])
   # A second ingest after a caller-provided new journal exercises withdrawal
   # through the same persisted database path, without a second learning pass.
   if arg(2) != null {

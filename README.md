@@ -92,6 +92,12 @@ rules from observations. Say `Search procedures` to inspect them or
 [checkpoint](ARCHITECTURE_PROGRESS.md#generated-learning-procedures) records
 two tested generations, fresh-family checks, and the limits of this result.
 
+`Sleep` now reloads verified episodes from the active profile. The Softwell
+driver uses the same restoration checks, retaining programs, attempt/success
+counts, age and retrieval history. Current tasks and observations can reject
+stale memories. Host checkpoint writes stage and verify each file before
+replacement. See [restart behavior and limits](ARCHITECTURE_PROGRESS.md#verified-memory-across-restart).
+
 A candidate neuron is $N_i=(S_i,M_i,F_i,L_i,C_i)$, with state, memory, executable function, learning rule and connections. A change to any component is a proposal. Start with a fixed update rule so the effect of changing the connections can be measured separately.
 
 **Representation.** Extend the current representation by one feature, $S_{t+1}=S_t \oplus \phi^*$. Rank candidate features by

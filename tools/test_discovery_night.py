@@ -45,6 +45,7 @@ class DiscoveryNight(unittest.TestCase):
         self.assertGreater(len(report["registry"]),0)
         self.assertEqual(len(report["registry"]),len(report["library"]))
         self.assertEqual(len(report["database"]),3)
+        self.assertEqual(report["restored_after_rebuild"],3)
         for manifest in report["registry"]:
             cert=manifest[5]
             self.assertTrue(cert[0])

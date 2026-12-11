@@ -37,7 +37,9 @@ skill main() -> Any {
   # Standalone (no profile) keeps the old behaviour: no vocabulary file, no episode file.
   let vocab = arg(1)
   if vocab == null and profile_active() { let vocab = chat_data("pi_vocab.txt") }
-  if profile_active() { let g = put(g, "__epi_out", chat_data("pi_episodes.txt")) }
+  if profile_active() {
+    let g = put(put(g, "__epi_out", chat_data("pi_episodes.txt")), "__epi_in", chat_data("pi_episodes.txt"))
+  }
   let tasks = all_tasks(arg(2) == "half")
   let life = live(g, vocab, tasks)
   do tlog(g, "phase|live done|" ++ str(ticks()))

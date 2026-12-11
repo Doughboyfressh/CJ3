@@ -28,7 +28,7 @@ candidates must pass the new task's evidence and independent verifier.
 | 5. Internal universe | Competing programs simulate outputs to select observations; Imagine executes a verified program without creating evidence. | This is a bounded numeric world, not general causal simulation. |
 | 6. Algorithm invention | Pi synthesizes executable arithmetic inverse routines from verified-program traces. Those routines derive unknown parameters in new tasks, pass independent checks, and improve coverage under equal candidate caps. | The inverse-search scaffold, operator grammar, and promotion curriculum are supplied by us. This is bounded procedure synthesis, not general invention of learning algorithms. |
 | 7. Recursive self-improvement | Successive inverse-search generations inherit earlier routines and must solve additional selection tasks without losing previous successes. Tests freeze two generations, check new families, and restore the discovery/replay checkpoint on rollback. | The generator does not redesign itself or neuron connections. The checked changes concern a small solver, not general recursive architectural improvement. |
-| 8. Unified cognition | Discovery, instruments, clarification, Mind verification, nightly word learning, prediction feedback, explanation, simulation and restart reuse share the existing runtime and profile. | Cross-domain transfer and complete unification of the host and Softwell persistence paths remain unfinished. |
+| 8. Unified cognition | Discovery, instruments, clarification, Mind verification, nightly word learning, prediction feedback, explanation and simulation share the runtime/profile. Host and Softwell now use one verified episode-restoration routine, preserving programs and learning records across restart. | The physical storage backends, scheduler checkpoints and architecture-wide rollback remain separate; broad cross-domain transfer is unfinished. |
 
 These are bounded engineering mechanisms. The eight research goals are not
 marked complete. General or superhuman intelligence is not established.
@@ -82,6 +82,8 @@ The host night saves `pi_vocab.txt`; supported acyclic list-to-integer words
 can then help discover a fresh conversational rule. The Softwell driver uses
 its existing registry. These are two existing persistence paths sharing the
 same night implementation, not a claim that they are one storage backend.
+Both now restore saved episodes through `mindmemory.pi`, and the ordinary
+`Sleep` entry point enables episode input as well as output.
 
 ## Evidence and bounds
 
@@ -136,8 +138,8 @@ vocabulary ablation after restart. Test drivers require an isolated profile
 marker and never provide synthetic admission certificates.
 The Linux full suite includes them. Windows runtime is not locally verified.
 
-The current focused runs pass 15 cognition, seven learning-procedure, and
-five nightly integration tests. The normal practice curriculum admitted one word from three distinct
+The current focused runs include 15 cognition, seven learning-procedure,
+five nightly integration, and nine verified-memory tests. The normal practice curriculum admitted one word from three distinct
 chat-discovered programs, with three probe records. The controlled gate test
 admitted a reusable `(head + last) * last` operation. A fresh task requiring
 `(a+b)*b+a` fails with that vocabulary removed and succeeds with it restored,
@@ -148,7 +150,7 @@ also admitted that operation and saved all three chat episodes.
 Local validation on December 11, 2026: `./test.sh` passed the compiler
 fixpoint, all 64 golden programs, the existing native dialogue integration,
 15 cognition tests, seven learning-procedure tests, five nightly integration
-tests, eight neuron tests, and seven representation tests: 42 focused tests
+tests, nine verified-memory tests, eight neuron tests, and seven representation tests: 51 focused tests
 in total. The suite reported the pre-existing compiler
 seeds as stale; they were not reseeded. Windows execution was not verified.
 
@@ -232,6 +234,57 @@ singular initial examples, contradictory evidence, restart, rollback, and
 separation of mathematical experiments from observations. All seven passed
 in the full Linux suite recorded above.
 
+## Verified memory across restart
+
+The host life previously had an episode-loading mechanism, but ordinary
+profile-based `Sleep` only enabled its output file. The Softwell driver saved
+episodes to its database but rebuilt its next active state without them.
+Both entry points now use the same `memory_restore` implementation.
+
+Restoration checks program structure and word dependencies before evaluation.
+A cyclic or structurally invalid vocabulary fails before the next learning
+step. A saved task program must pass the independent verifier against the
+current task's training, held, and extra inputs. Tasks outside the selected
+half-curriculum can still be checked against the full current curriculum.
+Chat memories require a current discovery entry and consistent current
+observations, including instrument-source fingerprints. Unknown tasks and
+unverifiable generated dreams do not become active real memories.
+
+Accepted records restore the program, domain, attempts, successes, age and
+retrieval count. Domain attempt/success totals are reconstructed from accepted episodes without
+double-counting duplicate records; the latest record for a name wins. Current
+task signatures are recomputed. Replay traces start after restoration and
+therefore describe the actual initial vocabulary and memories.
+
+Host checkpoint writes stage the full text, read it back, and then replace
+the destination. Vocabulary is committed before episodes, including during
+the day, to preserve word references if the process stops between writes.
+Incomplete trailing legacy episode records are ignored. A failed replacement
+leaves the previous destination intact. These changes protect against partial
+process writes; they are not a cross-file transaction, a multi-writer lock,
+or a power-loss durability guarantee.
+
+The tests compare host restoration with a fresh process that loads an actual
+saved Softwell image. Both recover identical verified state and continue
+without re-solving an already learned task. Additional checks cover stale
+answers, malformed metadata, changed observations, missing/cyclic word
+dependencies, fold accumulator scope, inactive curriculum tasks, duplicate records, incomplete tails, failed checkpoint
+replacement, and the ordinary native `Sleep` entry point. The nightly test
+also rebuilds a driver after real word admission and restores the episodes
+that refer to its learned library.
+
+```
+out/pic examples/native/memorycheck.pi out/memorycheck
+out/pic examples/native/mind.pi out/memory-mind
+python3 tools/test_mind_memory.py out/memorycheck out/chat out/memory-mind
+```
+
+This closes an episode-retention gap. It does not unify the two physical
+stores or restore every scheduler, dream, optimizer, or search state.
+The full Linux suite passed: compiler fixpoint, all 64 golden programs,
+51 focused tests, and existing dialogue integration. This includes nine
+verified-memory tests and the newly added nightly driver-rebuild check.
+
 ## Next research gates
 
 1. Generate changes to the learning scaffold itself, with broader operator
@@ -241,5 +294,5 @@ in the full Linux suite recorded above.
 3. Demonstrate cross-domain conversation using those same discoveries.
 4. Extend neuron function and connection evolution beyond the existing
    specialization/merge mechanism, with held-out retention checks.
-5. Unify host-profile and Softwell storage while preserving their evidence,
-   dependency, and rollback guarantees.
+5. Extend the shared verified-restoration path into a single transactional
+   host/Softwell checkpoint, including scheduling and rollback state.

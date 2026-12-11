@@ -1,0 +1,178 @@
+# One verified episode-restoration path for host profiles and Softwell.
+# Stored programs are proposals: current tasks/observations remain the judge.
+import "discoverybook.pi"
+
+skill memory_shape(t,lib,valid,params,depth) -> Any {
+  if depth > 32 or typeof(t) != "list" or len(t) < 2 { return false }
+  if t[0] == "q" { return len(t) == 2 }
+  if t[0] == "v" { return len(t) == 2 and contains(["x","n","e","g"],t[1]) }
+  if t[0] == "p" { return len(t) == 2 and typeof(t[1]) == "int" and t[1] >= 0 and t[1] < params }
+  if len(t) != 3 or typeof(t[2]) != "list" { return false }
+  let arity = null
+  let types = []
+  if t[0] == "w" {
+    let i = t[1]
+    if typeof(i) != "int" or i < 0 or i >= len(valid) or not valid[i] { return false }
+    let types = wtypes(lib[i])
+    let arity = len(types)
+  } else if t[0] == "op" {
+    for op in optable() { if op[0] == t[1] { let types = op[1] let arity = len(types) } }
+    if t[1] == "rc" { let arity = 3 }
+    if t[1] == "cm" or t[1] == "lrule" { let arity = 2 }
+  } else { return false }
+  if arity == null or len(t[2]) != arity { return false }
+  for i in range(0,len(t[2])) {
+    # A fold/recurrence callback owns p0 as its accumulator even when the
+    # surrounding episode is not a parameterized library word.
+    let scope = if i < len(types) and types[i] == "F2" { max(params,1) } else { params }
+    if not memory_shape(t[2][i],lib,valid,scope,depth+1) { return false }
+  }
+  return true
+}
+
+skill memory_word_mask(lib) -> Any {
+  let valid = []
+  for w in lib {
+    let ok = typeof(w) == "list" and len(w) == 3 and typeof(w[1]) == "text"
+    if ok { let ok = memory_shape(w[0],lib,valid,len(wtypes(w)),0) }
+    let valid = append(valid,ok)
+  }
+  return valid
+}
+
+skill memory_check_library(lib) -> Any {
+  for ok in memory_word_mask(lib) {
+    if not ok { do fail("mind: invalid vocabulary structure or cyclic dependency") }
+  }
+  return true
+}
+
+# Ignore an interrupted final JSON line before handing it to the legacy
+# parser. Balanced strings/brackets also keep an incomplete quoted field
+# from running past the line. Semantic validation follows parsing.
+skill memory_complete(line) -> Any {
+  if len(line) < 2 or len(line) > 131072 or slice(line,0,1) != "[" { return false }
+  let stack = []
+  let quoted = false
+  let escape = false
+  for c in chars(line) {
+    if quoted {
+      if escape { let escape = false }
+      else if c == "\\" { let escape = true }
+      else if c == "\"" { let quoted = false }
+    } else {
+      if c == "\"" { let quoted = true }
+      if c == "[" or c == "{" { let stack = append(stack,c) }
+      if c == "]" or c == "}" {
+        if len(stack) == 0 { return false }
+        if stack[len(stack)-1] != (if c == "]" { "[" } else { "{" }) { return false }
+        let stack = slice(stack,0,len(stack)-1)
+      }
+    }
+  }
+  return not quoted and len(stack) == 0 and slice(line,len(line)-1,len(line)) == "]"
+}
+
+skill memory_load(text) -> Any {
+  let records = []
+  if text == null { return records }
+  for line in split(text,"\n") {
+    let line = trim(line)
+    if memory_complete(line) { let records = append(records,json_parse(line)) }
+  }
+  return records
+}
+
+skill memory_restore(records,lib,tasks,pre) -> Any {
+  let m = {"episodes":{},"taskdom":{},"task_tried":{},"task_won":{},"episode_age":{},"episode_retrieved":{},"sigof":{},"tried":{},"won":{},"restored":0,"rejected":0}
+  for d in mind_domains() {
+    let m = put(m,"tried",put(m["tried"],d,0))
+    let m = put(m,"won",put(m["won"],d,0))
+  }
+  let latest = {}
+  for rec in records {
+    if typeof(rec) != "list" or len(rec) != 7 or typeof(rec[0]) != "text" { let m = put(m,"rejected",m["rejected"]+1) continue }
+    let latest = put(latest,rec[0],rec)
+  }
+  let mask = memory_word_mask(lib)
+  let state = discovery_load()
+  let data = read_file(chat_data("demonstrations.txt"))
+  let identities = []
+  let curriculum = all_tasks(false)
+  for name in sort(keys(latest)) {
+    let rec = latest[name]
+    let d = rec[2]
+    let ok = contains(mind_domains(),d) and len(name) <= 256
+    for i in [3,4,5,6] { if typeof(rec[i]) != "int" or rec[i] < 0 or rec[i] > 1000000 { let ok = false } }
+    if ok and rec[4] > rec[3] { let ok = false }
+    if not memory_shape(rec[1],lib,mask,0,0) { let ok = false }
+    let signature = null
+    let identity = null
+    if ok {
+      if slice(name,0,5) == "chat:" {
+        let pattern = slice(name,5,len(name))
+        let entry = state["library"][pattern]
+        let rows = discovery_rows(data,pattern)
+        let ok = d == "lists" and entry != null and len(rows) >= 5 and len(rows) <= 128
+        if ok { let ok = discovery_tree_ok(entry["mind"],0) }
+        if ok {
+          let identity = ser(entry["mind"])
+          let ok = not contains(identities,identity) and verify(rec[1],rows,lib,pre)
+        }
+      } else {
+        let task = find_task(tasks[d],name)
+        if task == null { let task = find_task(curriculum[d],name) }
+        let ok = task != null
+        if ok {
+          let train = examples_of(task[1],train_inputs(d))
+          let checks = train ++ examples_of(task[1],held_inputs(d)) ++ examples_of(task[1],extra_inputs(d))
+          let ok = verify(rec[1],checks,lib,pre)
+          if ok { let signature = task_sig(train) }
+        }
+      }
+    }
+    if not ok { let m = put(m,"rejected",m["rejected"]+1) continue }
+    if identity != null { let identities = append(identities,identity) }
+    for pair in [["episodes",1],["taskdom",2],["task_tried",3],["task_won",4],["episode_age",5],["episode_retrieved",6]] {
+      let m = put(m,pair[0],put(m[pair[0]],name,rec[pair[1]]))
+    }
+    if signature != null { let m = put(m,"sigof",put(m["sigof"],name,signature)) }
+    let m = put(m,"tried",put(m["tried"],d,m["tried"][d]+rec[3]))
+    let m = put(m,"won",put(m["won"],d,m["won"][d]+rec[4]))
+    let m = put(m,"restored",m["restored"]+1)
+  }
+  return m
+}
+
+skill memory_apply(st,records) -> Any {
+  let restored = memory_restore(records,st["lib"],st["tasks"],st["pre"])
+  for field in ["episodes","taskdom","task_tried","task_won","episode_age","episode_retrieved","sigof","tried","won"] { let st = put(st,field,restored[field]) }
+  let st = put(put(st,"memory_restored",restored["restored"]),"memory_rejected",restored["rejected"])
+  if len(records) > 0 {
+    let st = put(st,"out",st["out"] ++ "Pi wakes remembering " ++ str(restored["restored"]) ++ " verified episodes; " ++ str(restored["rejected"]) ++ " rejected.\n")
+  }
+  return st
+}
+
+# A stopped writer cannot replace a complete checkpoint with half a file.
+# Vocabulary is saved before episodes, so old word indices remain resolvable
+# if a process stops between the two atomic replacements.
+skill memory_save(path,text) -> Any {
+  let staged = path ++ ".next-" ++ str(rt_chat_pid())
+  if write_file(staged,text) == null { return false }
+  if read_file(staged) != text { do rt_chat_unlink(staged) return false }
+  if not rt_move(staged,path) { do rt_chat_unlink(staged) return false }
+  return true
+}
+
+skill memory_trace_start(st) -> Any {
+  let g = st["g"]
+  if g["__defer_trace"] == 1 { return st }
+  if g["__trace_out"] != null {
+    if write_file(g["__trace_out"],"") == null { return put(st,"g",put(g,"__trace_out",null)) }
+    let tasks = st["tasks"]
+    let curr = if len(tasks["numbers"]) == 8 and len(tasks["lists"]) == 8 { "half" } else { "full" }
+    do trace_write(g,{"k":"meta","genome":trace_text_lines(genome_text(g)),"days":g["days"],"curriculum":curr,"seed":12345,"trace":"trace-v1","lib0":trace_text_lines(save_lib(st["lib"])),"epi0":trace_ep_lines(save_episodes(st["episodes"],st["taskdom"],st["task_tried"],st["task_won"],st["episode_age"],st["episode_retrieved"]))})
+  }
+  return st
+}

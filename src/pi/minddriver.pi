@@ -3,8 +3,8 @@
 # Mind stays native Pi and becomes the driver: it boots the machine, loads
 # its state (genome, library, episodes) from the vSSD filesystem, runs the
 # day/night loop driving the scheduler phases, and saves state back to the
-# FS. The life itself (live_day / live_night) is untouched — the driver
-# only surrounds it. The diary is the program stdout (as in mind.pi); the
+# FS. Host and machine drivers use the shared live_day / live_night loop
+# and verified episode restoration. The diary is program stdout (as in mind.pi); the
 # driver prints NOTHING else to stdout in run mode (facts go to a report
 # file the entry writes), so the diary stays byte-identical to the host
 # life. diary.txt on the FS holds the returned diary text (st["out"] +
@@ -23,9 +23,8 @@
 # numbers. A word in the flat lib that is not in night_added (HDPI) fails
 # loudly — it is never silently dropped. Episodes are appended to the DB
 # when their record changes, and each domain log is compacted at night.
-# Episodes are persisted but NOT injected on resume: live_state has no
-# episode input, and both lives start from empty episodes (as the host
-# life does). Resuming WITH episodes is later work.
+# Episodes are revalidated and restored on resume through mindmemory.pi,
+# the same path used by the host life. Stale interpretations are withdrawn.
 import "swsys.pi"
 import "swmem.pi"
 import "wordlib.pi"
@@ -56,8 +55,8 @@ skill md_load_genome() -> Any {
 }
 
 # Build the driver state from FS state: library from the registry
-# (wordlib), genome passed in, episodes start empty (live_state has no
-# episode input — as in the host life). The flat lib must have no holes
+# (wordlib), genome passed in, episodes from the domain databases.
+# The flat lib must have no holes
 # at boot in M3 (nothing ever unlinks during a life); a hole fails loudly.
 skill md_build_state(g, tasks) -> Any {
   let cur = wordlib_load()
@@ -67,7 +66,9 @@ skill md_build_state(g, tasks) -> Any {
   for w in lib {
     if w == wordlib_hole() { return null }
   }
-  let st = live_state(g, null, tasks)
+  do memory_check_library(lib)
+  let st = live_state(put(g,"__defer_trace",1), null, tasks)
+  let st = put(st,"g",g)
   let st = put(st, "lib", lib)
   # live_state computed the wake line and the active map from the empty
   # starting lib; the driver loads the real library after, so restate
@@ -78,7 +79,9 @@ skill md_build_state(g, tasks) -> Any {
   let active = {}
   for dd in mind_domains() { let active = put(active, dd, act) }
   let st = put(st, "active", active)
-  return st
+  let records = []
+  for d in mind_domains() { let records = records ++ db_load(d) }
+  return memory_trace_start(memory_apply(st,records))
 }
 
 # ---- night admission ----

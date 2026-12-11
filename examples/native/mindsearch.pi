@@ -1,0 +1,19 @@
+# n*n + 1 needs five nodes. With only three available, the reverse
+# search must use n*n from the last, partially filled forward level.
+import "mindcore.pi"
+
+skill main() -> Any {
+  let pl = pools()
+  let pre = prelude()
+  let tr = [[4, 17], [5, 26], [7, 50], [11, 122]]
+  let held = [[6, 37], [12, 145]]
+  for cap in [35, 36] {
+    do print(solve(tr, held, [], [], pl, pre, 3, cap))
+  }
+  # A learned prior brings multiplication within a smaller budget.
+  let prior = pl ++ [[], {"o:*": 20, "in": 20}, 1]
+  do print(solve(tr, held, [], [], prior, pre, 3, 24))
+  # A training fit must still pass the independent check.
+  do print(solve(tr, [[6, 99]], [], [], pl, pre, 3, 40))
+  return 0
+}

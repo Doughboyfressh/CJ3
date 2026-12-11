@@ -1,8 +1,7 @@
 # swcache: the outcome cache as a database table (mind layer M4,
 # pi-mind-layer-design.md §7.4). cache.db holds one JSON line per cached
 # outcome [key, prog-text, effort, best-text, transport], keyed by the
-# canonical cache key (format "cache-v1", unchanged — the DB is a storage
-# change, not a key change); cache.idx is a 64-byte-entry hash index in
+# canonical key from cache_key(). cache.idx is a 64-byte-entry hash index in
 # the M1 shape (SHA-256 4 x u64, file-id, offset, length, version).
 # The driver writes entries after a miss + re-run; the daemon (dreamd.s
 # mode 1, slot 1, phase night) looks them up by hash. The collision

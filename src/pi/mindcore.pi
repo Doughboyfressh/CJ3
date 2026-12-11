@@ -1375,8 +1375,12 @@ skill group(levels, pl, ty, s) -> Any {
   return levels[s][ty]
 }
 
-skill argv(entry, ty, j) -> Any {
-  if ty == "F" or ty == "P" or ty == "F2" { return entry[0] }
+skill function_slot(ty) -> Any {
+  return ty == "F" or ty == "P" or ty == "F2"
+}
+
+skill argv(entry, isfun, j) -> Any {
+  if isfun { return entry[0] }
   return entry[1][j]
 }
 
@@ -1745,7 +1749,7 @@ skill form_counts(trees) -> Any {
 
 # candidates of a type at a cost: built levels for I/L/G; the element-function pools sit at (pool size) * u
 skill group_c(levels, pl, ty, c, u) -> Any {
-  if ty == "F" or ty == "P" or ty == "F2" {
+  if function_slot(ty) {
     if c % u != 0 { return [] }
     return group(levels, pl, ty, c // u)
   }
@@ -1811,7 +1815,7 @@ skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
   if xty == "G" { let xin = ["v", "g"] }
   let seen = hset(2 * cap + 1)
   # a memory budget for one search (kept candidates on 30x30 grids can outgrow the heap)
-  let mem0 = memused()
+  let memlimit = memused() + 1200000000
   let total = 0
   let bestrec = null
   let ops = optable()
@@ -1875,12 +1879,19 @@ skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
   if counts != null {
     for k in keys(counts) { let T = T + counts[k] }
   }
-  let u = cost_bits(null, "", 0, K)
+  # Without a prior every cost (including pool entries) is a multiple of the
+  # same unit. Count nodes directly so we never partition empty bit levels.
+  let uniform = (counts == null or len(counts) == 0) and (capx == null or capx >= 0)
+  let u = 1
+  if not uniform { let u = cost_bits(null, "", 0, K) }
   let maxcost = maxsize * u
   let costed = []
   for fm in forms {
-    let fcb = cost_bits(counts, form_key(fm[0]), T, K)
-    if capx != null { let fcb = min(fcb, u + capx) }
+    let fcb = u
+    if not uniform {
+      let fcb = cost_bits(counts, form_key(fm[0]), T, K)
+      if capx != null { let fcb = min(fcb, u + capx) }
+    }
     let costed = append(costed, [fm[0], fm[1], fm[2], fcb])
   }
   let forms = costed
@@ -1895,8 +1906,11 @@ skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
       let fits = fits + 1
       if verify(lf[0], held, lib, pre) { return [lf[0], total, null] }
     }
-    let lc = min(maxcost, cost_bits(counts, leaf_key(lf[0]), T, K))
-    if capx != null { let lc = min(lc, u + capx) }
+    let lc = min(maxcost, u)
+    if not uniform {
+      let lc = min(maxcost, cost_bits(counts, leaf_key(lf[0]), T, K))
+      if capx != null { let lc = min(lc, u + capx) }
+    }
     if hset_add(seen, vkey(vec, lf[1])) {
       if lf[1] == tty { let bestrec = best_consider(bestrec, lf[0], vec_dist(vec, target), tsize(lf[0]), lc) }
       let lv = levels[lc]
@@ -1905,91 +1919,105 @@ skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
       let total = total + 1
     }
   }
+  # End only the forward search at the budget. Flush the partial level
+  # below so the reverse search can still use its last candidate.
   for s in range(2, maxcost + 1) {
+    if total >= cap or memused() >= memlimit { break }
     let gi = [[], []]
     let gg = [[], []]
     let gl = [[], []]
     let gcb = [[], []]
     for fm in forms {
+      if total >= cap or memused() >= memlimit { break }
       let ats = fm[1]
+      let arity = len(ats)
+      let af = function_slot(ats[0])
+      let bf = arity >= 2 and function_slot(ats[1])
+      let zf = arity == 3 and function_slot(ats[2])
+      let tag = fm[0][0]
+      let op = fm[0][1]
+      let word = tag == "w"
+      let body = null
+      if word { let body = lib[op][0] }
       let cf = fm[3]
       let parts = []
-      if len(ats) == 1 {
+      if arity == 1 {
         if s - cf >= 1 { let parts = [[s - cf, 0, 0]] }
       }
-      if len(ats) == 2 {
+      if arity == 2 {
         for sa in range(1, s - cf) { let parts = append(parts, [sa, s - cf - sa, 0]) }
       }
-      if len(ats) == 3 {
+      if arity == 3 {
         for sa in range(1, s - cf) {
           for sb in range(1, s - cf - sa) { let parts = append(parts, [sa, sb, s - cf - sa - sb]) }
         }
       }
       for pt in parts {
+        if total >= cap or memused() >= memlimit { break }
         let ga = group_c(levels, pl, ats[0], pt[0], u)
+        if len(ga) == 0 { continue }
         let gb = [[null, null]]
-        if len(ats) >= 2 { let gb = group_c(levels, pl, ats[1], pt[1], u) }
+        if arity >= 2 { let gb = group_c(levels, pl, ats[1], pt[1], u) }
+        if len(gb) == 0 { continue }
         let gz = [[null, null]]
-        if len(ats) == 3 { let gz = group_c(levels, pl, ats[2], pt[2], u) }
+        if arity == 3 { let gz = group_c(levels, pl, ats[2], pt[2], u) }
+        if len(gz) == 0 { continue }
         for a in ga {
-          if total < cap and memused() - mem0 < 1200000000 {
+          if total >= cap or memused() >= memlimit { break }
           for b in gb {
-            if total < cap and memused() - mem0 < 1200000000 {
+            if total >= cap or memused() >= memlimit { break }
             for c3 in gz {
-            if total < cap and memused() - mem0 < 1200000000 {
+              if total >= cap or memused() >= memlimit { break }
               # a candidate that turns out a duplicate (or invalid) gives back everything it allocated
               let cm0 = mark()
-              let keep = false
               let ok = true
               let vec = []
               for j in range(0, n) {
-                if ok {
-                  let v = null
-                  if fm[0][0] == "w" {
-                    let wd = lib[fm[0][1]]
-                    if len(ats) == 1 {
-                      let v = sev(wd[0], argv(a, ats[0], j), xs[j], null, lib)
-                    } else {
-                      let v = sev(wd[0], ["#P", argv(a, ats[0], j), argv(b, ats[1], j)], xs[j], null, lib)
-                    }
+                let av = argv(a, af, j)
+                let bv = 0
+                if arity >= 2 { let bv = argv(b, bf, j) }
+                let v = null
+                if word {
+                  if arity == 1 {
+                    let v = sev(body, av, xs[j], null, lib)
                   } else {
-                    if len(ats) == 3 {
-                      let v = op3(fm[0][1], argv(a, ats[0], j), argv(b, ats[1], j), argv(c3, ats[2], j), xs[j], lib)
-                    } else {
-                      let bv = 0
-                      if len(ats) == 2 { let bv = argv(b, ats[1], j) }
-                      let v = opv(fm[0][1], argv(a, ats[0], j), bv, lib)
-                    }
+                    let v = sev(body, ["#P", av, bv], xs[j], null, lib)
                   }
-                  if v == null { let ok = false } else { let vec = append(vec, v) }
+                } else {
+                  if arity == 3 {
+                    let v = op3(op, av, bv, argv(c3, zf, j), xs[j], lib)
+                  } else {
+                    let v = opv(op, av, bv, lib)
+                  }
                 }
+                if v == null { let ok = false break }
+                let vec = append(vec, v)
               }
+              if not ok { do release(cm0, 0) continue }
               let kids = [a[0]]
-              if len(ats) == 2 { let kids = [a[0], b[0]] }
-              if len(ats) == 3 { let kids = [a[0], b[0], c3[0]] }
-              if ok and fm[2] == tty and vec == target and fits < 64 {
+              if arity == 2 { let kids = [a[0], b[0]] }
+              if arity == 3 { let kids = [a[0], b[0], c3[0]] }
+              if fm[2] == tty and vec == target and fits < 64 {
                 let fits = fits + 1
-                let tree = [fm[0][0], fm[0][1], kids]
+                let tree = [tag, op, kids]
                 if verify(tree, held, lib, pre) { return [tree, total, null] }
               }
-              if ok {
-                if hset_add(seen, vkey(vec, fm[2])) {
-                  let keep = true
-                  let tree = [fm[0][0], fm[0][1], kids]
-                  if fm[2] == tty { let bestrec = best_consider(bestrec, tree, vec_dist(vec, target), tsize(tree), s) }
-                  if fm[2] == "I" { let gi = gl_push(gi, [tree, vec]) } else {
-                    if fm[2] == "G" { let gg = gl_push(gg, [tree, vec]) } else {
-                      if fm[2] == "C" { let gcb = gl_push(gcb, [tree, vec]) } else { let gl = gl_push(gl, [tree, vec]) }
-                    }
+              if hset_add(seen, vkey(vec, fm[2])) {
+                let tree = [tag, op, kids]
+                if fm[2] == tty {
+                  let dist = vec_dist(vec, target)
+                  if bestrec == null or dist <= bestrec[1] {
+                    let bestrec = best_consider(bestrec, tree, dist, tsize(tree), s)
                   }
-                  let total = total + 1
                 }
-              }
-              if keep == false { do release(cm0, 0) }
+                if fm[2] == "I" { let gi = gl_push(gi, [tree, vec]) } else {
+                  if fm[2] == "G" { let gg = gl_push(gg, [tree, vec]) } else {
+                    if fm[2] == "C" { let gcb = gl_push(gcb, [tree, vec]) } else { let gl = gl_push(gl, [tree, vec]) }
+                  }
+                }
+                let total = total + 1
+              } else { do release(cm0, 0) }
             }
-            }
-            }
-          }
           }
         }
       }
@@ -2261,21 +2289,20 @@ skill mitm(levels, target, xs, held, lib, pre, alg) -> Any {
   for it in items {
     let a = it[1]
     for l in alg[0] {
+      if tries >= 64 { return [null, looks] }
       let want = []
       let ok = true
       for j in range(0, m) {
-        if ok {
-          let w = apply2(l[2], target[j], a[j], lib)
-          if l[3] { let w = apply2(l[2], a[j], target[j], lib) }
-          if w == null { let ok = false } else {
-            # the law forward on the numbers first: an inexact undoing (T // A with a remainder) names no B at all
-            let back = apply2(l[0], w, a[j], lib)
-            if l[1] == 1 { let back = apply2(l[0], a[j], w, lib) }
-            if back != target[j] { let ok = false } else { let want = append(want, w) }
-          }
-        }
+        let w = null
+        if l[3] { let w = apply2(l[2], a[j], target[j], lib) } else { let w = apply2(l[2], target[j], a[j], lib) }
+        if w == null { let ok = false break }
+        # Reject inexact undoing (e.g. integer division with a remainder).
+        let back = null
+        if l[1] == 1 { let back = apply2(l[0], a[j], w, lib) } else { let back = apply2(l[0], w, a[j], lib) }
+        if back != target[j] { let ok = false break }
+        let want = append(want, w)
       }
-      if ok and tries < 64 {
+      if ok {
         let looks = looks + 1
         let b = mitm_find(tab, h, items, want)
         if b != null {
@@ -4234,7 +4261,7 @@ skill trace_ep_lines(text) -> Any {
 # ---- replay-dreaming outcome cache (R2): library-indexed ----------------------
 # An attempt's outcome is a pure function of its input tuple (solve() is
 # deterministic): (task, domain, search keys, lib, active, consts, counts,
-# __solved). The key is the canonical JSON of that tuple, versioned "cache-v1"
+# __solved). The key is the canonical JSON of that tuple, versioned "cache-v2"
 # (bumped on ANY change to solve() / attempt_task_g / the curriculum / pools /
 # prelude / verify — the CREP contract). The search keys are the genome keys
 # that reach a with-library search: maxsize, cap, diffconst, analogy,
@@ -4249,7 +4276,7 @@ skill trace_ep_lines(text) -> Any {
 skill cache_key(g, domain, task, lib, active, consts, counts) -> Any {
   let solved = g["__solved"]
   if solved == null { let solved = [] }
-  return json_canon({"v": "cache-v1", "maxsize": g["maxsize"], "cap": g["cap"], "diffconst": g["diffconst"], "analogy": g["analogy"], "fallback": g["fallback"], "prior": g["prior"], "d": domain, "t": task[0], "lib": trace_text_lines(save_lib(lib)), "active": active, "consts": consts, "counts": counts, "solved": solved})
+  return json_canon({"v": "cache-v2", "maxsize": g["maxsize"], "cap": g["cap"], "diffconst": g["diffconst"], "analogy": g["analogy"], "fallback": g["fallback"], "prior": g["prior"], "d": domain, "t": task[0], "lib": trace_text_lines(save_lib(lib)), "active": active, "consts": consts, "counts": counts, "solved": solved})
 }
 
 # attempt_cached(cache, task, domain, lib, active, pl, pre, g) ->

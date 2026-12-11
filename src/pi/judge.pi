@@ -300,7 +300,8 @@ skill score_unit(st, d, i, arm) -> Any {
 # crep-v4 (2026-12-06, const-difference harvesting): attempt_task_g now injects a task's own
 # constant difference into the attempt's constants, so the search itself changed -- old
 # certificates are void by version, not only by the changed genome text.
-skill crep_version() -> Any { return "crep-v5" }
+# v6: compact uniform costs and stop the forward search at its budget.
+skill crep_version() -> Any { return "crep-v6" }
 
 # the certificate key. "|" separated, never "\n": json_text does not escape,
 # so a newline inside a stored string would corrupt the certificate file.
@@ -329,8 +330,7 @@ skill crep_key(g, d, i, t) -> Any {
 # a key that does not affect the search is safe (it only costs hits);
 # excluding one that does would be unsafe — hence analogy is included even
 # though the without-arm never transports (try_transport guards on __solved).
-# The version is crep_version() (v5 since the R2 search-key split; the key
-# function change bumped it from v4, voiding old certificates). The
+# The version is crep_version() (v5 introduced the R2 search-key split). The
 # round-trip proof is the extended crepcheck.pi: if it had failed, the build
 # would have kept the full-genome key (the §3.5 fallback) and never switched
 # the callers — it passed, so the callers use the search key.

@@ -434,6 +434,10 @@ class Checkpoints(unittest.TestCase):
             state = native_value((self.profile / "pi_mind.state").read_text())
             self.assertEqual(state["day"], 3)
             self.assertTrue(state["state"]["lib"])
+            # Both jobs ran, but the second reused the first job's executable.
+            compiles = (self.profile / "pi_compiles.txt").read_text()
+            self.assertEqual(compiles.count("=== ok\n---\nmind\n"), 1)
+            self.assertFalse(any(name.startswith("pic-job-") for name in self.store.inventory()[0]))
             self.store.restore(anchor)
             state = native_value((self.profile / "pi_mind.state").read_text())
             self.assertEqual(state["day"], 2)

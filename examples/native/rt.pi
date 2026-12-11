@@ -9255,9 +9255,10 @@ skill rt_sw_sha256_words(textt) -> Any {
   let total = n + 1 + 8
   while total % 64 != 0 { let total = total + 1 }
   let nblocks = total // 64
+  # Reuse the 64-word message schedule for large inputs such as native executables.
+  let w = rt_alloc(64 * 8)
   let b = 0
   while b < nblocks {
-    let w = []
     let i = 0
     while i < 16 {
       let p = b * 64 + i * 4
@@ -9276,18 +9277,18 @@ skill rt_sw_sha256_words(textt) -> Any {
         let word = word * 256 + byte
         let j = j + 1
       }
-      let w = w ++ [word]
+      do poke(w + 8 * i, word)
       let i = i + 1
     }
     let i = 16
     while i < 64 {
-      let wm16 = peek(w + 16 + 8 * (i - 16))
-      let wm15 = peek(w + 16 + 8 * (i - 15))
-      let wm7 = peek(w + 16 + 8 * (i - 7))
-      let wm2 = peek(w + 16 + 8 * (i - 2))
+      let wm16 = peek(w + 8 * (i - 16))
+      let wm15 = peek(w + 8 * (i - 15))
+      let wm7 = peek(w + 8 * (i - 7))
+      let wm2 = peek(w + 8 * (i - 2))
       let s0 = bxor(bxor(rt_sw_rotr32(wm15, 7), rt_sw_rotr32(wm15, 18)), shr(wm15, 3))
       let s1 = bxor(bxor(rt_sw_rotr32(wm2, 17), rt_sw_rotr32(wm2, 19)), shr(wm2, 10))
-      let w = w ++ [rt_sw_u32a(rt_sw_u32a(wm16, s0), rt_sw_u32a(wm7, s1))]
+      do poke(w + 8 * i, rt_sw_u32a(rt_sw_u32a(wm16, s0), rt_sw_u32a(wm7, s1)))
       let i = i + 1
     }
     let a = peek(h + 16 + 8 * 0)
@@ -9302,7 +9303,7 @@ skill rt_sw_sha256_words(textt) -> Any {
     while i < 64 {
       let s1 = bxor(bxor(rt_sw_rotr32(e, 6), rt_sw_rotr32(e, 11)), rt_sw_rotr32(e, 25))
       let ch = bxor(band(e, f), band(bxor(e, 4294967295), g))
-      let t1 = rt_sw_u32a(rt_sw_u32a(rt_sw_u32a(rt_sw_u32a(hh, s1), ch), peek(k + 16 + 8 * i)), peek(w + 16 + 8 * i))
+      let t1 = rt_sw_u32a(rt_sw_u32a(rt_sw_u32a(rt_sw_u32a(hh, s1), ch), peek(k + 16 + 8 * i)), peek(w + 8 * i))
       let s0 = bxor(bxor(rt_sw_rotr32(a, 2), rt_sw_rotr32(a, 13)), rt_sw_rotr32(a, 22))
       let maj = bxor(bxor(band(a, bb), band(a, c)), band(bb, c))
       let t2 = rt_sw_u32a(s0, maj)

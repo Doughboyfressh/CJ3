@@ -2,6 +2,34 @@
 # search must use n*n from the last, partially filled forward level.
 import "mindcore.pi"
 
+# Nested words, a packed pair, lazy branches and a missing dependency.
+skill prepared_examples() -> Any {
+  let lib = load_lib(join([
+    "I I + p0 1", "I I w0 w0 p0", "I,I I - p1 p0", "I I w2 4 w1 p0",
+    "I I ite == p0 0 7 // 12 p0", "L L filter < 0 e p0",
+    "F L map p0 x", "F L w6 p0", "F2 I fold p0 1 x", "F2 I rec2 p0 0 1",
+    "G G gmap rc e 2 9 p0"
+  ], "\n"))
+  let lib = lib ++ [[["op", "hole", []], "", ""], [["w", 11, [["p", 0]]], "I", "I"]]
+  let runners = prepare_words(lib)
+  let nested = runners[3]
+  let branch = runners[4]
+  let positives = runners[5]
+  let recolour = runners[10]
+  let missing = runners[12]
+  do print([nested(9, null, null), branch(0, null, null), branch(3, null, null), missing(2, null, null)])
+  do print(positives([0 - 2, 3, 0, 4], null, null))
+  do print(recolour([[2, 1], [3, 2]], null, null))
+  # Function arguments keep the element and accumulator separate from x.
+  let inc = prepare_eval(["w", 0, [["v", "e"]]], lib, runners)
+  let add = prepare_eval(["op", "+", [["p", 0], ["v", "e"]]], lib, runners)
+  let mapped = runners[7]
+  let folded = runners[8]
+  let recurrence = runners[9]
+  do print([mapped(inc, [2, 0, 5], null), folded(add, [3, 4], null), recurrence(add, 8, null)])
+  return 0
+}
+
 skill main() -> Any {
   let pl = pools()
   let pre = prelude()
@@ -27,5 +55,6 @@ skill main() -> Any {
   do print(apply_values(value_action("head"), [[1], []], null))
   # Nested lists contribute a length marker for each row.
   do print(vkey([[[1, 2], [0, 3]], [[4], [5]]], "G"))
+  do prepared_examples()
   return 0
 }

@@ -302,7 +302,8 @@ skill score_unit(st, d, i, arm) -> Any {
 # certificates are void by version, not only by the changed genome text.
 # v6: compact uniform costs and stop the forward search at its budget.
 # v7: resolve value operations once per search form and defer tree construction.
-skill crep_version() -> Any { return "crep-v7" }
+# v8: prepare learned functions and element operations for reuse during search.
+skill crep_version() -> Any { return "crep-v8" }
 
 # the certificate key. "|" separated, never "\n": json_text does not escape,
 # so a newline inside a stored string would corrupt the certificate file.

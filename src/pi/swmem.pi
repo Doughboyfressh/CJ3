@@ -246,6 +246,20 @@ skill db_load(domain) -> Any {
   return out
 }
 
+# Forget an interpretation by removing its index entry; raw history remains
+# a tombstone until normal compaction. Used when chat evidence invalidates it.
+skill db_forget(name) -> Any {
+  let hash = swmem_hash_words(name)
+  let kept = []
+  let changed = false
+  for e in swmem_parse_index() {
+    if swmem_hash_eq(e[0],hash) { let changed = true }
+    else { let kept = append(kept,e) }
+  }
+  if not changed { return 0 }
+  return if swmem_write_index(kept) < 0 { 0-1 } else { 0 }
+}
+
 # Compact a domain's log: rewrite it with only the live lines (original
 # line bytes, file order), rebuild the index with the new offsets and the
 # new file-id (fs_write relocates the file). Returns [records before,

@@ -145,6 +145,67 @@ class Cognition(unittest.TestCase):
         self.assertIn("Learned nells",r)
         self.assertEqual(self.state()["pending"],pending)
 
+    def instrument(self,fn,name="packing"):
+        folder=self.root/"examples/native/measurements"
+        folder.mkdir(parents=True,exist_ok=True)
+        points=[(2,3),(3,4),(4,2),(5,3),(6,4),(7,2),(8,5),(9,3),(10,6),(12,4)]
+        text="pack @a crates with @b extras\n"+"\n".join(f"{a} {b} {fn(a,b)}" for a,b in points)+"\n"
+        path=folder/(name+".pair")
+        path.write_text(text)
+        return path
+
+    def test_autonomous_instrument_learning_and_reuse(self):
+        self.instrument(lambda a,b:(a+b)*b)
+        self.assertIn("pair/packing",self.chat("List instruments"))
+        result=self.chat("pack 11 crates with 7 extras?")
+        self.assertIn("Measured pair/packing",result)
+        self.assertTrue(result.endswith("126\n"),result)
+        self.assertLessEqual(result.count("Measured"),8)
+        self.assertEqual(self.chat("pack 13 crates with 8 extras?"),"168\n")
+        history=(self.profile/"demonstrations.txt").read_text()
+        self.assertNotIn("pack 11 crates with 7 extras",history)
+        self.assertNotIn("pack 13 crates with 8 extras",history)
+        self.assertIn("instrument|",history)
+        self.assertIn("pair/packing",self.chat("What did you learn?"))
+
+    def test_changed_instrument_invalidates_old_evidence(self):
+        self.instrument(lambda a,b:(a+b)*b)
+        self.assertTrue(self.chat("pack 11 crates with 7 extras").endswith("126\n"))
+        self.instrument(lambda a,b:(a+b)*a)
+        result=self.chat("pack 11 crates with 7 extras")
+        self.assertIn("Measured pair/packing",result)
+        self.assertTrue(result.endswith("198\n"),result)
+
+    def test_ambiguous_instrument_binding_does_not_measure(self):
+        self.instrument(lambda a,b:(a+b)*b,"packing")
+        self.instrument(lambda a,b:(a+b)*a,"competing")
+        self.assertNotIn("Measured",self.chat("pack 11 crates with 7 extras"))
+        self.assertFalse((self.profile/"demonstrations.txt").exists())
+
+    def test_probe_budget_and_shared_manual_read(self):
+        self.instrument(lambda a,b:a**3+b**3)
+        result=self.chat("pack 11 crates with 7 extras")
+        self.assertLessEqual(result.count("Measured"),8)
+        self.assertIn("No verified program fits",result)
+        self.assertIn("source:",self.chat("Read instrument pair/packing | 2 3"))
+        self.assertIn("instrument|pack 2 crates with 3 extras",(self.profile/"demonstrations.txt").read_text())
+
+    def test_night_words_are_checked_and_cycles_are_rejected(self):
+        # A self reference must not recurse; a wrong body is not evidence.
+        words=[[["w",0,[["p",0]]],"L","I"],[["q",999],"L","I"]]
+        (self.profile/"pi_vocab.txt").write_text("\n".join(map(json.dumps,words)))
+        p="pack {a} crates with {b} extras"
+        self.teach(p,[(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)],lambda a,b:(a+b)*b)
+        self.assertEqual(self.chat(p.format(a=11,b=7)),"126\n")
+
+    def test_flat_calculations_respect_instrument_counterexamples(self):
+        self.instrument(lambda a,b:(a+b)*b)
+        self.teach("pack {a} crates with {b} extras",[(2,3),(3,4)],lambda a,b:a+b)
+        result=self.chat("pack 11 crates with 7 extras", "Read instrument pair/packing | 2 3", "pack 11 crates with 7 extras")
+        self.assertTrue(result.startswith("18\n"),result)
+        self.assertIn("No verified program fits",result)
+        self.assertEqual(result.count("18\n"),1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

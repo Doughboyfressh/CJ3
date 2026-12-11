@@ -2,21 +2,7 @@ import "cognition.pi"
 
 # Keep the words as constraints, and bind each integer by position.
 # Preserve punctuation, signs and units; decline unsupported token forms.
-skill demo_frame(text) -> Any {
-  let words = []
-  let args = []
-  for word in split(text) {
-    let n = hm_number(word)
-    if n != null and n >= 0 {
-      if len(args) == 3 { return null }
-      let word = ["@a","@b","@c"][len(args)]
-      let args = append(args,n)
-    } else if not hm_word(word) { return null }
-    let words = append(words,word)
-  }
-  if len(args) < 2 or len(words) <= len(args) { return null }
-  return [join(words," "),args]
-}
+import "demoframe.pi"
 
 skill demo_template(expr,args) -> Any {
   let tokens = poly_tokens(expr)
@@ -64,7 +50,8 @@ skill demo_candidates(rows,frame) -> Any {
   let observations = {}
   let formulas = {}
   for row in rows {
-    if len(row) != 5 or row[4] != "end" or not contains(["formula","answer"],row[0]) { continue }
+    if len(row) != 5 or row[4] != "end" or not contains(["formula","answer","instrument"],row[0]) { continue }
+    if row[0] == "instrument" and not discovery_source_current(row[2]) { continue }
     let input = demo_frame(row[1])
     if input == null or len(input[1]) != len(args) { continue }
     let name = input[0]
@@ -177,8 +164,11 @@ skill chat_demonstration(st,text) -> Any {
     return ["Recorded the example with result " ++ answer ++ ".",st,false]
   }
   let data = read_file(path)
-  if data == null { return null }
+  if data == null { return cog_answer(st,prompt,frame) }
   let cache = st["demo_cache"]
+  # The table can change without a journal append. Recheck source stamps
+  # before reusing a flat calculation, just as discovery rechecks its rules.
+  if contains(data,"instrument|") { let cache = null }
   if cache == null or cache[0] != data { let cache = [data,{}] }
   let candidates = cache[1][frame[0]]
   if candidates == null {

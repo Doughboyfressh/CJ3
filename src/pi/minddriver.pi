@@ -176,6 +176,19 @@ skill md_episode_record(nm, st) -> Any {
 # saved is {name: json line}. Returns [saved, appended] or -1.
 skill md_save_episodes(st, saved) -> Any {
   let appended = 0
+  # Also reconcile after restart, when the caller has no in-memory save map.
+  for record in db_load("lists") {
+    if slice(record[0],0,5) == "chat:" and st["episodes"][record[0]] == null {
+      if db_forget(record[0]) != 0 { return 0-1 }
+    }
+  }
+  let current = {}
+  for name in keys(saved) {
+    if slice(name,0,5) == "chat:" and st["episodes"][name] == null {
+      if db_forget(name) != 0 { return 0-1 }
+    } else { let current = put(current,name,saved[name]) }
+  }
+  let saved = current
   for nm in keys(st["episodes"]) {
     let rec = md_episode_record(nm, st)
     let line = json_text(rec)

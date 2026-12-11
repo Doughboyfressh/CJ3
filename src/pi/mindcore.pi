@@ -4,6 +4,7 @@ import "interp.pi"
 import "json.pi"
 import "heedmemory.pi"
 import "chatprofile.pi"
+import "discoverybook.pi"
 
 # ---- the language ----------------------------------------------------------------------------------------------
 skill optable() -> Any {
@@ -4930,6 +4931,7 @@ skill live_day(st, day) -> Any {
 
 # one night of a life over the explicit state record. Returns the updated state.
 skill live_night(st, day) -> Any {
+  let st = discovery_ingest(st)
   let g = st["g"]
   let night_lib_before = save_lib(st["lib"])
   let night_sols_text = save_episodes(st["episodes"], st["taskdom"], st["task_tried"], st["task_won"], st["episode_age"], st["episode_retrieved"])

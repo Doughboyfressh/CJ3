@@ -78,7 +78,10 @@ Keep one Pi. [Mind](src/pi/mindcore.pi) learns and reuses programs. [Softwell](s
 Implementation checkpoint: [architecture continuation](ARCHITECTURE_PROGRESS.md).
 Ordinary numeric demonstrations now drive bounded compound/conditional program
 discovery, persistent reuse, clarification, and hypothetical execution through
-the existing chat profile and Mind evaluator/verifier. The checkpoint maps
+the existing chat profile and Mind evaluator/verifier. Compatible local
+simulated instruments can supply missing observations automatically. Verified
+discoveries feed the real nightly learning gate, and supported nightly words
+return to chat as candidates for new compound rules. The checkpoint maps
 each stage to implemented mechanisms and remaining research gates; the entire
 research roadmap is not yet achieved.
 
@@ -131,6 +134,14 @@ tables, with their input controls or units and their output. For example,
 A direct reading enters the same observation memory that planning and estimation
 consult on later turns and after restart. Adding a supported instrument file
 makes it discoverable on the next request.
+
+Two-input simulated tables use `.pair` files in `examples/native/measurements/`.
+The supplied `pair/packing` instrument can be investigated just by asking
+`pack 11 crates with 7 extras?`: Pi measures available settings, learns a
+program, and predicts the unlisted setting. Reads use the shared observation
+journal, are limited to eight per request, and are invalidated if the source
+table changes. See [the architecture checkpoint](ARCHITECTURE_PROGRESS.md)
+for the file format and measured limits.
 
 ## Learning from numeric demonstrations
 

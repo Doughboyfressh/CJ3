@@ -4,6 +4,7 @@
 import "json.pi"
 import "chatprofile.pi"
 import "mindcore.pi"
+import "pairinstruments.pi"
 
 # Compile discoveries into Mind's existing instruction trees. The independent
 # Pi-in-Pi verifier checks these before admission; ordinary execution uses sev.
@@ -48,34 +49,9 @@ skill cog_fit(t,rows) -> Any {
   return true
 }
 
-skill cog_rows(data,pattern) -> Any {
-  let rows = []
-  if data == null { return rows }
-  for line in split(data,"\n") {
-    let r = split(line,"|")
-    if len(r) != 5 or r[4] != "end" or not contains(["answer","formula"],r[0]) { continue }
-    let f = demo_frame(r[1])
-    let y = hm_number(r[3])
-    if f == null or f[0] != pattern or len(f[1]) != 2 or y == null { continue }
-    let item = [f[1],y]
-    if not contains(rows,item) { let rows = append(rows,item) }
-  }
-  return rows
-}
+skill cog_rows(data,pattern) -> Any { return discovery_rows(data,pattern) }
 
-# Latest complete snapshot. A truncated append cannot erase a committed state.
-skill cog_load() -> Any {
-  let data = read_file(chat_data("cognition.txt"))
-  if data != null {
-    for line in reverse(split(data,"\n")) {
-      if ends(line,"|end") {
-        let state = json_parse(slice(line,0,len(line)-4))
-        if typeof(state) == "map" and state["version"] == 1 { return state }
-      }
-    }
-  }
-  return {"version":1,"library":{},"pending":null,"policies":[],"policy":[],"generation":0}
-}
+skill cog_load() -> Any { return discovery_load() }
 
 skill cog_save(state) -> Any {
   return rt_append_file(chat_data("cognition.txt"),"\n" ++ json_text(state) ++ "|end\n")
@@ -101,6 +77,66 @@ skill cog_add(found,t,train,valid) -> Any {
   return found
 }
 
+# Inline only acyclic, bounded nightly bodies. Imported words are proposals:
+# they must still fit the new task's observations and pass cog_verified.
+skill cog_inline(t,lib,args,ceiling,depth) -> Any {
+  if depth > 16 or typeof(t) != "list" or len(t) < 2 { return null }
+  if t[0] == "p" {
+    if typeof(t[1]) != "int" or t[1] < 0 or t[1] >= len(args) { return null }
+    return args[t[1]]
+  }
+  if t[0] == "v" or t[0] == "q" { return if discovery_tree_ok(t,0) { t } else { null } }
+  if len(t) != 3 or typeof(t[2]) != "list" { return null }
+  let children = []
+  for a in t[2] {
+    let child = cog_inline(a,lib,args,ceiling,depth+1)
+    if child == null { return null }
+    let children = append(children,child)
+  }
+  if t[0] == "w" {
+    let i = t[1]
+    if typeof(i) != "int" or i < 0 or i >= ceiling or i >= len(lib) { return null }
+    let w = lib[i]
+    if typeof(w) != "list" or len(w) != 3 or typeof(w[1]) != "text" or len(wtypes(w)) != len(children) { return null }
+    return cog_inline(w[0],lib,children,i,depth+1)
+  }
+  let tree = [t[0],t[1],children]
+  return if discovery_tree_ok(tree,0) { tree } else { null }
+}
+
+skill cog_unmind(t) -> Any {
+  if t == null { return null }
+  if t[0] == "q" { return ["k",t[1]] }
+  if t[0] != "op" { return null }
+  if t[1] == "head" or t[1] == "last" {
+    if t[2][0] != V("x") { return null }
+    return ["v",if t[1] == "head" { 0 } else { 1 }]
+  }
+  let op = if t[1] == "ite" { "if" } else { if t[1] == "==" { "=" } else { t[1] } }
+  let tree = [op]
+  for a in t[2] {
+    let child = cog_unmind(a)
+    if child == null { return null }
+    let tree = append(tree,child)
+  }
+  return tree
+}
+
+skill cog_night_pool() -> Any {
+  let data = read_file(chat_data("pi_vocab.txt"))
+  if data == null or len(data) > 65536 { return [] }
+  let words = load_lib(data)
+  let pool = []
+  for i in range(0,len(words)) {
+    if len(pool) >= 32 { break }
+    let w = words[i]
+    if typeof(w) != "list" or len(w) != 3 or w[1] != "L" or w[2] != "I" { continue }
+    let tree = cog_unmind(cog_inline(w[0],words,[V("x")],i,0))
+    if tree != null and len(json_text(tree)) <= 160 and not contains(pool,tree) { let pool = append(pool,tree) }
+  }
+  return pool
+}
+
 skill cog_pool(lib) -> Any {
   let atoms = [["v",0],["v",1],["k",0],["k",1],["k",2]]
   let pool = atoms
@@ -109,6 +145,7 @@ skill cog_pool(lib) -> Any {
     # Inline immutable verified bodies: dependencies cannot dangle on rollback.
     if len(json_text(tree)) <= 160 and not contains(pool,tree) { let pool = append(pool,tree) }
   }
+  for tree in cog_night_pool() { if not contains(pool,tree) { let pool = append(pool,tree) } }
   for op in ["+","-","*"] {
     for a in atoms { for b in atoms { let pool = append(pool,[op,a,b]) } }
   }
@@ -279,10 +316,24 @@ skill cog_turn(st,text) -> Any {
 }
 
 skill cog_answer(st,prompt,frame) -> Any {
+  return cog_answer_budget(st,prompt,frame,8)
+}
+
+skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   if frame == null or len(frame[1]) != 2 { return null }
   let data = read_file(chat_data("demonstrations.txt"))
   let rows = cog_rows(data,frame[0])
-  if len(rows) < 5 { return null }
+  if len(rows) < 5 {
+    if budget > 0 {
+      let measured = pair_probe(frame[0],[],rows)
+      if measured != null {
+        let r = cog_answer_budget(st,prompt,frame,budget-1)
+        if r == null { return [measured ++ "\nMore observations are needed.",st,false] }
+        return [measured ++ "\n" ++ r[0],r[1],false]
+      }
+    }
+    return null
+  }
   let state = cog_load()
   let lib = cog_library(state,data)
   let cached = lib[frame[0]]
@@ -296,9 +347,25 @@ skill cog_answer(st,prompt,frame) -> Any {
     let trees = search[0]
     let effort = search[1]
   }
-  if len(trees) == 0 { return ["No verified program fits these observations within my current search limits.",st,false] }
+  if len(trees) == 0 {
+    if budget > 0 {
+      let measured = pair_probe(frame[0],[],rows)
+      if measured != null {
+        let r = cog_answer_budget(st,prompt,frame,budget-1)
+        return [measured ++ "\n" ++ r[0],r[1],false]
+      }
+    }
+    return ["No verified program fits these observations within my current search limits.",st,false]
+  }
   let question = cog_question(trees,rows)
   if question != null {
+    if budget > 0 {
+      let measured = pair_probe(frame[0],trees,rows)
+      if measured != null {
+        let r = cog_answer_budget(st,prompt,frame,budget-1)
+        return [measured ++ "\n" ++ r[0],r[1],false]
+      }
+    }
     let ask = demo_fill(frame[0],question)
     let state = put(put(state,"library",lib),"pending",[ask,prompt])
     if not cog_save(state) { return ["Could not save the pending observation.",st,false] }

@@ -122,7 +122,7 @@ skill chat_curve(st,text) -> Any {
       if len(words) != i+3 or words[i+1] != "at" or cn_int(words[i+2]) == null { return ["Use curve NAME neurons or curve NAME at X.",st,false] }
       let reply = cn_predict(net,cn_int(words[i+2]))
       if reply != "Outside the taught range." {
-        let st = put(st,"neuron_curve_prediction",[path,words[i+2],reply,source])
+        let st = put(st,"neuron_curve_prediction",[path,words[i+2],reply,source,st["neuron_stats"]["events"]])
         if neuron_domain_gate(st,"curve") {
           let token = words[i+2] ++ "="
           let known = slice(source,0,len(token)) == token

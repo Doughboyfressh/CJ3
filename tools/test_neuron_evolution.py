@@ -126,6 +126,106 @@ class NeuronEvolution(unittest.TestCase):
         self.assertIn("plan press press", self.chat("Neuron trial on", *plan, "1"))
         self.assertIn("Session trial off", self.chat("Neuron evolution"))
 
+    def test_learn_from_chat_and_retire_without_rewriting_history(self):
+        turns = ["Teach curve ramp 0=0 4=4"]
+        for i in range(64):
+            turns += ["Curve ramp at 2", f"Teach curve ramp 2={3-i//2%2}"]
+        report = self.chat(*turns, "Neuron evolution")
+        self.assertIn("Curve active using last curve", report)
+        self.assertTrue(report.endswith(self.chat("Neuron evolution")))
+        self.assertEqual(self.log.read_bytes(), b"@curve\n1\n@curve\n0\n"*32)
+        # At 440 the parent would not ask. The promoted rule changes the
+        # check while leaving the actual numeric answer untouched.
+        self.assertIn("440/1024", self.chat("Neuron status"))
+        self.assertIn("3. Can you check it?", self.chat("Curve ramp at 3"))
+        self.assertNotIn("check it", self.chat("Neuron trial off", "Curve ramp at 3"))
+        self.assertIn("check it", self.chat("Curve ramp at 3"))
+        self.assertNotIn("check it", self.chat("Curve ramp at 2"))
+        changed = self.chat(*(["Curve ramp at 2", "Teach curve ramp 2=2"]*3),
+                            "Neuron evolution")
+        self.assertIn("promoted 1, retired 1", changed)
+        self.assertTrue(changed.endswith(self.chat("Neuron evolution")))
+        self.assertNotIn("check it", self.chat("Curve ramp at 3"))
+
+    def test_frozen_rule_needs_two_future_blocks(self):
+        pair = "@curve\n1\n@curve\n0\n"
+        for n in [32, 48, 63, 64, 96]:
+            rows = pair*(n//2) + ("@curve\n1\n" if n%2 else "")
+            report = self.replay(rows)
+            self.assertIn("outputs [963, 56]/1024", report)
+            if n < 64:
+                self.assertIn(f"Curve validating {n-32}/32", report)
+                self.assertNotIn("Curve active", report)
+            else:
+                self.assertIn("Curve active", report)
+        self.assertIn("After promotion on 32 observations", report)
+        self.assertIn("MSE in millionths 3269 vs shared 326372", report)
+        failed = self.replay(pair*24 + "@curve\n0\n"*16)
+        self.assertIn("promoted 0, retired 0, rejected 1", failed)
+
+    def test_generated_two_input_function_and_shuffled_control(self):
+        # A change between the last two plan bits predicts a curve error.
+        # Neither bit by itself specifies the answer. Score on later events.
+        rng = random.Random(0)
+        bits = [rng.randrange(2) for _ in range(100)]
+        errors = [a ^ b for a, b in zip(bits, bits[1:])]
+
+        def stream(values):
+            return f"@plan\n{bits[0]}\n" + "".join(
+                f"@plan\n{b}\n@curve\n{y}\n" for b, y in zip(bits[1:], values)
+            )
+
+        result = self.replay(stream(errors))
+        self.assertIn("Curve active using last plan and previous plan", result)
+        loss = re.search(r"After promotion on 35 observations, MSE in millionths (\d+) vs shared (\d+)", result)
+        self.assertIsNotNone(loss)
+        self.assertLess(int(loss[1]), int(loss[2])//4)
+        for _ in range(20):
+            rng.shuffle(errors)
+            self.assertNotIn("promoted 1", self.replay(stream(errors)))
+
+    def test_repeated_transfer_noise_and_reversal(self):
+        # Each replay starts from a fresh journal. The second half can
+        # violate the learned dependency even if early validation passed.
+        for seed in range(2100, 2120):
+            rng = random.Random(seed)
+            events = [rng.randrange(2) for _ in range(161)]
+            errors = [a ^ b for a, b in zip(events, events[1:])]
+
+            def curve_report(values):
+                stream = f"@plan\n{events[0]}\n" + "".join(
+                    f"@plan\n{event}\n@curve\n{value}\n"
+                    for event, value in zip(events[1:], values)
+                )
+                return next(row for row in self.replay(stream).splitlines()
+                            if row.startswith("Curve "))
+
+            self.assertIn("active using last plan and previous plan", curve_report(errors))
+            noise = [rng.randrange(2) for _ in errors]
+            self.assertIn("promoted 0,", curve_report(noise))
+            flipped = errors[:96] + [1-bit for bit in errors[96:]]
+            self.assertNotIn("Curve active", curve_report(flipped))
+
+    def test_planner_rule_requests_a_witness_but_cannot_invent_one(self):
+        self.replay("@plan\n1\n@plan\n0\n"*32)
+        turn = ["Plan goal 1 using events press", "0", "0"]
+        self.assertIn("Goal unreachable", self.chat("Neuron trial off", *turn))
+        self.assertIn("outcome after press press?", self.chat(*turn))
+        self.assertNotIn("plan press press", self.chat(*turn, "0"))
+        self.replay("@plan\n1\n@plan\n0\n"*32)
+        self.assertIn("plan press press", self.chat(*turn, "1"))
+
+    def test_delayed_correction_is_not_scored_against_future_inputs(self):
+        self.replay("1\n")
+        result = self.chat("Teach curve ramp 0=0 4=4", "Curve ramp at 2",
+                           "Plan goal 1 using events press", "0", "0", "0",
+                           "Cancel plan", "Teach curve ramp 2=4", "Neuron evolution")
+        self.assertEqual(self.log.read_bytes(), b"1\n@plan\n0\n@late-curve\n1\n")
+        self.assertIn("Delayed feedback excluded from rule scoring 1.", result)
+        self.assertIn("Curve learning 0/32", result)
+        self.assertIn("Plan learning 1/32", result)
+        self.assertTrue(result.endswith(self.chat("Neuron evolution")))
+
     def test_legacy_and_truncated_log(self):
         self.replay("1\n@curve\nbad\n1\n0\n@plan")
         self.assertIn("Shared surprise estimate: 552/1024.", self.chat("Neuron status"))

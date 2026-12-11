@@ -1,0 +1,31 @@
+# Integration checks for the production host/Softwell restoration paths.
+import "../../src/pi/minddriver.pi"
+
+skill main() -> Any {
+  if arg(1) == "write" { return json_text({"saved":memory_save(arg(2),"complete checkpoint\n")}) }
+  let g = put(put(put(default_genome(),"attempts",1),"dreams",0),"cap",100)
+  let g = put(g,"__trace_out","out/restore-trace.txt")
+  let tasks = all_tasks(false)
+  let tasks = put(tasks,"numbers",[find_task(tasks["numbers"],"x^2")])
+  if arg(1) == "seed" {
+    do sys_boot()
+    if md_seed(genome_text(g)) != 0 { return "seed failed" }
+    for rec in memory_load(read_file(arg(2))) {
+      if db_append(rec[2],rec) == 0-1 { return "append failed" }
+    }
+    return json_text({"saved":fs_save(arg(3))})
+  }
+  let st = null
+  if arg(1) == "softwell" {
+    if rt_sw_ssd_load(arg(2)) <= 0 { return "load failed" }
+    do sys_boot()
+    let st = md_build_state(g,tasks)
+  } else {
+    let st = live_state(put(g,"__epi_in",arg(2)),arg(3),tasks)
+  }
+  if st == null { return "state failed" }
+  let report = {}
+  for field in ["episodes","taskdom","task_tried","task_won","episode_age","episode_retrieved","tried","won","sigof","memory_restored","memory_rejected"] { let report = put(report,field,st[field]) }
+  let after = live_day(st,1)
+  return json_text(put(put(report,"next_day_work",after["work"]),"after_task_tried",after["task_tried"]))
+}

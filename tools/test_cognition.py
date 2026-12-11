@@ -1,0 +1,211 @@
+"""Native chat integration. No Python learner or synthetic tool results.
+Each test owns a profile and uses observations through the ordinary chat UI.
+"""
+from pathlib import Path
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+
+CHAT = Path(sys.argv.pop(1) if len(sys.argv) > 1 else "out/chat").resolve()
+
+
+class Cognition(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.profile = self.root / ".pi-profile"
+        self.profile.mkdir()
+        (self.profile / "active").write_text("1\n")
+
+    def chat(self, *lines):
+        r = subprocess.run([CHAT], input="\n".join(lines)+"\n", cwd=self.root,
+                           text=True, capture_output=True, timeout=45, check=True)
+        return r.stdout.removesuffix("Goodbye. I know 0 facts.\n")
+
+    def teach(self, pattern, points, fn):
+        return self.chat(*(f"Example: {pattern.format(a=a,b=b)} => {fn(a,b)}" for a,b in points))
+
+    def state(self):
+        return json.loads((self.profile / "cognition.txt").read_text().strip().splitlines()[-1][:-4])
+
+    def test_discovery_reuse_explanation_simulation_and_feedback(self):
+        p = "pack {a} crates with {b} extras"
+        points = [(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)]
+        self.teach(p, points, lambda a,b:(a+b)*b)
+        r = self.chat(p.format(a=11,b=7), "Why?", "Imagine: "+p.format(a=9,b=6),
+                      "Example: "+p.format(a=11,b=7)+" => 126")
+        self.assertIn("126\n",r)
+        self.assertIn("last two reserved",r)
+        self.assertIn("Simulated prediction: 90. This is not an observation.",r)
+        self.assertEqual(self.chat(p.format(a=13,b=8)),"168\n")
+        self.assertIn("Verified demonstration programs: 1",self.chat("Cognition status"))
+        self.assertIn("cognition: verified pack",self.chat("What did you learn?"))
+        self.assertEqual((self.profile / "chat_neuron.log").read_text(),"0\n")
+        observations = (self.profile / "demonstrations.txt").read_text()
+        self.assertNotIn(p.format(a=9,b=6),observations)
+
+    def test_generated_context_and_counterexample(self):
+        p = "route {a} loads across {b} ports"
+        points = [(1,4),(4,1),(2,5),(5,2),(3,3),(6,6),(3,7),(7,3)]
+        self.teach(p,points,lambda a,b:a if a<b else a*b)
+        r = self.chat(p.format(a=9,b=4))
+        self.assertEqual(r,"36\n")
+        entry = next(iter(self.state()["library"].values()))
+        self.assertEqual(entry["tree"][0],"if")
+        self.assertEqual(self.chat(p.format(a=4,b=9)),"4\n")
+        self.chat("Example: "+p.format(a=9,b=4)+" => 99")
+        self.assertIn("Verified demonstration programs: 0",self.chat("Cognition status"))
+        self.assertNotEqual(self.chat(p.format(a=9,b=4)),"36\n")
+
+    def test_retained_program_composition(self):
+        p = "pack {a} crates with {b} extras"
+        q = "ship {a} pallets with {b} bundles"
+        points = [(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)]
+        self.teach(p,points,lambda a,b:(a+b)*b)
+        self.assertEqual(self.chat(p.format(a=11,b=7)),"126\n")
+        self.teach(q,points,lambda a,b:(a+b)*b+a)
+        self.assertEqual(self.chat(q.format(a=11,b=7)),"137\n")
+        self.assertEqual(self.chat(p.format(a=11,b=7)),"126\n")
+        self.assertEqual(len(self.state()["library"]),2)
+
+    def test_pending_question_restart(self):
+        p = "mix {a} bags with {b} bins"
+        # The diagonal is ambiguous: (a+a), (a+b), and (b+b) fit.
+        # Flat demo learning handles this first; use a quadratic ambiguity
+        # so the native discovery loop owns the pending question.
+        self.teach(p,[(i,i) for i in range(1,7)],lambda a,b:(a+b)*b)
+        r = self.chat(p.format(a=9,b=4))
+        self.assertIn("candidate programs disagree",r)
+        pending = self.state()["pending"]
+        self.assertIn(pending[0],self.chat("What do you need?"))
+        self.chat("Cancel")
+        self.assertIsNone(self.state()["pending"])
+
+    def test_replay_generations_retention_and_rollback(self):
+        points = [(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)]
+        tasks = [("pack {a} crates with {b} extras",lambda a,b:(a+b)*b),
+                 ("ship {a} pallets with {b} bundles",lambda a,b:(a+b)*b+a),
+                 ("stack {a} boxes with {b} tiers",lambda a,b:(a+b)*b*a)]
+        for p,fn in tasks:
+            self.teach(p,points,fn)
+            self.assertEqual(self.chat(p.format(a=11,b=7)),str(fn(11,7))+"\n")
+        state = self.state()
+        self.assertEqual(state["generation"],2)
+        for record in state["policies"]:
+            self.assertLess(record["after"],record["before"])
+        self.assertIn("Restored",self.chat("Rollback cognition"))
+        self.assertEqual(self.state()["generation"],1)
+        for p,fn in tasks:
+            self.assertEqual(self.chat(p.format(a=17,b=9)),str(fn(17,9))+"\n")
+        self.assertIn("Restored",self.chat("Rollback cognition"))
+        self.assertEqual(self.state()["generation"],0)
+        self.assertIn("No earlier",self.chat("Rollback cognition"))
+
+    def test_real_answer_resumes_saved_question(self):
+        import re
+        p = "mix {a} bags with {b} bins"
+        self.teach(p,[(i,i) for i in range(1,7)],lambda a,b:(a+b)*b)
+        r = self.chat(p.format(a=9,b=4))
+        for _ in range(6):
+            pending = self.state()["pending"]
+            if pending is None:
+                break
+            a,b = map(int,re.findall(r"\d+",pending[0]))
+            r = self.chat(str((a+b)*b))
+        self.assertIsNone(self.state()["pending"])
+        self.assertEqual(r,"52\n")
+        self.assertEqual(self.chat(p.format(a=17,b=6)),"138\n")
+
+    def test_truncated_checkpoint_and_no_evidence_simulation(self):
+        p = "pack {a} crates with {b} extras"
+        self.teach(p,[(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)],lambda a,b:(a+b)*b)
+        self.assertEqual(self.chat(p.format(a=11,b=7)),"126\n")
+        with (self.profile / "cognition.txt").open("a") as f:
+            f.write('\n{"version":1')
+        self.assertEqual(self.chat(p.format(a=13,b=8)),"168\n")
+        self.assertIn("need a verified program", self.chat("Imagine: unknown 3 things with 4 parts"))
+
+    def test_contradictory_observations_are_not_silently_discarded(self):
+        p = "pack {a} crates with {b} extras"
+        self.teach(p,[(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)],lambda a,b:(a+b)*b)
+        self.assertEqual(self.chat(p.format(a=11,b=7)),"126\n")
+        self.chat("Example: "+p.format(a=2,b=3)+" => 99")
+        self.assertIn("No verified program fits",self.chat(p.format(a=11,b=7)))
+        self.assertIn("Verified demonstration programs: 0",self.chat("Cognition status"))
+
+    def test_discovery_does_not_take_another_lessons_answer(self):
+        p = "mix {a} bags with {b} bins"
+        self.teach(p,[(i,i) for i in range(1,7)],lambda a,b:(a+b)*b)
+        self.chat(p.format(a=9,b=4))
+        pending = self.state()["pending"]
+        r = self.chat("The sum of nells for 2 and 3 is 10.","24.")
+        self.assertIn("Learned nells",r)
+        self.assertEqual(self.state()["pending"],pending)
+
+    def instrument(self,fn,name="packing"):
+        folder=self.root/"examples/native/measurements"
+        folder.mkdir(parents=True,exist_ok=True)
+        points=[(2,3),(3,4),(4,2),(5,3),(6,4),(7,2),(8,5),(9,3),(10,6),(12,4)]
+        text="pack @a crates with @b extras\n"+"\n".join(f"{a} {b} {fn(a,b)}" for a,b in points)+"\n"
+        path=folder/(name+".pair")
+        path.write_text(text)
+        return path
+
+    def test_autonomous_instrument_learning_and_reuse(self):
+        self.instrument(lambda a,b:(a+b)*b)
+        self.assertIn("pair/packing",self.chat("List instruments"))
+        result=self.chat("pack 11 crates with 7 extras?")
+        self.assertIn("Measured pair/packing",result)
+        self.assertTrue(result.endswith("126\n"),result)
+        self.assertLessEqual(result.count("Measured"),8)
+        self.assertEqual(self.chat("pack 13 crates with 8 extras?"),"168\n")
+        history=(self.profile/"demonstrations.txt").read_text()
+        self.assertNotIn("pack 11 crates with 7 extras",history)
+        self.assertNotIn("pack 13 crates with 8 extras",history)
+        self.assertIn("instrument|",history)
+        self.assertIn("pair/packing",self.chat("What did you learn?"))
+
+    def test_changed_instrument_invalidates_old_evidence(self):
+        self.instrument(lambda a,b:(a+b)*b)
+        self.assertTrue(self.chat("pack 11 crates with 7 extras").endswith("126\n"))
+        self.instrument(lambda a,b:(a+b)*a)
+        result=self.chat("pack 11 crates with 7 extras")
+        self.assertIn("Measured pair/packing",result)
+        self.assertTrue(result.endswith("198\n"),result)
+
+    def test_ambiguous_instrument_binding_does_not_measure(self):
+        self.instrument(lambda a,b:(a+b)*b,"packing")
+        self.instrument(lambda a,b:(a+b)*a,"competing")
+        self.assertNotIn("Measured",self.chat("pack 11 crates with 7 extras"))
+        self.assertFalse((self.profile/"demonstrations.txt").exists())
+
+    def test_probe_budget_and_shared_manual_read(self):
+        self.instrument(lambda a,b:a**3+b**3)
+        result=self.chat("pack 11 crates with 7 extras")
+        self.assertLessEqual(result.count("Measured"),8)
+        self.assertIn("No verified program fits",result)
+        self.assertIn("source:",self.chat("Read instrument pair/packing | 2 3"))
+        self.assertIn("instrument|pack 2 crates with 3 extras",(self.profile/"demonstrations.txt").read_text())
+
+    def test_night_words_are_checked_and_cycles_are_rejected(self):
+        # A self reference must not recurse; a wrong body is not evidence.
+        words=[[["w",0,[["p",0]]],"L","I"],[["q",999],"L","I"]]
+        (self.profile/"pi_vocab.txt").write_text("\n".join(map(json.dumps,words)))
+        p="pack {a} crates with {b} extras"
+        self.teach(p,[(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)],lambda a,b:(a+b)*b)
+        self.assertEqual(self.chat(p.format(a=11,b=7)),"126\n")
+
+    def test_flat_calculations_respect_instrument_counterexamples(self):
+        self.instrument(lambda a,b:(a+b)*b)
+        self.teach("pack {a} crates with {b} extras",[(2,3),(3,4)],lambda a,b:a+b)
+        result=self.chat("pack 11 crates with 7 extras", "Read instrument pair/packing | 2 3", "pack 11 crates with 7 extras")
+        self.assertTrue(result.startswith("18\n"),result)
+        self.assertIn("No verified program fits",result)
+        self.assertEqual(result.count("18\n"),1)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

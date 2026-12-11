@@ -4,6 +4,8 @@ import "interp.pi"
 import "json.pi"
 import "heedmemory.pi"
 import "chatprofile.pi"
+import "discoverybook.pi"
+import "mindmemory.pi"
 
 # ---- the language ----------------------------------------------------------------------------------------------
 skill optable() -> Any {
@@ -4287,6 +4289,7 @@ skill live_state(g, mem, tasks) -> Any {
     let text = read_file(mem)
     if text != null { let lib = load_lib(text) }
   }
+  do memory_check_library(lib)
   # which words are awake, per domain (a word stays wired to the context it fires in -- Hebb)
   let domains = mind_domains()
   let active = {}
@@ -4380,31 +4383,6 @@ skill live_state(g, mem, tasks) -> Any {
   let applied = {}
   let taught_rewrites = 0
   let taught_seen = 0
-  # a continuing life: episodes (and their records) from the previous life, so
-  # predictions, surprise and learning progress start from lived experience
-  if g["__epi_in"] != null {
-    let etext = read_file(g["__epi_in"])
-    if etext != null {
-      let saved = load_episodes(etext)
-      for rec in saved {
-        let nm = rec[0]
-        let episodes = put(episodes, nm, rec[1])
-        let taskdom = put(taskdom, nm, rec[2])
-        let task_tried = put(task_tried, nm, rec[3])
-        let task_won = put(task_won, nm, rec[4])
-        let episode_age = put(episode_age, nm, rec[5])
-        let episode_retrieved = put(episode_retrieved, nm, rec[6])
-        let dd = rec[2]
-        if dd != "" {
-          let tried = put(tried, dd, tried[dd] + rec[3])
-          let won = put(won, dd, won[dd] + rec[4])
-          let tk = find_task(tasks[dd], nm)
-          if tk != null { let sigof = put(sigof, nm, task_sig(examples_of(tk[1], train_inputs(dd)))) }
-        }
-      }
-      let out = out ++ "Pi wakes remembering " ++ str(len(saved)) ++ " episodes from a past life.\n"
-    }
-  }
   # gated rotation: the fixed order in which domains take their turns. A domain is
   # never picked because a score went up. The rotation starts at g["rot"] (0..7).
   let rot = g["rot"]
@@ -4433,17 +4411,7 @@ skill live_state(g, mem, tasks) -> Any {
     }
   }
   let comp_tried = {}
-  # the trace opens here (after every setup step, so lib0/epi0 are the true
-  # starting state): the meta record, then one record per day/night/attempt.
-  if g["__trace_out"] != null {
-    if write_file(g["__trace_out"], "") == null { let g = put(g, "__trace_out", null) }
-  }
-  if g["__trace_out"] != null {
-    let curr = "full"
-    if len(tasks["numbers"]) == 8 and len(tasks["lists"]) == 8 { let curr = "half" }
-    do trace_write(g, {"k": "meta", "genome": trace_text_lines(genome_text(g)), "days": g["days"], "curriculum": curr, "seed": 12345, "trace": "trace-v1", "lib0": trace_text_lines(save_lib(lib)), "epi0": trace_ep_lines(save_episodes(episodes, taskdom, task_tried, task_won, episode_age, episode_retrieved))})
-  }
-  return {"g": g,
+  let st = {"g": g,
     "mem": mem,
     "tasks": tasks,
     "pl": pl,
@@ -4514,6 +4482,8 @@ skill live_state(g, mem, tasks) -> Any {
     "nm_done": nm_done,
     "comp_set": comp_set,
     "comp_tried": comp_tried}
+  if g["__epi_in"] != null { let st = memory_apply(st,memory_load(read_file(g["__epi_in"]))) }
+  return memory_trace_start(st)
 }
 
 # one day of a life over the explicit state record. Returns the updated state.
@@ -4764,10 +4734,12 @@ skill live_day(st, day) -> Any {
           let task_won = put(task_won, t[0], tw2 + 1)
           let gained = gained + 1
           let gained_by = put(gained_by, dd, gained_by[dd] + 1)
-          # the day's episodes are written as they are solved, not only at the
-          # end of the night: a life that crashes loses nothing already learned.
-          # Inert when no episode file is set (standalone runs).
-          if g["__epi_out"] != null { do write_file(g["__epi_out"], save_episodes(episodes, taskdom, task_tried, task_won, episode_age, episode_retrieved)) }
+          # Checkpoint newly learned programs during the day as well as
+          # at night. Inert when no episode file is set.
+          if g["__epi_out"] != null {
+            if mem != null { if not memory_save(mem,save_lib(lib)) { do fail("mind: vocabulary checkpoint failed") } }
+            if not memory_save(g["__epi_out"],save_episodes(episodes,taskdom,task_tried,task_won,episode_age,episode_retrieved)) { do fail("mind: episode checkpoint failed") }
+          }
         }
       }
     }
@@ -4930,6 +4902,7 @@ skill live_day(st, day) -> Any {
 
 # one night of a life over the explicit state record. Returns the updated state.
 skill live_night(st, day) -> Any {
+  let st = discovery_ingest(st)
   let g = st["g"]
   let night_lib_before = save_lib(st["lib"])
   let night_sols_text = save_episodes(st["episodes"], st["taskdom"], st["task_tried"], st["task_won"], st["episode_age"], st["episode_retrieved"])
@@ -5207,8 +5180,8 @@ skill live_night(st, day) -> Any {
       let ag = episode_age[nm]
       if ag == null { let episode_age = put(episode_age, nm, 0) } else { let episode_age = put(episode_age, nm, ag + 1) }
     }
-    if mem != null { do write_file(mem, save_lib(lib)) }
-    if g["__epi_out"] != null { do write_file(g["__epi_out"], save_episodes(episodes, taskdom, task_tried, task_won, episode_age, episode_retrieved)) }
+    if mem != null { if not memory_save(mem, save_lib(lib)) { do fail("mind: vocabulary checkpoint failed") } }
+    if g["__epi_out"] != null { if not memory_save(g["__epi_out"], save_episodes(episodes, taskdom, task_tried, task_won, episode_age, episode_retrieved)) { do fail("mind: episode checkpoint failed") } }
     do trace_write(g, {"k": "night", "day": day, "lib_before": trace_text_lines(night_lib_before), "lib_after": trace_text_lines(save_lib(lib)), "sols": trace_ep_lines(night_sols_text), "episodes": trace_ep_lines(save_episodes(episodes, taskdom, task_tried, task_won, episode_age, episode_retrieved)), "added": night_added, "rejected": night_rejected, "hdpi": night_hdpi, "dreams": dream_pairs, "awake": awake_counts, "consts": consts, "active": active, "fcounts": fcounts, "sigcounts": sigcounts, "next_at": next_at, "rot": rot, "seed": seed, "probes": night_probes})
   let st = put(st, "g", g)
   let st = put(st, "mem", mem)

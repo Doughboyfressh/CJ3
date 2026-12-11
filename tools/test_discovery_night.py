@@ -1,0 +1,114 @@
+"""Ordinary chat -> actual night consolidation -> Softwell word registry."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+CHAT = Path(sys.argv.pop(1) if len(sys.argv)>1 else "out/chat").resolve()
+NIGHT = Path(sys.argv.pop(1) if len(sys.argv)>1 else "out/discoverynight").resolve()
+
+
+class DiscoveryNight(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.profile = self.root / ".pi-profile"
+        self.profile.mkdir()
+        (self.profile / "active").write_text("1\n")
+        (self.profile / "discovery-test").write_text("1\n")
+        (self.root / "out").mkdir()
+        self.patterns = ["pack {a} crates with {b} extras", "ship {a} pallets with {b} bundles", "stack {a} boxes with {b} tiers"]
+        functions = [lambda a,b:(a+b)*b,lambda a,b:(a+b)*b+a,lambda a,b:(a+b)*b*a]
+        points = [(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)]
+        for pattern,fn in zip(self.patterns,functions):
+            lines = [f"Example: {pattern.format(a=a,b=b)} => {fn(a,b)}" for a,b in points]
+            lines.append(pattern.format(a=11,b=7))
+            r = subprocess.run([CHAT],input="\n".join(lines)+"\n",text=True,capture_output=True,cwd=self.root,timeout=30)
+            self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+
+    def run_night(self,mode="fixture",replacement=None):
+        args=[str(NIGHT),mode]
+        if replacement is not None:
+            path=self.root/"changed.txt"
+            path.write_text(replacement)
+            args.append(str(path))
+        r=subprocess.run(args,cwd=self.root,text=True,capture_output=True,timeout=180)
+        self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+        return json.loads(r.stdout.splitlines()[-1])
+
+    def test_actual_gate_and_registry(self):
+        report=self.run_night()
+        self.assertEqual(report["imported"],3)
+        self.assertGreater(len(report["registry"]),0)
+        self.assertEqual(len(report["registry"]),len(report["library"]))
+        self.assertEqual(len(report["database"]),3)
+        self.assertEqual(report["restored_after_rebuild"],3)
+        for manifest in report["registry"]:
+            cert=manifest[5]
+            self.assertTrue(cert[0])
+            self.assertTrue(cert[1])
+            self.assertGreater(cert[6],0)
+            self.assertGreaterEqual(cert[2],cert[3])
+            self.assertLessEqual(cert[4],cert[5])
+            self.assertEqual(manifest[8],1)
+
+    def test_counterexample_withdraws_database_interpretation(self):
+        data=(self.profile/"demonstrations.txt").read_text()
+        data+="\nanswer|pack 2 crates with 3 extras||99|end\n"
+        report=self.run_night(replacement=data)
+        self.assertEqual(len(report["after_withdrawal"]),2)
+        self.assertTrue(all(not r[0].startswith("chat:pack") for r in report["after_withdrawal"]))
+
+    def test_alias_does_not_inflate_real_use_count(self):
+        path=self.profile/"cognition.txt"
+        state=json.loads(path.read_text().strip().splitlines()[-1][:-4])
+        name=next(k for k in state["library"] if k.startswith("pack"))
+        alias=name.replace("pack","wrap")
+        state["library"][alias]=state["library"][name]
+        with path.open("a") as f:
+            f.write("\n"+json.dumps(state)+"|end\n")
+        obs=self.profile/"demonstrations.txt"
+        rows=[r.replace("pack","wrap") for r in obs.read_text().splitlines() if "|pack " in r]
+        with obs.open("a") as f:
+            f.write("\n"+"\n".join(rows)+"\n")
+        self.assertEqual(self.run_night()["imported"],3)
+
+    def test_real_practice_curriculum_gate(self):
+        report=self.run_night("practice")
+        self.assertEqual(report["imported"],3)
+        self.assertGreater(len(report["probes"]),0)
+        for manifest in report["registry"]:
+            cert=manifest[5]
+            self.assertTrue(cert[0] and cert[1])
+            self.assertGreater(cert[6],0)
+            self.assertGreaterEqual(cert[2],cert[3])
+            self.assertLessEqual(cert[4],cert[5])
+        print(f"Real practice gate: {len(report['registry'])} words admitted, {len(report['probes'])} probe records.")
+
+    def test_night_word_returns_to_new_chat_with_ablation(self):
+        self.run_night()
+        vocabulary=(self.profile/"pi_vocab.txt").read_text()
+        # Remove chat's discovery cache: only the genuinely admitted native
+        # word may carry the earlier program into this new task.
+        (self.profile/"cognition.txt").unlink()
+        (self.profile/"demonstrations.txt").write_text("")
+        pattern="send {a} parcels with {b} cushions"
+        points=[(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)]
+        lines=[f"Example: {pattern.format(a=a,b=b)} => {(a+b)*b+a}" for a,b in points]
+        subprocess.run([CHAT],input="\n".join(lines)+"\n",text=True,capture_output=True,cwd=self.root,check=True)
+        query=pattern.format(a=11,b=7)+"\n"
+        (self.profile/"pi_vocab.txt").write_text("")
+        absent=subprocess.run([CHAT],input=query,text=True,capture_output=True,cwd=self.root,check=True)
+        self.assertIn("No verified program fits",absent.stdout)
+        (self.profile/"pi_vocab.txt").write_text(vocabulary)
+        present=subprocess.run([CHAT],input=query,text=True,capture_output=True,cwd=self.root,check=True)
+        self.assertTrue(present.stdout.startswith("137\n"),present.stdout)
+        restarted=subprocess.run([CHAT],input=pattern.format(a=17,b=9)+"\n",text=True,capture_output=True,cwd=self.root,check=True)
+        self.assertTrue(restarted.stdout.startswith("251\n"),restarted.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

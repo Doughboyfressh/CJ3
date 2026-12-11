@@ -130,6 +130,14 @@ fi
   root=$PWD
   out/t_g2 examples/native/chat.pi "$profile/chat" >/dev/null
   out/t_g2 examples/native/ask.pi "$profile/ask" >/dev/null
+  python3 tools/test_neuron_evolution.py "$profile/chat"
+  python3 tools/test_cognition.py "$profile/chat"
+  out/t_g2 examples/native/procedurecheck.pi "$profile/procedurecheck" >/dev/null
+  python3 tools/test_learning_procedures.py "$profile/chat" "$profile/procedurecheck"
+  out/t_g2 examples/native/discoverynight.pi "$profile/discoverynight" >/dev/null
+  python3 tools/test_discovery_night.py "$profile/chat" "$profile/discoverynight"
+  out/t_g2 examples/native/memorycheck.pi "$profile/memorycheck" >/dev/null
+  python3 tools/test_mind_memory.py "$profile/memorycheck" "$profile/chat" "$root/out/t_mind"
   cd "$profile"
   ./chat < "$root/examples/native/golden/agent_teach.in" >/dev/null
   ./chat < "$root/examples/native/golden/agent_recall.in" > recall.txt
@@ -284,6 +292,12 @@ fi
   ./ask 'Please make the ribbon flutter.' | grep -Fx 'Reused channel 2 for ribbon from the saved calibration.'
 )
 if [ "$?" = 0 ]; then echo "ok   native chat and ask share persistent facts"; else echo "FAIL native dialogue integration"; fail=1; fi
+if python3 tools/test_representation.py out/t_representation; then
+  echo "ok   representation selection and external evaluation"
+else
+  echo "FAIL representation selection and external evaluation"
+  fail=1
+fi
 if [ "$fail" = 0 ]; then echo "ALL PASS: fixpoint and $n programs"; exit 0; fi
 echo "SOME FAILED"
 exit 1

@@ -1,0 +1,44 @@
+# Integration driver: ordinary profile discoveries enter the actual night
+# loop and word registry. The optional fixture curriculum isolates the gate;
+# default uses real practice tasks. Neither mode supplies admission certs.
+import "../../src/pi/minddriver.pi"
+
+skill main() -> Any {
+  if not profile_active() or read_file(".pi-profile/discovery-test") != "1\n" { return "This check requires an isolated test profile." }
+  let g = default_genome()
+  let g = put(put(put(put(g,"dreams",0),"attempts",0),"days",1),"cap",5000)
+  let tasks = all_tasks(false)
+  if arg(1) == "fixture" {
+    let tasks = put(tasks,"lists",[
+      ["composition probe",fn(x) => (x[0]+x[len(x)-1])*x[len(x)-1]],
+      ["shifted composition probe",fn(x) => (x[0]+x[len(x)-1])*x[len(x)-1]+1],
+      ["doubled composition probe",fn(x) => 2*((x[0]+x[len(x)-1])*x[len(x)-1])]
+    ])
+  }
+  do sys_boot()
+  if md_seed(genome_text(g)) != 0 { return "Could not seed the machine." }
+  let st = md_build_state(g,tasks)
+  let r = md_run_days(st,g,1,1,0,{})
+  let st = r[0]
+  # Native chat sleep uses live_night's mem argument to write this same
+  # vocabulary. The machine driver normally keeps it inside Softwell.
+  if write_file(chat_data("pi_vocab.txt"),save_lib(st["lib"])) == null { return "Could not save vocabulary." }
+  let reg = wordlib_load()
+  let report = {"imported":st["chat_imported"],"library":st["lib"],"registry":reg[0],"probes":st["night_probes"],"episodes":st["episodes"],"facts":r[3],"database":db_load("lists")}
+  let reloaded = md_build_state(g,tasks)
+  let report = put(report,"restored_after_rebuild",reloaded["memory_restored"])
+  # A second ingest after a caller-provided new journal exercises withdrawal
+  # through the same persisted database path, without a second learning pass.
+  if arg(2) != null {
+    let changed = read_file(arg(2))
+    if changed == null { return "Missing replacement observations." }
+    if write_file(chat_data("demonstrations.txt"),changed) == null { return "Could not replace observations." }
+    let st = discovery_ingest(st)
+    # Empty save map models a restart; stale database rows must still vanish.
+    let saved = md_save_episodes(st,{})
+    if saved == 0-1 { return "Could not reconcile database." }
+    if md_save_episodes(st,r[2]) == 0-1 { return "Repeated reconciliation failed." }
+    let report = put(report,"after_withdrawal",db_load("lists"))
+  }
+  return json_text(report)
+}

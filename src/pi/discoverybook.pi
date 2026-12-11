@@ -1,0 +1,104 @@
+import "demoframe.pi"
+import "chatprofile.pi"
+import "json.pi"
+
+# These records are proposals to episodic memory, never library admissions.
+# Import happens before live_night constructs its real-memory consolidation
+# inputs. Only learn_g and the existing effort gate can create library words.
+skill discovery_ingest(st) -> Any {
+  if not profile_active() { return st }
+  let state = discovery_load()
+  let data = read_file(chat_data("demonstrations.txt"))
+  let episodes = {}
+  # Withdraw previously imported interpretations before rechecking the
+  # current journal. Other domains' memories are untouched.
+  for name in keys(st["episodes"]) {
+    if slice(name,0,5) != "chat:" { let episodes = put(episodes,name,st["episodes"][name]) }
+  }
+  let fields = ["taskdom","episode_age","episode_retrieved","task_tried","task_won"]
+  for field in fields {
+    let keep = {}
+    for name in keys(st[field]) {
+      if slice(name,0,5) != "chat:" { let keep = put(keep,name,st[field][name]) }
+    }
+    let st = put(st,field,keep)
+  }
+  let taskdom = st["taskdom"]
+  let seen = {}
+  let imported = 0
+  for pattern in sort(keys(state["library"])) {
+    if imported >= 32 { break }
+    let entry = state["library"][pattern]
+    let tree = entry["mind"]
+    if tree == null or not discovery_tree_ok(tree,0) { continue }
+    let examples = discovery_rows(data,pattern)
+    if len(examples) < 5 or len(examples) > 128 { continue }
+    if not verify(tree,examples,[],st["pre"]) { continue }
+    # Aliases of the same program do not manufacture two independent uses.
+    let identity = ser(tree)
+    if seen[identity] != null { continue }
+    let seen = put(seen,identity,true)
+    let name = "chat:" ++ pattern
+    let episodes = put(episodes,name,tree)
+    let taskdom = put(taskdom,name,"lists")
+    let st = put(st,"episode_age",put(st["episode_age"],name,0))
+    let st = put(st,"episode_retrieved",put(st["episode_retrieved"],name,0))
+    let st = put(st,"task_tried",put(st["task_tried"],name,1))
+    let st = put(st,"task_won",put(st["task_won"],name,1))
+    imported += 1
+  }
+  return put(put(put(st,"episodes",episodes),"taskdom",taskdom),"chat_imported",imported)
+}
+
+# Untrusted persisted trees cannot smuggle word references or unsupported
+# operations into the shared verifier. Bound depth before traversing them.
+skill discovery_tree_ok(t,depth) -> Any {
+  if depth > 16 or typeof(t) != "list" or len(t) < 2 { return false }
+  if t[0] == "q" { return len(t) == 2 and typeof(t[1]) == "int" and abs(t[1]) <= 1000000 }
+  if t[0] == "v" { return len(t) == 2 and t[1] == "x" }
+  if t[0] != "op" or len(t) != 3 or typeof(t[2]) != "list" { return false }
+  let arities = {"head":1,"last":1,"+":2,"-":2,"*":2,"<":2,"==":2,"ite":3}
+  let n = arities[t[1]]
+  if n == null or len(t[2]) != n { return false }
+  for a in t[2] { if not discovery_tree_ok(a,depth+1) { return false } }
+  return true
+}
+
+skill discovery_rows(data,pattern) -> Any {
+  let rows = []
+  if data == null { return rows }
+  for line in split(data,"\n") {
+    let r = split(line,"|")
+    if len(r) != 5 or r[4] != "end" or not contains(["answer","formula","instrument"],r[0]) { continue }
+    if r[0] == "instrument" and not discovery_source_current(r[2]) { continue }
+    let f = demo_frame(r[1])
+    let y = hm_number(r[3])
+    if f == null or f[0] != pattern or len(f[1]) != 2 or y == null { continue }
+    let item = [f[1],y]
+    if not contains(rows,item) { let rows = append(rows,item) }
+  }
+  return rows
+}
+
+# Instrument evidence is valid only for the exact table version measured.
+skill discovery_source_current(stamp) -> Any {
+  let parts = split(stamp,":")
+  if len(parts) != 2 or len(parts[0]) == 0 or len(parts[0]) > 80 { return false }
+  for c in chars(parts[0]) { if not contains("abcdefghijklmnopqrstuvwxyz0123456789-",c) { return false } }
+  let raw = read_file("examples/native/measurements/" ++ parts[0] ++ ".pair")
+  return raw != null and rt_sw_sha256_hex(raw) == parts[1]
+}
+
+# Latest complete snapshot. A truncated append cannot erase a committed state.
+skill discovery_load() -> Any {
+  let data = read_file(chat_data("cognition.txt"))
+  if data != null {
+    for line in reverse(split(data,"\n")) {
+      if len(line) >= 4 and slice(line,len(line)-4,len(line)) == "|end" {
+        let state = json_parse(slice(line,0,len(line)-4))
+        if typeof(state) == "map" and state["version"] == 1 { return state }
+      }
+    }
+  }
+  return {"version":1,"library":{},"pending":null,"policies":[],"policy":[],"generation":0}
+}

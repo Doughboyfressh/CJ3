@@ -1,0 +1,75 @@
+# Simulated two-input instruments use the same inventory/call interface as
+# existing measurement tools. The selector receives settings, never answers.
+skill pair_inventory() -> Any {
+  let folder = "examples/native/measurements/"
+  let files = listdir(folder)
+  let found = []
+  if files == null { return found }
+  for file in sort(files) {
+    if not ends(file,".pair") { continue }
+    let name = slice(file,0,len(file)-5)
+    let safe = len(name) > 0 and len(name) <= 80
+    for c in chars(name) { if not contains("abcdefghijklmnopqrstuvwxyz0123456789-",c) { let safe = false } }
+    if not safe { continue }
+    let raw = read_file(folder ++ file)
+    if raw == null { continue }
+    let lines = split(trim(raw),"\n")
+    let pattern = trim(lines[0])
+    let sample = demo_frame(demo_fill(pattern,[2,3]))
+    if sample == null or sample[0] != pattern or len(sample[1]) != 2 { continue }
+    let values = {}
+    let valid = true
+    for line in slice(lines,1,len(lines)) {
+      let cells = split(trim(line))
+      if len(cells) != 3 { let valid = false break }
+      let a = hm_number(cells[0])
+      let b = hm_number(cells[1])
+      let y = hm_number(cells[2])
+      if a == null or b == null or y == null or a < 0 or b < 0 { let valid = false break }
+      let key = cells[0] ++ " " ++ cells[1]
+      if values[key] != null { let valid = false break }
+      let values = put(values,key,y)
+    }
+    if not valid or len(keys(values)) == 0 or len(keys(values)) > 128 { continue }
+    let tool = {"id":"pair/" ++ name,"kind":"pair","input":pattern,"output":"observed integer","source":folder ++ file,"stamp":name ++ ":" ++ rt_sw_sha256_hex(raw),"settings":sort(keys(values)),"data":values,"read":instrument_measure}
+    let found = append(found,tool)
+  }
+  return found
+}
+
+skill pair_remember(tool,key,value) -> Any {
+  let xs = []
+  for n in split(key) { let xs = append(xs,hm_number(n)) }
+  let prompt = demo_fill(tool["input"],xs)
+  return rt_append_file(chat_data("demonstrations.txt"),"\ninstrument|" ++ prompt ++ "|" ++ tool["stamp"] ++ "|" ++ str(value) ++ "|end\n")
+}
+
+skill pair_select(settings,trees,rows) -> Any {
+  let chosen = null
+  let score = 0-1
+  for key in settings {
+    let xs = []
+    for n in split(key) { let xs = append(xs,hm_number(n)) }
+    let known = false
+    for row in rows { if row[0] == xs { let known = true } }
+    if known { continue }
+    let disagreement = len(cog_outputs(trees,xs))
+    if disagreement > score { let chosen = key let score = disagreement }
+  }
+  return chosen
+}
+
+skill pair_probe(pattern,trees,rows) -> Any {
+  let matches = []
+  for tool in pair_inventory() { if tool["input"] == pattern { let matches = append(matches,tool) } }
+  # Never arbitrarily choose between instruments that claim the same schema.
+  if len(matches) != 1 { return null }
+  let tool = matches[0]
+  let key = pair_select(tool["settings"],trees,rows)
+  if key == null { return null }
+  let value = instrument_call(tool,key)
+  if value == null or not pair_remember(tool,key,value) { return null }
+  let report = "Measured " ++ tool["id"] ++ " at " ++ key ++ ": " ++ str(value) ++ "."
+  do pi_report_append("cognition: " ++ report ++ " source " ++ tool["source"] ++ ".\n")
+  return report
+}

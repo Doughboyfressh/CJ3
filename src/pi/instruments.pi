@@ -21,6 +21,7 @@ skill instrument_bench(data,trace) -> Any {
 
 skill instrument_inventory() -> Any {
   let found = []
+  for tool in pair_inventory() { let found = append(found,[tool,null]) }
   for device in measure_inventory() { let found = append(found,[device["tool"],device]) }
   let files = listdir("examples/native/benches")
   if files != null {
@@ -48,6 +49,12 @@ skill chat_instrument(line) -> Any {
     let names = append(names,tool["id"] ++ ": " ++ tool["input"] ++ " -> " ++ tool["output"])
     if list or tool["id"] != trim(parts[0]) { continue }
     let input = join(split(trim(parts[1]))," ")
+    if tool["kind"] == "pair" {
+      let value = instrument_call(tool,input)
+      if value == null { return "Unavailable setting. Available settings: " ++ join(tool["settings"],", ") }
+      if not pair_remember(tool,input,value) { return "Measured, but could not save the observation." }
+      return input ++ " -> " ++ str(value) ++ "\nsource: " ++ tool["source"]
+    }
     if tool["kind"] == "measurement" {
       let value = instrument_call(tool,input)
       if value == null { return "Unavailable setting. Available settings: " ++ join(tool["settings"],", ") }

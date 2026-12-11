@@ -1,20 +1,8 @@
+import "cognition.pi"
+
 # Keep the words as constraints, and bind each integer by position.
 # Preserve punctuation, signs and units; decline unsupported token forms.
-skill demo_frame(text) -> Any {
-  let words = []
-  let args = []
-  for word in split(text) {
-    let n = hm_number(word)
-    if n != null and n >= 0 {
-      if len(args) == 3 { return null }
-      let word = ["@a","@b","@c"][len(args)]
-      let args = append(args,n)
-    } else if not hm_word(word) { return null }
-    let words = append(words,word)
-  }
-  if len(args) < 2 or len(words) <= len(args) { return null }
-  return [join(words," "),args]
-}
+import "demoframe.pi"
 
 skill demo_template(expr,args) -> Any {
   let tokens = poly_tokens(expr)
@@ -62,7 +50,8 @@ skill demo_candidates(rows,frame) -> Any {
   let observations = {}
   let formulas = {}
   for row in rows {
-    if len(row) != 5 or row[4] != "end" or not contains(["formula","answer"],row[0]) { continue }
+    if len(row) != 5 or row[4] != "end" or not contains(["formula","answer","instrument"],row[0]) { continue }
+    if row[0] == "instrument" and not discovery_source_current(row[2]) { continue }
     let input = demo_frame(row[1])
     if input == null or len(input[1]) != len(args) { continue }
     let name = input[0]
@@ -167,22 +156,34 @@ skill chat_demonstration(st,text) -> Any {
       if answer == null { return ["That calculation is undefined.",st,false] }
     }
     if not rt_append_file(path,"\n" ++ join([kind,prompt,code,answer,"end"],"|") ++ "\n") { return ["Could not save the demonstration.",st,false] }
+    let predicted = st["cog_prediction"]
+    if predicted != null and predicted[0] == frame[0] and predicted[1] == frame[1] {
+      let st = neuron_observe(st,if str(predicted[2]) == answer { 0 } else { 1 })
+      let st = put(st,"cog_prediction",null)
+    }
     return ["Recorded the example with result " ++ answer ++ ".",st,false]
   }
   let data = read_file(path)
-  if data == null { return null }
+  if data == null { return cog_answer(st,prompt,frame) }
   let cache = st["demo_cache"]
+  # The table can change without a journal append. Recheck source stamps
+  # before reusing a flat calculation, just as discovery rechecks its rules.
+  if contains(data,"instrument|") { let cache = null }
   if cache == null or cache[0] != data { let cache = [data,{}] }
   let candidates = cache[1][frame[0]]
   if candidates == null {
     let rows = []
     for line in split(data,"\n") { let rows = append(rows,split(line,"|")) }
     let candidates = demo_candidates(rows,frame)
-    if candidates == null { return null }
+    if candidates == null { return cog_answer(st,prompt,frame) }
     let st = put(st,"demo_cache",[data,put(cache[1],frame[0],candidates)])
   }
   let outputs = demo_outputs(candidates,frame[1])
-  if len(outputs) == 0 { return ["My learned calculations do not fit all the examples.",st,false] }
+  if len(outputs) == 0 {
+    let discovered = cog_answer(st,prompt,frame)
+    if discovered != null { return discovered }
+    return ["My learned calculations do not fit all the examples.",st,false]
+  }
   if len(outputs) == 1 {
     return [if outputs[0] == null { "The learned calculation is undefined for these inputs." } else { outputs[0] },st,false]
   }

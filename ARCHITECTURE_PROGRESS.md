@@ -1,0 +1,298 @@
+# Integrated architecture continuation
+
+Resumed from `d0fa584` on `pi/adaptive-prediction`. The previous chat's
+unpublished continuation was unavailable. The standalone representation
+experiment in `c945253` remains an initial research fixture.
+
+`src/pi/cognition.pi` now participates in ordinary native chat through
+`demonstrations.pi` and `chatlessons.pi`. It uses the existing demonstration
+journal, profile, Mind evaluator, independent Pi-in-Pi verifier, shared
+Softwell prediction feedback, and `what did you learn?` report. There is no
+Python learner or separate model service in the runtime.
+
+Chat discoveries now enter Mind's actual nightly consolidation as verified
+episodes. The existing use, compression, and practice-effort gates decide
+whether they become library words. The Softwell driver publishes accepted
+words with the gate's actual certificates. Chat can inline supported words
+from its saved nightly vocabulary as candidates for new discoveries; those
+candidates must pass the new task's evidence and independent verifier.
+
+## Eight-stage goal and current evidence
+
+| Stage | Integrated mechanism | Remaining requirement |
+| --- | --- | --- |
+| 1. Evolving neurons | Existing shared/specialized Softwell predictor receives actual discovered-program prediction feedback. | General neuron function/rule/connection invention is unproven. Adaptive routing retains its session trial. |
+| 2. Expandable mathematics | Pi generates comparison predicates and conditional specialist bodies when flat/composed rules fail. | Finite predicate search is not arbitrary concept or mathematics invention. |
+| 3. Executable knowledge | Discoveries compile to Mind trees, pass verification, persist, and enter nightly word learning through its actual effort gate. Supported nightly words return to chat as compositional candidates. | Transfer is restricted to the supported two-input integer grammar; broad skill composition remains open. |
+| 4. Autonomous curiosity | Ordinary unresolved questions select and read compatible local simulated instruments, journal observations, and resume the request automatically. Without a unique tool, Pi can ask for a distinguishing observation. | Instrument schemas are exact, local, and bounded; open-ended experiment design remains open. |
+| 5. Internal universe | Competing programs simulate outputs to select observations; Imagine executes a verified program without creating evidence. | This is a bounded numeric world, not general causal simulation. |
+| 6. Algorithm invention | Pi synthesizes executable arithmetic inverse routines from verified-program traces. Those routines derive unknown parameters in new tasks, pass independent checks, and improve coverage under equal candidate caps. | The inverse-search scaffold, operator grammar, and promotion curriculum are supplied by us. This is bounded procedure synthesis, not general invention of learning algorithms. |
+| 7. Recursive self-improvement | Successive inverse-search generations inherit earlier routines and must solve additional selection tasks without losing previous successes. Tests freeze two generations, check new families, and restore the discovery/replay checkpoint on rollback. | The generator does not redesign itself or neuron connections. The checked changes concern a small solver, not general recursive architectural improvement. |
+| 8. Unified cognition | Discovery, instruments, clarification, Mind verification, nightly word learning, prediction feedback, explanation and simulation share the runtime/profile. Host and Softwell now use one verified episode-restoration routine, preserving programs and learning records across restart. | The physical storage backends, scheduler checkpoints and architecture-wide rollback remain separate; broad cross-domain transfer is unfinished. |
+
+These are bounded engineering mechanisms. The eight research goals are not
+marked complete. General or superhuman intelligence is not established.
+
+## Try ordinary chat
+
+Start `./pi` and enter:
+
+```
+Example: pack 2 crates with 3 extras => 15
+Example: pack 3 crates with 4 extras => 28
+Example: pack 4 crates with 2 extras => 12
+Example: pack 5 crates with 3 extras => 24
+Example: pack 6 crates with 4 extras => 40
+Example: pack 7 crates with 2 extras => 18
+pack 11 crates with 7 extras?
+Why?
+Imagine: pack 9 crates with 6 extras
+What did you learn?
+```
+
+Prediction: 126 from `(a+b)*b`; simulated prediction: 90. After restarting,
+`pack 13 crates with 8 extras?` returns 168. An actual answer to a previous
+prediction trains the shared surprise unit. `Cognition status` reports
+verified programs and replay generation. `Rollback cognition` restores the
+previous replay procedure without deleting observations or programs.
+
+The checkout includes `examples/native/measurements/packing.pair`, a simulated
+instrument for the same wording. In a fresh profile, simply asking
+`pack 11 crates with 7 extras?` makes Pi select available settings, measure,
+learn, and answer 126. The queried setting and the restart test setting
+`13 8` are absent from the table. This tests inference beyond direct lookup,
+not measurements of real crates. `List instruments` lists it as `pair/packing`;
+`Read instrument pair/packing | 2 3` uses the same observation path.
+
+A `.pair` file's first line is the exact two-slot wording, for example
+`pack @a crates with @b extras`. Remaining lines are integer `a b output`
+records. Place files in `examples/native/measurements/`; use lowercase letters,
+digits, or hyphens for the basename. The autonomous selector sees available
+settings and candidate predictions, not their answers. Each request permits
+at most eight readings. Multiple instruments claiming the same wording do
+not trigger an arbitrary automatic choice.
+
+`Sleep` runs the existing native Mind night cycle with the profile. Current
+discoveries are reverified against current observations before import.
+Identical program aliases count once, and invalid interpretations are
+removed from the live episode database on reconciliation, including after
+restart. Existing mathematical library words remain reusable proposals;
+withdrawal of an interpretation does not erase previously learned operations.
+The host night saves `pi_vocab.txt`; supported acyclic list-to-integer words
+can then help discover a fresh conversational rule. The Softwell driver uses
+its existing registry. These are two existing persistence paths sharing the
+same night implementation, not a claim that they are one storage backend.
+Both now restore saved episodes through `mindmemory.pi`, and the ordinary
+`Sleep` entry point enables episode input as well as output.
+
+## Evidence and bounds
+
+The learner accepts two nonnegative integer inputs through existing example
+phrasing. It searches addition, subtraction, multiplication, small constants,
+composition with retained bodies, and generated comparison/conditional trees.
+Limits: 128 distinct examples per task, 32 retained programs, eight replay
+guards, and 16 candidate explanations. Failed search abstains.
+The inverse extension can derive a new integer constant instead of requiring
+it to occur in the original small constant set. A discovery request has a
+shared cap of 8192 candidates across forward and inverse search. Incomplete
+tiers abstain instead of treating a truncated set of explanations as complete.
+Nightly reuse admits at most 32 supported bodies to the candidate pool, with
+bounded depth and size; cyclic and unsupported words are ignored.
+
+At least five examples are required. Selection reserves the last two;
+conditional branches each require two training cases and a validation case.
+Validation participates in selection: it is not an untouched final benchmark.
+Mind's existing independent `verify` checks the compiled trees. The external
+integration tests supply new final inputs only after training.
+
+Cached programs are checked against current observations; contradictions
+invalidate reuse. Simulated answers never become labels. Complete-record
+journal delimiters protect against truncated appends. Replay admission counts
+actual candidate attempts on retained tasks, not wall time or fresh-task
+learning. Novel tasks retain competing explanations regardless of replay
+policy. Rollback affects the replay procedure, not all Pi architecture.
+Instrument observations include a SHA-256 fingerprint of the measured table.
+Changing or removing the table invalidates those observations on the next
+read, so a saved rule cannot silently retain stale instrument evidence.
+
+```
+./build.sh examples/native/chat.pi out/chat
+python3 tools/test_cognition.py out/chat
+python3 tools/test_neuron_evolution.py out/chat
+out/pic examples/native/discoverynight.pi out/discoverynight
+python3 tools/test_discovery_night.py out/chat out/discoverynight
+```
+
+The cognition integration tests cover compound discovery and reuse;
+generated context and invalidation; retained-program composition; saved
+questions; real-answer resumption; two replay generations, retention and
+rollback; truncated checkpoints; contradictory observations; and routing
+answers to the correct pending lesson. They also check
+explanations, simulation separation, shared feedback and reporting.
+They also cover autonomous instrument learning, contradictions shared with flat
+calculations, source changes, ambiguous
+bindings, reading budgets, manual reads, and rejection of cyclic words.
+The nightly tests exercise the actual gate and registry, alias deduplication,
+counterexample withdrawal, the normal practice curriculum, and a new-task
+vocabulary ablation after restart. Test drivers require an isolated profile
+marker and never provide synthetic admission certificates.
+The Linux full suite includes them. Windows runtime is not locally verified.
+
+The current focused runs include 15 cognition, seven learning-procedure,
+five nightly integration, and nine verified-memory tests. The normal practice curriculum admitted one word from three distinct
+chat-discovered programs, with three probe records. The controlled gate test
+admitted a reusable `(head + last) * last` operation. A fresh task requiring
+`(a+b)*b+a` fails with that vocabulary removed and succeeds with it restored,
+including a new input after restart. A separate run of the native `mind`
+entry point used by `Sleep`, with an active profile and a one-night genome,
+also admitted that operation and saved all three chat episodes.
+
+Local validation on December 11, 2026: `./test.sh` passed the compiler
+fixpoint, all 64 golden programs, the existing native dialogue integration,
+15 cognition tests, seven learning-procedure tests, five nightly integration
+tests, nine verified-memory tests, eight neuron tests, and seven representation tests: 51 focused tests
+in total. The suite reported the pre-existing compiler
+seeds as stale; they were not reseeded. Windows execution was not verified.
+
+## Generated learning procedures
+
+`src/pi/learningprocedures.pi` runs automatically after an ordinary discovery
+is verified. It extracts arithmetic traces from that program, then searches
+small expression trees for routines that recover one operand from the result
+and the other operand. These derived traces are mathematical experiments;
+they never enter the observation journal. No answer program is copied into
+an inverse routine.
+
+Proposals pass Pi-in-Pi verification on separate identities, including negative
+values and zero. The producer cannot use those check samples. The search
+scaffold then executes admitted bodies through Mind to infer an unknown
+integer parameter from new training examples. Division by zero and
+nonintegral inverses abstain. The resulting answer program still has to fit
+all current observations and pass the existing independent verifier.
+
+Promotion uses six task families outside the traces used to propose the
+routine. Each trial changes their constants. Baseline and candidate have the
+same 8192-candidate limit per task and the same primitive pool, without the
+profile's saved answer programs or nightly vocabulary. The learner sees six
+training examples; separate final inputs determine whether a task was solved.
+These final inputs participate in promotion, so they are **selection data**.
+The gate requires a strict gain in solved tasks, no lost task, and successful
+rechecks of retained programs. Candidate count is not wall time or total
+instruction cost; this is not a demonstrated compute-efficiency result.
+
+Observed promotion sequence from the ordinary packing and shipping examples:
+
+| Generation | Generated inverse body | Selection successes before → after | Candidates before → after, summed over six tasks |
+| --- | --- | --- | --- |
+| 1 | result divided by sibling | 0 → 3 | 12000 → 15744 |
+| 2 | result minus sibling | 3 → 6 | 15744 → 14880 |
+
+Each row is its own trial; parameters change between trials. After freezing
+the resulting routines, external tests supply three nested families absent
+from the promotion curriculum: `19*a+b`, `(a+23)*b`, and `31*b+a`. They verify
+new inputs after restart. The first-generation solver cannot solve the first
+family under the same search design; the second can. A separate test composes
+inverse search with a retained conditional program. This is evidence of
+transfer within a small arithmetic grammar, not unrestricted algorithm invention.
+
+After learning the packing example above, teach the shipping examples to
+obtain the second generation:
+
+```
+Example: ship 2 pallets with 3 bundles => 17
+Example: ship 3 pallets with 4 bundles => 31
+Example: ship 4 pallets with 2 bundles => 16
+Example: ship 5 pallets with 3 bundles => 29
+Example: ship 6 pallets with 4 bundles => 46
+Example: ship 7 pallets with 2 bundles => 25
+ship 11 pallets with 7 bundles?
+Search procedures
+What did you learn?
+```
+
+`Search procedures` shows the generated bodies, and `Cognition status` reports
+the solver generation separately from the older replay generation.
+`Rollback search` restores the prior inverse routines, discovery library,
+replay procedure and replay history; it clears the pending discovery and
+in-memory prediction. Observations remain available. Rejected and rolled-back
+proposals remain recorded so the same generation is not immediately promoted
+again. This rollback does not rewind unrelated profile changes or the native
+nightly/Softwell stores. `Rollback cognition` retains its existing narrower
+meaning of restoring the replay procedure.
+
+Focused validation:
+
+```
+out/pic examples/native/chat.pi out/chat
+out/pic examples/native/procedurecheck.pi out/procedurecheck
+python3 tools/test_learning_procedures.py out/chat out/procedurecheck
+```
+
+The tests cover two successive generations, fixed budgets, incorrect inverse
+rejection, independent final families, retained conditional composition,
+singular initial examples, contradictory evidence, restart, rollback, and
+separation of mathematical experiments from observations. All seven passed
+in the full Linux suite recorded above.
+
+## Verified memory across restart
+
+The host life previously had an episode-loading mechanism, but ordinary
+profile-based `Sleep` only enabled its output file. The Softwell driver saved
+episodes to its database but rebuilt its next active state without them.
+Both entry points now use the same `memory_restore` implementation.
+
+Restoration checks program structure and word dependencies before evaluation.
+A cyclic or structurally invalid vocabulary fails before the next learning
+step. A saved task program must pass the independent verifier against the
+current task's training, held, and extra inputs. Tasks outside the selected
+half-curriculum can still be checked against the full current curriculum.
+Chat memories require a current discovery entry and consistent current
+observations, including instrument-source fingerprints. Unknown tasks and
+unverifiable generated dreams do not become active real memories.
+
+Accepted records restore the program, domain, attempts, successes, age and
+retrieval count. Domain attempt/success totals are reconstructed from accepted episodes without
+double-counting duplicate records; the latest record for a name wins. Current
+task signatures are recomputed. Replay traces start after restoration and
+therefore describe the actual initial vocabulary and memories.
+
+Host checkpoint writes stage the full text, read it back, and then replace
+the destination. Vocabulary is committed before episodes, including during
+the day, to preserve word references if the process stops between writes.
+Incomplete trailing legacy episode records are ignored. A failed replacement
+leaves the previous destination intact. These changes protect against partial
+process writes; they are not a cross-file transaction, a multi-writer lock,
+or a power-loss durability guarantee.
+
+The tests compare host restoration with a fresh process that loads an actual
+saved Softwell image. Both recover identical verified state and continue
+without re-solving an already learned task. Additional checks cover stale
+answers, malformed metadata, changed observations, missing/cyclic word
+dependencies, fold accumulator scope, inactive curriculum tasks, duplicate records, incomplete tails, failed checkpoint
+replacement, and the ordinary native `Sleep` entry point. The nightly test
+also rebuilds a driver after real word admission and restores the episodes
+that refer to its learned library.
+
+```
+out/pic examples/native/memorycheck.pi out/memorycheck
+out/pic examples/native/mind.pi out/memory-mind
+python3 tools/test_mind_memory.py out/memorycheck out/chat out/memory-mind
+```
+
+This closes an episode-retention gap. It does not unify the two physical
+stores or restore every scheduler, dream, optimizer, or search state.
+The full Linux suite passed: compiler fixpoint, all 64 golden programs,
+51 focused tests, and existing dialogue integration. This includes nine
+verified-memory tests and the newly added nightly driver-rebuild check.
+
+## Next research gates
+
+1. Generate changes to the learning scaffold itself, with broader operator
+   and task families and equal measured instruction or time budgets.
+2. Evaluate further generations on independent domains and extend rollback
+   across all affected host and Softwell state.
+3. Demonstrate cross-domain conversation using those same discoveries.
+4. Extend neuron function and connection evolution beyond the existing
+   specialization/merge mechanism, with held-out retention checks.
+5. Extend the shared verified-restoration path into a single transactional
+   host/Softwell checkpoint, including scheduling and rollback state.

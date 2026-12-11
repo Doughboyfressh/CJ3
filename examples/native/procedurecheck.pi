@@ -1,0 +1,20 @@
+# Test-only calls into the production learner; no profile writes or scores
+# injected into promotion. Exercise budget exhaustion and independent refusal.
+import "chatentry.pi"
+
+skill main() -> Any {
+  let rows = []
+  for x in [[2,3],[3,4],[4,2],[5,3],[6,4],[7,2]] { let rows = append(rows,[x,x[0]+x[1]+11]) }
+  let samples = [[[9,2],7],[[13,4],9],[[19,6],13]]
+  let rules = {}
+  for rule in solver_propose(samples) {
+    if solver_check_rule("+:0",rule) { let rules = put(rules,"+:0",rule) break }
+  }
+  let runs = []
+  for cap in [0,1,79,80,81,8192] {
+    let run = solver_run(rows,solver_base_pool(),rules,cap)
+    let runs = append(runs,{"cap":cap,"effort":run[1],"found":len(run[0])})
+  }
+  let bad = ["+",["v",0],["k",1]]
+  return json_text({"runs":runs,"rules":rules,"bad_inverse_accepted":solver_check_rule("*:0",bad)})
+}

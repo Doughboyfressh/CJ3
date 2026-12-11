@@ -75,6 +75,29 @@ Keep one Pi. [Mind](src/pi/mindcore.pi) learns and reuses programs. [Softwell](s
 
 ### Proposed mathematics
 
+Implementation checkpoint: [architecture continuation](ARCHITECTURE_PROGRESS.md).
+Ordinary numeric demonstrations now drive bounded compound/conditional program
+discovery, persistent reuse, clarification, and hypothetical execution through
+the existing chat profile and Mind evaluator/verifier. Compatible local
+simulated instruments can supply missing observations automatically. Verified
+discoveries feed the real nightly learning gate, and supported nightly words
+return to chat as candidates for new compound rules. The checkpoint maps
+each stage to implemented mechanisms and remaining research gates; the entire
+research roadmap is not yet achieved.
+
+Verified discoveries also seed bounded synthesis of arithmetic inverse
+routines. Once promoted, these routines help learn new constants and nested
+rules from observations. Say `Search procedures` to inspect them or
+`Rollback search` to restore their prior discovery/replay checkpoint. The
+[checkpoint](ARCHITECTURE_PROGRESS.md#generated-learning-procedures) records
+two tested generations, fresh-family checks, and the limits of this result.
+
+`Sleep` now reloads verified episodes from the active profile. The Softwell
+driver uses the same restoration checks, retaining programs, attempt/success
+counts, age and retrieval history. Current tasks and observations can reject
+stale memories. Host checkpoint writes stage and verify each file before
+replacement. See [restart behavior and limits](ARCHITECTURE_PROGRESS.md#verified-memory-across-restart).
+
 A candidate neuron is $N_i=(S_i,M_i,F_i,L_i,C_i)$, with state, memory, executable function, learning rule and connections. A change to any component is a proposal. Start with a fixed update rule so the effect of changing the connections can be measured separately.
 
 **Representation.** Extend the current representation by one feature, $S_{t+1}=S_t \oplus \phi^*$. Rank candidate features by
@@ -124,6 +147,14 @@ tables, with their input controls or units and their output. For example,
 A direct reading enters the same observation memory that planning and estimation
 consult on later turns and after restart. Adding a supported instrument file
 makes it discoverable on the next request.
+
+Two-input simulated tables use `.pair` files in `examples/native/measurements/`.
+The supplied `pair/packing` instrument can be investigated just by asking
+`pack 11 crates with 7 extras?`: Pi measures available settings, learns a
+program, and predicts the unlisted setting. Reads use the shared observation
+journal, are limited to eight per request, and are invalidated if the source
+table changes. See [the architecture checkpoint](ARCHITECTURE_PROGRESS.md)
+for the file format and measured limits.
 
 ## Learning from numeric demonstrations
 
@@ -457,6 +488,32 @@ The extra experiment discovers `plan press press`. For a switch that always
 returns 0, the extra experiment costs one reply without finding a plan.
 This estimate tracks recent prediction errors; its value is not a calibrated
 probability for a new domain.
+
+### Evolving the prediction unit
+
+Stage 1 is an experiment in choosing between shared and specialized predictions. The [native implementation](src/pi/chatneuron.pi) keeps the original estimate and two candidates, one for curve errors and one for planner errors. The three numbers occupy 24 bytes on the same Softwell page, up from 8. Pi also keeps counters in the session. Each new curve or plan observation adds a domain tag on a separate line before its bit in `chat_neuron.log`. Older builds can read the bits. Existing untagged history, inventory and repair feedback train only the shared unit.
+
+| Chat command | Effect |
+| --- | --- |
+| `Neuron status` | Show the original shared estimate. |
+| `Neuron evolution` | Show the proposed routing, candidate estimates, split and merge counts, and average squared prediction errors in millionths. Lower error is better. |
+| `Neuron trial on` | Use the proposed routing for this conversation's curve checks and optional planner probes. The feedback remains in the profile. |
+| `Neuron trial off` | Immediately use the shared estimate again. This is also the default on every restart. |
+
+Pi scores each tagged bit using the estimates from before that observation. It keeps training all three estimates in the background. Every 16 tagged observations it checks whether each source has at least four examples and each candidate reduces its own mean squared error by more than 1/16 relative to the shared unit. Two consecutive qualifying blocks enable separate predictions starting on the next observation. While split, one block with insufficient coverage or either gain at or below 1/64 restores shared predictions and resets the candidates to the parent. These thresholds and source labels are hand chosen. The trial changes which estimate controls a check. It never changes the verifier.
+
+**First results.** The first design split on noise in 24 of 100 development streams. Requiring two qualifying blocks reduced that to zero. The table uses fresh seeds 100–199, with 100 synthetic streams per row and 256 observations per stream. The source order is random. The rates give the probability of a surprise for curves and plans. Each column reports mean squared error on the same observations, including the initial learning period.
+
+| Surprise rates | Shared | Adaptive | Always separate | Adaptive wins / ties / losses vs shared |
+| --- | ---: | ---: | ---: | ---: |
+| 90% and 10% | 0.286029 | 0.162719 | 0.105757 | 100 / 0 / 0 |
+| 75% and 25% | 0.285961 | 0.280205 | 0.216165 | 54 / 36 / 10 |
+| 50% and 50% | 0.285024 | 0.285024 | 0.284952 | 0 / 100 / 0 |
+| 90% and 10%, then both 50% halfway through | 0.285394 | 0.238706 | 0.200308 | 99 / 0 / 1 |
+
+The adaptive unit never split on the 100 fresh noise streams. **Permanently separate predictors had lower average error in all four conditions.** The extra delay before a split has a cost. The shared unit remains the default. These tests measure error prediction, and leave open whether switching improves task completion, preserves useful transfer or saves questions in real conversations.
+
+To reproduce on Linux, run `./build.sh examples/native/chat.pi` then `python3 tools/test_neuron_evolution.py out/chat`. On Windows use `build.cmd examples\native\chat.pi` then `python tools\test_neuron_evolution.py out\chat.exe`. The [tests](tools/test_neuron_evolution.py) use temporary profiles. They also exercise live chat feedback, restart, rollback, partial logs and both decision paths.
 
 ### Repair history in chat
 

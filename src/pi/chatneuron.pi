@@ -1,41 +1,144 @@
 import "chatprofile.pi"
-# One scalar recurrent state, shared across prediction domains. A surprise
-# has target 1, agreement has target 0. Updates and gating use fixed point.
+
+# Every stream still trains the original scalar. Two candidate estimates live
+# on its Softwell page, at byte offsets 8 (curve) and 16 (plan).
 skill neuron_update(value,error) -> Any {
   return (3*value + 1024*error + 2) // 4
 }
 
+skill neuron_offset(domain) -> Any {
+  if domain == "curve" { return 8 }
+  if domain == "plan" { return 16 }
+  return 0
+}
+
+skill neuron_stats() -> Any {
+  return {"split":false,"pending":false,"splits":0,"merges":0,"n":0,"shared":0,"adaptive":0,
+          "curve":[0,0],"plan":[0,0]}
+}
+
+# Each domain tracks [observations, shared squared loss - local squared loss]
+# in the current block. Require both to benefit, with a smaller margin to
+# stay split. All losses are in units of 1/1024^2.
+skill neuron_wins(pair,margin) -> Any {
+  return pair[0] >= 4 and pair[1] > pair[0]*margin
+}
+
+skill neuron_step(slot,stats,domain,error) -> Any {
+  let shared = int(rt_sw_ssd_real(slot,0))
+  let next = neuron_update(shared,error)
+  do rt_sw_ssd_put(slot,0,next)
+  let offset = neuron_offset(domain)
+  if offset == 0 { return stats }
+
+  # Score the predictions made BEFORE this observation. A decision made
+  # at a block boundary can only affect subsequent observations.
+  let local = int(rt_sw_ssd_real(slot,offset))
+  let a = shared - 1024*error
+  let b = local - 1024*error
+  let used = if stats["split"] { b } else { a }
+  let pair = stats[domain]
+  let stats = put(stats,domain,[pair[0]+1,pair[1]+a*a-b*b])
+  let stats = put(stats,"shared",stats["shared"]+a*a)
+  let stats = put(stats,"adaptive",stats["adaptive"]+used*used)
+  let stats = put(stats,"n",stats["n"]+1)
+  do rt_sw_ssd_put(slot,offset,neuron_update(local,error))
+  if stats["n"] % 16 != 0 { return stats }
+
+  # Require a mean gain above 1/16 to split, above 1/64 to retain it.
+  let margin = if stats["split"] { 16384 } else { 65536 }
+  let win = neuron_wins(stats["curve"],margin) and neuron_wins(stats["plan"],margin)
+  # A single lucky block can reward noise. Confirm on the next disjoint
+  # block before splitting. One weak block is enough to revert.
+  let separate = win and (stats["split"] or stats["pending"])
+  let stats = put(stats,"pending",win and not separate)
+  if separate != stats["split"] {
+    let key = if separate { "splits" } else { "merges" }
+    let stats = put(stats,key,stats[key]+1)
+    let stats = put(stats,"split",separate)
+    if not separate {
+      # Discard the old specialists. Keep the continuously trained parent.
+      do rt_sw_ssd_put(slot,8,next)
+      do rt_sw_ssd_put(slot,16,next)
+    }
+  }
+  return put(put(stats,"curve",[0,0]),"plan",[0,0])
+}
+
 skill neuron_start(st) -> Any {
   if st["neuron_slot"] != null { return st }
-  let slot = rt_sw_ssd_alloc(8)
-  let value = 512
+  let slot = rt_sw_ssd_alloc(24)
+  let st = put(st,"neuron_slot",slot)
+  if slot < 0 { return st }
+  for offset in [0,8,16] { do rt_sw_ssd_put(slot,offset,512) }
+  let stats = neuron_stats()
   let log = read_file(chat_data("chat_neuron.log"))
   if log != null {
+    # A tag belongs only to the immediately following bit. Older builds
+    # ignore tag lines and still reconstruct exactly the same shared unit.
+    let domain = ""
     for row in split(log,"\n") {
-      if row == "0" or row == "1" { let value = neuron_update(value,int(row)) }
+      if row == "0" or row == "1" {
+        let m = mark()
+        let stats = release(m,neuron_step(slot,stats,domain,int(row)))
+      }
+      let domain = if row == "@curve" { "curve" } else if row == "@plan" { "plan" } else { "" }
+    }
+    # Separate the next append from an unfinished row or an orphan tag.
+    if domain != "" or (len(log) > 0 and slice(log,len(log)-1,len(log)) != "\n") {
+      let st = put(st,"neuron_partial",true)
     }
   }
-  if slot >= 0 { do rt_sw_ssd_put(slot,0,value) }
-  return put(st,"neuron_slot",slot)
+  return put(st,"neuron_stats",stats)
 }
 
-skill neuron_observe(st,error) -> Any {
+skill neuron_feedback(st,domain,error) -> Any {
   let slot = st["neuron_slot"]
-  if slot >= 0 {
-    let value = int(rt_sw_ssd_real(slot,0))
-    do rt_sw_ssd_put(slot,0,neuron_update(value,error))
-    if not rt_append_file(chat_data("chat_neuron.log"),str(error) ++ "\n") {
-      return put(st,"neuron_unsaved",true)
-    }
+  if slot < 0 { return st }
+  let stats = neuron_step(slot,st["neuron_stats"],domain,error)
+  let st = put(st,"neuron_stats",stats)
+  let tag = if neuron_offset(domain) == 0 { "" } else { "@" ++ domain ++ "\n" }
+  if st["neuron_partial"] { let tag = "\n" ++ tag }
+  if not rt_append_file(chat_data("chat_neuron.log"),tag ++ str(error) ++ "\n") {
+    return put(put(st,"neuron_unsaved",true),"neuron_partial",true)
   }
-  return st
+  return put(st,"neuron_partial",false)
 }
 
-skill neuron_gate(st) -> Any {
+# Inventory and repair feedback has no curve or plan label.
+skill neuron_observe(st,error) -> Any { return neuron_feedback(st,"",error) }
+
+skill neuron_domain_gate(st,domain) -> Any {
   let slot = st["neuron_slot"]
   if slot < 0 { return false }
+  let offset = 0
+  if st["neuron_trial"] and st["neuron_stats"]["split"] { let offset = neuron_offset(domain) }
   let before = rt_sw_pg()
-  let value = int(rt_sw_ssd_real(slot,0))
+  let value = int(rt_sw_ssd_real(slot,offset))
   # A cold 1024-cycle Softwell page read adds 1/8 to the probe threshold.
   return value > 512 + (rt_sw_pg()-before) // 8
+}
+
+skill neuron_gate(st) -> Any { return neuron_domain_gate(st,"") }
+
+# Divide before multiplying by a million so large histories do not overflow.
+skill neuron_mse(total,n) -> Any {
+  let d = 1024*1024
+  return (total//n*1000000 + (total%n)*1000000//n)//d
+}
+
+skill neuron_report(st) -> Any {
+  let slot = st["neuron_slot"]
+  if slot < 0 { return "Shared unit unavailable: Softwell SSD is full." }
+  let s = st["neuron_stats"]
+  let mode = if s["split"] { "split" } else { "shared" }
+  let trial = if st["neuron_trial"] { "on" } else { "off" }
+  let note = if st["neuron_unsaved"] { " Some feedback is session-only." } else { "" }
+  let loss = "No tagged observations yet."
+  if s["n"] > 0 {
+    let loss = "Mean squared error (millionths), shared " ++ str(neuron_mse(s["shared"],s["n"])) ++ ", adaptive " ++ str(neuron_mse(s["adaptive"],s["n"])) ++ "."
+  }
+  return "Adaptive predictor " ++ mode ++ ". Session trial " ++ trial ++ ".\n" ++
+    "Candidates out of 1024, curve " ++ str(int(rt_sw_ssd_real(slot,8))) ++ ", plan " ++ str(int(rt_sw_ssd_real(slot,16))) ++ ".\n" ++
+    "Tagged observations " ++ str(s["n"]) ++ ", splits " ++ str(s["splits"]) ++ ", merges " ++ str(s["merges"]) ++ ".\n" ++ loss ++ note
 }

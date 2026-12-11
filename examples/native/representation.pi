@@ -1,0 +1,16 @@
+import "../../src/pi/representation.pi"
+import "../../src/pi/json.pi"
+
+# JSON lines allow the external evaluator to keep final answers out of selection.
+skill main() -> Any {
+  let request = json_parse(input())
+  if request["action"] == "fit" {
+    return json_text(rep_select(request["train"],request["validation"],request["width"]))
+  }
+  if request["action"] == "predict" {
+    let answers = []
+    for row in request["rows"] { let answers = append(answers,rep_predict(request["model"],row)) }
+    return json_text(answers)
+  }
+  return "null"
+}

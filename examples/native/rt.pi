@@ -20,8 +20,11 @@ skill rt_init() -> Any {
   let heap = wcall("VirtualAlloc", 0, reserve, 8192, 4)
   if heap == 0 { do wcall("ExitProcess", 3) }
   if wcall("VirtualAlloc", heap, 268435456, 4096, 4) == 0 { do wcall("ExitProcess", 3) }
-  do poke(gaddr(0), heap)
-  do poke(gaddr(3), heap)
+  # The word before the usable heap records the latest region boundary.
+  # A list allocated before it cannot extend into the space after it.
+  do poke(heap, heap + 8)
+  do poke(gaddr(0), heap + 8)
+  do poke(gaddr(3), heap + 8)
   do poke(gaddr(6), heap + 268435456)
   do poke(gaddr(7), heap + reserve)
   do poke(gaddr(1), wcall("GetStdHandle", 0 - 11))
@@ -314,13 +317,23 @@ skill rt_put(m, key, val) -> Any {
   return r
 }
 
+# Exclusive ownership alone cannot justify storing a younger object in
+# an older one. Release skips objects below the mark and would miss the
+# newly installed reference. With nested marks, the value can fall between
+# an outer mark and the latest one. Protect all pointers newer than the
+# owner when the owner predates the latest possible boundary.
+skill rt_crosses_mark(owner, value) -> Any {
+  let m = peek(peek(gaddr(3)) - 8)
+  return owner < m and value > owner and value < peek(gaddr(0)) and band(value, 1) == 0
+}
+
 # let m = put(m, k, v) where the compiler proved nothing else sees m (own_names in pic.pi): the map changes in place
 # while it has room (rt_owncap pairs), and is copied into twice the room when it has not
 skill rt_put_own(m, key, val) -> Any {
   if rt_kind(m) != 3 { return rt_put(m, key, val) }
   let n = peek(m + 8)
   let i = rt_map_find(m, key)
-  if rt_mi_own(m) == 1 {
+  if rt_mi_own(m) == 1 and not rt_crosses_mark(m, val) and (i >= 0 or not rt_crosses_mark(m, key)) {
     if i >= 0 {
       do poke(m + 24 + 16 * i, val)
       return m
@@ -356,6 +369,7 @@ skill rt_setat_own(v, k, x) -> Any {
     let i = rt_untag(k)
     if i < 0 { let i = i + n }
     if i >= 0 and i < n {
+      if rt_crosses_mark(v, x) { let v = rt_own_copy(v) }
       do poke(v + 16 + 8 * i, x)
       return v
     }
@@ -409,17 +423,31 @@ skill rt_own_copy(l) -> Any {
   return r
 }
 
+# Grow a full, exclusively owned buffer at the heap tip. Keep the old
+# allocation intact when another object or a region boundary intervenes.
+skill rt_grow_list(l, n, room, need) -> Any {
+  let cap = rt_owncap(need)
+  if n > 0 and l + 16 + 8 * room == peek(gaddr(0)) and l >= peek(peek(gaddr(3)) - 8) {
+    do rt_alloc(8 * (cap - room))
+    return l
+  }
+  let r = rt_obj(2, n, 8 * cap)
+  for i in range(0, n) { do poke(r + 16 + 8 * i, peek(l + 16 + 8 * i)) }
+  return r
+}
+
 skill rt_append_own(l, x) -> Any {
   if rt_kind(l) != 2 { return rt_own_copy(rt_append(l, x)) }
   let n = peek(l + 8)
-  if n > 0 and n < rt_owncap(n) {
-    do poke(l + 16 + 8 * n, x)
-    do poke(l + 8, n + 1)
-    return l
+  let r = l
+  # After the initial eight slots, only powers of two can be full.
+  if n == 0 or (n >= 8 and band(n, n - 1) == 0) {
+    let r = rt_grow_list(l, n, n, n + 1)
+  } else {
+    if band(x, 1) == 0 and rt_crosses_mark(l, x) { let r = rt_own_copy(l) }
   }
-  let r = rt_obj(2, n + 1, 8 * rt_owncap(n + 1))
-  for i in range(0, n) { do poke(r + 16 + 8 * i, peek(l + 16 + 8 * i)) }
   do poke(r + 16 + 8 * n, x)
+  do poke(r + 8, n + 1)
   return r
 }
 
@@ -432,14 +460,11 @@ skill rt_concat_own(a, b) -> Any {
   let na = peek(a + 8)
   let nb = peek(b + 8)
   let n = na + nb
-  if na > 0 and n <= rt_owncap(na) {
-    for i in range(0, nb) { do poke(a + 16 + 8 * (na + i), peek(b + 16 + 8 * i)) }
-    do poke(a + 8, n)
-    return a
-  }
-  let r = rt_obj(2, n, 8 * rt_owncap(n))
-  for i in range(0, na) { do poke(r + 16 + 8 * i, peek(a + 16 + 8 * i)) }
+  let room = rt_owncap(na)
+  let r = a
+  if na == 0 or n > room or rt_crosses_mark(a, b) { let r = rt_grow_list(a, na, room, n) }
   for i in range(0, nb) { do poke(r + 16 + 8 * (na + i), peek(b + 16 + 8 * i)) }
+  do poke(r + 8, n)
   return r
 }
 
@@ -2124,52 +2149,55 @@ skill rt_atanw(v) -> Any { return rt_mkreal(rt_atan(rt_realbits(v))) }
 # into the region; any OTHER value made since the mark must not be used after the release.
 
 skill rt_memused() -> Any { return rt_tag(peek(gaddr(0)) - peek(gaddr(3))) }
-skill rt_mark() -> Any { return rt_tag(peek(gaddr(0))) }
+skill rt_mark() -> Any {
+  let top = peek(gaddr(0))
+  do poke(peek(gaddr(3)) - 8, top)
+  return rt_tag(top)
+}
 
-# copy the parts of v that live in [lo, hi) to fresh memory above the heap top
-skill rt_rcopy(v, lo, hi) -> Any {
-  if v == 0 { return 0 }
-  if v % 2 == 1 { return v }
-  if v < lo or v >= hi { return v }
+# For a mark with a single paired release, the compiler saves the enclosing
+# boundary in a local. No extra allocation is needed to open the region.
+skill rt_region_boundary() -> Any { return rt_tag(peek(peek(gaddr(3)) - 8)) }
+
+skill rt_scoped_release(mt, keep, previous) -> Any {
+  let result = rt_release(mt, keep)
+  do poke(peek(gaddr(3)) - 8, rt_untag(previous))
+  return result
+}
+
+# Copy each live object once. Source headers in the discarded region can
+# store a forwarding address. Negative headers are reserved for this pass.
+# The returned address is where the object will live after compaction.
+skill rt_forward(v, lo, hi) -> Any {
+  if v < lo or v >= hi or band(v, 1) != 0 { return v }
   let w = peek(v)
+  if w < 0 { return 0 - w }
   let k = w % 256
-  if k == 1 {
-    let n = peek(v + 8)
-    let r = rt_text_new(n)
-    for i in range(0, n) { do pokeb(r + 16 + i, peekb(v + 16 + i)) }
-    return r
-  }
+  let r = peek(gaddr(0))
   if k == 3 {
+    # Keep the pair order, so the index (pair numbers only) stays valid.
+    # Drop unused capacity and the ownership flag on the new map.
     let n = peek(v + 8)
-    let r = rt_map_alloc(n, 0)
-    for i in range(0, 2 * n) { do poke(r + 16 + 8 * i, rt_rcopy(peek(v + 16 + 8 * i), lo, hi)) }
-    do rt_mi_build(r)
-    return r
+    let cap = rt_mi_cap(v)
+    if n < 8 { let cap = 0 }
+    do rt_alloc(16 + 16 * n + 8 * cap)
+    do poke(r, 3 + 256 * cap)
+    if cap > 0 { do rt_sw_copy(r + 16 + 16 * n, rt_mi_base(v), 8 * cap) }
+    do poke(r + 8, v)
+  } else {
+    let size = rt_objsize(v)
+    do rt_alloc(size)
+    if k == 2 or k == 5 {
+      do poke(r, w)
+      do poke(r + 8, v)
+    } else {
+      # Text, reals, big integers, sets and arrays have no pointer fields.
+      do rt_sw_copy(r, v, size)
+    }
   }
-  if k == 2 {
-    let n = peek(v + 8)
-    let r = rt_obj(k, n, 8 * n)
-    for i in range(0, n) { do poke(r + 16 + 8 * i, rt_rcopy(peek(v + 16 + 8 * i), lo, hi)) }
-    return r
-  }
-  if k == 5 {
-    let nc = w // 256
-    let r = rt_alloc(16 + 8 * nc)
-    do poke(r, w)
-    do poke(r + 8, peek(v + 8))
-    for i in range(0, nc) { do poke(r + 16 + 8 * i, rt_rcopy(peek(v + 16 + 8 * i), lo, hi)) }
-    return r
-  }
-  if k == 7 or k == 8 or k == 9 {
-    let ns = peek(v + 8)
-    let r = rt_alloc(16 + 8 * ns)
-    for i in range(0, 2 + ns) { do poke(r + 8 * i, peek(v + 8 * i)) }
-    return r
-  }
-  let r = rt_alloc(16)
-  do poke(r, w)
-  do poke(r + 8, peek(v + 8))
-  return r
+  let dest = lo + (r - hi)
+  do poke(v, 0 - dest)
+  return dest
 }
 
 # bytes an object occupies on the heap (allocations are rounded up to 8)
@@ -2197,26 +2225,33 @@ skill rt_fields(p) -> Any {
 skill rt_release(mt, keep) -> Any {
   let m = rt_untag(mt)
   let top = peek(gaddr(0))
-  let c = rt_rcopy(keep, m, top)
-  let fin = peek(gaddr(0))
-  let delta = top - m
-  # relocate pointers that point inside the copied block [top, fin)
+  do poke(peek(gaddr(3)) - 8, m)
+  # A discarded candidate usually keeps only a tagged integer.
+  if keep < m or keep >= top or band(keep, 1) != 0 {
+    do poke(gaddr(0), m)
+    return keep
+  }
+  let result = rt_forward(keep, m, top)
+  # The copied block is also the work queue. A pending list, map or
+  # closure holds its source in word two until we fill its fields. New
+  # objects join the end of the queue, even for very deep structures.
   let p = top
-  while p < fin {
-    let nf = rt_fields(p)
-    for i in range(0, nf) {
-      let a = p + 16 + 8 * i
-      let x = peek(a)
-      if x % 2 == 0 and x >= top and x < fin { do poke(a, x - delta) }
+  while p < peek(gaddr(0)) {
+    let k = peek(p) % 256
+    if k == 2 or k == 3 or k == 5 {
+      let src = peek(p + 8)
+      do poke(p + 8, peek(src + 8))
+      let nf = rt_fields(p)
+      for i in range(0, nf) {
+        let off = 16 + 8 * i
+        do poke(p + off, rt_forward(peek(src + off), m, top))
+      }
     }
     let p = p + rt_objsize(p)
   }
-  # move the block down to the mark and free everything above it
-  let size = fin - top
-  for i in range(0, size // 8) { do poke(m + 8 * i, peek(top + 8 * i)) }
-  do poke(gaddr(0), m + size)
-  if c % 2 == 0 and c >= top and c < fin { return c - delta }
-  return c
+  do rt_sw_copy(m, top, p - top)
+  do poke(gaddr(0), m + (p - top))
+  return result
 }
 
 # typeof(x): what kind of value x is, as text -- "null" "text" "list" "map" "int" "fn" "real"

@@ -133,6 +133,12 @@ skill fs_mounted() -> Any { return rt_sw_fs_mounted() }
 skill fs_format() -> Any { return rt_sw_fs_format() }
 skill fs_create(name, type) -> Any { return rt_sw_fs_create(name, type) }
 skill fs_write(name, bytes) -> Any { return rt_sw_fs_write(name, bytes) }
+# Append bytes to an existing file (mind layer M1, design §7.1). Returns the
+# appended byte count, or -1 when the file does not exist or the FS is full.
+skill fs_append(name, bytes) -> Any { return rt_sw_fs_append(name, bytes) }
+# Byte poke/peek at a file offset (tests only, e.g. the M1 corruption check).
+skill fs_peek8(name, off) -> Any { return rt_sw_fs_peek8(name, off) }
+skill fs_poke8(name, off, v) -> Any { return rt_sw_fs_poke8(name, off, v) }
 skill fs_read(name) -> Any { return rt_sw_fs_read(name) }
 skill fs_list() -> Any { return rt_sw_fs_list() }
 skill fs_delete(name) -> Any { return rt_sw_fs_delete(name) }

@@ -1,0 +1,325 @@
+# swmem: episodic memory as a database (mind layer M1, pi-mind-layer-design.md §7).
+# Per-domain append-only logs epi-<domain>.db + one index epi.idx on the vSSD
+# filesystem. Records are JSON lines [name, tree, domain, tried, won, age,
+# retrieved] (the save_episodes / load_episodes format). The index is the
+# source of truth for liveness: one 64-byte entry per live record; an updated
+# record's old version is a tombstone (present in the log, absent from the
+# index). Index entry (64 bytes, little-endian): hash 4 x u64 (the full
+# SHA-256 from rt_sw_sha256_words, paired as in pkg_build_cert), file-id u64
+# (the db file's FS start page), byte-offset u64, length u64 (the JSON line
+# without its newline), version u64 (1 for a first write, +1 per update).
+# NOTE: design §7.2 says "2 x u64" for the hash; this stores all 4, matching
+# §2.2 and §7.3 (the args block carries 4 x u64). See the M1 report.
+# Lookup goes through the .sw index service (dbidx.s, slot 2, phase always):
+# db_lookup spawns it per request and reads [file-id, offset, length] from
+# the scratch cells 65536/65544/65552. The service is stateless; the FS is
+# the state. db_append + index rewrite is not atomic under FS-full: a failed
+# index write after a successful append leaves an unindexed record, which
+# compaction later removes (it keeps only indexed lines).
+import "swsys.pi"
+import "json.pi"
+
+# ---- names ----
+skill swmem_dbfile(domain) -> Any { return "epi-" ++ domain ++ ".db" }
+skill swmem_idxfile() -> Any { return "epi.idx" }
+
+# ---- byte helpers (all values are u32-safe: Pi ints cannot hold a full u64,
+# so u64 fields are written as two 32-bit halves, low half first) ----
+skill swmem_le32(w) -> Any {
+  return [w % 256, (w // 256) % 256, (w // 65536) % 256, (w // 16777216) % 256]
+}
+skill swmem_le64(v) -> Any { return swmem_le32(v) ++ [0, 0, 0, 0] }
+skill swmem_u32_at(bs, off) -> Any {
+  return bs[off] + bs[off + 1] * 256 + bs[off + 2] * 65536 + bs[off + 3] * 16777216
+}
+skill swmem_text_bytes(t) -> Any {
+  let cs = chars(t)
+  let out = []
+  let i = 0
+  while i < len(cs) {
+    let out = out ++ [rt_ord(cs[i])]
+    let i = i + 1
+  }
+  return out
+}
+skill swmem_bytes_text(bs) -> Any { return rt_sw_list_to_text(bs) }
+skill swmem_sum(bs) -> Any {
+  let s = 0
+  let i = 0
+  while i < len(bs) {
+    let s = (s + bs[i]) % 4294967296
+    let i = i + 1
+  }
+  return s
+}
+
+# ---- hash ----
+skill swmem_hash_words(name) -> Any { return rt_sw_sha256_words(name) }
+# 8 u32 words -> 32 bytes: u64 k is (h[2k] << 32) | h[2k+1], little-endian,
+# so the low 4 bytes are LE32(h[2k+1]) and the high 4 are LE32(h[2k]).
+skill swmem_hash_bytes(words) -> Any {
+  return swmem_le32(words[1]) ++ swmem_le32(words[0]) ++ swmem_le32(words[3]) ++ swmem_le32(words[2]) ++ swmem_le32(words[5]) ++ swmem_le32(words[4]) ++ swmem_le32(words[7]) ++ swmem_le32(words[6])
+}
+skill swmem_hash_eq(a, b) -> Any {
+  let i = 0
+  while i < 8 {
+    if a[i] != b[i] { return 0 }
+    let i = i + 1
+  }
+  return 1
+}
+
+# ---- index file ----
+skill swmem_entry_bytes(words, fileid, off, ln, ver) -> Any {
+  let b = swmem_hash_bytes(words)
+  let b = b ++ swmem_le64(fileid)
+  let b = b ++ swmem_le64(off)
+  let b = b ++ swmem_le64(ln)
+  let b = b ++ swmem_le64(ver)
+  return b
+}
+# Parse epi.idx into [[hash8, fileid, offset, length, version], ...].
+# A missing index is empty; a trailing partial entry is ignored.
+skill swmem_parse_index() -> Any {
+  let bytes = fs_read(swmem_idxfile())
+  if bytes == null { return [] }
+  let n = len(bytes) // 64
+  let out = []
+  let i = 0
+  while i < n {
+    let base = 64 * i
+    # hash u64 k is (h[2k] << 32) | h[2k+1], little-endian: the low half
+    # h[2k+1] is at +8k, the high half h[2k] at +8k+4.
+    let h = []
+    let k = 0
+    while k < 4 {
+      let h = h ++ [swmem_u32_at(bytes, base + 8 * k + 4), swmem_u32_at(bytes, base + 8 * k)]
+      let k = k + 1
+    }
+    let fileid = swmem_u32_at(bytes, base + 32) + swmem_u32_at(bytes, base + 36) * 4294967296
+    let off = swmem_u32_at(bytes, base + 40) + swmem_u32_at(bytes, base + 44) * 4294967296
+    let ln = swmem_u32_at(bytes, base + 48) + swmem_u32_at(bytes, base + 52) * 4294967296
+    let ver = swmem_u32_at(bytes, base + 56) + swmem_u32_at(bytes, base + 60) * 4294967296
+    let out = out ++ [[h, fileid, off, ln, ver]]
+    let i = i + 1
+  }
+  return out
+}
+skill swmem_write_index(entries) -> Any {
+  let bytes = []
+  for e in entries {
+    let bytes = bytes ++ swmem_entry_bytes(e[0], e[1], e[2], e[3], e[4])
+  }
+  return fs_write(swmem_idxfile(), bytes)
+}
+skill swmem_ensure(name, type) -> Any {
+  if fs_stat(name) == null { return fs_create(name, type) }
+  return 0
+}
+
+# ---- database API (design §9 M1) ----
+# Append a record [name, tree, domain, tried, won, age, retrieved] to the
+# domain's log and re-point the index at the new version. Returns
+# [file-id, offset, length, version], or -1 on failure.
+skill db_append(domain, record) -> Any {
+  let dbfile = swmem_dbfile(domain)
+  do swmem_ensure(dbfile, fs_type_data())
+  do swmem_ensure(swmem_idxfile(), fs_type_data())
+  let line = json_text(record)
+  let name = record[0]
+  let bytes = swmem_text_bytes(line ++ "\n")
+  let st = fs_stat(dbfile)
+  if st == null { return 0 - 1 }
+  let offset = st[1]
+  # M3: fs_append relocates the file when it cannot extend in place, so
+  # the start page (the index's file-id) can change under an append. The
+  # new record gets the new id below, but the file's SURVIVING entries
+  # must be re-pointed too, or they go stale and the next compact drops
+  # their lines as tombstones (found by the M3 full-life run: 68 of 175
+  # episode records lost across lists/graphs/probability). Capture the
+  # start page before the append so the re-pointing can find them.
+  let oldid = rt_sw_fs_start(dbfile)
+  let n = fs_append(dbfile, bytes)
+  if n < 0 { return 0 - 1 }
+  let fileid = rt_sw_fs_start(dbfile)
+  if fileid < 0 { return 0 - 1 }
+  let words = swmem_hash_words(name)
+  let entries = swmem_parse_index()
+  let kept = []
+  let oldver = 0
+  for e in entries {
+    if swmem_hash_eq(e[0], words) { let oldver = e[4] } else {
+      let ee = e
+      if oldid > 0 and oldid != fileid and e[1] == oldid { let ee = [e[0], fileid, e[2], e[3], e[4]] }
+      let kept = kept ++ [ee]
+    }
+  }
+  let ent = [words, fileid, offset, len(bytes) - 1, oldver + 1]
+  let kept = kept ++ [ent]
+  if swmem_write_index(kept) < 0 { return 0 - 1 }
+  return [fileid, offset, len(bytes) - 1, oldver + 1]
+}
+
+# Hash lookup through the .sw index service (slot 2 must be loaded by the
+# driver). Returns [file-id, offset, length], 0 for a missing name, or -1
+# when the service fails (spawn/ready fault, or a non-zero last status).
+skill db_lookup(name) -> Any {
+  let words = swmem_hash_words(name)
+  let k = 0
+  while k < 4 {
+    do rt_sw_poke32(sw_args_base() + 8 * k, words[2 * k + 1])
+    do rt_sw_poke32(sw_args_base() + 8 * k + 4, words[2 * k])
+    let k = k + 1
+  }
+  let ist = fs_stat(swmem_idxfile())
+  if ist == null { return 0 }
+  do sw_arg(4, rt_sw_fs_start(swmem_idxfile()))
+  do sw_arg(5, ist[1] // 64)
+  let pid = sys_spawn_v(2, 0, 10, sw_phase_always(), 131403, 258048)
+  if pid < 0 { return 0 - 1 }
+  if sys_ready(pid) < 0 {
+    do sys_kill(pid)
+    return 0 - 1
+  }
+  do sys_run(1000000, sys_default_quantum())
+  let halt = sys_haltcode(pid)
+  let st = sys_last_status(pid)
+  let fileid = rt_sw_peek64(sw_data_base())
+  let off = rt_sw_peek64(sw_data_base() + 8)
+  let ln = rt_sw_peek64(sw_data_base() + 16)
+  do sys_kill(pid)
+  if st != 0 { return 0 - 1 }
+  if halt != 1 { return 0 }
+  return [fileid, off, ln]
+}
+
+# Read one record by name, through the index service. Returns the parsed
+# record, null when the name is not in the database, or -1 on a service
+# error (db_lookup -1) or a corrupt/unreadable log file.
+skill db_get(name) -> Any {
+  let loc = db_lookup(name)
+  if loc == 0 { return null }
+  if loc == 0 - 1 { return 0 - 1 }
+  let fileid = loc[0]
+  let dbfile = null
+  for f in fs_list() {
+    if len(f) >= 7 and slice(f, 0, 4) == "epi-" and slice(f, len(f) - 3, len(f)) == ".db" {
+      if rt_sw_fs_start(f) == fileid { let dbfile = f }
+    }
+  }
+  if dbfile == null { return null }
+  let bytes = fs_read(dbfile)
+  if bytes == null { return null }
+  let text = swmem_bytes_text(bytes)
+  let line = slice(text, loc[1], loc[1] + loc[2])
+  return json_parse(line)
+}
+
+# Load all live records of a domain, in file order. A record is live iff
+# its byte offset is in the index for this file.
+skill db_load(domain) -> Any {
+  let dbfile = swmem_dbfile(domain)
+  let bytes = fs_read(dbfile)
+  if bytes == null { return [] }
+  let entries = swmem_parse_index()
+  let fileid = rt_sw_fs_start(dbfile)
+  let live = []
+  for e in entries {
+    if e[1] == fileid { let live = live ++ [e[2]] }
+  }
+  let text = swmem_bytes_text(bytes)
+  let out = []
+  let pos = 0
+  for line in split(text, "\n") {
+    let ln = len(line)
+    if ln > 0 {
+      let i = 0
+      let hit = 0
+      while i < len(live) {
+        if live[i] == pos { let hit = 1 }
+        let i = i + 1
+      }
+      if hit == 1 { let out = out ++ [json_parse(line)] }
+    }
+    let pos = pos + ln + 1
+  }
+  return out
+}
+
+# Compact a domain's log: rewrite it with only the live lines (original
+# line bytes, file order), rebuild the index with the new offsets and the
+# new file-id (fs_write relocates the file). Returns [records before,
+# records after, bytes before, bytes after], or -1 on failure.
+skill db_compact(domain) -> Any {
+  let dbfile = swmem_dbfile(domain)
+  let bytes = fs_read(dbfile)
+  if bytes == null { return 0 - 1 }
+  let text = swmem_bytes_text(bytes)
+  let entries = swmem_parse_index()
+  let oldid = rt_sw_fs_start(dbfile)
+  let live = []
+  for e in entries {
+    if e[1] == oldid { let live = live ++ [[e[2], e[4], e[0]]] }
+  }
+  let kept = []
+  let keptmeta = []
+  let pos = 0
+  for line in split(text, "\n") {
+    let ln = len(line)
+    if ln > 0 {
+      let j = 0
+      while j < len(live) {
+        if live[j][0] == pos {
+          let kept = kept ++ [line]
+          let keptmeta = keptmeta ++ [live[j]]
+        }
+        let j = j + 1
+      }
+    }
+    let pos = pos + ln + 1
+  }
+  let before_n = 0
+  for line in split(text, "\n") {
+    if trim(line) != "" { let before_n = before_n + 1 }
+  }
+  let before_bytes = len(bytes)
+  let newtext = join(kept, "\n")
+  if len(kept) > 0 { let newtext = newtext ++ "\n" }
+  let newbytes = swmem_text_bytes(newtext)
+  if fs_write(dbfile, newbytes) < 0 { return 0 - 1 }
+  let fileid = rt_sw_fs_start(dbfile)
+  let all = []
+  for e in entries {
+    if e[1] != oldid { let all = all ++ [e] }
+  }
+  let pos = 0
+  let j = 0
+  while j < len(kept) {
+    let lb = swmem_text_bytes(kept[j])
+    let all = all ++ [[keptmeta[j][2], fileid, pos, len(lb), keptmeta[j][1]]]
+    let pos = pos + len(lb) + 1
+    let j = j + 1
+  }
+  if swmem_write_index(all) < 0 { return 0 - 1 }
+  return [before_n, len(kept), before_bytes, len(newbytes)]
+}
+
+# Totals across all domain logs: [live records, tombstones, bytes].
+skill db_stat() -> Any {
+  let entries = swmem_parse_index()
+  let records = len(entries)
+  let tomb = 0
+  let bytes = 0
+  for f in fs_list() {
+    if len(f) >= 7 and slice(f, 0, 4) == "epi-" and slice(f, len(f) - 3, len(f)) == ".db" {
+      let b = fs_read(f)
+      if b != null {
+        let bytes = bytes + len(b)
+        for line in split(swmem_bytes_text(b), "\n") {
+          if trim(line) != "" { let tomb = tomb + 1 }
+        }
+      }
+    }
+  }
+  return [records, tomb - records, bytes]
+}

@@ -745,6 +745,11 @@ skill sev(t, a, x, e, lib) -> Any {
   let args = t[2]
   if h == "w" {
     let wd = lib[t[1]]
+    # an unlinked word is a hole (mind layer M2): it evaluates to nothing,
+    # so a candidate using it -- directly, or through a word that depends
+    # on it -- is rejected, never crashed. Without this, sev indexes
+    # args[0] of the hole's empty arg list and segfaults.
+    if wd[0] == ["op", "hole", []] { return null }
     let tys = wtypes(wd)
     let vals = []
     for k in range(0, len(tys)) {
@@ -2710,9 +2715,12 @@ skill total_size(sols) -> Any {
 #   comp: 0 = the compositional practice tasks stay out of the life (the control); 1 = they join practice
 #     (comp_tasks, Stage 4 data), day-loop attempts on them are tracked, and the report goes to
 #     out/comp-report.txt (never the diary, which is the golden).
+#   perdomain: 0 = the night learns with one global learn_g run (the control); 1 = it learns with one
+#     learn_g run per domain-library (mind layer M2), most = nightwords steps each, each gated by the
+#     same effort gate in its own domain. The night's added entries name their domain.
 skill default_genome() -> Any {
   return {"nightwords": 3, "dreams": 4, "attempts": 8, "realw": 2, "floor": 4, "maxsize": 8, "cap": 100000,
-    "fallback": 1, "days": 18, "prior": 0, "surprise": 0, "hyperfocus": 0, "monotropic": 1, "timing": 0, "shards": 4, "shardfail": -1, "hdpi": 0, "analogy": 0, "diffconst": 0, "comp": 0, "rot": 0, "probek": 3, "nearmiss": 1}
+    "fallback": 1, "days": 18, "prior": 0, "surprise": 0, "hyperfocus": 0, "monotropic": 1, "timing": 0, "shards": 4, "shardfail": -1, "hdpi": 0, "analogy": 0, "diffconst": 0, "comp": 0, "rot": 0, "probek": 3, "nearmiss": 1, "perdomain": 0}
 }
 
 skill genome_text(g) -> Any {
@@ -2879,6 +2887,44 @@ skill effort_probe(lib, word, use_doms, probe) -> Any {
 # probe (which domains' tasks to test), not a gate: the two-domain requirement is gone, it
 # threw out single-domain words doing real work (keep-positives). probe: null (no probe,
 # keep on MDL + real use, as other callers do) or the bundle effort_probe expects.
+# Per-domain learning (mind layer M2, design section 6.4): learn_g runs once per
+# domain-library per night, most = nightwords steps each, each gated by the
+# same effort gate in its own domain. sols/real/doms are partitioned by
+# domain; the shared lib grows as words are learned; the rewritten sols are
+# spliced back so replay sees every domain's rewrites. Returns the same
+# shape as learn_g, with added entries [idx, gain, domain].
+skill learn_g_domains(lib, sols, real, doms, most, rwt, wfloor, probe, domains) -> Any {
+  let added = []
+  let rejected = []
+  let probes = []
+  let sols2 = sols
+  for dd in domains {
+    let idxs = []
+    let dsols = []
+    let dreal = []
+    let ddoms = []
+    for i in range(0, len(sols)) {
+      if doms[i] == dd {
+        let idxs = append(idxs, i)
+        let dsols = append(dsols, sols[i])
+        let dreal = append(dreal, real[i])
+        let ddoms = append(ddoms, dd)
+      }
+    }
+    if len(dsols) > 0 {
+      let r = learn_g(lib, dsols, most, dreal, rwt, wfloor, ddoms, probe)
+      let lib = r[0]
+      for j in range(0, len(idxs)) {
+        let sols2 = slice(sols2, 0, idxs[j]) ++ [r[1][j]] ++ slice(sols2, idxs[j] + 1, len(sols2))
+      }
+      for a in r[2] { let added = append(added, [a[0], a[1], dd, a[2]]) }
+      for rj in r[3] { let rejected = append(rejected, rj) }
+      for pr in r[4] { let probes = append(probes, pr) }
+    }
+  }
+  return [lib, sols2, added, rejected, probes]
+}
+
 skill learn_g(lib, sols, most, real, rwt, wfloor, doms, probe) -> Any {
   let added = []
   let rejected = []
@@ -2933,6 +2979,11 @@ skill learn_g(lib, sols, most, real, rwt, wfloor, doms, probe) -> Any {
     let best = kept[0]
     let bestgain = kept[1]
     if best != null {
+      # M3: the probe tuple rides in the added entry (cert for the night
+      # admission step) -- [keep, sw, s0, ew, e0, n], details dropped.
+      # Null when no probe ran (probe == null). Diary-neutral: the diary
+      # print reads a[0]/a[1] and a[2] only when it is text (see live_night).
+      let prt = null
       # effort probe (no reward): the MDL-best word must not slow held-out search.
       # Only the winner is probed (one probe per word learned, never one per candidate);
       # a rejected winner stops the night's learning, since the same winner would be
@@ -2953,13 +3004,14 @@ skill learn_g(lib, sols, most, real, rwt, wfloor, doms, probe) -> Any {
           let rejected = append(rejected, [best[0], pr[1], pr[2], pr[3], pr[4], pr[5]])
           break
         }
+        let prt = [pr[0], pr[1], pr[2], pr[3], pr[4], pr[5]]
       }
       let idx = len(lib)
       let lib = append(lib, best)
       let ns = []
       for t in sols { let ns = append(ns, rw(t, idx, best[0])) }
       let sols = ns
-      let added = append(added, [idx, bestgain])
+      let added = append(added, [idx, bestgain, prt])
     }
   }
   return [lib, sols, added, rejected, probes]
@@ -4982,7 +5034,12 @@ skill live_night(st, day) -> Any {
     # practice tasks (not yet attempted) before keeping it; see effort_probe.
     let probe = {"tasks": tasks, "tried": task_tried, "active": active, "pl": pl, "pre": pre, "g": g, "consts": consts, "fcounts": fcounts, "sigcounts": sigcounts}
     let tl0 = ticks()
-    let l = learn_g(lib, sols, nw, real, g["realw"], g["floor"], doms, probe)
+    let l = null
+    if g["perdomain"] == 1 {
+      let l = learn_g_domains(lib, sols, real, doms, nw, g["realw"], g["floor"], probe, domains)
+    } else {
+      let l = learn_g(lib, sols, nw, real, g["realw"], g["floor"], doms, probe)
+    }
     let night_added = l[2]
     let night_rejected = l[3]
     let night_probes = l[4]
@@ -4990,7 +5047,9 @@ skill live_night(st, day) -> Any {
     let lib = l[0]
     for a in l[2] {
       let w = lib[a[0]]
-      let out = out ++ "  night: new word w" ++ str(a[0]) ++ "(a: " ++ w[1] ++ ") -> " ++ w[2] ++ " = " ++ show(w[0]) ++ "   (saves " ++ str(a[1]) ++ ")\n"
+      let dtag = ""
+      if len(a) > 2 and typeof(a[2]) == "text" { let dtag = " [" ++ a[2] ++ "]" }
+      let out = out ++ "  night: new word w" ++ str(a[0]) ++ "(a: " ++ w[1] ++ ") -> " ++ w[2] ++ " = " ++ show(w[0]) ++ "   (saves " ++ str(a[1]) ++ ")" ++ dtag ++ "\n"
     }
     for rj in l[3] {
       let out = out ++ "  night: probe rejects " ++ show(rj[0]) ++ " (solves " ++ str(rj[1]) ++ "/" ++ str(rj[5]) ++ " vs " ++ str(rj[2]) ++ "/" ++ str(rj[5]) ++ ", effort " ++ str(rj[3]) ++ " vs " ++ str(rj[4]) ++ ")\n"
@@ -5224,6 +5283,8 @@ skill live_night(st, day) -> Any {
   let st = put(st, "comp_tried", comp_tried)
   let st = put(st, "day_d", d)
   let st = put(st, "day_idle", idle)
+  let st = put(st, "night_added", night_added)
+  let st = put(st, "night_probes", night_probes)
   return st
 }
 

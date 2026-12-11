@@ -1,0 +1,204 @@
+# mindsvc: Mind as the main process (mind layer M3, design §3).
+# The driver entry — the machinery lives in src/pi/minddriver.pi.
+#
+#   mindsvc                    short test: seed + one day from FS + facts
+#                              (the suite golden; stdout is the test output)
+#   mindsvc seed GENOME IMG    seed the FS with the genome, save the image
+#   mindsvc run IMG_IN IMG_OUT full life from FS state; the diary (and
+#                              ONLY the diary) goes to stdout, facts to
+#                              out/mindsvc-run-report.txt
+#   mindsvc load IMG           reload re-proof: library/episodes/genome
+#                              facts to out/mindsvc-load-report.txt, one
+#                              more day (day 19) to stdout
+#   mindsvc hostday VOCAB GENOME DAY
+#                              one day from host files, to stdout (the
+#                              comparison arm for load; no machine boot)
+import "mindcore.pi"
+import "judge.pi"
+import "../../src/pi/swsys.pi"
+import "../../src/pi/swmem.pi"
+import "../../src/pi/wordlib.pi"
+import "../../src/pi/minddriver.pi"
+
+# The champion genome, embedded for the no-arg test (the same text as
+# ~/workspace/pi-mind/m2-perdomain.genome).
+skill md_test_genome() -> Any { return "diffconst 1\nhdpi 1\ncomp 1\nperdomain 1" }
+
+skill md_test_mode() -> Any {
+  do sys_boot()
+  if md_seed(md_test_genome()) != 0 { do fail("mindsvc: seed failed") }
+  let g = md_load_genome()
+  if g == null { do fail("mindsvc: genome load failed") }
+  let tasks = all_tasks(false)
+  let mm0 = mm_stat()
+  let st = md_build_state(g, tasks)
+  if st == null { do fail("mindsvc: build state failed") }
+  let r = md_run_days(st, g, 1, 1, 0, {})
+  let st = r[0]
+  let diary_len = r[1]
+  let facts = r[3]
+  let mm1 = mm_stat()
+  let out = "mindsvc test\n"
+  let out = out ++ "boot ok\n"
+  let out = out ++ "seed ok\n"
+  let out = out ++ "genome perdomain " ++ str(g["perdomain"]) ++ " hdpi " ++ str(g["hdpi"]) ++ " comp " ++ str(g["comp"]) ++ " diffconst " ++ str(g["diffconst"]) ++ "\n"
+  for f in facts { let out = out ++ f ++ "\n" }
+  let out = out ++ "mm boot used " ++ str(mm0[0]) ++ " allocs " ++ str(mm0[2]) ++ " frees " ++ str(mm0[3]) ++ "\n"
+  let out = out ++ "mm end used " ++ str(mm1[0]) ++ " allocs " ++ str(mm1[2]) ++ " frees " ++ str(mm1[3]) ++ "\n"
+  let out = out ++ "files " ++ str(len(fs_list())) ++ "\n"
+  let n = fs_save("out/test.mindsvc")
+  let out = out ++ "saved " ++ str(n) ++ "\n"
+  return out
+}
+
+skill md_seed_mode(gfile, img) -> Any {
+  if gfile == null or img == null { do fail("mindsvc: seed needs GENOME_FILE IMG") }
+  do sys_boot()
+  let gtext = read_file(gfile)
+  if gtext == null { do fail("mindsvc: genome file missing") }
+  if md_seed(gtext) != 0 { do fail("mindsvc: seed failed") }
+  let g = md_load_genome()
+  if g == null { do fail("mindsvc: genome load failed") }
+  let out = "mindsvc seed\n"
+  let out = out ++ "genome perdomain " ++ str(g["perdomain"]) ++ " hdpi " ++ str(g["hdpi"]) ++ " comp " ++ str(g["comp"]) ++ " diffconst " ++ str(g["diffconst"]) ++ "\n"
+  let out = out ++ "files " ++ str(len(fs_list())) ++ "\n"
+  let n = fs_save(img)
+  let out = out ++ "saved " ++ str(n) ++ "\n"
+  return out
+}
+
+skill md_run_mode(img_in, img_out) -> Any {
+  if img_in == null or img_out == null { do fail("mindsvc: run needs IMG_IN IMG_OUT") }
+  let n = rt_sw_ssd_load(img_in)
+  if n <= 0 { do fail("mindsvc: image load failed") }
+  do sys_boot()
+  let g = md_load_genome()
+  if g == null { do fail("mindsvc: genome load failed") }
+  let tasks = all_tasks(false)
+  let mm0 = mm_stat()
+  let st = md_build_state(g, tasks)
+  if st == null { do fail("mindsvc: build state failed") }
+  let r = md_run_days(st, g, 1, g["days"], 0, {})
+  let st = r[0]
+  let diary_len = r[1]
+  let facts = r[3]
+  let diary = md_finish(st, g, tasks)
+  let suffix = slice(diary, len(st["out"]), len(diary))
+  if fs_append("diary.txt", swmem_text_bytes(suffix)) < 0 { do fail("mindsvc: diary suffix append failed") }
+  let facts = append(facts, "mm boot used " ++ str(mm0[0]) ++ " allocs " ++ str(mm0[2]) ++ " frees " ++ str(mm0[3]))
+  let n = fs_save(img_out)
+  let mm1 = mm_stat()
+  let facts = append(facts, "mm end used " ++ str(mm1[0]) ++ " allocs " ++ str(mm1[2]) ++ " frees " ++ str(mm1[3]))
+  let facts = append(facts, "files " ++ str(len(fs_list())))
+  let facts = append(facts, "diary " ++ str(diary_len + len(suffix)) ++ " saved " ++ str(n))
+  do write_file("out/mindsvc-run-report.txt", join(facts, "\n") ++ "\n")
+  do write_file("out/mindsvc-diary.txt", diary)
+  do write_file("out/mindsvc-final-lib.txt", save_lib(st["lib"]))
+  let ep_lines = []
+  for nm in keys(st["episodes"]) { let ep_lines = append(ep_lines, json_text(md_episode_record(nm, st))) }
+  do write_file("out/mindsvc-final-episodes.txt", join(ep_lines, "\n"))
+  return diary
+}
+
+skill md_load_mode(img) -> Any {
+  if img == null { do fail("mindsvc: load needs IMG") }
+  let n = rt_sw_ssd_load(img)
+  if n <= 0 { do fail("mindsvc: image load failed") }
+  do sys_boot()
+  let g = md_load_genome()
+  if g == null { do fail("mindsvc: genome load failed") }
+  let cur = wordlib_load()
+  if cur == 0 - 1 { do fail("mindsvc: library load failed") }
+  let built = wordlib_lib(cur)
+  let lib = built[0]
+  do write_file("out/mindsvc-load-lib.txt", save_lib(lib))
+  let st0 = db_stat()
+  let ep_lines = []
+  for dd in mind_domains() {
+    for rec in db_load(dd) { let ep_lines = append(ep_lines, json_text(rec)) }
+  }
+  do write_file("out/mindsvc-load-episodes.txt", join(ep_lines, "\n"))
+  let mm0 = mm_stat()
+  let facts = []
+  let facts = append(facts, "library words " ++ str(len(lib)))
+  let facts = append(facts, "episodes live " ++ str(st0[0]) ++ " tombstones " ++ str(st0[1]) ++ " bytes " ++ str(st0[2]))
+  let facts = append(facts, "genome " ++ genome_text(g))
+  let facts = append(facts, "files " ++ str(len(fs_list())))
+  let facts = append(facts, "mm used " ++ str(mm0[0]) ++ " allocs " ++ str(mm0[2]) ++ " frees " ++ str(mm0[3]))
+  do write_file("out/mindsvc-load-report.txt", join(facts, "\n") ++ "\n")
+  let tasks = all_tasks(false)
+  let st = md_build_state(g, tasks)
+  if st == null { do fail("mindsvc: build state failed") }
+  do sys_set_phase(sys_phase_day())
+  let st = live_day(st, 19)
+  do sys_set_phase(sys_phase_night())
+  let st = live_night(st, 19)
+  return st["out"]
+}
+
+# The M5 lesson bundle: the sumsq heed1 observations (the fixture bundle,
+# also used by swmind5). One word (sum of squares) is induced from it.
+skill md_m5_lessons() -> Any {
+  return "heed1 sumsq sum 1,2,3 14\nheed1 sumsq sum 4 16\nheed1 sumsq sum 0 0\nheed1 sumsq sum 2,3 13\nheed1 sumsq sum 1 1\nheed1 sumsq sum 5 25\n"
+}
+
+# M5 life: seed the champion genome, run 3 days with induction in mode
+# (inproc / service / service-noadmit / off), finish the life. The diary
+# goes to stdout (the byte-identity artifact); facts, diary, final
+# library and tongue rules go to out/mindsvc-m5-<mode>-*.txt.
+skill md_m5_mode(mode, img_out) -> Any {
+  if mode == null or img_out == null { do fail("mindsvc: m5 needs MODE IMG_OUT") }
+  if mode != "inproc" and mode != "service" and mode != "service-noadmit" and mode != "off" { do fail("mindsvc: m5 mode must be inproc, service, service-noadmit or off") }
+  do sys_boot()
+  if md_seed(md_test_genome()) != 0 { do fail("mindsvc: m5 seed failed") }
+  let g = md_load_genome()
+  if g == null { do fail("mindsvc: m5 genome load failed") }
+  let tasks = all_tasks(false)
+  let mm0 = mm_stat()
+  let st = md_build_state(g, tasks)
+  if st == null { do fail("mindsvc: m5 build state failed") }
+  let st = md_set_induction(st, md_m5_lessons(), mode)
+  let r = md_run_days(st, g, 1, 3, 0, {})
+  let st = r[0]
+  let diary_len = r[1]
+  let facts = r[3]
+  let diary = md_finish(st, g, tasks)
+  let suffix = slice(diary, len(st["out"]), len(diary))
+  if fs_append("diary.txt", swmem_text_bytes(suffix)) < 0 { do fail("mindsvc: m5 diary suffix append failed") }
+  let facts = append(facts, "mm boot used " ++ str(mm0[0]) ++ " allocs " ++ str(mm0[2]) ++ " frees " ++ str(mm0[3]))
+  let n = fs_save(img_out)
+  let mm1 = mm_stat()
+  let facts = append(facts, "mm end used " ++ str(mm1[0]) ++ " allocs " ++ str(mm1[2]) ++ " frees " ++ str(mm1[3]))
+  let facts = append(facts, "files " ++ str(len(fs_list())))
+  let facts = append(facts, "diary " ++ str(diary_len + len(suffix)) ++ " saved " ++ str(n))
+  do write_file("out/mindsvc-m5-" ++ mode ++ "-report.txt", join(facts, "\n") ++ "\n")
+  do write_file("out/mindsvc-m5-" ++ mode ++ "-diary.txt", diary)
+  do write_file("out/mindsvc-m5-" ++ mode ++ "-lib.txt", save_lib(st["lib"]))
+  let rules = st["tongue_rules"]
+  if rules == null { let rules = "" }
+  do write_file("out/mindsvc-m5-" ++ mode ++ "-rules.txt", rules)
+  return diary
+}
+
+skill md_hostday_mode(vocab, gfile, day_s) -> Any {
+  if vocab == null or gfile == null { do fail("mindsvc: hostday needs VOCAB GENOME [DAY]") }
+  let gtext = read_file(gfile)
+  if gtext == null { do fail("mindsvc: genome file missing") }
+  let g = genome_of(gtext)
+  let day = 19
+  if day_s != null { let day = num(day_s) }
+  let tasks = all_tasks(false)
+  let st = live_state(g, vocab, tasks)
+  let st = live_day(st, day)
+  let st = live_night(st, day)
+  return st["out"]
+}
+
+skill main() -> Any {
+  if arg(1) == "seed" { return md_seed_mode(arg(2), arg(3)) }
+  if arg(1) == "run" { return md_run_mode(arg(2), arg(3)) }
+  if arg(1) == "load" { return md_load_mode(arg(2)) }
+  if arg(1) == "m5" { return md_m5_mode(arg(2), arg(3)) }
+  if arg(1) == "hostday" { return md_hostday_mode(arg(2), arg(3), arg(4)) }
+  return md_test_mode()
+}

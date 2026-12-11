@@ -1,0 +1,389 @@
+# wordlib: the word library as shared libraries (mind layer M2, design §6).
+#
+# Word packages are RECORDS, not files (design §2.3: one file per word
+# would blow the 64-entry directory). A word's text is one line in its
+# home domain's library file (words-<domain>.lib, FS type 4); its manifest
+# is one JSON line in the word registry (words.reg, FS type 4).
+#
+# The registry is append-only for publishes (fs_append); link / unlink /
+# rollback rewrite it whole (fs_write) without changing record order, so
+# the index is the manifest's position in the registry and never moves.
+# The library is never compacted (programs address words by index).
+#
+# Manifest (a list, in this order):
+#   [id, version, supersedes, domains, sha256, cert, effort, deps, state]
+#   id         "w-" ++ first 12 hex of SHA-256 of the canonical word text
+#   version    1 for a new word, the superseded version + 1 for a new one
+#   supersedes the prior version's id, or null
+#   domains    list of use domains, home domain first
+#   sha256     full hex SHA-256 of the canonical word text (pkg_sha256_hex)
+#   cert       [verify_ok, gate_keep, solves_with, solves_without,
+#               effort_with, effort_without, n_probe] -- the exact verify()
+#               result on train + held plus the effort_probe record
+#   effort     the measured step count of the reference run (a number)
+#   deps       the word ids the word's tree calls (read off by count_uses)
+#   state      1 linked (in all its use domains), 0 installed-but-unlinked
+#
+# A word's link table for a domain is derived from the registry: {id: index}
+# for manifests whose domains include that domain and whose state is 1.
+# A word linked in no domain is a hole in the in-memory lib (the inert
+# word [["op","hole",[]],"",""]). The load step refuses any stored program
+# whose ["w", k] reference is dangling (wordlib_check_refs) -- a dangling
+# reference is a corrupt record, never silently resolved.
+#
+# Publish is verify-first (design §6.5): the manifest's cert must carry a
+# true verify() result and a true effort-gate keep, and the word text must
+# hash to the manifest's sha256 and id. A refusal writes nothing.
+# Error codes, pkg style: 0 ok, -1 manifest, -2 hash, -3 verify/gate, -6 fs.
+#
+# The FS is the state: publish / link / unlink / rollback read the files
+# and write through to them immediately. wordlib_load_all() reads the files
+# into [reg, libs]; wordlib_save_all() rewrites them from the loaded state
+# (a round-trip checkpoint -- the files are the source of truth, so a save
+# after a load is byte-identical). The M3 driver calls load_all at boot and
+# save_all at the night boundary; the life itself never touches the FS.
+import "swsys.pi"
+import "swpkg.pi"
+import "swmem.pi"
+import "mindcore.pi"
+
+skill wordlib_regfile() -> Any { return "words.reg" }
+skill wordlib_file(domain) -> Any { return "words-" ++ domain ++ ".lib" }
+skill wordlib_hole() -> Any { return [["op", "hole", []], "", ""] }
+
+# A canonical word text is its save_lib line (one line, no trailing newline).
+skill word_text(word) -> Any { return save_lib([word]) }
+skill word_id_of(text) -> Any { return "w-" ++ slice(pkg_sha256_hex(text), 0, 12) }
+
+# Every ["w", k] index referenced by a tree, in order (references inside
+# a referenced word's own arguments count too).
+skill word_refs(t) -> Any {
+  if t[0] == "v" or t[0] == "q" or t[0] == "p" { return [] }
+  let out = []
+  if t[0] == "w" { let out = [t[1]] }
+  for a in t[2] { let out = out ++ word_refs(a) }
+  return out
+}
+
+# A list with element i replaced by v (Pi has no list put).
+skill wordlib_put(lst, i, v) -> Any {
+  return slice(lst, 0, i) ++ [v] ++ slice(lst, i + 1, len(lst))
+}
+
+# The deps of a word tree: the ids of the words it calls, via count_uses
+# over the current lib. reg is the registry (index == registry position).
+skill word_deps(tree, lib, reg) -> Any {
+  let counts = []
+  for w in lib { let counts = append(counts, 0) }
+  let counts = count_uses(tree, counts)
+  let deps = []
+  for i in range(0, len(lib)) {
+    if counts[i] > 0 {
+      let id = reg[i][0]
+      let hit = 0
+      for d in deps { if d == id { let hit = 1 } }
+      if hit == 0 { let deps = append(deps, id) }
+    }
+  }
+  return deps
+}
+
+# Build a manifest for a word. domains is the use-domain list, home first;
+# cert is the [verify_ok, gate_keep, ...] record; supersedes is the prior
+# version's id or null; effort is the measured step count of the reference
+# run; lib/reg are the current in-memory lib and registry. Returns the
+# manifest, or -1 when the word's references are dangling in the current
+# lib (a reference must resolve to a linked word) or the domains are bad.
+# The new word starts unlinked (state 0); word_link links it.
+skill word_manifest(domains, word, cert, supersedes, effort, lib, reg) -> Any {
+  if len(domains) == 0 { return 0 - 1 }
+  let ds = mind_domains()
+  for dd in domains {
+    let found = 0
+    for d in ds { if d == dd { let found = 1 } }
+    if found == 0 { return 0 - 1 }
+  }
+  if cert == null or len(cert) < 2 { return 0 - 1 }
+  if typeof(effort) != "int" { return 0 - 1 }
+  for k in word_refs(word[0]) {
+    if k < 0 or k >= len(reg) { return 0 - 1 }
+    if reg[k][8] != 1 { return 0 - 1 }
+  }
+  let text = word_text(word)
+  let id = word_id_of(text)
+  let sha = pkg_sha256_hex(text)
+  let ver = 1
+  if supersedes != null {
+    let prev = null
+    for m in reg { if m[0] == supersedes { let prev = m } }
+    if prev == null { return 0 - 1 }
+    let ver = prev[1] + 1
+  }
+  let deps = word_deps(word[0], lib, reg)
+  return [id, ver, supersedes, domains, sha, cert, effort, deps, 0]
+}
+
+# Load the registry + domain libraries from the FS. Returns [reg, libs]
+# where reg is the manifest list (registry order) and libs is
+# {domain: [words]} in publish order. Missing files mean an empty library.
+# A domain whose line count disagrees with its manifest count, or a
+# manifest whose home domain file is missing, is corrupt: returns -1.
+skill wordlib_load() -> Any {
+  let reg = []
+  let rbytes = fs_read(wordlib_regfile())
+  if rbytes == null {
+    # A missing registry means an empty library; a present-but-unreadable
+    # one (checksum failure) is corrupt and must fail loudly, not silently
+    # empty the library.
+    if fs_stat(wordlib_regfile()) != null { return 0 - 1 }
+  } else {
+    let rtext = swmem_bytes_text(rbytes)
+    for line in split(rtext, "\n") {
+      if trim(line) != "" {
+        let m = json_parse(line)
+        if m == null or len(m) != 9 { return 0 - 1 }
+        let reg = append(reg, m)
+      }
+    }
+  }
+  let counts = {}
+  for m in reg {
+    let home = m[3][0]
+    let c = counts[home]
+    if c == null { let c = 0 }
+    let counts = put(counts, home, c + 1)
+  }
+  let libs = {}
+  for home in keys(counts) {
+    let bytes = fs_read(wordlib_file(home))
+    if bytes == null { return 0 - 1 }
+    let words = load_lib(swmem_bytes_text(bytes))
+    if len(words) != counts[home] { return 0 - 1 }
+    let libs = put(libs, home, words)
+  }
+  return [reg, libs]
+}
+
+skill wordlib_load_all() -> Any { return wordlib_load() }
+
+# Rewrite the registry + library files from a loaded [reg, libs] state.
+# Returns 0, or -6 on an FS failure. A save after a load is byte-identical.
+skill wordlib_save_all(cur) -> Any {
+  let reg = cur[0]
+  let libs = cur[1]
+  let lines = []
+  for m in reg { let lines = append(lines, json_text(m)) }
+  let rbytes = swmem_text_bytes(join(lines, "\n") ++ "\n")
+  if len(reg) == 0 { let rbytes = [] }
+  if fs_write(wordlib_regfile(), rbytes) < 0 { return 0 - 6 }
+  for home in keys(libs) {
+    let lbytes = swmem_text_bytes(save_lib(libs[home]) ++ "\n")
+    if fs_write(wordlib_file(home), lbytes) < 0 { return 0 - 6 }
+  }
+  return 0
+}
+
+# Build the in-memory lib + link tables from a loaded [reg, libs].
+# Returns [lib, links] where lib[i] is the word at registry position i
+# when linked, else the hole, and links is {domain: {id: index}}.
+skill wordlib_lib(cur) -> Any {
+  let reg = cur[0]
+  let libs = cur[1]
+  let lib = []
+  let links = {}
+  let counters = {}
+  for i in range(0, len(reg)) {
+    let m = reg[i]
+    let home = m[3][0]
+    let c = counters[home]
+    if c == null { let c = 0 }
+    let counters = put(counters, home, c + 1)
+    let word = libs[home][c]
+    if m[8] == 1 {
+      let lib = append(lib, word)
+      for dd in m[3] {
+        let lt = links[dd]
+        if lt == null { let lt = {} }
+        let links = put(links, dd, put(lt, m[0], i))
+      }
+    } else {
+      let lib = append(lib, wordlib_hole())
+    }
+  }
+  return [lib, links]
+}
+
+# The active list parallel to a built lib: true where the word is linked.
+skill wordlib_active(lib) -> Any {
+  let active = []
+  for w in lib {
+    if w == wordlib_hole() { let active = append(active, false) }
+    else { let active = append(active, true) }
+  }
+  return active
+}
+
+# Validate ["w", k] references in program trees against the registry:
+# returns the list of dangling references [[tree-index, k], ...]; empty
+# means every reference resolves to a linked word.
+skill wordlib_check_refs(cur, trees) -> Any {
+  let reg = cur[0]
+  let bad = []
+  for ti in range(0, len(trees)) {
+    for k in word_refs(trees[ti]) {
+      if k < 0 or k >= len(reg) or reg[k][8] != 1 {
+        let bad = append(bad, [ti, k])
+      }
+    }
+  }
+  return bad
+}
+
+# Rewrite the registry file from the manifest list. Returns 0 or -6.
+skill wordlib_write_reg(reg) -> Any {
+  let lines = []
+  for m in reg { let lines = append(lines, json_text(m)) }
+  let bytes = swmem_text_bytes(join(lines, "\n") ++ "\n")
+  if len(reg) == 0 { let bytes = [] }
+  if fs_write(wordlib_regfile(), bytes) < 0 { return 0 - 6 }
+  return 0
+}
+
+# Verify-first publish. text is the canonical word text (the save_lib
+# line); manifest is built by word_manifest. Returns [id] on success, or
+# a negative error code: -1 manifest, -2 hash, -3 verify/gate, -6 fs.
+# A refusal writes nothing. A re-publish of the same word text is
+# idempotent: it returns [id] without writing again.
+skill word_publish(text, manifest) -> Any {
+  if manifest == null or len(manifest) != 9 { return 0 - 1 }
+  let id = manifest[0]
+  let ver = manifest[1]
+  let sup = manifest[2]
+  let domains = manifest[3]
+  let sha = manifest[4]
+  let cert = manifest[5]
+  let effort = manifest[6]
+  let deps = manifest[7]
+  let state = manifest[8]
+  if typeof(id) != "text" or typeof(sha) != "text" { return 0 - 1 }
+  if typeof(domains) != "list" or len(domains) == 0 { return 0 - 1 }
+  if typeof(effort) != "int" { return 0 - 1 }
+  if state != 0 { return 0 - 1 }
+  if id != word_id_of(text) { return 0 - 1 }
+  if sha != pkg_sha256_hex(text) { return 0 - 2 }
+  if cert == null or len(cert) < 2 or cert[0] != true or cert[1] != true { return 0 - 3 }
+  let cur = wordlib_load()
+  if cur == 0 - 1 { return 0 - 6 }
+  let reg = cur[0]
+  for m in reg { if m[0] == id { return [id] } }
+  if sup != null {
+    let prev = null
+    for m in reg { if m[0] == sup { let prev = m } }
+    if prev == null { return 0 - 1 }
+    if ver != prev[1] + 1 { return 0 - 1 }
+  } else {
+    if ver != 1 { return 0 - 1 }
+  }
+  let words = load_lib(text)
+  if len(words) != 1 { return 0 - 1 }
+  let built = wordlib_lib(cur)
+  let lib = built[0]
+  for k in word_refs(words[0][0]) {
+    if k < 0 or k >= len(reg) { return 0 - 1 }
+    if reg[k][8] != 1 { return 0 - 1 }
+  }
+  let want = word_deps(words[0][0], lib, reg)
+  if len(want) != len(deps) { return 0 - 1 }
+  for d in want {
+    let hit = 0
+    for e in deps { if e == d { let hit = 1 } }
+    if hit == 0 { return 0 - 1 }
+  }
+  let home = domains[0]
+  if fs_stat(wordlib_file(home)) == null {
+    if fs_create(wordlib_file(home), fs_type_data()) < 0 { return 0 - 6 }
+  }
+  let lbytes = fs_read(wordlib_file(home))
+  let have = false
+  if lbytes != null {
+    for line in split(swmem_bytes_text(lbytes), "\n") {
+      if line == text { let have = true }
+    }
+  }
+  if have == false {
+    if fs_append(wordlib_file(home), swmem_text_bytes(text ++ "\n")) < 0 { return 0 - 6 }
+  }
+  if fs_stat(wordlib_regfile()) == null {
+    if fs_create(wordlib_regfile(), fs_type_data()) < 0 { return 0 - 6 }
+  }
+  if fs_append(wordlib_regfile(), swmem_text_bytes(json_text(manifest) ++ "\n")) < 0 { return 0 - 6 }
+  return [id]
+}
+
+# Link a word (mark its manifest state 1, in all its use domains).
+# Returns 0, or -1 when the id is unknown or the domain is not a use
+# domain of the word, or -6 on an FS failure.
+skill word_link(id, domain) -> Any {
+  let cur = wordlib_load()
+  if cur == 0 - 1 { return 0 - 6 }
+  let reg = cur[0]
+  let found = 0
+  for i in range(0, len(reg)) {
+    if reg[i][0] == id {
+      let found = 1
+      let ind = 0
+      for dd in reg[i][3] { if dd == domain { let ind = 1 } }
+      if ind == 0 { return 0 - 1 }
+      if reg[i][8] == 1 { return 0 }
+      let reg = wordlib_put(reg, i, wordlib_put(reg[i], 8, 1))
+    }
+  }
+  if found == 0 { return 0 - 1 }
+  if wordlib_write_reg(reg) < 0 { return 0 - 6 }
+  return 0
+}
+
+# Unlink a word (mark its manifest state 0, in all its use domains).
+# Returns 0, or -1 when the id is unknown, or -6 on an FS failure.
+skill word_unlink(id, domain) -> Any {
+  let cur = wordlib_load()
+  if cur == 0 - 1 { return 0 - 6 }
+  let reg = cur[0]
+  let found = 0
+  for i in range(0, len(reg)) {
+    if reg[i][0] == id {
+      let found = 1
+      if reg[i][8] == 0 { return 0 }
+      let reg = wordlib_put(reg, i, wordlib_put(reg[i], 8, 0))
+    }
+  }
+  if found == 0 { return 0 - 1 }
+  if wordlib_write_reg(reg) < 0 { return 0 - 6 }
+  return 0
+}
+
+# Roll back a word to its superseded version: relink the superseded word
+# and unlink this one. A word with no prior version is unlinked.
+# Returns 0, or -1 when the id is unknown or its superseded word is
+# missing, or -6 on an FS failure.
+skill word_rollback(id) -> Any {
+  let cur = wordlib_load()
+  if cur == 0 - 1 { return 0 - 6 }
+  let reg = cur[0]
+  let idx = -1
+  for i in range(0, len(reg)) { if reg[i][0] == id { let idx = i } }
+  if idx < 0 { return 0 - 1 }
+  let sup = reg[idx][2]
+  if sup == null {
+    if reg[idx][8] == 0 { return 0 }
+    let reg = wordlib_put(reg, idx, wordlib_put(reg[idx], 8, 0))
+  } else {
+    let sidx = -1
+    for i in range(0, len(reg)) { if reg[i][0] == sup { let sidx = i } }
+    if sidx < 0 { return 0 - 1 }
+    let reg = wordlib_put(reg, sidx, wordlib_put(reg[sidx], 8, 1))
+    let reg = wordlib_put(reg, idx, wordlib_put(reg[idx], 8, 0))
+  }
+  if wordlib_write_reg(reg) < 0 { return 0 - 6 }
+  return 0
+}

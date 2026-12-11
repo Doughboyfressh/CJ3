@@ -1,0 +1,219 @@
+# swmind1: M1 driver — episodic memory as a database (design §7, §9 M1).
+#   swmind1              default: append 50 records across 2 domains, read
+#                        each back by name through the index service, update
+#                        10, compact, checksum/save/corruption checks.
+#   swmind1 load IMG     load an image, re-prove all 50 records by name.
+#   swmind1 load IMG FN  load an image, read FN, print the byte count or null.
+import "swmem.pi"
+
+skill two_digit(i) -> Any {
+  if i < 10 { return "0" ++ str(i) }
+  return str(i)
+}
+
+# [name, tree, domain, tried, won, age, retrieved]; upd selects the updated
+# version of the first five records of each domain.
+skill mk_record(dom, pfx, i, upd) -> Any {
+  let name = "task-" ++ pfx ++ two_digit(i)
+  let tree = ["+", "x", i]
+  let tried = i
+  let won = i % 3
+  let age = i
+  let ret = 0
+  if upd == 1 {
+    let tree = ["*", "x", i]
+    let tried = i + 100
+    let won = (i % 3) + 1
+    let age = i + 1
+    let ret = 1
+  }
+  return [name, tree, dom, tried, won, age, ret]
+}
+
+skill heap_print(tag) -> Any {
+  let s = mm_stat()
+  do print("heap " ++ tag ++ " used " ++ str(s[0]) ++ " allocs " ++ str(s[2]) ++ " frees " ++ str(s[3]))
+  if s[0] != 0 or s[2] != s[3] { do fail("swmind1: heap not at baseline " ++ tag) }
+  return 0
+}
+
+skill mode_default() -> Any {
+  do sys_boot()
+  do print("boot ok")
+  do sys_load_slot("examples/native/golden/swmind-dbidx.sw", 2)
+  # fs_append fails cleanly on a missing file.
+  if fs_append("nope.db", [1, 2, 3]) != 0 - 1 { do fail("swmind1: append missing did not fail") }
+  do print("append missing -1")
+  let nextoff = {"alpha": 0, "beta": 0}
+  let cks = 0
+  for dom in ["alpha", "beta"] {
+    let pfx = "a"
+    if dom == "beta" { let pfx = "b" }
+    let i = 0
+    while i < 25 {
+      let rec = mk_record(dom, pfx, i, 0)
+      let line = json_text(rec)
+      let lb = swmem_text_bytes(line ++ "\n")
+      let ent = db_append(dom, rec)
+      if ent == 0 - 1 { do fail("swmind1: append failed " ++ rec[0]) }
+      if ent[1] != nextoff[dom] { do fail("swmind1: append offset " ++ rec[0]) }
+      if ent[2] != len(lb) - 1 { do fail("swmind1: append length " ++ rec[0]) }
+      if ent[3] != 1 { do fail("swmind1: append version " ++ rec[0]) }
+      let nextoff = put(nextoff, dom, nextoff[dom] + len(lb))
+      # incremental checksum == from-scratch byte sum, after every append.
+      let st = fs_stat(swmem_dbfile(dom))
+      let back = fs_read(swmem_dbfile(dom))
+      if back == null { do fail("swmind1: read after append null " ++ dom) }
+      if swmem_sum(back) != st[3] { do fail("swmind1: checksum mismatch " ++ dom) }
+      let cks = cks + 1
+      let i = i + 1
+    }
+  }
+  do print("append 50 ok")
+  do print("checksum ok " ++ str(cks) ++ "/50")
+  # read each back by name through the index service.
+  let ok = 0
+  for dom in ["alpha", "beta"] {
+    let pfx = "a"
+    if dom == "beta" { let pfx = "b" }
+    let i = 0
+    while i < 25 {
+      let rec = mk_record(dom, pfx, i, 0)
+      let got = db_get(rec[0])
+      if got == 0 - 1 { do fail("swmind1: lookup service error " ++ rec[0]) }
+      if got == null { do fail("swmind1: lookup missing " ++ rec[0]) }
+      if json_text(got) != json_text(rec) { do fail("swmind1: lookup content " ++ rec[0]) }
+      let ok = ok + 1
+      let i = i + 1
+    }
+  }
+  do print("lookup " ++ str(ok) ++ "/50")
+  if db_get("task-zzz") != null { do fail("swmind1: missing name found") }
+  if db_lookup("task-zzz") != 0 { do fail("swmind1: missing lookup not 0") }
+  do print("missing 0")
+  do heap_print("after lookup")
+  # update 10 records: new versions, old ones tombstoned.
+  for dom in ["alpha", "beta"] {
+    let pfx = "a"
+    if dom == "beta" { let pfx = "b" }
+    let i = 0
+    while i < 5 {
+      let rec = mk_record(dom, pfx, i, 1)
+      let line = json_text(rec)
+      let lb = swmem_text_bytes(line ++ "\n")
+      let ent = db_append(dom, rec)
+      if ent == 0 - 1 { do fail("swmind1: update failed " ++ rec[0]) }
+      if ent[1] != nextoff[dom] { do fail("swmind1: update offset " ++ rec[0]) }
+      if ent[3] != 2 { do fail("swmind1: update version " ++ rec[0]) }
+      let nextoff = put(nextoff, dom, nextoff[dom] + len(lb))
+      let i = i + 1
+    }
+  }
+  do print("update 10 ok")
+  let st = db_stat()
+  do print("stat " ++ str(st[0]) ++ " " ++ str(st[1]) ++ " " ++ str(st[2]))
+  if st[0] != 50 or st[1] != 10 { do fail("swmind1: stat after update") }
+  # compact both domains.
+  let ca = db_compact("alpha")
+  if ca == 0 - 1 { do fail("swmind1: compact alpha failed") }
+  do print("compact alpha " ++ str(ca[0]) ++ "/" ++ str(ca[1]) ++ " " ++ str(ca[2]) ++ "/" ++ str(ca[3]))
+  if ca[0] != 30 or ca[1] != 25 or ca[3] >= ca[2] { do fail("swmind1: compact alpha counts") }
+  let cb = db_compact("beta")
+  if cb == 0 - 1 { do fail("swmind1: compact beta failed") }
+  do print("compact beta " ++ str(cb[0]) ++ "/" ++ str(cb[1]) ++ " " ++ str(cb[2]) ++ "/" ++ str(cb[3]))
+  if cb[0] != 30 or cb[1] != 25 or cb[3] >= cb[2] { do fail("swmind1: compact beta counts") }
+  # read every record back after compaction (updated ones return the new version).
+  let ok = 0
+  for dom in ["alpha", "beta"] {
+    let pfx = "a"
+    if dom == "beta" { let pfx = "b" }
+    let i = 0
+    while i < 25 {
+      let upd = 0
+      if i < 5 { let upd = 1 }
+      let rec = mk_record(dom, pfx, i, upd)
+      let got = db_get(rec[0])
+      if got == null or got == 0 - 1 { do fail("swmind1: lookup after compact " ++ rec[0]) }
+      if json_text(got) != json_text(rec) { do fail("swmind1: content after compact " ++ rec[0]) }
+      let ok = ok + 1
+      let i = i + 1
+    }
+  }
+  do print("lookup-compact " ++ str(ok) ++ "/50")
+  # whole-domain loads agree (name set; file order after compaction is
+  # originals-then-updates, so the set is compared, not the order).
+  let la = db_load("alpha")
+  let lb = db_load("beta")
+  if len(la) != 25 or len(lb) != 25 { do fail("swmind1: load counts") }
+  let names = []
+  for r in la { let names = names ++ [r[0]] }
+  for r in lb { let names = names ++ [r[0]] }
+  let names = sort(names)
+  let want = []
+  for dom in ["alpha", "beta"] {
+    let pfx = "a"
+    if dom == "beta" { let pfx = "b" }
+    let i = 0
+    while i < 25 {
+      let want = want ++ ["task-" ++ pfx ++ two_digit(i)]
+      let i = i + 1
+    }
+  }
+  if join(names, ",") != join(sort(want), ",") { do fail("swmind1: load name set") }
+  do print("load 50/50")
+  let st = db_stat()
+  do print("stat " ++ str(st[0]) ++ " " ++ str(st[1]) ++ " " ++ str(st[2]))
+  if st[0] != 50 or st[1] != 0 { do fail("swmind1: stat after compact") }
+  do print("files " ++ str(len(fs_list())))
+  if len(fs_list()) != 3 { do fail("swmind1: file count") }
+  do heap_print("final")
+  do print("saved " ++ str(fs_save("out/test.swmind1")))
+  # corrupt one record's bytes on the vSSD: the read must fail its checksum.
+  # (Boundary helpers only: the plain-int rd8/wr8 must not be called from
+  # driver code — their inputs arrive tagged and the page offset doubles.)
+  let b = rt_sw_fs_peek8("epi-alpha.db", 0)
+  if b < 0 { do fail("swmind1: corrupt peek failed") }
+  do rt_sw_fs_poke8("epi-alpha.db", 0, (b + 1) % 256)
+  if fs_read("epi-alpha.db") != null { do fail("swmind1: corrupt read did not fail") }
+  do print("corrupt read null")
+  return 0
+}
+
+skill mode_load() -> Any {
+  let n = rt_sw_ssd_load(arg(2))
+  do print("loaded " ++ str(n))
+  do sys_boot()
+  do print("boot ok")
+  do sys_load_slot("examples/native/golden/swmind-dbidx.sw", 2)
+  if arg(3) != null {
+    let data = fs_read(arg(3))
+    if data == null { do print("read " ++ arg(3) ++ " null") } else { do print("read " ++ arg(3) ++ " " ++ str(len(data))) }
+    return 0
+  }
+  let ok = 0
+  for dom in ["alpha", "beta"] {
+    let pfx = "a"
+    if dom == "beta" { let pfx = "b" }
+    let i = 0
+    while i < 25 {
+      let upd = 0
+      if i < 5 { let upd = 1 }
+      let rec = mk_record(dom, pfx, i, upd)
+      let got = db_get(rec[0])
+      if got == null or got == 0 - 1 { do fail("swmind1: reload lookup " ++ rec[0]) }
+      if json_text(got) != json_text(rec) { do fail("swmind1: reload content " ++ rec[0]) }
+      let ok = ok + 1
+      let i = i + 1
+    }
+  }
+  do print("reload " ++ str(ok) ++ "/50")
+  let st = db_stat()
+  do print("reload stat " ++ str(st[0]) ++ " " ++ str(st[1]) ++ " " ++ str(st[2]))
+  do print("reload files " ++ str(len(fs_list())))
+  return 0
+}
+
+skill main() -> Any {
+  if arg(1) == "load" { return mode_load() }
+  return mode_default()
+}

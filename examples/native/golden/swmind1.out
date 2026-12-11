@@ -1,0 +1,19 @@
+boot ok
+append missing -1
+append 50 ok
+checksum ok 50/50
+lookup 50/50
+missing 0
+heap after lookup used 0 allocs 52 frees 52
+update 10 ok
+stat 50 10 2540
+compact alpha 30/25 1285/1080
+compact beta 30/25 1255/1055
+lookup-compact 50/50
+load 50/50
+stat 50 0 2135
+files 3
+heap final used 0 allocs 102 frees 102
+saved 538271744
+corrupt read null
+0

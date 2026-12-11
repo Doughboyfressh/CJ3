@@ -1,0 +1,41 @@
+# heedsvc: Heed/Tongue induction as a service (mind layer M5, design §4).
+# The service job: observation bundles in, candidate word packages out.
+#   heedsvc HEED TONGUE CTX LIB OUT
+#     HEED: heed-obs-<domain>.txt file, or "-" for none.
+#     TONGUE: tongue-obs.txt file, or "-" for none.
+#     CTX: {"genome": genome-text, "tried": {name: 1}, "domain": domain}.
+#     LIB: a save_lib text file of the library the certs are built against.
+#     OUT: {"packages": [[text, manifest, snap_hash], ...],
+#           "rules": the structured tg_learn rules (rendered with tg_show
+#           by the receiver), "skipped": n}.
+# The job never writes the library and never touches the FS registry: it
+# reads its inputs from host files and writes only OUT. On success it
+# prints a one-line summary and returns 0; on failure it fails with a
+# message (exit 1, visible in the driver's spawn log).
+import "../../src/pi/induce.pi"
+
+skill main() -> Any {
+  if arg(1) == null or arg(5) == null {
+    do fail("heedsvc: usage: heedsvc HEED TONGUE CTX LIB OUT")
+  }
+  let heed_path = arg(1)
+  let tongue_path = arg(2)
+  let ctx_path = arg(3)
+  let lib_path = arg(4)
+  let out_path = arg(5)
+  let heed = if heed_path == "-" { null } else { read_file(heed_path) }
+  if heed_path != "-" and heed == null { do fail("heedsvc: heed bundle missing") }
+  let tongue = if tongue_path == "-" { null } else { read_file(tongue_path) }
+  if tongue_path != "-" and tongue == null { do fail("heedsvc: tongue bundle missing") }
+  let ctx_text = read_file(ctx_path)
+  if ctx_text == null { do fail("heedsvc: ctx missing") }
+  let ctx = json_parse(ctx_text)
+  if ctx == null { do fail("heedsvc: ctx not JSON") }
+  let lib_text = read_file(lib_path)
+  if lib_text == null { do fail("heedsvc: library snapshot missing") }
+  let res = induce_packages(heed, tongue, lib_text, ctx)
+  if res == 0 - 1 { do fail("heedsvc: induction failed (bad library or genome)") }
+  let out = {"packages": res["packages"], "rules": res["rules"], "skipped": res["skipped"]}
+  do write_file(out_path, json_text(out))
+  return "heedsvc packages " ++ str(len(res["packages"])) ++ " skipped " ++ str(res["skipped"]) ++ "\n"
+}

@@ -1,0 +1,128 @@
+# swmind5: M5 driver — Heed/Tongue induction as a service (design §4, §9 M5).
+#   swmind5              default: fixture induction in-process, admission,
+#                        forged-cert + duplicate + ref-word refusals, stale
+#                        re-probe, heap + file count
+#                        (the suite golden; stdout is the test output)
+import "../../src/pi/induce.pi"
+import "../../src/pi/wordlib.pi"
+
+# The fixture bundle: the sumsq heed1 observations (also the driver
+# lesson bundle in mindsvc m5 mode). One word (sum of squares) is induced.
+skill m5_bundle() -> Any {
+  return "heed1 sumsq sum 1,2,3 14\nheed1 sumsq sum 4 16\nheed1 sumsq sum 0 0\nheed1 sumsq sum 2,3 13\nheed1 sumsq sum 1 1\nheed1 sumsq sum 5 25\n"
+}
+
+# A second fixture bundle: cubes (e^3), for the stale re-probe test.
+skill m5_bundle2() -> Any {
+  return "heed1 cubes sum 1,2 9\nheed1 cubes sum 2 8\nheed1 cubes sum 3 27\nheed1 cubes sum 0 0\nheed1 cubes sum 1 1\nheed1 cubes sum 2,3 35\n"
+}
+
+# The fixture Tongue pairs: three tasks with distinct utterance lengths
+# (1, 2, 3 words), so tg_learn gives one rule per length. The trees are
+# the raw program form (V("x") is the input, V("e") the element; the
+# positive predicate is 0 < e, since opv has no ">").
+skill m5_pairs() -> Any {
+  let p1 = [["count"], ["op", "len", [["v", "x"]]]]
+  let p2 = [["keep", "positives"], ["op", "filter", [["op", "<", [["q", 0], ["v", "e"]]], ["v", "x"]]]]
+  let p3 = [["sum", "of", "positives"], ["op", "sum", [["op", "filter", [["op", "<", [["q", 0], ["v", "e"]]], ["v", "x"]]]]]]
+  return [p1, p2, p3]
+}
+
+skill m5_ctx(g) -> Any {
+  return {"genome": genome_text(g), "tried": {}, "domain": "lists"}
+}
+
+skill m5_active(lib) -> Any {
+  let active = {}
+  for dd in mind_domains() { let active = put(active, dd, wordlib_active(lib)) }
+  return active
+}
+
+skill mode_default() -> Any {
+  do sys_boot()
+  do print("boot ok")
+  let g = default_genome()
+  let pl = pools()
+  let pre = prelude()
+  let tasks = all_tasks(false)
+  let cur = wordlib_load_all()
+  if cur == 0 - 1 { do fail("swmind5: load empty failed") }
+  if len(cur[0]) != 0 { do fail("swmind5: fresh registry not empty") }
+  # --- fixture: induce the sumsq word in-process. ---
+  let tongue = ""
+  for p in m5_pairs() { let tongue = tongue ++ json_text(p) ++ "\n" }
+  let res = induce_packages(m5_bundle(), tongue, "", m5_ctx(g))
+  if res == 0 - 1 { do fail("swmind5: induce failed") }
+  let pkgs = res["packages"]
+  if len(pkgs) != 1 { do fail("swmind5: packages not 1") }
+  if pkgs[0][0] != "L L map * e e p0" { do fail("swmind5: word text " ++ pkgs[0][0]) }
+  let cert = pkgs[0][1][5]
+  if cert[0] != true or cert[1] != true { do fail("swmind5: cert not clean") }
+  if res["skipped"] != 0 { do fail("swmind5: skipped not 0") }
+  do print("packages 1 " ++ pkgs[0][1][0])
+  do print("cert verify " ++ str(cert[0]) ++ " keep " ++ str(cert[1]) ++ " sw " ++ str(cert[2]) ++ " s0 " ++ str(cert[3]) ++ " ew " ++ str(cert[4]) ++ " e0 " ++ str(cert[5]) ++ " n " ++ str(cert[6]))
+  if contains(tg_show(res["rules"]), "count") == false or contains(tg_show(res["rules"]), "keep positives") == false or contains(tg_show(res["rules"]), "sum of positives") == false { do fail("swmind5: rules incomplete") }
+  if len(res["rules"]) != 3 { do fail("swmind5: rules not 3") }
+  do print("rules 3")
+  # --- forged cert: the same package with verify_ok flipped is refused. ---
+  let badm = pkgs[0][1]
+  let badcert = [false, badm[5][1], badm[5][2], badm[5][3], badm[5][4], badm[5][5], badm[5][6]]
+  let badm = [badm[0], badm[1], badm[2], badm[3], badm[4], badcert, badm[6], badm[7], badm[8]]
+  let badpkg = [pkgs[0][0], badm, pkgs[0][2]]
+  let r = induce_admit([], m5_active([]), [badpkg], res["obs"], g, tasks, pl, pre)
+  if r == 0 - 1 { do fail("swmind5: forged admit desync") }
+  if len(r[2]) != 0 or len(r[4]) != 1 { do fail("swmind5: forged not refused") }
+  do print("refuse forged-cert " ++ r[4][0])
+  # --- admit the sumsq word. ---
+  let r = induce_admit([], m5_active([]), pkgs, res["obs"], g, tasks, pl, pre)
+  if r == 0 - 1 { do fail("swmind5: admit desync") }
+  if len(r[2]) != 1 or r[3] != 0 or len(r[4]) != 0 { do fail("swmind5: admit not clean") }
+  let lib = r[0]
+  let active = r[1]
+  do print("admit 1 reprobed 0")
+  let v = sev(["w", 0, [V("x")]], null, [1, 2, 3], null, lib)
+  if v != [1, 4, 9] { do fail("swmind5: sumsq solve wrong") }
+  let vs = sev(["op", "sum", [["w", 0, [V("x")]]]], null, [1, 2, 3], null, lib)
+  if vs != 14 { do fail("swmind5: sumsq reduced solve wrong") }
+  do print("solve sumsq 14")
+  # --- stale re-probe: a cubes package built against the empty lib,
+  # admitted after the library moved (sumsq is in it now). ---
+  let res2 = induce_packages(m5_bundle2(), "", "", m5_ctx(g))
+  if res2 == 0 - 1 { do fail("swmind5: induce cubes failed") }
+  let pkgs2 = res2["packages"]
+  if len(pkgs2) != 1 { do fail("swmind5: cubes packages not 1") }
+  let r = induce_admit(lib, active, pkgs2, res2["obs"], g, tasks, pl, pre)
+  if r == 0 - 1 { do fail("swmind5: stale admit desync") }
+  if len(r[2]) != 1 or r[3] != 1 or len(r[4]) != 0 { do fail("swmind5: stale not reprobed") }
+  let lib = r[0]
+  let active = r[1]
+  do print("admit cubes reprobed 1")
+  # --- duplicate: the sumsq package again is refused, lib unchanged. ---
+  let before = save_lib(lib)
+  let r = induce_admit(lib, active, pkgs, res["obs"], g, tasks, pl, pre)
+  if r == 0 - 1 { do fail("swmind5: dup admit desync") }
+  if len(r[2]) != 0 or len(r[4]) != 1 { do fail("swmind5: dup not refused") }
+  if save_lib(r[0]) != before { do fail("swmind5: dup changed lib") }
+  do print("refuse duplicate " ++ r[4][0])
+  # --- ref word: sum of word 0, with a valid manifest, is refused. ---
+  let wordC = [["op", "sum", [["w", 0, [["p", 0]]]]], "L", "I"]
+  let certC = [true, true, 1, 1, 21, 30, 1]
+  let reg = wordlib_load()[0]
+  let mC = word_manifest(["lists"], wordC, certC, null, 21, lib, reg)
+  if mC == 0 - 1 { do fail("swmind5: manifest C failed") }
+  let pkgC = [word_text(wordC), mC, pkg_sha256_hex(save_lib(lib))]
+  let r = induce_admit(lib, active, [pkgC], {}, g, tasks, pl, pre)
+  if r == 0 - 1 { do fail("swmind5: ref admit desync") }
+  if len(r[2]) != 0 or len(r[4]) != 1 { do fail("swmind5: ref not refused") }
+  do print("refuse ref-word " ++ r[4][0])
+  # --- heap + files at baseline. ---
+  let s = mm_stat()
+  if s[0] != 0 or s[2] != s[3] { do fail("swmind5: heap not at baseline") }
+  do print("heap ok")
+  do print("files " ++ str(len(fs_list())))
+  return "swmind5 ok\n"
+}
+
+skill main() -> Any {
+  return mode_default()
+}

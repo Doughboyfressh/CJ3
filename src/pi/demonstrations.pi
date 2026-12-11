@@ -1,3 +1,5 @@
+import "cognition.pi"
+
 # Keep the words as constraints, and bind each integer by position.
 # Preserve punctuation, signs and units; decline unsupported token forms.
 skill demo_frame(text) -> Any {
@@ -167,6 +169,11 @@ skill chat_demonstration(st,text) -> Any {
       if answer == null { return ["That calculation is undefined.",st,false] }
     }
     if not rt_append_file(path,"\n" ++ join([kind,prompt,code,answer,"end"],"|") ++ "\n") { return ["Could not save the demonstration.",st,false] }
+    let predicted = st["cog_prediction"]
+    if predicted != null and predicted[0] == frame[0] and predicted[1] == frame[1] {
+      let st = neuron_observe(st,if str(predicted[2]) == answer { 0 } else { 1 })
+      let st = put(st,"cog_prediction",null)
+    }
     return ["Recorded the example with result " ++ answer ++ ".",st,false]
   }
   let data = read_file(path)
@@ -178,11 +185,15 @@ skill chat_demonstration(st,text) -> Any {
     let rows = []
     for line in split(data,"\n") { let rows = append(rows,split(line,"|")) }
     let candidates = demo_candidates(rows,frame)
-    if candidates == null { return null }
+    if candidates == null { return cog_answer(st,prompt,frame) }
     let st = put(st,"demo_cache",[data,put(cache[1],frame[0],candidates)])
   }
   let outputs = demo_outputs(candidates,frame[1])
-  if len(outputs) == 0 { return ["My learned calculations do not fit all the examples.",st,false] }
+  if len(outputs) == 0 {
+    let discovered = cog_answer(st,prompt,frame)
+    if discovered != null { return discovered }
+    return ["My learned calculations do not fit all the examples.",st,false]
+  }
   if len(outputs) == 1 {
     return [if outputs[0] == null { "The learned calculation is undefined for these inputs." } else { outputs[0] },st,false]
   }

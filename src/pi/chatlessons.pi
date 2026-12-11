@@ -95,6 +95,8 @@ skill chat_saved_probe() -> Any {
 skill chat_handle(st,line) -> Any {
   let text = lower(trim(line))
   if ends(text,".") or ends(text,"?") { let text = trim(slice(text,0,len(text)-1)) }
+  let cognition = cog_turn(st,text)
+  if cognition != null { return cognition }
   if st["demo_probe"] != null {
     if text == "cancel" or text == "what do you need" or hm_number(text) != null { return chat_demonstration(st,text) }
     let st = put(st,"demo_probe",null)
@@ -105,6 +107,8 @@ skill chat_handle(st,line) -> Any {
   }
   if text == "what do you need" {
     let questions = []
+    let discovery = cog_load()["pending"]
+    if discovery != null { let questions = append(questions,"Discovery: " ++ discovery[0] ++ "? Reply discovery answer: NUMBER.") }
     let share = st["sharing_question"]
     if share != null { let questions = append(questions,"What calculation does '" ++ share[0] ++ "' describe?") }
     let pending = stock_history()[1]
@@ -183,7 +187,7 @@ skill chat_handle(st,line) -> Any {
   let curve = chat_curve(st,text)
   if curve != null { return curve }
   if text == "what can you do" {
-    return ["Teach me facts, list or grid operations, language examples, or numeric curves. Ask me to remember or recall a note, research a question, read the screen, plan a goal from observations, or compare repairs with repair task NAME. Ask 'list programs' for native programs. Say 'sleep' to run a night, 'live a day' for one day, 'improve yourself' for a genome round, 'run the frontier check', 'grow the language', 'run a population', 'check yourself', or 'check the world NAME' to probe a generated-instrument world. Ask 'what did you learn?' or 'what's running?' for the report.",st,false]
+    return ["Teach me facts, list or grid operations, language examples, or numeric curves. Numeric examples can also teach compound and conditional programs; I ask when candidates disagree and reuse verified discoveries after restart. Say 'cognition status', 'imagine: QUESTION', or 'rollback cognition' to inspect that learning. Ask me to remember or recall a note, research a question, read the screen, plan a goal from observations, or compare repairs with repair task NAME. Ask 'list programs' for native programs. Say 'sleep' to run a night, 'live a day' for one day, 'improve yourself' for a genome round, 'run the frontier check', 'grow the language', 'run a population', 'check yourself', or 'check the world NAME' to probe a generated-instrument world. Ask 'what did you learn?' or 'what's running?' for the report.",st,false]
   }
   if text == "remember that result" {
     if st["program_result"] == null { return ["Run a program or ask for a result first.",st,false] }

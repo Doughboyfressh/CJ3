@@ -129,6 +129,7 @@ fi
   mkdir "$profile/out"
   root=$PWD
   out/t_g2 examples/native/chat.pi "$profile/chat" >/dev/null
+  python3 tools/test_job_cache.py out/t_g2 "$profile/chat"
   out/t_g2 examples/native/ask.pi "$profile/ask" >/dev/null
   python3 tools/test_neuron_evolution.py "$profile/chat"
   python3 tools/test_cognition.py "$profile/chat"

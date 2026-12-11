@@ -14,7 +14,8 @@ root = Path(__file__).resolve().parent
 os.chdir(root)
 windows = os.name == "nt"
 binary = root / "out" / ("pi-chat.exe" if windows else "pi-chat")
-chat_sources = [root / "examples/native/chat.pi", root / "examples/native/chatentry.pi", root / "examples/native/rt.pi",
+chat_sources = [root / "examples/pic.pi", root / "examples/grown.pi",
+                root / "examples/native/chat.pi", root / "examples/native/chatentry.pi", root / "examples/native/rt.pi",
                 *(root / "src/pi").glob("*.pi")]
 if not binary.is_file() or any(source.stat().st_mtime_ns > binary.stat().st_mtime_ns
                                for source in chat_sources):

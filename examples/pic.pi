@@ -2881,6 +2881,55 @@ skill expand(path, seen) -> Any {
   return [join(out, ""), seen]
 }
 
+# Native chat jobs opt in with "pic SOURCE OUTPUT TARGET --cache". Fingerprint
+# the same expanded source and runtime passed to compile_text, without a second
+# import walk. Fixed-width hashes keep the inputs unambiguous even for binaries.
+skill job_cache_key(os, ex, rt) -> Any {
+  # On Linux identify the running image even if out/pic was replaced mid-build.
+  let compiler = read_file(if platform() == "linux" { "/proc/self/exe" } else { arg(0) })
+  if compiler == null or len(compiler) == 0 { return null }
+  let parts = ["pic-job-v1/", os, rt_sw_sha256_hex(compiler), rt_sw_sha256_hex(rt),
+               rt_sw_sha256_hex(ex[0]), rt_sw_sha256_hex(join(ex[1], chr(0)))]
+  for path in ["examples/pic.pi", "examples/grown.pi"] {
+    let s = read_file(path)
+    let parts = append(parts, if s == null { "-" } else { rt_sw_sha256_hex(s) })
+  }
+  return rt_sw_sha256_hex(join(parts, ""))
+}
+
+# One replaceable entry per program and target. Bind the image to its inputs
+# and publish both in one rename. Concurrent readers always use private copies.
+skill job_cache_publish(path, key, image) -> Any {
+  let tmp = path ++ ".tmp-" ++ str(rt_chat_pid())
+  let entry = rt_sw_sha256_hex(key ++ image) ++ image
+  if write_file(tmp, entry) != null and rt_file_size(tmp) == len(entry) {
+    if rt_move(tmp, path) { return true }
+  }
+  do rt_chat_unlink(tmp)
+  return false
+}
+
+skill compile_job(src_path, out_path, os, ex, rt) -> Any {
+  let path = "out/pic-job-" ++ os ++ "-" ++ rt_sw_sha256_hex(src_path)
+  let key = job_cache_key(os, ex, rt)
+  let image = null
+  if key != null {
+    let entry = read_file(path)
+    if entry != null and len(entry) > 64 {
+      let saved = slice(entry, 64, len(entry))
+      if rt_sw_sha256_hex(key ++ saved) == slice(entry, 0, 64) { let image = saved }
+    }
+  }
+  let hit = image != null
+  if not hit { let image = rt_sw_list_to_text(compile_text(ex[0], rt, os)) }
+  if write_file(out_path, image) == null or rt_file_size(out_path) != len(image) {
+    do fail("pic: cannot write " ++ out_path)
+  }
+  if hit { return "pic: cached" }
+  if key != null { do job_cache_publish(path, key, image) }
+  return len(image)
+}
+
 skill compile_file(src_path, out_path, os, base) -> Any {
   if os != "windows" and os != "linux" and os != "softwell" { do fail("pic: the target is windows, linux or softwell, not " ++ str(os)) }
   if base == null { let base = 4096 }
@@ -2892,6 +2941,7 @@ skill compile_file(src_path, out_path, os, base) -> Any {
   }
   let rt = read_file("examples/native/rt.pi")
   if rt == null { do fail("pic: cannot read examples/native/rt.pi") }
+  if base == "--cache" { return compile_job(src_path, out_path, os, ex, rt) }
   let exe = compile_text(ex[0], rt, os)
   do write_file(out_path, exe)
   return len(exe)
@@ -2899,11 +2949,11 @@ skill compile_file(src_path, out_path, os, base) -> Any {
 
 # compiled by pic, this is the native compiler: pic SOURCE OUTPUT [windows | linux]. Without a target it compiles
 # for the system it is running on; with one it cross-compiles (a Windows pic makes Linux programs, and back).
-# For the softwell target, a 4th argument is the vRAM code base the module is linked for (4096 default).
+# Argument 4 is the Softwell vRAM code base (4096 default) or --cache for native jobs.
 skill main() -> Any {
   let target = arg(3)
   if target == null { let target = platform() }
   let base = arg(4)
-  if base != null { let base = num(base) }
+  if target == "softwell" and base != null { let base = num(base) }
   return compile_file(arg(1), arg(2), target, base)
 }

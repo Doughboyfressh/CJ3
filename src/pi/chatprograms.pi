@@ -81,6 +81,22 @@ skill chat_exec_raw(command, log) -> Any {
   return [true,trim(reply)]
 }
 
+# pic checks the native job cache and materializes a private executable for
+# each launch. Only actual compiler attempts belong in the language-growth log.
+skill chat_build(name, src, exe, log, suffix) -> Any {
+  let compiler = "out/pic" ++ suffix
+  if rt_file_size(compiler) == 0 { return "Build the native Pi compiler in out/ first." }
+  do rt_chat_unlink(exe)
+  let built = chat_exec(compiler ++ " " ++ src ++ " " ++ exe ++ " " ++ platform() ++ " --cache", log)
+  let ok = built[0] and rt_file_size(exe) > 0
+  if not ok or built[1] != "pic: cached" { do chat_log_compile(name, ok, built[1]) }
+  if not ok {
+    do rt_chat_unlink(exe)
+    return "Compilation failed. " ++ built[1]
+  }
+  return null
+}
+
 skill chat_run(name,args) -> Any {
   if name == "chat" { return "You are already in chat." }
   let src = chat_source(name)
@@ -95,19 +111,14 @@ skill chat_run(name,args) -> Any {
     if contains(a,"\"") or ends(a,"\\") { return "An argument cannot contain a double quote or end in a backslash." }
     let cmd = cmd ++ " \"" ++ a ++ "\""
   }
-  let compiler = "out/pic" ++ suffix
-  if rt_file_size(compiler) == 0 { return "Build the native Pi compiler in out/ first." }
-  do rt_chat_unlink(exe)
-  let built = chat_exec(compiler ++ " " ++ src ++ " " ++ exe,log)
-  do chat_log_compile(name, built[0], built[1])
-  let reply = "Compilation failed. " ++ built[1]
-  if built[0] and rt_file_size(exe) > 0 { let reply = chat_exec(cmd,log)[1] }
+  let reply = chat_build(name, src, exe, log, suffix)
+  if reply == null { let reply = chat_exec(cmd,log)[1] }
   do rt_chat_unlink(exe)
   do rt_chat_unlink(log)
   return reply
 }
 
-# Start a native program as a background job: compile now (synchronous, so a
+# Start a native program as a background job: prepare now (synchronous, so a
 # broken program is reported at once), run without waiting. Returns [reply, st].
 # The job's log is its record; chat_poll collects it when it finishes. Per-job
 # exe/log names, because several jobs may run at once.
@@ -127,16 +138,15 @@ skill chat_spawn(st, name, args) -> Any {
     if contains(a,"\"") or ends(a,"\\") { return ["An argument cannot contain a double quote or end in a backslash.", st] }
     let cmd = cmd ++ " \"" ++ a ++ "\""
   }
-  let compiler = "out/pic" ++ suffix
-  if rt_file_size(compiler) == 0 { return ["Build the native Pi compiler in out/ first.", st] }
-  do rt_chat_unlink(exe)
-  let built = chat_exec(compiler ++ " " ++ src ++ " " ++ exe, clog)
-  do chat_log_compile(name, built[0], built[1])
+  let error = chat_build(name, src, exe, clog, suffix)
   do rt_chat_unlink(clog)
-  if not built[0] or rt_file_size(exe) == 0 { return ["Compilation failed. " ++ built[1], st] }
+  if error != null { return [error, st] }
   if checkpoint_managed() { let cmd = checkpoint_command("worker") ++ " " ++ cmd }
   let h = rt_spawn_out(cmd, log)
-  if h == null or h == 0 { return ["Could not start the program.", st] }
+  if h == null or h == 0 {
+    do rt_chat_unlink(exe)
+    return ["Could not start the program.", st]
+  }
   let job = [id, name, args, h, exe, log, "running"]
   let jobs = st["jobs"]
   if jobs == null { let jobs = [] }

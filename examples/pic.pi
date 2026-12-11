@@ -1275,7 +1275,37 @@ skill calln(cx, name) -> Any {
 
 skill drop(n) -> Any {
   if n == 0 { return [] }
+  if n <= 15 { return [72, 131, 196, 8 * n] }
   return [72, 129, 196] ++ le32(8 * n)                                               # add rsp, 8n
+}
+
+# Most frame offsets fit in a signed byte. reg is 0 for rax or 1 for rcx.
+skill frame_op(op, reg, off) -> Any {
+  if off >= 0 - 128 and off <= 127 { return [72, op, 69 + 8 * reg, off % 256] }
+  return [72, op, 133 + 8 * reg] ++ le32(off)
+}
+
+# A write to eax/ecx clears the upper half of the register.
+skill load_imm(reg, k) -> Any {
+  if k >= 0 and k < 4294967296 { return [184 + reg] ++ le32(k) }
+  return [72, 184 + reg] ++ le64(k)
+}
+
+# Evaluate the left operand first. A simple right operand can go directly
+# into rcx. Keep the spill for calls, closures and other computed values.
+skill gen_pair(cx, a, b) -> Any {
+  let left = gen_expr(cx, a)
+  let t = b["t"]
+  if t == "var" and cx["caps"][b["name"]] == null {
+    let off = cx["vars"][b["name"]]
+    if off != null { return left ++ frame_op(139, 1, off) }
+  }
+  if t == "lit" and b["k"] >= 0 and b["k"] < 2147483648 {
+    let k = b["k"]
+    if not cx["raw"] { let k = 2 * k + 1 }
+    return left ++ load_imm(1, k)
+  }
+  return left ++ [80] ++ gen_expr(cx, b) ++ [72, 137, 193, 88]
 }
 
 # arguments are pushed left to right, the callee reads them above its return address, the caller drops them
@@ -1290,7 +1320,7 @@ skill callf(cx, name, args) -> Any {
 # numdual with overflow exits: the fast small-integer path works in rdx (rax and rcx keep the operands) and each
 # "JO" in pieces is a jo to the slow call, so a result past 2^62 never wraps -- the runtime gives the exact one
 skill numdual_ov(pre, pieces, slow, cx) -> Any {
-  let call = [80, 81] ++ calln(cx, slow) ++ [72, 129, 196, 16, 0, 0, 0]              # push a; push b; call; add rsp,16
+  let call = [80, 81] ++ calln(cx, slow) ++ drop(2)              # push a; push b; call; add rsp,16
   let total = 5
   for pc in pieces {
     if pc == "JO" { let total = total + 6 } else { let total = total + len(pc) }
@@ -1305,16 +1335,62 @@ skill numdual_ov(pre, pieces, slow, cx) -> Any {
 }
 
 skill numdual(pre, fast, slow, cx) -> Any {
-  let call = [80, 81] ++ calln(cx, slow) ++ [72, 129, 196, 16, 0, 0, 0]              # push a; push b; call; add rsp,16
+  let call = [80, 81] ++ calln(cx, slow) ++ drop(2)              # push a; push b; call; add rsp,16
   let fastj = fast ++ [233] ++ le32(len(call))                                        # jmp over the slow path
   let guard = [72, 137, 194, 72, 33, 202, 246, 194, 1, 15, 132] ++ le32(len(fastj))   # mov rdx,rax; and rdx,rcx; test dl,1; jz slow
   return pre ++ guard ++ fastj ++ call
 }
 
+# A positive literal 2^s is special because Pi uses floor division.
+# Arithmetic shift rounds down even for negative x. For tagged x, shifting
+# 2*x+1 and setting bit zero gives the tagged quotient. The remainder is
+# the low s bits of x, plus the tag bit when present.
+skill div_shift(b) -> Any {
+  if b["t"] != "lit" { return null }
+  let k = b["k"]
+  if k <= 0 or k > 2305843009213693952 { return null }
+  let shift = 0
+  while k > 1 {
+    if k % 2 != 0 { return null }
+    let k = k // 2
+    let shift = shift + 1
+  }
+  return shift
+}
+
+skill gen_div_shift(cx, e, shift) -> Any {
+  let raw = cx["raw"]
+  let a = gen_expr(cx, e["a"])
+  let d = e["b"]["k"]
+  let fast = []
+  let slow = "rt_idiv"
+  if e["op"] == "//" {
+    let fast = [72, 193, 248, shift]                         # sar rax, shift
+    if not raw { let fast = fast ++ [72, 131, 200, 1] }      # or rax, 1
+  } else {
+    let slow = "rt_mod"
+    let bits = shift
+    let mask = d - 1
+    if not raw {
+      let bits = bits + 1
+      let mask = 2 * d - 1
+    }
+    if bits <= 32 {
+      let fast = [37] ++ le32(mask)                          # and eax, mask
+    } else {
+      # Wide masks cannot be encoded as a single immediate AND.
+      let fast = [72, 193, 224, 64 - bits, 72, 193, 232, 64 - bits]
+    }
+  }
+  if raw { return a ++ fast }
+  # Reals and big integers still use the runtime with both original values.
+  return numdual(a ++ load_imm(1, 2 * d + 1), fast, slow, cx)
+}
+
 # a comparison with the same guard: fast integer compare, or rt_cmp(a, b) against zero. cc is the setcc opcode.
 skill cmpdual(pre, cc, cx) -> Any {
   let fast = [72, 57, 200, 15, cc, 192, 72, 15, 182, 192]                             # cmp rax,rcx; setcc al; movzx
-  let call = [80, 81] ++ calln(cx, "rt_cmp") ++ [72, 129, 196, 16, 0, 0, 0] ++ [72, 131, 248, 1, 15, cc, 192, 72, 15, 182, 192]
+  let call = [80, 81] ++ calln(cx, "rt_cmp") ++ drop(2) ++ [72, 131, 248, 1, 15, cc, 192, 72, 15, 182, 192]
   let fastj = fast ++ [233] ++ le32(len(call))
   let guard = [72, 137, 194, 72, 33, 202, 246, 194, 1, 15, 132] ++ le32(len(fastj))
   return pre ++ guard ++ fastj ++ call
@@ -1359,7 +1435,7 @@ skill gen_expr(cx, e) -> Any {
       return gen_expr(cx, tree)
     }
     if raw == false { let k = 2 * k + 1 }
-    return [72, 184] ++ le64(k)                                                      # mov rax, imm64
+    return load_imm(0, k)
   }
   if t == "null" { return [72, 49, 192] }                                            # xor rax, rax
   if t == "str" { return [73, 141, 135] ++ le32(cx["strs"][e["raw"]]) }              # lea rax, [r15 + d]
@@ -1373,13 +1449,13 @@ skill gen_expr(cx, e) -> Any {
     if ci != null {
       # a captured variable: load the closure pointer, then the capture at [clos + 16 + 8*index]
       let closoff = cx["vars"]["__clos"]
-      return [72, 139, 133] ++ le32(closoff) ++ [72, 139, 128] ++ le32(16 + 8 * ci)
+      return frame_op(139, 0, closoff) ++ [72, 139, 128] ++ le32(16 + 8 * ci)
     }
     let off = cx["vars"][e["name"]]
     # a skill's name as a value (serve_http(handle), map(xs, double)): the closure of its wrapper __ref_<name>
     if off == null and cx["funcs"]["__ref_" ++ e["name"]] != null { return gen_expr(cx, {"t": "closure", "name": "__ref_" ++ e["name"], "caps": []}) }
     if off == null { do fail("pic: unknown variable " ++ e["name"]) }
-    return [72, 139, 133] ++ le32(off)                                               # mov rax, [rbp + off]
+    return frame_op(139, 0, off)                                               # mov rax, [rbp + off]
   }
   if t == "closure" {
     # build [kind=5, code address, cap0, cap1, ...]: evaluate the captures, allocate, fill it in
@@ -1439,7 +1515,7 @@ skill gen_expr(cx, e) -> Any {
       if name == "pokeb" { return gen_expr(cx, args[0]) ++ [80] ++ gen_expr(cx, args[1]) ++ [89, 136, 1] }
       # bit operations on machine words (a checksum or a compressed stream is nothing but these)
       if contains(["band", "bor", "bxor", "shl", "shr"], name) {
-        let pre = gen_expr(cx, args[0]) ++ [80] ++ gen_expr(cx, args[1]) ++ [72, 137, 193, 88]                # rax=x, rcx=y
+        let pre = gen_pair(cx, args[0], args[1])                # rax=x, rcx=y
         if name == "band" { return pre ++ [72, 33, 200] }                                                     # and rax, rcx
         if name == "bor" { return pre ++ [72, 9, 200] }                                                       # or rax, rcx
         if name == "bxor" { return pre ++ [72, 49, 200] }                                                     # xor rax, rcx
@@ -1467,7 +1543,7 @@ skill gen_expr(cx, e) -> Any {
       if name == "f2i" { return gen_expr(cx, args[0]) ++ [102, 72, 15, 110, 192, 242, 72, 15, 44, 192] }      # movq xmm0,rax; cvttsd2si rax,xmm0
       if name == "fsqrt" { return gen_expr(cx, args[0]) ++ [102, 72, 15, 110, 192, 242, 15, 81, 192, 102, 72, 15, 126, 192] }  # movq xmm0,rax; sqrtsd; movq rax,xmm0
       if contains(["fadd", "fsub", "fmul", "fdiv", "flt"], name) {
-        let pre = gen_expr(cx, args[0]) ++ [80] ++ gen_expr(cx, args[1]) ++ [72, 137, 193, 88]                # rax=x, rcx=y
+        let pre = gen_pair(cx, args[0], args[1])                # rax=x, rcx=y
         let pre = pre ++ [102, 72, 15, 110, 192, 102, 72, 15, 110, 201]                                       # xmm0=x, xmm1=y
         if name == "fadd" { return pre ++ [242, 15, 88, 193, 102, 72, 15, 126, 192] }
         if name == "fsub" { return pre ++ [242, 15, 92, 193, 102, 72, 15, 126, 192] }
@@ -1506,7 +1582,11 @@ skill gen_expr(cx, e) -> Any {
   if op == "++" { return callf(cx, "rt_concat", [e["a"], e["b"]]) }
   if op == "/" { return callf(cx, "rt_div", [e["a"], e["b"]]) }                       # division is always real
   if op == "^" { return callf(cx, "rt_pow", [e["a"], e["b"]]) }                        # power
-  let pre = gen_expr(cx, e["a"]) ++ [80] ++ gen_expr(cx, e["b"]) ++ [72, 137, 193, 88]  # rax = a, rcx = b
+  if op == "//" or op == "%" {
+    let shift = div_shift(e["b"])
+    if shift != null { return gen_div_shift(cx, e, shift) }
+  }
+  let pre = gen_pair(cx, e["a"], e["b"])  # rax = a, rcx = b
   # small integers inline, checked for overflow (then the exact big result comes from the runtime)
   if op == "+" {
     if raw { return pre ++ [72, 1, 200] }
@@ -1556,13 +1636,20 @@ skill gen_cond(cx, e) -> Any {
       return a ++ [72, 133, 192, 15, jop] ++ le32(len(b) + 5) ++ b ++ [233] ++ le32(len(short)) ++ short
     }
     if (op == "==" or op == "!=") and raw == false {
+      # Only null has the all-zero representation. Evaluate the other side once.
+      if e["b"]["t"] == "null" or e["a"]["t"] == "null" {
+        let other = e["a"]
+        if other["t"] == "null" { let other = e["b"] }
+        if op == "==" { return gen_expr(cx, other) ++ setz }
+        return gen_expr(cx, other) ++ setnz
+      }
       let code = callf(cx, "rt_eqr", [e["a"], e["b"]])
       if op == "!=" { return code ++ [131, 240, 1] }                                 # xor eax, 1
       return code
     }
     let ccs = {"<": 156, "<=": 158, ">": 159, ">=": 157, "==": 148, "!=": 149}
     if ccs[op] != null {
-      let pre = gen_expr(cx, e["a"]) ++ [80] ++ gen_expr(cx, e["b"]) ++ [72, 137, 193, 88]
+      let pre = gen_pair(cx, e["a"], e["b"])
       let fast = [72, 57, 200, 15, ccs[op], 192, 72, 15, 182, 192]                    # cmp; setcc; movzx
       # raw code and == / != compare word for word; ordering on tagged values may meet a real, so guard it
       if raw or op == "==" or op == "!=" { return pre ++ fast }
@@ -1669,7 +1756,7 @@ skill gen_block(cx, stmts) -> Any {
 skill gen_stmt(cx, s) -> Any {
   let t = s["t"]
   if t == "let" {
-    let store = [72, 137, 133] ++ le32(cx["vars"][s["name"]])                     # mov [rbp+off], rax
+    let store = frame_op(137, 0, cx["vars"][s["name"]])                     # mov [rbp+off], rax
     # a list nothing else can see yet: grow it in place (see own_body; never a closure's captured name)
     let form = s["own"]
     if form != null and cx["caps"][s["name"]] == null {
@@ -2113,9 +2200,21 @@ skill gen_fn(cx, f) -> Any {
     let i = i + 1
   }
   let cx = put(put(put(cx, "vars", vars), "caps", capsmap), "raw", raw)
-  let code = [85, 72, 137, 229, 72, 129, 236] ++ le32(align(8 * nl, 16))             # push rbp; mov rbp,rsp; sub rsp
-  if nl > 0 {
-    # every local starts as null: lea rdi, [rbp - 8n]; mov ecx, n; xor eax, eax; rep stosq
+  let code = [85, 72, 137, 229]                                    # push rbp; mov rbp,rsp
+  let size = align(8 * nl, 16)
+  if size > 0 {
+    if size <= 127 { let code = code ++ [72, 131, 236, size] } else { let code = code ++ [72, 129, 236] ++ le32(size) }
+  }
+  # Every local starts as null. Clear short frames in pairs, including
+  # padding for odd counts. The argument stack need not be aligned.
+  if size > 0 and size <= 128 {
+    let code = code ++ [15, 87, 192]                               # xorps xmm0, xmm0
+    for i in range(0, size // 16) {
+      let code = code ++ [15, 17, 69, 256 - 16 * (i + 1)]           # movups [rbp - 16*(i+1)], xmm0
+    }
+  }
+  if size > 128 {
+    # lea rdi, [rbp - 8n]; mov ecx, n; xor eax, eax; rep stosq
     let code = code ++ [72, 141, 189] ++ le32(0 - 8 * nl) ++ [185] ++ le32(nl) ++ [49, 192, 243, 72, 171]
   }
   return code ++ gen_block(cx, body) ++ [72, 49, 192, 72, 137, 236, 93, 195]    # falling off the end gives null

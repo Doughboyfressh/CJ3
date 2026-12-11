@@ -1,0 +1,39 @@
+boot ok
+cert A ok 3/3 74/7626
+publish A w-c1e94cafea72
+republish A w-c1e94cafea72
+link A 0
+solve keep-positives w0 18
+cert B ok 1/1 14/156
+publish B w-1b65e6d03d52
+link B 0
+solve 2x+1 w1 14
+cert C ok 1/1 21/30
+publish C w-5f8c6dde79e2
+deps C w-c1e94cafea72
+link C 0
+solve sum-of-positives w2 21
+unlink A 0
+cert A2 ok 1/1 20/1222
+refuse no-gate -3
+refuse bad-hash -2
+refuse dangling -1
+reg 3
+publish A2 w-d4e8fa8dae6e
+link A2 0
+solve keep-positives w3 20
+rollback A2 0
+solve keep-positives w0 18
+unlink A 0
+solve keep-positives now0 1222
+solve 2x+1 w1 14
+link A 0
+check-refs 0
+check-refs-dangling 1
+save-all 0
+roundtrip reg 4 lib 4
+files 3
+heap final used 0 allocs 0 frees 0
+saved 538271744
+corrupt load -1
+0

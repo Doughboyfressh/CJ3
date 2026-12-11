@@ -1,0 +1,312 @@
+# swmind2: M2 driver — the word library as shared libraries (design §6, §9 M2).
+#   swmind2              default: publish -> link -> solve uses the word ->
+#                        unlink -> rollback, with verify-first refusals and
+#                        an FS round-trip, on a fresh machine.
+#   swmind2 load IMG     load an image, re-prove the library (registry +
+#                        solve) from filesystem state.
+#   swmind2 load IMG FN  load an image, read FN, print the byte count or null.
+#
+# Words (fixed, deterministic):
+#   A  = keep-positives v1 (lists): filter(>(e,0), p0)          [L -> L]
+#   B  = 2x+1 v1 (numbers): +(*(2,p0),1)                        [I -> I]
+#   C  = sum-of-positives (lists): sum(w0(p0))   deps [A]       [L -> I]
+#   A2 = keep-positives v2 (lists): double filter, supersedes A [L -> L]
+#
+# Certs come from real verify() + real effort_probe. The probe bundle's
+# untried tasks are exactly each word's use tasks (a fixture choice, so the
+# gate is the same one the night uses, on the smallest task set).
+import "../../src/pi/wordlib.pi"
+
+skill wordA() -> Any {
+  return [["op", "filter", [["op", "<", [["q", 0], ["v", "e"]]], ["p", 0]]], "L", "L"]
+}
+skill wordB() -> Any {
+  return [["op", "+", [["op", "*", [["q", 2], ["p", 0]]], ["q", 1]]], "I", "I"]
+}
+skill wordC() -> Any {
+  return [["op", "sum", [["w", 0, [["p", 0]]]]], "L", "I"]
+}
+skill wordA2() -> Any {
+  let pred = ["op", "<", [["q", 0], ["v", "e"]]]
+  return [["op", "filter", [pred, ["op", "filter", [pred, ["p", 0]]]]], "L", "L"]
+}
+
+# Look a task up by name: returns [task, domain], or null. Tasks are
+# [name, fn] pairs; examples are generated, not stored (see attempt_task_g).
+skill task_lookup(tasks, name) -> Any {
+  for dd in keys(tasks) {
+    for t in tasks[dd] { if t[0] == name { return [t, dd] } }
+  }
+  return null
+}
+
+# A word's cert: [verify_ok, gate_keep, solves_with, solves_without,
+# effort_with, effort_without, n_probe]. verify() runs on the word's direct
+# tasks only (verify_names); the effort probe runs on probe_names (the
+# untried tasks in the word's use domains). lib is the lib WITHOUT the word;
+# the word would sit at index idx.
+skill word_cert(word, idx, lib, tasks, verify_names, probe_names, use_doms, pl, pre, g) -> Any {
+  let libw = append(lib, word)
+  let call = ["w", idx, [V("x")]]
+  # verify() on the word's direct tasks: examples generated the same way
+  # attempt_task_g generates them (examples_of over train + held inputs).
+  let ex = []
+  for nm in verify_names {
+    let found = task_lookup(tasks, nm)
+    if found == null { do fail("swmind2: cert unknown task " ++ nm) }
+    let f = found[0][1]
+    let dd = found[1]
+    let ex = ex ++ examples_of(f, train_inputs(dd)) ++ examples_of(f, held_inputs(dd))
+  }
+  let ok = verify(call, ex, libw, pre)
+  let tried = {}
+  for dd in use_doms {
+    for t in tasks[dd] {
+      let hit = 0
+      for nm in probe_names { if t[0] == nm { let hit = 1 } }
+      if hit == 0 { let tried = put(tried, t[0], 1) }
+    }
+  }
+  let active = {}
+  for dd in use_doms { let active = put(active, dd, wordlib_active(lib)) }
+  let consts = {}
+  for dd in use_doms { let consts = put(consts, dd, []) }
+  let probe = {"tasks": tasks, "tried": tried, "active": active, "pl": pl, "pre": pre, "g": g, "consts": consts, "fcounts": {}, "sigcounts": {}}
+  # effort_probe takes use_doms as a MAP (domain -> true), as learn_g
+  # builds it; keys() on a list segfaults.
+  let udoms = {}
+  for dd in use_doms { let udoms = put(udoms, dd, true) }
+  let gate = effort_probe(lib, word, udoms, probe)
+  return [ok, gate[0], gate[1], gate[2], gate[3], gate[4], gate[5]]
+}
+
+# Solve one task; returns [word-index the solution uses (-1 if none),
+# effort, program-or-null].
+skill solve_uses(name, domain, lib, tasks, pl, pre, g) -> Any {
+  let task = null
+  for t in tasks[domain] { if t[0] == name { let task = t } }
+  let active = wordlib_active(lib)
+  let r = attempt_task_g(task, domain, lib, active, pl, pre, g)
+  if r[0] == null { return [-1, r[1], null] }
+  let counts = []
+  for w in lib { let counts = append(counts, 0) }
+  let counts = count_uses(r[0], counts)
+  let used = -1
+  for i in range(0, len(counts)) {
+    if counts[i] > 0 and used < 0 { let used = i }
+  }
+  return [used, r[1], r[0]]
+}
+
+skill heap_print(tag) -> Any {
+  let s = mm_stat()
+  do print("heap " ++ tag ++ " used " ++ str(s[0]) ++ " allocs " ++ str(s[2]) ++ " frees " ++ str(s[3]))
+  if s[0] != 0 or s[2] != s[3] { do fail("swmind2: heap not at baseline " ++ tag) }
+  return 0
+}
+
+skill mode_default() -> Any {
+  do sys_boot()
+  do print("boot ok")
+  let g = default_genome()
+  let pl = pools()
+  let pre = prelude()
+  let tasks = all_tasks(false)
+  let cur = wordlib_load_all()
+  if cur == 0 - 1 { do fail("swmind2: load empty failed") }
+  let reg = cur[0]
+  let libs = cur[1]
+  if len(reg) != 0 { do fail("swmind2: fresh registry not empty") }
+  # --- A: keep-positives v1 (lists). ---
+  let certA = word_cert(wordA(), 0, [], tasks, ["keep positives"], ["keep positives", "count positives", "sum of positives"], ["lists"], pl, pre, g)
+  if certA[0] != true or certA[1] != true { do fail("swmind2: cert A not clean " ++ show(certA)) }
+  do print("cert A ok " ++ str(certA[2]) ++ "/" ++ str(certA[3]) ++ " " ++ str(certA[4]) ++ "/" ++ str(certA[5]))
+  let mA = word_manifest(["lists"], wordA(), certA, null, certA[4], [], [])
+  if mA == 0 - 1 { do fail("swmind2: manifest A failed") }
+  let idA = mA[0]
+  let r = word_publish(word_text(wordA()), mA)
+  if r == 0 - 1 or r == 0 - 2 or r == 0 - 3 or r == 0 - 6 { do fail("swmind2: publish A refused " ++ str(r)) }
+  if r[0] != idA { do fail("swmind2: publish A id") }
+  do print("publish A " ++ idA)
+  # A re-publish is idempotent and writes nothing.
+  let r2 = word_publish(word_text(wordA()), mA)
+  if r2[0] != idA { do fail("swmind2: republish A id") }
+  let cur = wordlib_load_all()
+  if len(cur[0]) != 1 { do fail("swmind2: republish wrote") }
+  do print("republish A " ++ idA)
+  # --- link A, solve with it. ---
+  if word_link(idA, "lists") != 0 { do fail("swmind2: link A failed") }
+  do print("link A 0")
+  let cur = wordlib_load_all()
+  let built = wordlib_lib(cur)
+  let lib = built[0]
+  let links = built[1]
+  if links["lists"][idA] != 0 { do fail("swmind2: link table A") }
+  let s = solve_uses("keep positives", "lists", lib, tasks, pl, pre, g)
+  if s[0] != 0 { do fail("swmind2: keep positives did not use w0") }
+  do print("solve keep-positives w0 " ++ str(s[1]))
+  # --- B: 2x+1 v1 (numbers). ---
+  let certB = word_cert(wordB(), 1, lib, tasks, ["2x + 1"], ["2x + 1"], ["numbers"], pl, pre, g)
+  if certB[0] != true or certB[1] != true { do fail("swmind2: cert B not clean " ++ show(certB)) }
+  do print("cert B ok " ++ str(certB[2]) ++ "/" ++ str(certB[3]) ++ " " ++ str(certB[4]) ++ "/" ++ str(certB[5]))
+  let mB = word_manifest(["numbers"], wordB(), certB, null, certB[4], lib, cur[0])
+  if mB == 0 - 1 { do fail("swmind2: manifest B failed") }
+  let idB = mB[0]
+  let r = word_publish(word_text(wordB()), mB)
+  if r[0] != idB { do fail("swmind2: publish B id") }
+  do print("publish B " ++ idB)
+  if word_link(idB, "numbers") != 0 { do fail("swmind2: link B failed") }
+  do print("link B 0")
+  let cur = wordlib_load_all()
+  let lib = wordlib_lib(cur)[0]
+  let s = solve_uses("2x + 1", "numbers", lib, tasks, pl, pre, g)
+  if s[0] != 1 { do fail("swmind2: 2x+1 did not use w1") }
+  do print("solve 2x+1 w1 " ++ str(s[1]))
+  # --- C: sum-of-positives (lists), depends on A. ---
+  let certC = word_cert(wordC(), 2, lib, tasks, ["sum of positives"], ["sum of positives"], ["lists"], pl, pre, g)
+  if certC[0] != true or certC[1] != true { do fail("swmind2: cert C not clean " ++ show(certC)) }
+  do print("cert C ok " ++ str(certC[2]) ++ "/" ++ str(certC[3]) ++ " " ++ str(certC[4]) ++ "/" ++ str(certC[5]))
+  let mC = word_manifest(["lists"], wordC(), certC, null, certC[4], lib, cur[0])
+  if mC == 0 - 1 { do fail("swmind2: manifest C failed") }
+  if len(mC[7]) != 1 or mC[7][0] != idA { do fail("swmind2: deps C not [A]") }
+  let idC = mC[0]
+  let r = word_publish(word_text(wordC()), mC)
+  if r[0] != idC { do fail("swmind2: publish C id") }
+  do print("publish C " ++ idC)
+  do print("deps C " ++ idA)
+  if word_link(idC, "lists") != 0 { do fail("swmind2: link C failed") }
+  do print("link C 0")
+  let cur = wordlib_load_all()
+  let lib = wordlib_lib(cur)[0]
+  let s = solve_uses("sum of positives", "lists", lib, tasks, pl, pre, g)
+  if s[0] != 2 { do fail("swmind2: sum of positives did not use w2") }
+  do print("solve sum-of-positives w2 " ++ str(s[1]))
+  # --- A2: keep-positives v2, supersedes A. Its cert is computed with A
+  # unlinked, so the gate measures A2 itself, not A behind it. ---
+  if word_unlink(idA, "lists") != 0 { do fail("swmind2: unlink A for A2 failed") }
+  do print("unlink A 0")
+  let cur = wordlib_load_all()
+  let lib = wordlib_lib(cur)[0]
+  let certA2 = word_cert(wordA2(), 3, lib, tasks, ["keep positives"], ["keep positives"], ["lists"], pl, pre, g)
+  if certA2[0] != true or certA2[1] != true { do fail("swmind2: cert A2 not clean " ++ show(certA2)) }
+  do print("cert A2 ok " ++ str(certA2[2]) ++ "/" ++ str(certA2[3]) ++ " " ++ str(certA2[4]) ++ "/" ++ str(certA2[5]))
+  let mA2 = word_manifest(["lists"], wordA2(), certA2, idA, certA2[4], lib, cur[0])
+  if mA2 == 0 - 1 { do fail("swmind2: manifest A2 failed") }
+  if mA2[1] != 2 { do fail("swmind2: A2 version not 2") }
+  let idA2 = mA2[0]
+  # Refusals (all must write nothing): no gate record, tampered hash,
+  # dangling reference.
+  let badcert = wordlib_put(certA2, 1, false)
+  let badm = wordlib_put(mA2, 5, badcert)
+  if word_publish(word_text(wordA2()), badm) != 0 - 3 { do fail("swmind2: no-gate not refused") }
+  do print("refuse no-gate -3")
+  let badhash = wordlib_put(mA2, 4, "0000000000000000000000000000000000000000000000000000000000000000")
+  if word_publish(word_text(wordA2()), badhash) != 0 - 2 { do fail("swmind2: bad-hash not refused") }
+  do print("refuse bad-hash -2")
+  let w3 = [["w", 99, [["p", 0]]], "L", "L"]
+  if word_manifest(["lists"], w3, certA2, null, certA2[4], lib, cur[0]) != 0 - 1 { do fail("swmind2: dangling not refused") }
+  do print("refuse dangling -1")
+  let cur = wordlib_load_all()
+  if len(cur[0]) != 3 { do fail("swmind2: refusal wrote") }
+  do print("reg 3")
+  # --- publish + link A2, solve with it, roll back to A. ---
+  let r = word_publish(word_text(wordA2()), mA2)
+  if r[0] != idA2 { do fail("swmind2: publish A2 id") }
+  do print("publish A2 " ++ idA2)
+  if word_link(idA2, "lists") != 0 { do fail("swmind2: link A2 failed") }
+  do print("link A2 0")
+  let cur = wordlib_load_all()
+  let lib = wordlib_lib(cur)[0]
+  let s = solve_uses("keep positives", "lists", lib, tasks, pl, pre, g)
+  if s[0] != 3 { do fail("swmind2: keep positives did not use w3") }
+  do print("solve keep-positives w3 " ++ str(s[1]))
+  if word_rollback(idA2) != 0 { do fail("swmind2: rollback A2 failed") }
+  do print("rollback A2 0")
+  let cur = wordlib_load_all()
+  let lib = wordlib_lib(cur)[0]
+  let s = solve_uses("keep positives", "lists", lib, tasks, pl, pre, g)
+  if s[0] != 0 { do fail("swmind2: after rollback keep positives did not use w0") }
+  do print("solve keep-positives w0 " ++ str(s[1]))
+  # --- unlink A: the word is gone, other indices unchanged. ---
+  if word_unlink(idA, "lists") != 0 { do fail("swmind2: unlink A failed") }
+  do print("unlink A 0")
+  let cur = wordlib_load_all()
+  let lib = wordlib_lib(cur)[0]
+  let s = solve_uses("keep positives", "lists", lib, tasks, pl, pre, g)
+  if s[0] != -1 { do fail("swmind2: unlinked A still used") }
+  do print("solve keep-positives now0 " ++ str(s[1]))
+  let s = solve_uses("2x + 1", "numbers", lib, tasks, pl, pre, g)
+  if s[0] != 1 { do fail("swmind2: unlink A moved B") }
+  do print("solve 2x+1 w1 " ++ str(s[1]))
+  if word_link(idA, "lists") != 0 { do fail("swmind2: relink A failed") }
+  do print("link A 0")
+  # --- reference check: the solved programs resolve; a w99 does not. ---
+  let cur = wordlib_load_all()
+  let lib = wordlib_lib(cur)[0]
+  let progs = []
+  for nm in ["keep positives", "sum of positives"] {
+    let s = solve_uses(nm, "lists", lib, tasks, pl, pre, g)
+    if s[0] < 0 { do fail("swmind2: check-refs solve failed " ++ nm) }
+    let progs = append(progs, s[2])
+  }
+  if len(wordlib_check_refs(cur, progs)) != 0 { do fail("swmind2: check-refs failed") }
+  do print("check-refs 0")
+  if len(wordlib_check_refs(cur, [["w", 99, [["p", 0]]]])) != 1 { do fail("swmind2: check-refs dangling missed") }
+  do print("check-refs-dangling 1")
+  # --- FS round-trip: save_all after load is byte-identical. ---
+  if wordlib_save_all(cur) != 0 { do fail("swmind2: save-all failed") }
+  do print("save-all 0")
+  let cur2 = wordlib_load_all()
+  if cur2 == 0 - 1 { do fail("swmind2: reload after save failed") }
+  if len(cur2[0]) != 4 { do fail("swmind2: roundtrip reg count") }
+  if json_text(cur2[0]) != json_text(cur[0]) { do fail("swmind2: roundtrip reg content") }
+  if json_canon(cur2[1]) != json_canon(cur[1]) { do fail("swmind2: roundtrip lib content") }
+  do print("roundtrip reg 4 lib 4")
+  do print("files " ++ str(len(fs_list())))
+  if len(fs_list()) != 3 { do fail("swmind2: file count") }
+  do heap_print("final")
+  do print("saved " ++ str(fs_save("out/test.swmind2")))
+  # Corrupt one byte of the registry: the load must fail loudly (-1),
+  # not silently empty the library.
+  let b = rt_sw_fs_peek8("words.reg", 0)
+  if b < 0 { do fail("swmind2: corrupt peek failed") }
+  do rt_sw_fs_poke8("words.reg", 0, (b + 1) % 256)
+  if fs_read("words.reg") != null { do fail("swmind2: corrupt read did not fail") }
+  if wordlib_load() != 0 - 1 { do fail("swmind2: corrupt load did not fail") }
+  do print("corrupt load -1")
+  return 0
+}
+
+skill mode_load() -> Any {
+  let n = rt_sw_ssd_load(arg(2))
+  do print("loaded " ++ str(n))
+  do sys_boot()
+  do print("boot ok")
+  if arg(3) != null {
+    let data = fs_read(arg(3))
+    if data == null { do print("read " ++ arg(3) ++ " null") } else { do print("read " ++ arg(3) ++ " " ++ str(len(data))) }
+    return 0
+  }
+  let g = default_genome()
+  let pl = pools()
+  let pre = prelude()
+  let tasks = all_tasks(false)
+  let cur = wordlib_load_all()
+  if cur == 0 - 1 { do fail("swmind2: reload load failed") }
+  if len(cur[0]) != 4 { do fail("swmind2: reload reg count") }
+  let lib = wordlib_lib(cur)[0]
+  if len(lib) != 4 { do fail("swmind2: reload lib count") }
+  let s = solve_uses("keep positives", "lists", lib, tasks, pl, pre, g)
+  if s[0] != 0 { do fail("swmind2: reload keep positives did not use w0") }
+  do print("reload keep-positives w0 " ++ str(s[1]))
+  let s = solve_uses("sum of positives", "lists", lib, tasks, pl, pre, g)
+  if s[0] != 2 { do fail("swmind2: reload sum of positives did not use w2") }
+  do print("reload sum-of-positives w2 " ++ str(s[1]))
+  do print("reload files " ++ str(len(fs_list())))
+  return 0
+}
+
+skill main() -> Any {
+  if arg(1) == "load" { return mode_load() }
+  return mode_default()
+}

@@ -8220,6 +8220,76 @@ skill rt_sw_fs_write(namet, bytest) -> Any {
   return rt_tag(n)
 }
 
+# Append bytes to a file without rewriting it (mind layer M1,
+# pi-mind-layer-design.md §7.1). The byte-sum checksum is append-friendly:
+# the stored checksum becomes (old + sum(appended)) mod 2^32, which equals
+# a from-scratch sum over the whole file. Returns the appended byte count,
+# or -1 when the file does not exist or the FS is full. Never partially
+# appends: the allocation failure is checked before any mutation, and the
+# only mutation after allocation is writes that cannot fail in this model.
+# If the run can be extended in place (the pages after it are free) it is;
+# otherwise the whole file relocates to a fresh run (allocate new, copy
+# old, free old — the fs_write order), then the appended bytes are written.
+skill rt_sw_fs_append(namet, bytest) -> Any {
+  let idx = rt_untag(rt_sw_fs_dir_find(namet))
+  if idx < 0 { return rt_tag(0 - 1) }
+  let n = peek(bytest + 8)
+  if n < 0 { return rt_tag(0 - 1) }
+  if n == 0 { return rt_tag(0) }
+  let root = rt_sw_fs_sb(5)
+  let old_start = rt_sw_fs_rd32(root, 64 * idx + 48)
+  let old_size = rt_sw_fs_rd32(root, 64 * idx + 52)
+  let old_sum = rt_sw_fs_rd32(root, 64 * idx + 56)
+  let old_pages = (old_size + 4095) // 4096
+  let new_size = old_size + n
+  let new_pages = (new_size + 4095) // 4096
+  let add = 0
+  let i = 0
+  while i < n {
+    let add = (add + rt_untag(peek(bytest + 16 + 8 * i))) % 4294967296
+    let i = i + 1
+  }
+  let start = old_start
+  if new_pages > old_pages {
+    let need = new_pages - old_pages
+    let ext = 1
+    if old_pages == 0 { let ext = 0 }
+    if ext == 1 {
+      let k = 0
+      while k < need {
+        if rt_sw_fs_bit(old_start + old_pages + k) == 1 { let ext = 0 }
+        let k = k + 1
+      }
+    }
+    if ext == 1 {
+      do rt_sw_fs_mark(old_start + old_pages, need, 1)
+    } else {
+      let ns = rt_sw_fs_find_run(new_pages)
+      if ns < 0 { return rt_tag(0 - 1) }
+      do rt_sw_fs_mark(ns, new_pages, 1)
+      let i = 0
+      while i < old_size {
+        let b = rt_sw_fs_rd8(131403 + old_start + i // 4096, i % 4096)
+        do rt_sw_fs_wr8(131403 + ns + i // 4096, i % 4096, b)
+        let i = i + 1
+      }
+      if old_pages > 0 { do rt_sw_fs_mark(old_start, old_pages, 0) }
+      let start = ns
+    }
+  }
+  let i = 0
+  while i < n {
+    let b = rt_untag(peek(bytest + 16 + 8 * i))
+    let pos = old_size + i
+    do rt_sw_fs_wr8(131403 + start + pos // 4096, pos % 4096, b)
+    let i = i + 1
+  }
+  do rt_sw_fs_wr32(root, 64 * idx + 48, start)
+  do rt_sw_fs_wr32(root, 64 * idx + 52, new_size)
+  do rt_sw_fs_wr32(root, 64 * idx + 56, (old_sum + add) % 4294967296)
+  return rt_tag(n)
+}
+
 skill rt_sw_fs_read(namet) -> Any {
   let idx = rt_untag(rt_sw_fs_dir_find(namet))
   if idx < 0 { return 0 }
@@ -8279,6 +8349,35 @@ skill rt_sw_fs_list() -> Any {
     let k = k + 1
   }
   return res
+}
+
+# Byte poke/peek at a file offset, for tests (mind layer M1 corruption
+# check). Tagged boundary like the other public rt_sw_fs_* skills: name is
+# Pi text, off/val are Pi ints. The plain-int helpers must not be called
+# from driver code (their inputs arrive tagged and the page offset doubles,
+# so rt_sw_page_at returns 0 and peekb(0) segfaults). -> 0 ok, -1 no file /
+# out of range; the read returns the byte as a Pi int, or -1.
+skill rt_sw_fs_peek8(namet, offt) -> Any {
+  let idx = rt_untag(rt_sw_fs_dir_find(namet))
+  if idx < 0 { return rt_tag(0 - 1) }
+  let root = rt_sw_fs_sb(5)
+  let start = rt_sw_fs_rd32(root, 64 * idx + 48)
+  let size = rt_sw_fs_rd32(root, 64 * idx + 52)
+  let off = rt_untag(offt)
+  if off < 0 or off >= size { return rt_tag(0 - 1) }
+  return rt_tag(rt_sw_fs_rd8(131403 + start + off // 4096, off % 4096))
+}
+
+skill rt_sw_fs_poke8(namet, offt, valt) -> Any {
+  let idx = rt_untag(rt_sw_fs_dir_find(namet))
+  if idx < 0 { return rt_tag(0 - 1) }
+  let root = rt_sw_fs_sb(5)
+  let start = rt_sw_fs_rd32(root, 64 * idx + 48)
+  let size = rt_sw_fs_rd32(root, 64 * idx + 52)
+  let off = rt_untag(offt)
+  if off < 0 or off >= size { return rt_tag(0 - 1) }
+  do rt_sw_fs_wr8(131403 + start + off // 4096, off % 4096, rt_untag(valt))
+  return rt_tag(0)
 }
 
 skill rt_sw_fs_stat(namet) -> Any {

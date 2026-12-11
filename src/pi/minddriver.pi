@@ -1,0 +1,459 @@
+# minddriver: Mind as the main process (mind layer M3, pi-mind-layer-design.md §3).
+#
+# Mind stays native Pi and becomes the driver: it boots the machine, loads
+# its state (genome, library, episodes) from the vSSD filesystem, runs the
+# day/night loop driving the scheduler phases, and saves state back to the
+# FS. The life itself (live_day / live_night) is untouched — the driver
+# only surrounds it. The diary is the program stdout (as in mind.pi); the
+# driver prints NOTHING else to stdout in run mode (facts go to a report
+# file the entry writes), so the diary stays byte-identical to the host
+# life. diary.txt on the FS holds the returned diary text (st["out"] +
+# the end-of-life suffix), appended per day — not the live print lines,
+# which are stdout-only progress chatter, as in the host life.
+#
+# Night admission (the bridge the design's §3.1 pseudocode leaves open):
+# learn_g appends words to the flat lib without publishing them, so after
+# each live_night the driver admits the night's added words into the
+# registry (publish + link) with a cert built from the night's OWN probe
+# numbers (carried in the added entries by mindcore.pi, M3). The cert's
+# verify_ok=true means "used by >=2 memories, >=1 real exactly-verified
+# solution" — the learn_g keep condition, NOT a standalone verify() call:
+# a learned word is a component, not a whole behaviour, and a standalone
+# call would fail for most words. The gate numbers are the real probe
+# numbers. A word in the flat lib that is not in night_added (HDPI) fails
+# loudly — it is never silently dropped. Episodes are appended to the DB
+# when their record changes, and each domain log is compacted at night.
+# Episodes are persisted but NOT injected on resume: live_state has no
+# episode input, and both lives start from empty episodes (as the host
+# life does). Resuming WITH episodes is later work.
+import "swsys.pi"
+import "swmem.pi"
+import "wordlib.pi"
+import "induce.pi"
+import "mindcore.pi"
+import "judge.pi"
+
+# ---- seeding / loading ----
+
+# Write the starting state into a fresh FS: the champion genome and an
+# empty diary. Returns 0, or -1 if the FS already holds a genome (never
+# overwrite a life) or an FS call fails.
+skill md_seed(gtext) -> Any {
+  if fs_stat("pi.genome") != null { return 0 - 1 }
+  if fs_create("pi.genome", fs_type_genome()) < 0 { return 0 - 1 }
+  if fs_write("pi.genome", swmem_text_bytes(gtext)) < 0 { return 0 - 1 }
+  if fs_stat("diary.txt") != null { return 0 - 1 }
+  if fs_create("diary.txt", fs_type_diary()) < 0 { return 0 - 1 }
+  if fs_write("diary.txt", []) < 0 { return 0 - 1 }
+  return 0
+}
+
+# Read the champion genome from the FS. Returns the genome map, or null.
+skill md_load_genome() -> Any {
+  let bytes = fs_read("pi.genome")
+  if bytes == null { return null }
+  return genome_of(swmem_bytes_text(bytes))
+}
+
+# Build the driver state from FS state: library from the registry
+# (wordlib), genome passed in, episodes start empty (live_state has no
+# episode input — as in the host life). The flat lib must have no holes
+# at boot in M3 (nothing ever unlinks during a life); a hole fails loudly.
+skill md_build_state(g, tasks) -> Any {
+  let cur = wordlib_load()
+  if cur == 0 - 1 { return null }
+  let built = wordlib_lib(cur)
+  let lib = built[0]
+  for w in lib {
+    if w == wordlib_hole() { return null }
+  }
+  let st = live_state(g, null, tasks)
+  let st = put(st, "lib", lib)
+  # live_state computed the wake line and the active map from the empty
+  # starting lib; the driver loads the real library after, so restate
+  # both exactly (all_awake = what live_state uses; with no holes it
+  # agrees with wordlib_active).
+  let st = put(st, "out", "Pi wakes with " ++ str(len(lib)) ++ " words of its own.\n")
+  let act = all_awake(lib)
+  let active = {}
+  for dd in mind_domains() { let active = put(active, dd, act) }
+  let st = put(st, "active", active)
+  return st
+}
+
+# ---- night admission ----
+
+# The domains a word index is used in, from the night's re-expressed
+# episodes (post-replay programs). In mind_domains() order.
+skill md_word_domains(idx, st) -> Any {
+  let doms = []
+  for dd in mind_domains() {
+    let hit = 0
+    for nm in keys(st["episodes"]) {
+      if st["taskdom"][nm] == dd {
+        let counts = []
+        for w in st["lib"] { let counts = append(counts, 0) }
+        let counts = count_uses(st["episodes"][nm], counts)
+        if counts[idx] > 0 { let hit = 1 }
+      }
+    }
+    if hit == 1 { let doms = append(doms, dd) }
+  }
+  return doms
+}
+
+# Admit the night's added words into the registry (publish + link), in
+# index order, with certs from the night's own probe tuples. Returns 0,
+# or -1 on any failure (refusal, desync, or an unaccounted word). The
+# registry and the flat lib must stay in sync: at each publish the
+# registry length equals the word's flat index.
+skill md_admit_night(st) -> Any {
+  let lib = st["lib"]
+  let added = st["night_added"]
+  if added == null { return 0 - 1 }
+  let cur = wordlib_load()
+  if cur == 0 - 1 { return 0 - 1 }
+  let reg = cur[0]
+  for a in added {
+    let idx = a[0]
+    if idx != len(reg) { return 0 - 1 }
+    let word = lib[idx]
+    let prt = null
+    let home = null
+    if len(a) > 3 {
+      let prt = a[3]
+      let home = a[2]
+    } else {
+      let prt = a[2]
+    }
+    if prt == null { return 0 - 1 }
+    let doms = md_word_domains(idx, st)
+    if home != null {
+      let ds = [home]
+      for dd in doms { if dd != home { let ds = append(ds, dd) } }
+      let doms = ds
+    }
+    if len(doms) == 0 { return 0 - 1 }
+    let cert = [true, prt[0], prt[1], prt[2], prt[3], prt[4], prt[5]]
+    let m = word_manifest(doms, word, cert, null, prt[3], lib, reg)
+    if m == 0 - 1 { return 0 - 1 }
+    let r = word_publish(word_text(word), m)
+    if r == null or typeof(r) != "list" { return 0 - 1 }
+    if word_link(r[0], doms[0]) != 0 { return 0 - 1 }
+    let cur = wordlib_load()
+    if cur == 0 - 1 { return 0 - 1 }
+    let reg = cur[0]
+  }
+  # Any other new word (HDPI) is unaccounted for: fail loudly, never
+  # silently drop it. HDPI-word admission is later work.
+  if len(lib) != len(reg) { return 0 - 1 }
+  # Checkpoint: reload + rewrite the registry and libraries from the
+  # loaded state (must round-trip byte-identically).
+  let cur = wordlib_load()
+  if cur == 0 - 1 { return 0 - 1 }
+  if wordlib_save_all(cur) != 0 { return 0 - 1 }
+  return 0
+}
+
+# ---- episodes ----
+
+# One episode record, in db_append's shape (the save_episodes line).
+skill md_episode_record(nm, st) -> Any {
+  let tt = st["task_tried"][nm]
+  if tt == null { let tt = 0 }
+  let tw = st["task_won"][nm]
+  if tw == null { let tw = 0 }
+  let ag = st["episode_age"][nm]
+  if ag == null { let ag = 0 }
+  let rt = st["episode_retrieved"][nm]
+  if rt == null { let rt = 0 }
+  let dd = st["taskdom"][nm]
+  if dd == null { let dd = "" }
+  return [nm, st["episodes"][nm], dd, tt, tw, ag, rt]
+}
+
+# Append every episode whose record changed since it was last saved.
+# saved is {name: json line}. Returns [saved, appended] or -1.
+skill md_save_episodes(st, saved) -> Any {
+  let appended = 0
+  for nm in keys(st["episodes"]) {
+    let rec = md_episode_record(nm, st)
+    let line = json_text(rec)
+    if saved[nm] != line {
+      if db_append(rec[2], rec) == 0 - 1 { return 0 - 1 }
+      let saved = put(saved, nm, line)
+      let appended = appended + 1
+    }
+  }
+  return [saved, appended]
+}
+
+# Compact every non-empty domain log. Returns the per-domain compact
+# reports [[domain, before_n, after_n, before_bytes, after_bytes], ...]
+# or -1 on failure.
+skill md_compact_all() -> Any {
+  let out = []
+  for dd in mind_domains() {
+    let bytes = fs_read(swmem_dbfile(dd))
+    if bytes != null and len(bytes) > 0 {
+      let r = db_compact(dd)
+      if r == 0 - 1 { return 0 - 1 }
+      let out = append(out, [dd, r[0], r[1], r[2], r[3]])
+    }
+  }
+  return out
+}
+
+# ---- diary ----
+
+# Append the diary text grown since diary_len to diary.txt. Returns the
+# new diary_len, or -1 on failure.
+skill md_diary_append(st, diary_len) -> Any {
+  let out = st["out"]
+  if len(out) <= diary_len { return diary_len }
+  let newtext = slice(out, diary_len, len(out))
+  if fs_append("diary.txt", swmem_text_bytes(newtext)) < 0 { return 0 - 1 }
+  return len(out)
+}
+
+# ---- induction as a service (M5) ----
+
+# Set the induction source for a life: lessons is the heed bundle text
+# (heed1 lines; "" disables), mode is "inproc", "service", or
+# "service-noadmit" (run the service, record the packages, do not admit —
+# the dry-run that proves the library is unchanged without admission).
+# The suite golden never sets it, so induction is a no-op there.
+skill md_set_induction(st, lessons, mode) -> Any {
+  let st = put(st, "lessons", lessons)
+  let st = put(st, "induce_mode", mode)
+  return st
+}
+
+# Run cmd synchronously with its stdout/stderr to log; return the exit
+# code, or null on timeout (the process is killed). budget_ms is the total
+# wait in milliseconds. The chat_exec pattern (rt_spawn_out + wait), with
+# a bound instead of waiting forever.
+skill md_spawn_wait(cmd, log, budget_ms) -> Any {
+  let h = rt_spawn_out(cmd, log)
+  if h == null or h == 0 { return 0 - 1 }
+  let rc = wait(h, 1000)
+  let waited = 1000
+  while rc == null and waited < budget_ms {
+    let rc = wait(h, 1000)
+    let waited = waited + 1000
+  }
+  if rc == null {
+    do rt_kill(h)
+    return null
+  }
+  return rc
+}
+
+# One night's induction step, after md_admit_night (the night close order
+# in md_run_days). Builds the observation bundles from the lesson book and
+# the night's episodes, runs induction (in-process, or as a spawned
+# service job), and admits the candidate packages through the M2
+# verify-first path. Returns [st, facts]: facts is the night's induction
+# report lines. A failed or timed-out service job is a missed night, not
+# a failed life: the candidates are recomputed from the same bundles next
+# night (a faulted job is re-spawned once, per design §8). A
+# library/registry desync fails loudly.
+skill md_induction_night(st, g) -> Any {
+  let lessons = st["lessons"]
+  if lessons == null { let lessons = "" }
+  let mode = st["induce_mode"]
+  if mode == null { let mode = "off" }
+  if lessons == "" or mode == "off" { return [st, []] }
+  let tasks = st["tasks"]
+  let tongue = ""
+  for nm in sort(keys(st["episodes"])) {
+    let tongue = tongue ++ induce_tongue_line(nm, st["episodes"][nm]) ++ "\n"
+  }
+  let ctx = {"genome": genome_text(g), "tried": st["task_tried"], "domain": "lists"}
+  let lib_text = save_lib(st["lib"])
+  let packages = null
+  let rules = ""
+  let skipped = 0
+  let obs_map = null
+  if mode == "inproc" {
+    let res = induce_packages(lessons, tongue, lib_text, ctx)
+    if res == 0 - 1 { return [st, ["induction failed (bad library or genome)"]] }
+    let packages = res["packages"]
+    let rules = res["rules"]
+    let skipped = res["skipped"]
+    let obs_map = res["obs"]
+  } else if mode == "service" or mode == "service-noadmit" {
+    let obs_map = induce_bundle_obs(lessons)
+    do write_file("out/m5-heed.txt", lessons)
+    do write_file("out/m5-tongue.txt", tongue)
+    do write_file("out/m5-ctx.json", json_text(ctx))
+    do write_file("out/m5-lib.txt", lib_text)
+    # Compile the service binary on first use (the compiler is the same
+    # one the chat spawns with: out/pic, or the test compiler out/t_g2
+    # when pic is not built).
+    let exe = "out/heedsvc"
+    if rt_file_size(exe) == 0 {
+      let compiler = "out/pic"
+      if rt_file_size(compiler) == 0 { let compiler = "out/t_g2" }
+      if rt_file_size(compiler) == 0 { return [st, ["induction pending (no compiler)"]] }
+      let rc = md_spawn_wait(compiler ++ " examples/native/heedsvc.pi " ++ exe, "out/m5-heedsvc-compile.log", 120000)
+      if rc != 0 or rt_file_size(exe) == 0 { return [st, ["induction pending (service compile failed)"]] }
+    }
+    let cmd = exe ++ " \"out/m5-heed.txt\" \"out/m5-tongue.txt\" \"out/m5-ctx.json\" \"out/m5-lib.txt\" \"out/m5-out.json\""
+    let rc = md_spawn_wait(cmd, "out/m5-heedsvc.log", 120000)
+    if rc != 0 {
+      # One re-spawn (design §8); a second fault ends the service for
+      # the night, and the candidates wait for the next night.
+      let rc = md_spawn_wait(cmd, "out/m5-heedsvc.log", 120000)
+    }
+    if rc != 0 {
+      if rc == null { return [st, ["induction pending (service timed out)"]] }
+      return [st, ["induction pending (service exit " ++ str(rc) ++ ")"]]
+    }
+    let out_text = read_file("out/m5-out.json")
+    if out_text == null { return [st, ["induction pending (service wrote no output)"]] }
+    let out = json_parse(out_text)
+    if out == null { return [st, ["induction pending (service output not JSON)"]] }
+    let packages = out["packages"]
+    let rules = out["rules"]
+    let skipped = out["skipped"]
+  } else {
+    return [st, ["induction failed (unknown mode " ++ mode ++ ")"]]
+  }
+  if mode == "service-noadmit" {
+    # Dry-run: the service ran and the packages were computed, but
+    # nothing is admitted — the library must be byte-identical to a life
+    # with induction off.
+    return [st, ["induction mode service-noadmit packages " ++ str(len(packages)) ++ " admitted 0 skipped " ++ str(skipped)]]
+  }
+  let r = induce_admit(st["lib"], st["active"], packages, obs_map, g, tasks, st["pl"], st["pre"])
+  if r == 0 - 1 { do fail("minddriver: induction admission failed") }
+  let st = put(st, "lib", r[0])
+  let st = put(st, "active", r[1])
+  # The rules cross the service boundary structured (induce_packages);
+  # render them here, so the stored text is identical in both modes.
+  let st = put(st, "tongue_rules", tg_show(rules))
+  let facts = ["induction mode " ++ mode ++ " packages " ++ str(len(packages)) ++ " admitted " ++ str(len(r[2])) ++ " reprobed " ++ str(r[3]) ++ " skipped " ++ str(skipped)]
+  for reason in r[4] { let facts = append(facts, "induction refused: " ++ reason) }
+  return [st, facts]
+}
+
+# ---- the day loop ----
+
+# Run days first..last (inclusive) from st, with the night close after
+# each night: phase flips, night admission, episode save, compaction,
+# diary append. Returns [st, diary_len, saved, facts] where facts is a
+# list of fact strings (the entry decides where they go). Fails loudly
+# on any night-service failure.
+skill md_run_days(st, g, first, last, diary_len, saved) -> Any {
+  let facts = []
+  for day in range(first, last + 1) {
+    do sys_set_phase(sys_phase_day())
+    let st = live_day(st, day)
+    do sys_set_phase(sys_phase_night())
+    let st = live_night(st, day)
+    if md_admit_night(st) != 0 { do fail("minddriver: night admission failed") }
+    let ind = md_induction_night(st, g)
+    let st = ind[0]
+    for f in ind[1] { let facts = append(facts, "day " ++ str(day) ++ " " ++ f) }
+    let r = md_save_episodes(st, saved)
+    if r == 0 - 1 { do fail("minddriver: episode save failed") }
+    let saved = r[0]
+    let comp = md_compact_all()
+    if comp == 0 - 1 { do fail("minddriver: compact failed") }
+    let diary_len = md_diary_append(st, diary_len)
+    if diary_len == 0 - 1 { do fail("minddriver: diary append failed") }
+    let facts = append(facts, "day " ++ str(day) ++ " lib " ++ str(len(st["lib"])) ++ " episodes " ++ str(len(keys(st["episodes"]))) ++ " diary " ++ str(diary_len) ++ " saved " ++ str(r[1]))
+  }
+  return [st, diary_len, saved, facts]
+}
+
+# ---- finishing a life (live()'s ending + mind.pi's suffix, verbatim) ----
+
+# The full diary string for a finished life: live()'s surprises/gene
+# triggers lines and final trace record, then mind.pi's "what Pi knows"
+# + never-practised eval. Takes the state after the day loop.
+skill md_finish(st, g, tasks) -> Any {
+  let out = st["out"] ++ "surprises (clear prediction errors): " ++ str(st["surprises"]) ++ "\n"
+  let mean_err = 0
+  if st["predictions"] > 0 { let mean_err = st["pred_abs_err"] // st["predictions"] }
+  let triggers = {"predictions": st["predictions"], "pred_expected_success": st["pred_expected_success"], "pred_expected_failure": st["pred_expected_failure"], "pred_uncertain": st["pred_uncertain"], "pred_mean_abs_err": mean_err, "surprises": st["surprises"], "surprise_success": st["surprise_success"], "surprise_failure": st["surprise_failure"], "surprise_granted": st["surprise_granted"], "surprise_consumed": st["surprise_consumed"], "surprise_retries": st["surprise_retries"], "surprise_retry_work": st["surprise_retry_work"], "surprise_retry_won": st["surprise_retry_won"], "hyper_days": st["hyper_days"], "hyper_unknown_days": st["hyper_unknown_days"], "hyper_granted": st["hyper_granted"], "hyper_consumed": st["hyper_consumed"], "hyper_cap_days": st["hyper_cap_days"], "hyper_cut_bound_days": st["hyper_cut_bound_days"], "mono_days": st["mono_days"], "inter_days": st["inter_days"], "domain_switches": st["domain_switches"], "domains_touched": st["domains_touched"], "queue_gt_budget_days": st["queue_gt_budget_days"], "cap_bound_searches": st["cap_bound_searches"], "cap_over_base_searches": st["cap_over_base_searches"], "retrieval_tried": st["retrieval_tried"], "retrieval_won": st["retrieval_won"], "retrieval_failed": st["retrieval_failed"]}
+  let out = out ++ "gene triggers: " ++ trigger_text(triggers) ++ "\n"
+  do trace_write(st["g"], {"k": "final", "lib": trace_text_lines(save_lib(st["lib"])), "active": st["active"], "consts": st["consts"], "counts": prior_counts(st["g"], st["fcounts"], st["sigcounts"]), "triggers": triggers, "solved": solved_list(st["episodes"], st["taskdom"], st["sigof"]), "work": st["work"]})
+  let life = {"out": out, "lib": st["lib"], "active": st["active"], "consts": st["consts"], "episodes": st["episodes"], "work": st["work"], "pl": st["pl"], "pre": st["pre"], "counts": prior_counts(st["g"], st["fcounts"], st["sigcounts"]), "taskdom": st["taskdom"], "triggers": triggers, "solved": solved_list(st["episodes"], st["taskdom"], st["sigof"]), "analogy": {"tried": st["ana_tried"], "won": st["ana_won"], "by": st["ana_by"]}, "comp_tried": st["comp_tried"]}
+  let lib = life["lib"]
+  let active = life["active"]
+  let consts = life["consts"]
+  let episodes = life["episodes"]
+  let pl = life["pl"]
+  let pre = life["pre"]
+  let domains = mind_domains()
+  let out = out ++ "\nwhat Pi knows, in its own words:\n"
+  for d in domains {
+    for t in tasks[d] {
+      let r = episodes[t[0]]
+      if r == null { let out = out ++ "  " ++ t[0] ++ ": not yet\n" } else { let out = out ++ "  " ++ t[0] ++ ": " ++ show(r) ++ "\n" }
+    }
+  }
+  if g["analogy"] == 1 and life["solved"] != null { let g = put(g, "__solved", life["solved"]) }
+  let out = out ++ "\nnever practised:\n"
+  let tot0 = 0
+  let tot1 = 0
+  let totn = 0
+  # Sequential eval, not eval_scores: the sharded path re-invokes the
+  # binary (arg(0)) as a shard worker, and the shard machinery lives in
+  # mind.pi — the driver binary has no shard_main. The sequential path
+  # is documented exact (judge.pi: score_unit "must match score_unseen's
+  # per-task logic exactly"), so the diary is identical; it only costs
+  # wall time in the verify run, never the suite (which runs day 1 only).
+  let scores = []
+  for d in domains { let scores = append(scores, [d, score_unseen(life, g, d)]) }
+  for pair in scores {
+    let d = pair[0]
+    let sc = pair[1]
+    let out = out ++ sc[5]
+    let tot0 = tot0 + sc[0]
+    let tot1 = tot1 + sc[1]
+    let totn = totn + sc[2]
+    let out = out ++ "  [" ++ d ++ "] never practised without " ++ str(sc[0]) ++ "/" ++ str(sc[2]) ++
+      " (effort " ++ str(sc[3]) ++ "), with " ++ str(sc[1]) ++ "/" ++ str(sc[2]) ++ " (effort " ++ str(sc[4]) ++ ")\n"
+  }
+  do tlog(g, "phase|eval done|" ++ str(ticks()))
+  if g["analogy"] == 1 {
+    let rep = "analogy report\nlife: tried " ++ str(life["analogy"]["tried"]) ++ " won " ++ str(life["analogy"]["won"]) ++ "\n"
+    for dd in domains {
+      let rep = rep ++ "  life " ++ dd ++ ": " ++ str(life["analogy"]["by"][dd]) ++ "\n"
+    }
+    for pair in scores {
+      let rep = rep ++ "  eval " ++ pair[0] ++ ": transported " ++ str(pair[1][6]) ++ " of " ++ str(pair[1][2]) ++ "\n"
+    }
+    do write_file("out/analogy-report.txt", rep)
+  }
+  if g["comp"] == 1 {
+    let rep = "compositional practice report\n"
+    let tot_solved = 0
+    let tot_tried = 0
+    let tot_composed = 0
+    for dd in domains {
+      let ct = comp_tasks(dd)
+      let s = 0
+      let tr = 0
+      let co = 0
+      for t in ct {
+        if life["comp_tried"][t[0]] != null { let tr = tr + 1 }
+        if episodes[t[0]] != null {
+          let s = s + 1
+          let ws = tree_words(episodes[t[0]], [])
+          if len(ws) >= 2 { let co = co + 1 }
+        }
+      }
+      let rep = rep ++ "  " ++ dd ++ ": solved " ++ str(s) ++ "/" ++ str(len(ct)) ++ ", tried " ++ str(tr) ++ ", composed " ++ str(co) ++ "\n"
+      let tot_solved = tot_solved + s
+      let tot_tried = tot_tried + tr
+      let tot_composed = tot_composed + co
+    }
+    let rep = rep ++ "total: solved " ++ str(tot_solved) ++ ", tried " ++ str(tot_tried) ++ ", composed " ++ str(tot_composed) ++ "\n"
+    do write_file("out/comp-report.txt", rep)
+  }
+  return out ++ "never practised -- without Pi's words: " ++ str(tot0) ++ " of " ++ str(totn) ++ ", with them: " ++ str(tot1) ++ " of " ++ str(totn)
+}

@@ -1,0 +1,14 @@
+boot ok
+packages 1 w-ea5248ace9a5
+cert verify 1 keep 1 sw 3 s0 3 ew 22 e0 22 n 3
+rules 3
+refuse forged-cert gate refused on admission
+admit 1 reprobed 0
+solve sumsq 14
+admit cubes reprobed 1
+refuse duplicate already in library
+refuse ref-word word has library refs
+heap ok
+files 2
+swmind5 ok
+

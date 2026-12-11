@@ -259,7 +259,7 @@ skill replay_policy_key(g) -> Any {
 # re-run), and divergence is null or [day, phase, field].
 skill replay_life(trace, cand) -> Any {
   let meta = trace["meta"]
-  if meta == null { return [null, null, 0, 0, 0, [0, "meta", "no meta record"]] }
+  if meta == null { return [null, null, 0, 0, 0, [0, "meta", "no meta record"], null] }
   let g = genome_of(join(meta["genome"], "\n"))
   # the candidate overrides the recorded genome: a candidate is the recorded
   # genome with some keys changed (replay_candidates builds it that way). The
@@ -269,17 +269,32 @@ skill replay_life(trace, cand) -> Any {
   let g = put(g, "__trace_out", null)
   # the outcome cache, populated from this trace for the candidate genome.
   let g = put(g, "__cache", replay_cache_populate(trace, g))
+  # M4: merge persistent cache entries (banked re-run outcomes from
+  # cache.db, passed by the driver in the __cache_extra genome key) into
+  # the populated cache. Absent key = empty merge, behaviour unchanged.
+  # Populated (trace) entries win on conflict: the same input tuple must
+  # give the same outcome (deterministic search), so a conflict would be
+  # a bug, and the trace is the ground truth.
+  let extra = g["__cache_extra"]
+  if extra != null {
+    let cache = g["__cache"]
+    let merged = cache["map"]
+    for k in keys(extra) {
+      if merged[k] == null { let merged = put(merged, k, extra[k]) }
+    }
+    let g = put(g, "__cache", put(cache, "map", merged))
+  }
   let tasks = all_tasks(meta["curriculum"] == "half")
   # the starting library / episodes, through the same files live_state reads.
   let mem = null
   if len(meta["lib0"]) > 0 {
-    if write_file("out/replay-lib.txt", join(meta["lib0"], "\n")) == null { return [null, null, 0, 0, 0, [0, "meta", "lib0 write failed"]] }
+    if write_file("out/replay-lib.txt", join(meta["lib0"], "\n")) == null { return [null, null, 0, 0, 0, [0, "meta", "lib0 write failed"], null] }
     let mem = "out/replay-lib.txt"
   }
   if len(meta["epi0"]) > 0 {
     let lines = []
     for r in meta["epi0"] { let lines = append(lines, json_text(r)) }
-    if write_file("out/replay-epi.txt", join(lines, "\n")) == null { return [null, null, 0, 0, 0, [0, "meta", "epi0 write failed"]] }
+    if write_file("out/replay-epi.txt", join(lines, "\n")) == null { return [null, null, 0, 0, 0, [0, "meta", "epi0 write failed"], null] }
     let g = put(g, "__epi_in", "out/replay-epi.txt")
   }
   let st = live_state(g, mem, tasks)
@@ -353,7 +368,7 @@ skill replay_life(trace, cand) -> Any {
     let hits = cache["hits"]
     let misses = cache["misses"]
   }
-  return [fin["out"], fin, fin["work"], hits, misses, div]
+  return [fin["out"], fin, fin["work"], hits, misses, div, cache]
 }
 
 # ---- comparison (R2: judge_verdict on validation) ------------------------------
@@ -434,6 +449,130 @@ skill replay_candidates(deployed) -> Any {
     }
   }
   return out
+}
+
+# ---- night-learning probe (M4 est-cost model) ------------------------------
+# The design's est-cost model (divergence day x per-day cost) misses the
+# dominant term on this fixture: the validation, ~2.35M tries when fresh
+# and 0 on a valmemo hit, against ~8.5k tries of replay work. The cost of
+# a candidate is therefore decided by its (final library, search keys),
+# not by where it diverges. The probe predicts the final library by
+# re-running the nights' learn_g on the recorded sols, so the driver can
+# group candidates by (predicted library, search keys) and order the
+# predicted memo hits first. Exact only when the candidate's day loop
+# matches the recorded life (tier-1 candidates: only learning keys differ,
+# so day-1 sols are the recorded ones and night-1 learning sees the
+# recorded inputs). For other candidates the sols differ from recorded
+# and the probe is not used (caller treats them as fresh).
+#
+# replay_probe_night(nrec, nprev, cand, tasks, pl, pre) -> [lib] or null.
+# One night's learn_g on the recorded sols. lib_before / sols are the
+# night-start checkpoints; active is the night-start active (all-awake
+# for night 1, the previous night's end state after that — the day does
+# not change active); consts / fcounts / sigcounts are the night's own
+# record (the night does not change them when retrieval is off, so the
+# night-end record equals the night-start values); tried is rebuilt from
+# the sols lines (night-start task_tried). Returns null if a sol tree is
+# missing. Assumes no lessons were taught in the recorded life (nw =
+# nightwords; a taught night learns two more words) — the fixture life
+# has no teaching, and the verify step checks predictions against actuals.
+skill replay_probe_night(nrec, nprev, cand, tasks, pl, pre) -> Any {
+  let lib0 = load_lib(join(nrec["lib_before"], "\n"))
+  return replay_probe_night_lib(nrec, nprev, cand, tasks, pl, pre, lib0)
+}
+
+# The same night's learn_g with the input library given (not the recorded
+# lib_before). Used for the n1-differs heuristic: night 2 re-run from the
+# candidate's own night-1 library. The active / consts / counts still come
+# from the recorded night (they belong to the recorded library), so the
+# result is a heuristic, not an exact prediction — see replay_probe_lib.
+skill replay_probe_night_lib(nrec, nprev, cand, tasks, pl, pre, lib0) -> Any {
+  let active = null
+  if nprev == null {
+    let active = {}
+    for dd in mind_domains() { let active = put(active, dd, all_awake(lib0)) }
+  } else {
+    let active = nprev["active"]
+  }
+  let sols = []
+  let real = []
+  let doms = []
+  let tried = {}
+  for line in nrec["sols"] {
+    let tree = line[1]
+    if tree == null { return null }
+    let sols = append(sols, tree)
+    let real = append(real, slice(line[0], 0, 6) != "dream:")
+    let dd = line[2]
+    if dd == null { let dd = "" }
+    let doms = append(doms, dd)
+    let tt = line[3]
+    if tt == null { let tt = 0 }
+    let tried = put(tried, line[0], tt)
+  }
+  let probe = {"tasks": tasks, "tried": tried, "active": active, "pl": pl, "pre": pre, "g": cand, "consts": nrec["consts"], "fcounts": nrec["fcounts"], "sigcounts": nrec["sigcounts"]}
+  let l = learn_g(lib0, sols, cand["nightwords"], real, cand["realw"], cand["floor"], doms, probe)
+  return [l[0]]
+}
+
+# replay_probe_lib(trace, cand) -> [lib_lines, n1_match, n2_match, note, exact].
+# The predicted final library as save_lib text lines, whether each night's
+# predicted library matched the recorded lib_after, a note ("ok",
+# "night-N-differs", "no-night-N", "night-N-unparsable", "no-meta",
+# "n1-differs-heur"), and exact (true when the prediction is exact: the
+# probe's inputs were the recorded ones, so the returned library is the
+# candidate's actual final library). Night 2 runs only when night 1
+# matched (day-2 sols are then the recorded ones); a night-2 mismatch
+# still returns the predicted library (it is the candidate's actual
+# final library — the probe's inputs were exact — it just differs from
+# the recorded one, so the candidate pays a fresh validation). When
+# night 1 diverges, the final library is not exactly predictable; the
+# probe returns the heuristic night-2 library from the candidate's own
+# night-1 library (note "n1-differs-heur", exact false) — a
+# low-confidence grouping only, never a proven memo hit.
+skill replay_probe_lib(trace, cand) -> Any {
+  let meta = trace["meta"]
+  if meta == null { return [null, false, false, "no-meta", false] }
+  let tasks = all_tasks(meta["curriculum"] == "half")
+  let pl = pools()
+  let pre = prelude()
+  let days = meta["days"]
+  let n1 = trace["night"]["1"]
+  if n1 == null { return [null, false, false, "no-night-1", false] }
+  let r1 = replay_probe_night(n1, null, cand, tasks, pl, pre)
+  if r1 == null { return [null, false, false, "night-1-unparsable", false] }
+  let lib = r1[0]
+  let n1m = json_canon(trace_text_lines(save_lib(lib))) == json_canon(n1["lib_after"])
+  if n1m == false {
+    # Night 1 diverged: the day-2 sols are unknown, so the final library
+    # is not exactly predictable. Heuristic: re-run night 2 from the
+    # candidate's own night-1 library on the recorded night-2 sols. The
+    # recorded night added no word on night 2, so when the heuristic also
+    # adds none the predicted final library is the night-1 library; when
+    # it adds one, the prediction is the heuristic night-2 library. Either
+    # way the prediction is a heuristic (the night-2 sols, active and
+    # counts belong to the recorded library) — the caller must treat it
+    # as a low-confidence grouping, never as a proven memo hit.
+    let lib1 = lib
+    for d in range(2, days + 1) {
+      let nd = trace["night"][str(d)]
+      if nd == null { return [trace_text_lines(save_lib(lib1)), false, false, "n1-differs-heur", false] }
+      let rd = replay_probe_night_lib(nd, trace["night"][str(d - 1)], cand, tasks, pl, pre, lib1)
+      if rd == null { return [trace_text_lines(save_lib(lib1)), false, false, "n1-differs-heur", false] }
+      let lib1 = rd[0]
+    }
+    return [trace_text_lines(save_lib(lib1)), false, false, "n1-differs-heur", false]
+  }
+  for d in range(2, days + 1) {
+    let nd = trace["night"][str(d)]
+    if nd == null { return [trace_text_lines(save_lib(lib)), true, false, "no-night-" ++ str(d), false] }
+    let rd = replay_probe_night(nd, trace["night"][str(d - 1)], cand, tasks, pl, pre)
+    if rd == null { return [trace_text_lines(save_lib(lib)), true, false, "night-" ++ str(d) ++ "-unparsable", false] }
+    let lib = rd[0]
+    let nm = json_canon(trace_text_lines(save_lib(lib))) == json_canon(nd["lib_after"])
+    if nm == false { return [trace_text_lines(save_lib(lib)), true, false, "night-" ++ str(d) ++ "-differs", true] }
+  }
+  return [trace_text_lines(save_lib(lib)), true, true, "ok", true]
 }
 
 # ---- the dream phase (R3) -------------------------------------------------------

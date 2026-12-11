@@ -1,0 +1,194 @@
+# swcache: the outcome cache as a database table (mind layer M4,
+# pi-mind-layer-design.md §7.4). cache.db holds one JSON line per cached
+# outcome [key, prog-text, effort, best-text, transport], keyed by the
+# canonical cache key (format "cache-v1", unchanged — the DB is a storage
+# change, not a key change); cache.idx is a 64-byte-entry hash index in
+# the M1 shape (SHA-256 4 x u64, file-id, offset, length, version).
+# The driver writes entries after a miss + re-run; the daemon (dreamd.s
+# mode 1, slot 1, phase night) looks them up by hash. The collision
+# guard is driver-side: after a hit, the driver compares the stored
+# canonical key text with the computed key text before trusting the
+# outcome, and a program that does not round-trip through ser/parse_at
+# (replay_prog) is never stored or trusted. A hit that fails either
+# check is a miss, never a wrong answer.
+import "swsys.pi"
+import "swmem.pi"
+import "json.pi"
+import "replay.pi"
+
+# ---- names ----
+skill cache_dbfile() -> Any { return "cache.db" }
+skill cache_idxfile() -> Any { return "cache.idx" }
+
+# ---- hash ----
+skill cache_key_words(key) -> Any { return rt_sw_sha256_words(key) }
+
+# ---- index file (64-byte entries, the M1 shape, over cache.idx) ----
+# Parse cache.idx into [[hash8, fileid, offset, length, version], ...].
+# A missing index is empty; a trailing partial entry is ignored.
+skill cache_parse_index() -> Any {
+  let bytes = fs_read(cache_idxfile())
+  if bytes == null { return [] }
+  let n = len(bytes) // 64
+  let out = []
+  let i = 0
+  while i < n {
+    let base = 64 * i
+    let h = []
+    let k = 0
+    while k < 4 {
+      let h = h ++ [swmem_u32_at(bytes, base + 8 * k + 4), swmem_u32_at(bytes, base + 8 * k)]
+      let k = k + 1
+    }
+    let fileid = swmem_u32_at(bytes, base + 32) + swmem_u32_at(bytes, base + 36) * 4294967296
+    let off = swmem_u32_at(bytes, base + 40) + swmem_u32_at(bytes, base + 44) * 4294967296
+    let ln = swmem_u32_at(bytes, base + 48) + swmem_u32_at(bytes, base + 52) * 4294967296
+    let ver = swmem_u32_at(bytes, base + 56) + swmem_u32_at(bytes, base + 60) * 4294967296
+    let out = out ++ [[h, fileid, off, ln, ver]]
+    let i = i + 1
+  }
+  return out
+}
+skill cache_write_index(entries) -> Any {
+  let bytes = []
+  for e in entries {
+    let bytes = bytes ++ swmem_entry_bytes(e[0], e[1], e[2], e[3], e[4])
+  }
+  return fs_write(cache_idxfile(), bytes)
+}
+
+# The record is a JSON array [key-object, prog-text, effort, best-text,
+# transport]. The key is stored as a JSON OBJECT, not as a string: Pi's
+# json_text/json_parse do not escape quotes inside strings (the same
+# assumption save_episodes makes — names and trees contain no quotes),
+# so a canonical key string (which is itself JSON, full of quotes)
+# would not round-trip as a nested string. The object form round-trips;
+# the canonical key string is rebuilt with json_canon for comparison.
+# (Assumption, as in the trace format: the key's lib lines contain no
+# quotes — true for the fixture's libraries.)
+skill cache_write(key, outcome) -> Any {
+  do swmem_ensure(cache_dbfile(), fs_type_data())
+  do swmem_ensure(cache_idxfile(), fs_type_data())
+  let keyobj = json_parse(key)
+  if keyobj == null { return 0 - 1 }
+  let words = cache_key_words(key)
+  let entries = cache_parse_index()
+  for e in entries {
+    if swmem_hash_eq(e[0], words) { return [e[1], e[2], e[3], e[4]] }
+  }
+  let prog_text = ""
+  if outcome[0] != null { let prog_text = ser(outcome[0]) }
+  let best_text = ""
+  if outcome[2] != null { let best_text = ser(outcome[2]) }
+  let line = json_text([keyobj, prog_text, outcome[1], best_text, outcome[3]])
+  let bytes = swmem_text_bytes(line ++ "\n")
+  let st = fs_stat(cache_dbfile())
+  if st == null { return 0 - 1 }
+  let offset = st[1]
+  let oldid = rt_sw_fs_start(cache_dbfile())
+  let n = fs_append(cache_dbfile(), bytes)
+  if n < 0 { return 0 - 1 }
+  let fileid = rt_sw_fs_start(cache_dbfile())
+  if fileid < 0 { return 0 - 1 }
+  let kept = []
+  for e in entries {
+    let ee = e
+    if oldid > 0 and oldid != fileid { let ee = [e[0], fileid, e[2], e[3], e[4]] }
+    let kept = kept ++ [ee]
+  }
+  let ent = [words, fileid, offset, len(bytes) - 1, 1]
+  let kept = kept ++ [ent]
+  if cache_write_index(kept) < 0 { return 0 - 1 }
+  return [fileid, offset, len(bytes) - 1, 1]
+}
+
+# Read one record by location [file-id, offset, length] (from the daemon
+# lookup). Returns the parsed record [key-object, prog-text, effort,
+# best-text, transport], or null on a bad location / unreadable file /
+# bad line. The caller rebuilds the canonical key with json_canon(rec[0])
+# and compares it with the computed key (the collision guard) before
+# trusting the outcome.
+skill cache_read_entry(loc) -> Any {
+  let fileid = loc[0]
+  let off = loc[1]
+  let ln = loc[2]
+  if rt_sw_fs_start(cache_dbfile()) != fileid { return null }
+  let bytes = fs_read(cache_dbfile())
+  if bytes == null { return null }
+  let text = swmem_bytes_text(bytes)
+  let line = slice(text, off, off + ln)
+  let rec = json_parse(line)
+  if rec == null or len(rec) != 5 { return null }
+  return rec
+}
+
+# Hash lookup through the .sw daemon (dreamd.s mode 1, slot 1, phase
+# night — the driver must have loaded the slot). Returns [file-id,
+# offset, length], 0 for a missing key, or -1 when the service fails
+# (spawn/ready fault, or a non-zero last status). Mirrors db_lookup
+# (M1), with the mode-1 arg layout: hash 4 x u64 at args 2..5, index
+# FS start page at arg 6, entry count at arg 7.
+skill cache_lookup(key) -> Any {
+  let words = cache_key_words(key)
+  let k = 0
+  while k < 4 {
+    do rt_sw_poke32(sw_args_base() + 8 * (k + 2), words[2 * k + 1])
+    do rt_sw_poke32(sw_args_base() + 8 * (k + 2) + 4, words[2 * k])
+    let k = k + 1
+  }
+  do sw_arg(0, 1)
+  do sw_arg(1, 0)
+  let ist = fs_stat(cache_idxfile())
+  if ist == null { return 0 }
+  do sw_arg(6, rt_sw_fs_start(cache_idxfile()))
+  do sw_arg(7, ist[1] // 64)
+  let pid = sys_spawn_v(1, 0, 10, sw_phase_night(), 131403, 258048)
+  if pid < 0 { return 0 - 1 }
+  if sys_ready(pid) < 0 {
+    do sys_kill(pid)
+    return 0 - 1
+  }
+  do sys_run(1000000, sys_default_quantum())
+  let halt = sys_haltcode(pid)
+  let st = sys_last_status(pid)
+  let fileid = rt_sw_peek64(sw_data_base())
+  let off = rt_sw_peek64(sw_data_base() + 8)
+  let ln = rt_sw_peek64(sw_data_base() + 16)
+  do sys_kill(pid)
+  if st != 0 { return 0 - 1 }
+  if halt != 1 { return 0 }
+  return [fileid, off, ln]
+}
+
+# Build the worker's __cache_extra map from cache.db: {canonical key:
+# [prog, effort, best, transport]}. A record is trusted only if its key
+# object parses and names a library, and both programs round-trip through
+# ser/parse_at under that library (replay_prog); anything else is
+# skipped — a corrupt cache entry is a miss, never a wrong answer.
+skill cache_merge() -> Any {
+  let bytes = fs_read(cache_dbfile())
+  if bytes == null { return {} }
+  let text = swmem_bytes_text(bytes)
+  let out = {}
+  for line in split(text, "\n") {
+    if trim(line) == "" { continue }
+    let rec = json_parse(line)
+    if rec == null or len(rec) != 5 { continue }
+    let kobj = rec[0]
+    if kobj == null or kobj["lib"] == null { continue }
+    let key = json_canon(kobj)
+    let lib = load_lib(join(kobj["lib"], "\n"))
+    let prog = null
+    let best = null
+    if rec[1] != "" {
+      let prog = replay_prog(rec[1], lib)
+      if prog == null { continue }
+    }
+    if rec[3] != "" {
+      let best = replay_prog(rec[3], lib)
+      if best == null { continue }
+    }
+    let out = put(out, key, [prog, rec[2], best, rec[4]])
+  }
+  return out
+}

@@ -1,0 +1,4 @@
+# Shim: the word library as shared libraries (mind layer M2).
+import "../../src/pi/wordlib.pi"
+
+skill main(args) -> Any { return null }

@@ -1,0 +1,318 @@
+# induce: Heed/Tongue induction as a service (mind layer M5, design §4).
+#
+# Contract (design §4.1/§4.2):
+#   Observation bundles in, candidate word packages out. The service job
+#   never writes the library — only the driver admits words into it, through
+#   the M2 verify-first path with certs (induce_admit below). The service
+#   boundary is the filesystem + registries, not the process table; the job
+#   is re-spawned from FS state per request.
+#
+#   A package is [word_text, manifest, snap_hash]. The manifest is the M2
+#   word_manifest shape, with the cert [verify_ok, keep, sw, s0, ew, e0, n]
+#   computed against the library snapshot the package was built from, and
+#   snap_hash the SHA-256 of that snapshot's save_lib text. The driver
+#   re-probes the cert (stale gate record) whenever the live library hash
+#   differs from snap_hash, and refuses any package whose re-probed cert
+#   fails either gate. The service job itself is a host-side background
+#   job (the chat_spawn lineage: compiled, spawned with rt_spawn_out, the
+#   answer in its OUT file, exit code 0) — not a .sw daemon, so there is
+#   no HALT/r1 and no process-table slot; the boundary is the filesystem
+#   plus the registries, and the job is re-spawned from FS state per
+#   request. Pi booleans are ints (true == 1, false == 0), so a cert
+#   round-trips through JSON exactly and needs no conversion at the
+#   service boundary.
+#
+#   Only hm_* words (Heed memory) are packaged. A Heed word whose tree
+#   references library words is skipped: its deps cannot be resolved
+#   against a snapshot that carries no registry. Bundle lines that are not
+#   heed1 observations (other Heed kinds' observations, e.g. transform or
+#   grid lines) are counted as skipped, never silently dropped and never
+#   forced into a word shape — a law is not a word.
+import "mindcore.pi"
+import "heedmemory.pi"
+import "heedlessons.pi"
+import "tonguelib.pi"
+import "wordlib.pi"
+import "swmem.pi"
+import "swpkg.pi"
+
+# Parse a heed bundle into [book, skipped] via hm_take, the same parser
+# hm_lessons uses. book is {word-name: [[reducer, xs, y], ...]}; skipped
+# counts non-empty lines hm_take refuses (other Heed kinds, malformed).
+skill induce_parse_bundle(bundle_text) -> Any {
+  let book = {}
+  let skipped = 0
+  if bundle_text == null { return [book, 0] }
+  for line in split(bundle_text, "\n") {
+    if trim(line) != "" {
+      let next = hm_take(book, line)
+      if next == null {
+        let skipped = skipped + 1
+      } else {
+        let book = next
+      }
+    }
+  }
+  return [book, skipped]
+}
+
+# Heed memory induction in hm_lessons' shape, but with the words sorted by
+# name, so the candidate set is deterministic regardless of map order.
+# Returns [["word", name, tree], ...]; a name yields a word only when
+# exactly one law fits its observations (hm_laws).
+skill induce_heed_words(book) -> Any {
+  let out = []
+  for word in sort(keys(book)) {
+    let laws = hm_laws(book[word])
+    if len(laws) == 1 {
+      let out = append(out, ["word", word, hm_as_word(laws[0])])
+    }
+  }
+  return out
+}
+
+# The reduced value of a list under a reducer: evaluate the reduction tree
+# with the list as the input (the hm_predict mechanism with the input bound).
+skill induce_reduce_value(reducer, xs) -> Any {
+  return sev(hm_reduce(reducer, V("x")), null, xs, null, [])
+}
+
+# The word's verify against its observations, split by reducer group.
+# A map word (L->L) is verified as used: the reduction of the word's output
+# must equal the observed y. A scalar word (I->I) is verified directly on
+# (reduced-input -> y) examples. lib is WITHOUT the word; the word would sit
+# at index idx. False when the word has an unexpected shape or no examples.
+skill induce_verify_ok(word, idx, lib, obs, pre) -> Any {
+  if obs == null or len(obs) == 0 { return false }
+  let libw = append(lib, word)
+  let call = ["w", idx, [V("x")]]
+  let groups = {}
+  for ex in obs {
+    let g = groups[ex[0]]
+    if g == null { let g = [] }
+    let groups = put(groups, ex[0], append(g, ex))
+  }
+  for reducer in sort(keys(groups)) {
+    let grp = groups[reducer]
+    if word[1] == "L" and word[2] == "L" {
+      let tree = hm_reduce(reducer, call)
+      let examples = []
+      for ex in grp { let examples = append(examples, [ex[1], ex[2]]) }
+      if verify(tree, examples, libw, pre) == false { return false }
+    } else if word[1] == "I" and word[2] == "I" {
+      let examples = []
+      for ex in grp {
+        let examples = append(examples, [induce_reduce_value(reducer, ex[1]), ex[2]])
+      }
+      if verify(call, examples, libw, pre) == false { return false }
+    } else {
+      return false
+    }
+  }
+  return true
+}
+
+# A word's cert: [verify_ok, keep, sw, s0, ew, e0, n]. The verify runs on
+# the word's observations (train+held: all observations, split by reducer
+# group); the effort probe runs on the first probek untried tasks per use
+# domain (the swmind2 word_cert pattern). lib is WITHOUT the word.
+skill induce_word_cert(word, idx, lib, tasks, obs, use_doms, tried, pl, pre, g) -> Any {
+  let ok = induce_verify_ok(word, idx, lib, obs, pre)
+  let udoms = {}
+  for dd in use_doms { let udoms = put(udoms, dd, true) }
+  let active = {}
+  let consts = {}
+  for dd in use_doms {
+    let active = put(active, dd, wordlib_active(lib))
+    let consts = put(consts, dd, [])
+  }
+  let probe = {"tasks": tasks, "tried": tried, "active": active, "pl": pl,
+    "pre": pre, "g": g, "consts": consts, "fcounts": {}, "sigcounts": {}}
+  let gate = effort_probe(lib, word, udoms, probe)
+  return [ok, gate[0], gate[1], gate[2], gate[3], gate[4], gate[5]]
+}
+
+# Build candidate packages from a heed bundle + tongue pairs + a library
+# snapshot. ctx = {"genome": genome-text, "tried": {name: 1}, "domain": domain}.
+# Returns {"packages": [[word_text, manifest, snap_hash], ...] sorted by
+# word text, "rules": the structured tg_learn rules, "skipped": count of
+# bundle lines and tongue lines not packaged, "obs": {word_text: observations}}.
+# The rules are structured, not tg_show text: the rendered text embeds
+# double-quotes, and Pi's json_text does not escape them, so rendered
+# rules would corrupt the service JSON (json_parse then drops the keys
+# after them). The receiver renders with tg_show. -1 on a bad library
+# snapshot or genome.
+skill induce_packages(bundle_text, tongue_text, lib_text, ctx) -> Any {
+  let lib = load_lib(lib_text)
+  if lib == null { return 0 - 1 }
+  let g = genome_of(ctx["genome"])
+  if g == null { return 0 - 1 }
+  let tasks = all_tasks(false)
+  let pl = pools()
+  let pre = prelude()
+  let domain = ctx["domain"]
+  if domain == null { let domain = "lists" }
+  let tried = ctx["tried"]
+  if tried == null { let tried = {} }
+  let parsed = induce_parse_bundle(bundle_text)
+  let book = parsed[0]
+  let skipped = parsed[1]
+  let words = induce_heed_words(book)
+  let packages = []
+  let obs_map = {}
+  let libg = lib
+  # Ids already in the snapshot library: a word re-offered by the bundle
+  # (the lessons persist after admission) is skipped, never re-packaged.
+  let have = {}
+  for w in lib { let have = put(have, word_id_of(word_text(w)), true) }
+  for w in words {
+    let word = w[2]
+    if len(word_refs(word[0])) != 0 {
+      # A word whose tree references library words cannot be packaged:
+      # its deps cannot be resolved against a snapshot with no registry.
+      let skipped = skipped + 1
+    } else {
+      let text = word_text(word)
+      if have[word_id_of(text)] == true {
+        let skipped = skipped + 1
+      } else {
+      let obs = book[w[1]]
+      let cert = induce_word_cert(word, len(libg), libg, tasks, obs, [domain], tried, pl, pre, g)
+      let manifest = word_manifest([domain], word, cert, null, cert[4], libg, [])
+      if manifest == 0 - 1 {
+        let skipped = skipped + 1
+      } else {
+        let snap = pkg_sha256_hex(save_lib(libg))
+        let packages = append(packages, [text, manifest, snap])
+        let obs_map = put(obs_map, text, obs)
+        let libg = append(libg, word)
+        let have = put(have, word_id_of(text), true)
+      }
+      }
+    }
+  }
+  let packages = sort(packages)
+  # Tongue pairs: one JSON line per pair, [utterance-words, meaning-tree].
+  let pairs = []
+  if tongue_text != null {
+    for line in split(tongue_text, "\n") {
+      if trim(line) != "" {
+        let pair = json_parse(line)
+        if pair == null or len(pair) != 2 {
+          let skipped = skipped + 1
+        } else {
+          let pairs = append(pairs, pair)
+        }
+      }
+    }
+  }
+  let rules = tg_learn(pairs)
+  return {"packages": packages, "rules": rules, "skipped": skipped, "obs": obs_map}
+}
+
+# The observation map for a bundle, keyed by word text, for the driver's
+# re-probe (same parse + induction as induce_packages, no certs).
+skill induce_bundle_obs(bundle_text) -> Any {
+  let parsed = induce_parse_bundle(bundle_text)
+  let book = parsed[0]
+  let obs_map = {}
+  for w in induce_heed_words(book) {
+    let obs_map = put(obs_map, word_text(w[2]), book[w[1]])
+  }
+  return obs_map
+}
+
+# One Tongue observation line: [utterance-words, meaning-tree] as JSON.
+skill induce_tongue_line(name, tree) -> Any {
+  return json_text([hd_words(name), tree])
+}
+
+# Extend an active map (domain -> per-word flags) by one word: awake in its
+# use domains, dormant elsewhere.
+skill induce_extend_active(active, use) -> Any {
+  let out = {}
+  for dd in keys(active) {
+    let flags = active[dd]
+    let awake = false
+    for u in use { if u == dd { let awake = true } }
+    let out = put(out, dd, append(flags, awake))
+  }
+  return out
+}
+
+# Admit service candidate packages into the live library. lib/active are
+# the driver's live state; packages are [word_text, manifest, snap_hash];
+# obs_map is {word_text: observations} for re-probing stale certs; g/tasks/
+# pl/pre are the live genome, tasks, pools and prelude.
+# Returns [lib, active, admitted, reprobed, refused]: admitted is the list
+# of word ids, reprobed the count of certs re-probed on staleness, refused
+# the list of reason texts. -1 on a library/registry desync or a link
+# failure (a sync error, not a gate refusal).
+skill induce_admit(lib, active, packages, obs_map, g, tasks, pl, pre) -> Any {
+  let live = wordlib_load()
+  if live == null { return 0 - 1 }
+  let reg = live[0]
+  if len(lib) != len(reg) { return 0 - 1 }
+  let admitted = []
+  let reprobed = 0
+  let refused = []
+  for pkg in packages {
+    let text = pkg[0]
+    let manifest = pkg[1]
+    let snap = pkg[2]
+    let words = load_lib(text)
+    if words == null or len(words) != 1 {
+      let refused = append(refused, "bad package text")
+    } else {
+      let word = words[0]
+      if len(word_refs(word[0])) != 0 {
+        let refused = append(refused, "word has library refs")
+      } else {
+        let dup = false
+        for m in reg { if m[0] == manifest[0] { let dup = true } }
+        if dup == true {
+          let refused = append(refused, "already in library")
+        } else {
+        let use = manifest[3]
+        let cert = manifest[5]
+        let rep = 0
+        let live_hash = pkg_sha256_hex(save_lib(lib))
+        if snap != live_hash {
+          # Stale gate record: the library moved since the service built
+          # the cert. Re-probe against the live library and rebuild the
+          # manifest; the package is refused if the rebuild is rejected.
+          let obs = obs_map[text]
+          if obs == null { let obs = [] }
+          let cert = induce_word_cert(word, len(lib), lib, tasks, obs, use, {}, pl, pre, g)
+          let rep = 1
+          let manifest = word_manifest(use, word, cert, manifest[2], cert[4], lib, reg)
+          if manifest == 0 - 1 {
+            let refused = append(refused, "re-probe manifest rejected")
+          }
+        }
+        if manifest != 0 - 1 {
+          if cert[0] != true or cert[1] != true {
+            let refused = append(refused, "gate refused on admission")
+          } else {
+            # word_publish returns [id] on success, a negative code else.
+            let r = word_publish(text, manifest)
+            if typeof(r) != "list" or len(r) != 1 {
+              let refused = append(refused, "publish refused " ++ str(r))
+            } else {
+              let link = word_link(r[0], use[0])
+              if link != 0 { return 0 - 1 }
+              let lib = append(lib, word)
+              let active = induce_extend_active(active, use)
+              let admitted = append(admitted, r[0])
+              let reprobed = reprobed + rep
+              let live = wordlib_load()
+              let reg = live[0]
+            }
+          }
+        }
+        }
+      }
+    }
+  }
+  return [lib, active, admitted, reprobed, refused]
+}

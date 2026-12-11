@@ -722,12 +722,27 @@ skill other_opv(name, u, w, lib) -> Any {
     if len(u) == 0 { return null }
     return len(u[0])
   }
+  if name == "gmap" or name == "map" or name == "filter" {
+    return element_values(name, step_for(u, lib), w)
+  }
+  # Preserve the scalar evaluator's minimum-of-list fallback.
+  return list_extreme(u, false)
+}
+
+# A function slot holds its original tree outside search and a prepared
+# function inside search. Both use the same element and accumulator loops.
+skill step_for(f, lib) -> Any {
+  if typeof(f) == "fn" { return f }
+  return fn(a, x, e) => sev(f, a, x, e, lib)
+}
+
+skill element_values(name, step, items) -> Any {
+  let out = []
   if name == "gmap" {
-    let out = []
-    for r in w {
+    for r in items {
       let row = []
       for el in r {
-        let v = sev(u, null, null, el, lib)
+        let v = step(null, null, el)
         if v == null { return null }
         let row = append(row, v)
       }
@@ -735,26 +750,15 @@ skill other_opv(name, u, w, lib) -> Any {
     }
     return out
   }
-  if name == "map" {
-    let out = []
-    for el in w {
-      let v = sev(u, null, null, el, lib)
-      if v == null { return null }
-      let out = append(out, v)
-    }
-    return out
-  }
-  if name == "filter" {
-    let out = []
-    for el in w {
-      let v = sev(u, null, null, el, lib)
-      if v == null { return null }
+  let filtering = name == "filter"
+  for el in items {
+    let v = step(null, null, el)
+    if v == null { return null }
+    if filtering {
       if v != 0 { let out = append(out, el) }
-    }
-    return out
+    } else { let out = append(out, v) }
   }
-  # Preserve the scalar evaluator's minimum-of-list fallback.
-  return list_extreme(u, false)
+  return out
 }
 
 # a word's parameter types ("L", or "I,L" for two parameters)
@@ -872,9 +876,10 @@ skill sev(t, a, x, e, lib) -> Any {
 # fold: acc starts at z; for each element e, acc = body(acc, e) -- in the body, ["p",0] is the accumulator
 skill fold_run(f, z, l, x, lib) -> Any {
   if typeof(l) != "list" { return null }
+  let step = step_for(f, lib)
   let acc = z
   for el in l {
-    let acc = sev(f, acc, x, el, lib)
+    let acc = step(acc, x, el)
     if acc == null { return null }
   }
   return acc
@@ -959,10 +964,11 @@ skill rec2_run(f, z0, z1, k, lib) -> Any {
   if typeof(k) != "int" { return null }
   if k < 0 or k > 400 { return null }
   if k == 0 { return z0 }
+  let step = step_for(f, lib)
   let a = z0
   let b = z1
   for i in range(1, k) {
-    let c = sev(f, b, null, a, lib)
+    let c = step(b, null, a)
     if c == null { return null }
     let a = b
     let b = c
@@ -1828,6 +1834,113 @@ skill best_of_two(b1, b2, tr, lib) -> Any {
   return b1
 }
 
+# Share one value operation across examples in a word or a search form.
+skill prepare_value(name, lib) -> Any {
+  let action = value_action(name)
+  if action != null { return action }
+  return fn(u, w) => other_opv(name, u, w, lib)
+}
+
+# Resolve a tree once per search. The function takes the same parameter,
+# input and element as sev. Only trees are retained in programs and memory.
+skill prepare_eval(t, lib, runners) -> Any {
+  let h = t[0]
+  let key = t[1]
+  if h == "q" { return fn(a, x, e) => key }
+  if h == "p" { return fn(a, x, e) => pval(a, key) }
+  if h == "v" {
+    if isinput(key) { return fn(a, x, e) => x }
+    return fn(a, x, e) => e
+  }
+  let args = t[2]
+  if h == "w" {
+    # Reuse earlier definitions without expanding a word at every call.
+    # Leave forward references to sev instead of following them at bind time.
+    if key >= len(runners) { return fn(a, x, e) => sev(t, a, x, e, lib) }
+    if lib[key][0] == ["op", "hole", []] { return fn(a, x, e) => null }
+    let body_fn = runners[key]
+    let tys = wtypes(lib[key])
+    let first = prepare_arg(args[0], function_slot(tys[0]), lib, runners)
+    if len(tys) == 1 {
+      return fn(a, x, e) {
+        let u = first(a, x, e)
+        if u == null { return null }
+        return body_fn(u, x, e)
+      }
+    }
+    let second = prepare_arg(args[1], function_slot(tys[1]), lib, runners)
+    return fn(a, x, e) {
+      let u = first(a, x, e)
+      if u == null { return null }
+      let w = second(a, x, e)
+      if w == null { return null }
+      return body_fn(["#P", u, w], x, e)
+    }
+  }
+  if key == "hole" { return fn(a, x, e) => null }
+  # These carry literal tables or colours rather than ordinary arguments.
+  if key == "rc" or key == "cm" or key == "lrule" {
+    return fn(a, x, e) => sev(t, a, x, e, lib)
+  }
+  let higher = is_fp(t, 0)
+  let left = prepare_arg(args[0], higher, lib, runners)
+  if key == "ite" or key == "iteL" or key == "iteG" {
+    let yes = prepare_eval(args[1], lib, runners)
+    let no = prepare_eval(args[2], lib, runners)
+    return fn(a, x, e) {
+      let c = left(a, x, e)
+      if c == null { return null }
+      if c != 0 { return yes(a, x, e) }
+      return no(a, x, e)
+    }
+  }
+  if key == "fold" or key == "rec2" {
+    let seed_fn = prepare_eval(args[1], lib, runners)
+    let tail_fn = prepare_eval(args[2], lib, runners)
+    return fn(a, x, e) {
+      let z = seed_fn(a, x, e)
+      if z == null { return null }
+      let v = tail_fn(a, x, e)
+      if v == null { return null }
+      return op3(key, left(a, x, e), z, v, x, lib)
+    }
+  }
+  let action = prepare_value(key, lib)
+  if higher { let action = fn(f, items) => element_values(key, step_for(f, lib), items) }
+  if len(args) == 1 {
+    return fn(a, x, e) {
+      let u = left(a, x, e)
+      if u == null { return null }
+      return action(u, 0)
+    }
+  }
+  let right = prepare_eval(args[1], lib, runners)
+  return fn(a, x, e) {
+    let u = left(a, x, e)
+    if u == null { return null }
+    let w = right(a, x, e)
+    if w == null { return null }
+    return action(u, w)
+  }
+}
+
+# A literal function is passed as a value. A parameter in the same slot
+# forwards the function supplied by the caller.
+skill prepare_arg(t, isfun, lib, runners) -> Any {
+  let run = prepare_eval(t, lib, runners)
+  if isfun and t[0] != "p" { return fn(a, x, e) => run }
+  return run
+}
+
+skill prepare_words(lib) -> Any {
+  let runners = []
+  for wd in lib {
+    let run = prepare_eval(wd[0], lib, runners)
+    let runners = append(runners, run)
+  }
+  return runners
+}
+
 # Plain operations act on value vectors. A unary form has no right vector.
 # Words and function arguments still use their per-example bindings.
 skill apply_values(action, left, right) -> Any {
@@ -1934,6 +2047,7 @@ skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
   let u = 1
   if not uniform { let u = cost_bits(null, "", 0, K) }
   let maxcost = maxsize * u
+  let runners = prepare_words(lib)
   let costed = []
   for fm in forms {
     let fcb = u
@@ -1942,7 +2056,9 @@ skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
       if capx != null { let fcb = min(fcb, u + capx) }
     }
     let action = null
-    if fm[0][0] == "op" { let action = value_action(fm[0][1]) }
+    if fm[0][0] == "op" and len(fm[1]) <= 2 and not function_slot(fm[1][0]) {
+      let action = prepare_value(fm[0][1], lib)
+    }
     let costed = append(costed, [fm[0], fm[1], fm[2], fcb, action])
   }
   let forms = costed
@@ -1989,8 +2105,14 @@ skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
       let op = fm[0][1]
       let word = tag == "w"
       let body = null
-      if word { let body = lib[op][0] }
+      if word { let body = runners[op] }
       let action = fm[4]
+      # A one-value word is a vector operation with the task inputs on the right.
+      let implicit = null
+      if word and arity == 1 and not af {
+        let action = fn(u, x) => body(u, x, null)
+        let implicit = xs
+      }
       let cf = fm[3]
       let parts = []
       if arity == 1 {
@@ -2008,7 +2130,7 @@ skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
         if total >= cap or memused() >= memlimit { break }
         let ga = group_c(levels, pl, ats[0], pt[0], u)
         if len(ga) == 0 { continue }
-        let gb = [[null, null]]
+        let gb = [[null, implicit]]
         if arity >= 2 { let gb = group_c(levels, pl, ats[1], pt[1], u) }
         if len(gb) == 0 { continue }
         let gz = [[null, null]]
@@ -2016,6 +2138,10 @@ skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
         if len(gz) == 0 { continue }
         for a in ga {
           if total >= cap or memused() >= memlimit { break }
+          # Map, filter, fold and recurrences reuse the same function across
+          # every choice of the remaining arguments and every training input.
+          let step = null
+          if af { let step = prepare_eval(a[0], lib, runners) }
           for b in gb {
             if total >= cap or memused() >= memlimit { break }
             for c3 in gz {
@@ -2028,21 +2154,23 @@ skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
               } else {
                 let vec = []
                 for j in range(0, n) {
-                  let av = argv(a, af, j)
+                  let av = step
+                  if not af { let av = a[1][j] }
                   let bv = 0
                   if arity >= 2 { let bv = argv(b, bf, j) }
                   let v = null
                   if word {
                     if arity == 1 {
-                      let v = sev(body, av, xs[j], null, lib)
+                      let v = body(av, xs[j], null)
                     } else {
-                      let v = sev(body, ["#P", av, bv], xs[j], null, lib)
+                      let v = body(["#P", av, bv], xs[j], null)
                     }
                   } else {
                     if arity == 3 {
                       let v = op3(op, av, bv, argv(c3, zf, j), xs[j], lib)
                     } else {
-                      let v = other_opv(op, av, bv, lib)
+                      # The remaining binary primitives take an element function.
+                      let v = element_values(op, step, bv)
                     }
                   }
                   if v == null { let vec = null break }
@@ -4317,7 +4445,7 @@ skill trace_ep_lines(text) -> Any {
 # ---- replay-dreaming outcome cache (R2): library-indexed ----------------------
 # An attempt's outcome is a pure function of its input tuple (solve() is
 # deterministic): (task, domain, search keys, lib, active, consts, counts,
-# __solved). The key is the canonical JSON of that tuple, versioned "cache-v3"
+# __solved). The key is the canonical JSON of that tuple, versioned "cache-v4"
 # (bumped on ANY change to solve() / attempt_task_g / the curriculum / pools /
 # prelude / verify — the CREP contract). The search keys are the genome keys
 # that reach a with-library search: maxsize, cap, diffconst, analogy,
@@ -4332,7 +4460,7 @@ skill trace_ep_lines(text) -> Any {
 skill cache_key(g, domain, task, lib, active, consts, counts) -> Any {
   let solved = g["__solved"]
   if solved == null { let solved = [] }
-  return json_canon({"v": "cache-v3", "maxsize": g["maxsize"], "cap": g["cap"], "diffconst": g["diffconst"], "analogy": g["analogy"], "fallback": g["fallback"], "prior": g["prior"], "d": domain, "t": task[0], "lib": trace_text_lines(save_lib(lib)), "active": active, "consts": consts, "counts": counts, "solved": solved})
+  return json_canon({"v": "cache-v4", "maxsize": g["maxsize"], "cap": g["cap"], "diffconst": g["diffconst"], "analogy": g["analogy"], "fallback": g["fallback"], "prior": g["prior"], "d": domain, "t": task[0], "lib": trace_text_lines(save_lib(lib)), "active": active, "consts": consts, "counts": counts, "solved": solved})
 }
 
 # attempt_cached(cache, task, domain, lib, active, pl, pre, g) ->

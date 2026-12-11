@@ -4445,7 +4445,7 @@ skill trace_ep_lines(text) -> Any {
 # ---- replay-dreaming outcome cache (R2): library-indexed ----------------------
 # An attempt's outcome is a pure function of its input tuple (solve() is
 # deterministic): (task, domain, search keys, lib, active, consts, counts,
-# __solved). The key is the canonical JSON of that tuple, versioned "cache-v4"
+# __solved). The key is the canonical JSON of that tuple, versioned "cache-v5"
 # (bumped on ANY change to solve() / attempt_task_g / the curriculum / pools /
 # prelude / verify — the CREP contract). The search keys are the genome keys
 # that reach a with-library search: maxsize, cap, diffconst, analogy,
@@ -4460,7 +4460,7 @@ skill trace_ep_lines(text) -> Any {
 skill cache_key(g, domain, task, lib, active, consts, counts) -> Any {
   let solved = g["__solved"]
   if solved == null { let solved = [] }
-  return json_canon({"v": "cache-v4", "maxsize": g["maxsize"], "cap": g["cap"], "diffconst": g["diffconst"], "analogy": g["analogy"], "fallback": g["fallback"], "prior": g["prior"], "d": domain, "t": task[0], "lib": trace_text_lines(save_lib(lib)), "active": active, "consts": consts, "counts": counts, "solved": solved})
+  return json_canon({"v": "cache-v5", "maxsize": g["maxsize"], "cap": g["cap"], "diffconst": g["diffconst"], "analogy": g["analogy"], "fallback": g["fallback"], "prior": g["prior"], "d": domain, "t": task[0], "lib": trace_text_lines(save_lib(lib)), "active": active, "consts": consts, "counts": counts, "solved": solved})
 }
 
 # attempt_cached(cache, task, domain, lib, active, pl, pre, g) ->

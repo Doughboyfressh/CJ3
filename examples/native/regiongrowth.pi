@@ -1,0 +1,106 @@
+# Shared subtrees must remain shared. A deep chain must not consume the
+# native call stack, and later allocations must not overwrite either result.
+skill retained_graph() -> Any {
+  let start = memused()
+  let m = mark()
+  let tree = ["leaf" ++ str(7)]
+  for i in range(0, 16) { let tree = [tree, tree] }
+  let kept = release(m, tree)
+  let small = memused() - start < 1024
+  let inner = mark()
+  let chain = null
+  for i in range(0, 30000) { let chain = [i, chain] }
+  let chain = release(inner, chain)
+  let count = 0
+  while chain != null {
+    let count = count + 1
+    let chain = chain[1]
+  }
+  for i in range(0, 16) { let kept = kept[i % 2] }
+  return [small, kept, count]
+}
+
+# A closure, an indexed map with spare capacity and direct references
+# all lead to the same array and set after two successive relocations.
+skill shared_state() -> Any {
+  let outer = mark()
+  let label = "entry" ++ str(10)
+  let inner = mark()
+  let a = arr(3)
+  let seen = hset(31)
+  let lookup = {}
+  for i in range(0, 13) { let lookup = put(lookup, "entry" ++ str(i), [i, a, seen]) }
+  let f = fn(k) => aget(a, k) + lookup[label][0]
+  let saved = release(inner, [lookup, f, a, seen, 2 ^ 100, 9 / 2])
+  let result = release(outer, [label, saved])
+  let data = result[1]
+  let read = data[1]
+  do aset(data[2], 1, 32)
+  do hset_add(data[3], 7)
+  let entry = data[0][result[0]]
+  return [read(1), aget(entry[1], 1), hset_has(entry[2], 7), data[0]["entry12"][0], data[4] % 1000, floor(data[5])]
+}
+
+# Older owners cannot keep references into freed storage, even when they
+# have spare slots. Reusing the same mark must also preserve the boundary.
+skill crossing() -> Any {
+  let a = []
+  let a = append(a, "base")
+  let b = []
+  let b = append(b, 1)
+  let table = {}
+  let table = put(table, "first", 1)
+  let m = mark()
+  do release(m, 0)
+  let a = append(a, "new" ++ str(1))
+  a[0] = "new" ++ str(0)
+  let b = b ++ ["new" ++ str(2)]
+  let table = put(table, "first", "new" ++ str(3))
+  let table = put(table, "key" ++ str(4), 4)
+  let kept = release(m, [a, b, table])
+  let trash = arr(100)
+  return [kept[0], kept[1], kept[2]["first"], kept[2]["key4"], aget(trash, 99)]
+}
+
+# The assigned text predates the inner mark but must survive the outer
+# release. Allocating a second text reuses the discarded bytes.
+skill nested_write() -> Any {
+  let xs = []
+  let xs = append(xs, "old")
+  let outer = mark()
+  let v = "live" ++ str(4)
+  let inner = mark()
+  xs[0] = v
+  let xs = release(inner, xs)
+  let kept = release(outer, xs)
+  let trash = "junk" ++ str(5)
+  return [kept, trash]
+}
+
+skill growing() -> Any {
+  let start = memused()
+  let xs = []
+  for i in range(0, 65536) { let xs = append(xs, i) }
+  let compact = memused() - start < 600000
+  let m = mark()
+  let xs = append(xs, 123)
+  let kept = release(m, xs)
+  let trash = arr(10)
+  let rows = []
+  let begin = memused()
+  for i in range(0, 4000) {
+    let row_mark = mark()
+    let row = release(row_mark, str(i))
+    let rows = append(rows, row)
+  }
+  return [compact, kept[65536], memused() - begin < 250000, rows[3999], aget(trash, 9)]
+}
+
+skill main() -> Any {
+  do print(retained_graph())
+  do print(shared_state())
+  do print(crossing())
+  do print(nested_write())
+  do print(growing())
+  return 0
+}

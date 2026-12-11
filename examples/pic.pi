@@ -2002,14 +2002,93 @@ skill own_esc_s(stmts, mk) -> Any {
   return false
 }
 
+# A local mark may restore its enclosing boundary only when its sole use
+# is a direct release later in the same block. Repeated releases (including
+# free loops), captures and escaped marks use the ordinary runtime calls.
+# State per name: 1 opened, 2 paired, 0 ineligible.
+skill region_pairs(stmts, marks, state) -> Any {
+  let opened = {}
+  for s in stmts {
+    let t = s["t"]
+    let e = s["e"]
+    if t == "if" or t == "while" { let e = s["c"] }
+    if e != null {
+      let direct = null
+      if t == "let" or t == "return" or t == "do" {
+        if e["t"] == "call" and e["name"] == "release" and len(e["args"]) == 2 {
+          let m = e["args"][0]
+          if m["t"] == "var" and not contains(fv_expr(e["args"][1], [], [], []), m["name"]) {
+            let direct = m["name"]
+          }
+        }
+      }
+      for n in fv_expr(e, [], [], []) {
+        if contains(marks, n) {
+          if n == direct and opened[n] == true and state[n] == 1 {
+            let state = put(state, n, 2)
+          } else { let state = put(state, n, 0) }
+        }
+      }
+    }
+    if t == "let" and contains(marks, s["name"]) {
+      let n = s["name"]
+      if own_ismark(e) and state[n] == null {
+        let opened = put(opened, n, true)
+        let state = put(state, n, 1)
+      } else { let state = put(state, n, 0) }
+    }
+    if t == "seq" or t == "while" { let state = region_pairs(s["body"], marks, state) }
+    if t == "if" {
+      let state = region_pairs(s["then"], marks, state)
+      let state = region_pairs(s["els"], marks, state)
+    }
+  }
+  return state
+}
+
+# Keep the enclosing boundary on the native stack. The generated name
+# cannot occur in a Pi identifier. Ownership analysis sees the original
+# mark and release calls before this rewrite.
+skill scope_regions(stmts, pairs) -> Any {
+  let out = []
+  for s in stmts {
+    let t = s["t"]
+    if t == "let" or t == "return" or t == "do" {
+      let e = s["e"]
+      if t == "let" and own_ismark(e) and pairs[s["name"]] == 2 {
+        let out = append(out, nlet("#region" ++ s["name"], ncall("rt_region_boundary", [])))
+      }
+      if e["t"] == "call" and e["name"] == "release" and len(e["args"]) == 2 {
+        let m = e["args"][0]
+        if m["t"] == "var" and pairs[m["name"]] == 2 {
+          let saved = nv("#region" ++ m["name"])
+          let s = put(s, "e", ncall("rt_scoped_release", e["args"] ++ [saved]))
+        }
+      }
+    }
+    if t == "seq" or t == "while" { let s = put(s, "body", scope_regions(s["body"], pairs)) }
+    if t == "if" {
+      let s = put(s, "then", scope_regions(s["then"], pairs))
+      let s = put(s, "els", scope_regions(s["els"], pairs))
+    }
+    let out = append(out, s)
+  }
+  return out
+}
+
 # a skill's body with its in-place extensions marked
 skill own_body(f) -> Any {
   let mk = own_mk(f["body"], [])
   if own_esc_s(f["body"], mk) { return f["body"] }
-  return own_s(f["body"], [{}, {}])[0]
+  let body = own_s(f["body"], [{}, {}])[0]
+  if len(mk) == 0 { return body }
+  return scope_regions(body, region_pairs(body, mk, {}))
 }
 
 skill gen_fn(cx, f) -> Any {
+  let raw = slice(f["name"], 0, 3) == "rt_"
+  let body = f["body"]
+  if raw == false { let body = own_body(f) }
   let params = f["params"]
   let k = len(params)
   let vars = {}
@@ -2019,7 +2098,7 @@ skill gen_fn(cx, f) -> Any {
     let i = i + 1
   }
   let nl = 0
-  for v in collect(f["body"], []) {
+  for v in collect(body, []) {
     if vars[v] == null {
       let nl = nl + 1
       let vars = put(vars, v, 0 - 8 * nl)
@@ -2033,9 +2112,6 @@ skill gen_fn(cx, f) -> Any {
     let capsmap = put(capsmap, c, i)
     let i = i + 1
   }
-  let raw = slice(f["name"], 0, 3) == "rt_"
-  let body = f["body"]
-  if raw == false { let body = own_body(f) }
   let cx = put(put(put(cx, "vars", vars), "caps", capsmap), "raw", raw)
   let code = [85, 72, 137, 229, 72, 129, 236] ++ le32(align(8 * nl, 16))             # push rbp; mov rbp,rsp; sub rsp
   if nl > 0 {

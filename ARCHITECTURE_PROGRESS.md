@@ -26,8 +26,8 @@ candidates must pass the new task's evidence and independent verifier.
 | 3. Executable knowledge | Discoveries compile to Mind trees, pass verification, persist, and enter nightly word learning through its actual effort gate. Supported nightly words return to chat as compositional candidates. | Transfer is restricted to the supported two-input integer grammar; broad skill composition remains open. |
 | 4. Autonomous curiosity | Ordinary unresolved questions select and read compatible local simulated instruments, journal observations, and resume the request automatically. Without a unique tool, Pi can ask for a distinguishing observation. | Instrument schemas are exact, local, and bounded; open-ended experiment design remains open. |
 | 5. Internal universe | Competing programs simulate outputs to select observations; Imagine executes a verified program without creating evidence. | This is a bounded numeric world, not general causal simulation. |
-| 6. Algorithm invention | Verified discoveries generate executable replay decision lists with an enumeration fallback and measured retained-task candidate checks. | This is search-result reuse, not a newly invented learning algorithm or fresh-family learning improvement. |
-| 7. Recursive self-improvement | Successive replay generations inherit prior procedures, require lower aggregate candidate checks with exact retained answers, and support rollback. | The two-generation test establishes replay improvement, not general recursive architectural improvement. |
+| 6. Algorithm invention | Pi synthesizes executable arithmetic inverse routines from verified-program traces. Those routines derive unknown parameters in new tasks, pass independent checks, and improve coverage under equal candidate caps. | The inverse-search scaffold, operator grammar, and promotion curriculum are supplied by us. This is bounded procedure synthesis, not general invention of learning algorithms. |
+| 7. Recursive self-improvement | Successive inverse-search generations inherit earlier routines and must solve additional selection tasks without losing previous successes. Tests freeze two generations, check new families, and restore the discovery/replay checkpoint on rollback. | The generator does not redesign itself or neuron connections. The checked changes concern a small solver, not general recursive architectural improvement. |
 | 8. Unified cognition | Discovery, instruments, clarification, Mind verification, nightly word learning, prediction feedback, explanation, simulation and restart reuse share the existing runtime and profile. | Cross-domain transfer and complete unification of the host and Softwell persistence paths remain unfinished. |
 
 These are bounded engineering mechanisms. The eight research goals are not
@@ -90,6 +90,10 @@ phrasing. It searches addition, subtraction, multiplication, small constants,
 composition with retained bodies, and generated comparison/conditional trees.
 Limits: 128 distinct examples per task, 32 retained programs, eight replay
 guards, and 16 candidate explanations. Failed search abstains.
+The inverse extension can derive a new integer constant instead of requiring
+it to occur in the original small constant set. A discovery request has a
+shared cap of 8192 candidates across forward and inverse search. Incomplete
+tiers abstain instead of treating a truncated set of explanations as complete.
 Nightly reuse admits at most 32 supported bodies to the candidate pool, with
 bounded depth and size; cyclic and unsupported words are ignored.
 
@@ -132,8 +136,8 @@ vocabulary ablation after restart. Test drivers require an isolated profile
 marker and never provide synthetic admission certificates.
 The Linux full suite includes them. Windows runtime is not locally verified.
 
-The current focused run passes 15 cognition and five nightly integration
-tests. The normal practice curriculum admitted one word from three distinct
+The current focused runs pass 15 cognition, seven learning-procedure, and
+five nightly integration tests. The normal practice curriculum admitted one word from three distinct
 chat-discovered programs, with three probe records. The controlled gate test
 admitted a reusable `(head + last) * last` operation. A fresh task requiring
 `(a+b)*b+a` fails with that vocabulary removed and succeeds with it restored,
@@ -143,16 +147,97 @@ also admitted that operation and saved all three chat episodes.
 
 Local validation on December 11, 2026: `./test.sh` passed the compiler
 fixpoint, all 64 golden programs, the existing native dialogue integration,
-15 cognition tests, five nightly integration tests, eight neuron tests, and
-seven representation tests. The suite reported the pre-existing compiler
+15 cognition tests, seven learning-procedure tests, five nightly integration
+tests, eight neuron tests, and seven representation tests: 42 focused tests
+in total. The suite reported the pre-existing compiler
 seeds as stale; they were not reseeded. Windows execution was not verified.
+
+## Generated learning procedures
+
+`src/pi/learningprocedures.pi` runs automatically after an ordinary discovery
+is verified. It extracts arithmetic traces from that program, then searches
+small expression trees for routines that recover one operand from the result
+and the other operand. These derived traces are mathematical experiments;
+they never enter the observation journal. No answer program is copied into
+an inverse routine.
+
+Proposals pass Pi-in-Pi verification on separate identities, including negative
+values and zero. The producer cannot use those check samples. The search
+scaffold then executes admitted bodies through Mind to infer an unknown
+integer parameter from new training examples. Division by zero and
+nonintegral inverses abstain. The resulting answer program still has to fit
+all current observations and pass the existing independent verifier.
+
+Promotion uses six task families outside the traces used to propose the
+routine. Each trial changes their constants. Baseline and candidate have the
+same 8192-candidate limit per task and the same primitive pool, without the
+profile's saved answer programs or nightly vocabulary. The learner sees six
+training examples; separate final inputs determine whether a task was solved.
+These final inputs participate in promotion, so they are **selection data**.
+The gate requires a strict gain in solved tasks, no lost task, and successful
+rechecks of retained programs. Candidate count is not wall time or total
+instruction cost; this is not a demonstrated compute-efficiency result.
+
+Observed promotion sequence from the ordinary packing and shipping examples:
+
+| Generation | Generated inverse body | Selection successes before → after | Candidates before → after, summed over six tasks |
+| --- | --- | --- | --- |
+| 1 | result divided by sibling | 0 → 3 | 12000 → 15744 |
+| 2 | result minus sibling | 3 → 6 | 15744 → 14880 |
+
+Each row is its own trial; parameters change between trials. After freezing
+the resulting routines, external tests supply three nested families absent
+from the promotion curriculum: `19*a+b`, `(a+23)*b`, and `31*b+a`. They verify
+new inputs after restart. The first-generation solver cannot solve the first
+family under the same search design; the second can. A separate test composes
+inverse search with a retained conditional program. This is evidence of
+transfer within a small arithmetic grammar, not unrestricted algorithm invention.
+
+After learning the packing example above, teach the shipping examples to
+obtain the second generation:
+
+```
+Example: ship 2 pallets with 3 bundles => 17
+Example: ship 3 pallets with 4 bundles => 31
+Example: ship 4 pallets with 2 bundles => 16
+Example: ship 5 pallets with 3 bundles => 29
+Example: ship 6 pallets with 4 bundles => 46
+Example: ship 7 pallets with 2 bundles => 25
+ship 11 pallets with 7 bundles?
+Search procedures
+What did you learn?
+```
+
+`Search procedures` shows the generated bodies, and `Cognition status` reports
+the solver generation separately from the older replay generation.
+`Rollback search` restores the prior inverse routines, discovery library,
+replay procedure and replay history; it clears the pending discovery and
+in-memory prediction. Observations remain available. Rejected and rolled-back
+proposals remain recorded so the same generation is not immediately promoted
+again. This rollback does not rewind unrelated profile changes or the native
+nightly/Softwell stores. `Rollback cognition` retains its existing narrower
+meaning of restoring the replay procedure.
+
+Focused validation:
+
+```
+out/pic examples/native/chat.pi out/chat
+out/pic examples/native/procedurecheck.pi out/procedurecheck
+python3 tools/test_learning_procedures.py out/chat out/procedurecheck
+```
+
+The tests cover two successive generations, fixed budgets, incorrect inverse
+rejection, independent final families, retained conditional composition,
+singular initial examples, contradictory evidence, restart, rollback, and
+separation of mathematical experiments from observations. All seven passed
+in the full Linux suite recorded above.
 
 ## Next research gates
 
-1. Expand beyond reuse to genuinely generated learning procedures, evaluated
-   on fresh families under equal budgets.
-2. Evaluate a second learning-procedure generation on independent tasks,
-   retained capabilities, and rollback of all affected state.
+1. Generate changes to the learning scaffold itself, with broader operator
+   and task families and equal measured instruction or time budgets.
+2. Evaluate further generations on independent domains and extend rollback
+   across all affected host and Softwell state.
 3. Demonstrate cross-domain conversation using those same discoveries.
 4. Extend neuron function and connection evolution beyond the existing
    specialization/merge mechanism, with held-out retention checks.

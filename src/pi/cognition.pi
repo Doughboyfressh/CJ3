@@ -5,6 +5,7 @@ import "json.pi"
 import "chatprofile.pi"
 import "mindcore.pi"
 import "pairinstruments.pi"
+import "learningprocedures.pi"
 
 # Compile discoveries into Mind's existing instruction trees. The independent
 # Pi-in-Pi verifier checks these before admission; ordinary execution uses sev.
@@ -38,6 +39,7 @@ skill cog_eval(t,x,depth) -> Any {
   if op == "+" { return a+b }
   if op == "-" { return a-b }
   if op == "*" { return a*b }
+  if op == "//" { return if b != 0 and a % b == 0 { a // b } else { null } }
   if op == "<" { return if a < b { 1 } else { 0 } }
   if op == "=" { return if a == b { 1 } else { 0 } }
   return null
@@ -155,14 +157,18 @@ skill cog_pool(lib) -> Any {
 # Rank generated programs through an executable guard list. Guards are
 # [predicate, program]; the fallback enumerator is always retained.
 skill cog_search(rows,lib,policy) -> Any {
+  return cog_search_pool(rows,cog_pool(lib),policy,1000000)
+}
+
+skill cog_search_pool(rows,pool,policy,cap) -> Any {
   if len(rows) < 5 or len(rows) > 128 { return [[],0] }
   let train = slice(rows,0,len(rows)-2)
   let valid = slice(rows,len(rows)-2,len(rows))
   let found = []
   let tries = 0
-  let pool = cog_pool(lib)
   for guard in policy {
     if cog_eval(guard[0],train[0][0],0) == 1 {
+      if tries >= cap { return [[],tries] }
       let found = cog_add(found,guard[1],train,valid)
       tries += 1
       if len(found) > 0 { return [found,tries] }
@@ -170,11 +176,15 @@ skill cog_search(rows,lib,policy) -> Any {
   }
   # Keep all fits in the smallest grammar tier, so disagreement can drive a
   # real question. Validation is for selection, never final evaluation.
-  for t in pool { let found = cog_add(found,t,train,valid) tries += 1 }
+  for t in pool {
+    if tries >= cap { return [[],tries] }
+    let found = cog_add(found,t,train,valid) tries += 1
+  }
   if len(found) > 0 { return [found,tries] }
   let atoms = [["v",0],["v",1],["k",1],["k",2]]
   for op in ["+","-","*"] {
     for a in pool { for b in atoms {
+      if tries+2 > cap { return [[],tries] }
       let found = cog_add(found,[op,a,b],train,valid)
       let found = cog_add(found,[op,b,a],train,valid)
       tries += 2
@@ -201,11 +211,13 @@ skill cog_search(rows,lib,policy) -> Any {
         let left = []
         let right = []
         for t in pool {
+          if tries+2 > cap { return [[],tries] }
           if len(left) < 4 and cog_fit(t,yes) { let left = append(left,t) }
           if len(right) < 4 and cog_fit(t,no) { let right = append(right,t) }
           tries += 2
         }
         for l in left { for r in right {
+          if tries >= cap { return [[],tries] }
           let found = cog_add(found,["if",pred,l,r],train,valid)
           tries += 1
         } }
@@ -272,6 +284,8 @@ skill cog_evolve(state,pattern,tree,rows,lib) -> Any {
 }
 
 skill cog_turn(st,text) -> Any {
+  let procedure = solver_turn(st,text)
+  if procedure != null { return procedure }
   if slice(text,0,9) == "imagine: " {
     let prompt = slice(text,9,len(text))
     let frame = demo_frame(prompt)
@@ -295,7 +309,8 @@ skill cog_turn(st,text) -> Any {
     }
     let data = read_file(chat_data("demonstrations.txt"))
     let lib = cog_library(state,data)
-    return ["Verified demonstration programs: " ++ str(len(keys(lib))) ++ ". Search procedure generation: " ++ str(state["generation"]) ++ ". Pending observation: " ++ str(state["pending"] != null) ++ ".",st,false]
+    let solver = solver_state(state)
+    return ["Verified demonstration programs: " ++ str(len(keys(lib))) ++ ". Search procedure generation: " ++ str(state["generation"]) ++ ". Solver generation: " ++ str(solver["generation"]) ++ ", generated inverse routines: " ++ str(len(keys(solver["rules"]))) ++ ". Pending observation: " ++ str(state["pending"] != null) ++ ".",st,false]
   }
   let state = cog_load()
   let pending = state["pending"]
@@ -339,13 +354,18 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   let cached = lib[frame[0]]
   let trees = []
   let effort = 0
-  if cached != null { let trees = [cached["tree"]] }
+  let method = "forward enumeration"
+  if cached != null {
+    let trees = [cached["tree"]]
+    if cached["method"] != null { let method = cached["method"] }
+  }
   else {
     # Replay shortcuts are valid for previously verified tasks only. New
     # tasks must retain competing explanations and ask when they disagree.
-    let search = cog_search(rows,lib,[])
+    let search = solver_run(rows,cog_pool(lib),solver_state(state)["rules"],8192)
     let trees = search[0]
     let effort = search[1]
+    let method = search[2]
   }
   if len(trees) == 0 {
     if budget > 0 {
@@ -378,14 +398,19 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   if value == null { return ["The learned program cannot evaluate these inputs within its limits.",st,false] }
   if cached == null {
     if len(keys(lib)) >= 32 { return ["The current discovery library has reached its 32-program limit.",st,false] }
-    let entry = {"tree":tree,"mind":cog_mind(tree),"examples":rows,"effort":effort,"source":"demonstrations.txt","validation":2}
+    let entry = {"tree":tree,"mind":cog_mind(tree),"examples":rows,"effort":effort,"source":"demonstrations.txt","validation":2,"method":method,"solver_generation":solver_state(state)["generation"]}
     let lib = put(lib,frame[0],entry)
     let state = put(state,"library",lib)
     let state = cog_evolve(state,frame[0],tree,rows,lib)
+    let oldsolver = solver_state(state)["generation"]
+    let state = solver_evolve(state,tree,rows,lib)
     if not cog_save(state) { return ["Verified a program, but could not save it.",st,false] }
+    if solver_state(state)["generation"] > oldsolver {
+      do pi_report_append("cognition: " ++ solver_report(state) ++ "\n")
+    }
     do pi_report_append("cognition: verified " ++ frame[0] ++ " as " ++ show(cog_mind(tree)) ++ " from " ++ str(len(rows)) ++ " recorded examples; replay generation " ++ str(state["generation"]) ++ ".\n")
   }
-  let reason = "Learned " ++ show(cog_mind(tree)) ++ ", where head(x) and last(x) are your first and second numbers; checked against " ++ str(len(rows)) ++ " recorded examples (last two reserved during selection). Source: demonstrations.txt. Predictions beyond these observations remain conditional."
+  let reason = "Learned " ++ show(cog_mind(tree)) ++ ", where head(x) and last(x) are your first and second numbers; checked against " ++ str(len(rows)) ++ " recorded examples (last two reserved during selection). Source: demonstrations.txt. Search method: " ++ method ++ ". Predictions beyond these observations remain conditional."
   let st = put(st,"number_reason",reason)
   let st = put(st,"cog_prediction",[frame[0],frame[1],value])
   return [str(value),st,false]

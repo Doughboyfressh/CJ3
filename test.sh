@@ -132,6 +132,8 @@ fi
   out/t_g2 examples/native/ask.pi "$profile/ask" >/dev/null
   python3 tools/test_neuron_evolution.py "$profile/chat"
   python3 tools/test_cognition.py "$profile/chat"
+  out/t_g2 examples/native/procedurecheck.pi "$profile/procedurecheck" >/dev/null
+  python3 tools/test_learning_procedures.py "$profile/chat" "$profile/procedurecheck"
   out/t_g2 examples/native/discoverynight.pi "$profile/discoverynight" >/dev/null
   python3 tools/test_discovery_night.py "$profile/chat" "$profile/discoverynight"
   cd "$profile"

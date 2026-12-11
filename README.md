@@ -85,6 +85,13 @@ return to chat as candidates for new compound rules. The checkpoint maps
 each stage to implemented mechanisms and remaining research gates; the entire
 research roadmap is not yet achieved.
 
+Verified discoveries also seed bounded synthesis of arithmetic inverse
+routines. Once promoted, these routines help learn new constants and nested
+rules from observations. Say `Search procedures` to inspect them or
+`Rollback search` to restore their prior discovery/replay checkpoint. The
+[checkpoint](ARCHITECTURE_PROGRESS.md#generated-learning-procedures) records
+two tested generations, fresh-family checks, and the limits of this result.
+
 A candidate neuron is $N_i=(S_i,M_i,F_i,L_i,C_i)$, with state, memory, executable function, learning rule and connections. A change to any component is a proposal. Start with a fixed update rule so the effect of changing the connections can be measured separately.
 
 **Representation.** Extend the current representation by one feature, $S_{t+1}=S_t \oplus \phi^*$. Rank candidate features by

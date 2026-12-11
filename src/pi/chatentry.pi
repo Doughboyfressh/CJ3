@@ -2,8 +2,13 @@
 import "conversation.pi"
 import "notes.pi"
 import "chatlessons.pi"
+import "chatcheckpoint.pi"
 
 skill chat_state() -> Any {
+  if checkpoint_managed() {
+    let saved = checkpoint_parse(read_file(chat_data("pi_chat.state")))
+    if saved != null { return saved }
+  }
   let st = load_facts(chat_data("chat_facts.txt"))
   return put(st,"lesson_probe",chat_saved_probe())
 }
@@ -16,9 +21,10 @@ skill chat_ask(first) -> Any {
     let i = i+1
   }
   if len(words) == 0 { return "Usage: pi ask QUESTION" }
-  let r = chat_handle(chat_state(),join(words," "))
+  let r = chat_session_turn(chat_state(),join(words," "))
   if r[2] {
     if write_file(chat_data("chat_facts.txt"),join(r[1]["said"],"\n")) == null { return "Could not save chat facts." }
   }
+  do chat_session_finish(r[1])
   return r[0]
 }

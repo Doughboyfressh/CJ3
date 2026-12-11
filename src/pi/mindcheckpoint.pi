@@ -1,0 +1,114 @@
+# Complete logical Mind state at a day/night boundary. Native function
+# pointers and process-local evaluators are reconstructed, never serialized.
+import "checkpoint.pi"
+
+skill mind_checkpoint_tasks(tasks) -> Any {
+  let identity = {}
+  for d in mind_domains() {
+    let rows = []
+    for t in tasks[d] { let rows = append(rows,[t[0],examples_of(t[1],train_inputs(d) ++ held_inputs(d) ++ extra_inputs(d))]) }
+    let identity = put(identity,d,rows)
+  }
+  return str(rt_sw_sha256_words(checkpoint_text(identity)))
+}
+
+skill mind_checkpoint_value(st,day,phase,end) -> Any {
+  let data = {}
+  for key in keys(st) {
+    if not contains(["tasks","pl","pre","mem","g","nstate","nearmiss"],key) { let data = put(data,key,st[key]) }
+  }
+  let failures = {}
+  for name in keys(st["nstate"]["failures"]) {
+    let f = st["nstate"]["failures"][name]
+    let failures = put(failures,name,if f == null { null } else { [f[0],f[1][0],f[2],f[3],f[4],f[5]] })
+  }
+  let data = put(data,"nstate",put(st["nstate"],"failures",failures))
+  let near = []
+  for item in st["nearmiss"] { let near = append(near,[item[0],item[1][0]]) }
+  let data = put(data,"nearmiss",near)
+  return {"version":1,"state":data,"tasks":mind_checkpoint_tasks(st["tasks"]),"genome":genome_text(put(st["g"],"days",0)),"day":day,"phase":phase,"end":end}
+}
+
+skill mind_checkpoint_restore(st,value) -> Any {
+  if value == null { return st }
+  if value["version"] != 1 or typeof(value["state"]) != "map" { do fail("mind: unsupported complete checkpoint") }
+  if value["day"] < 1 or value["end"] < 1 or not contains(["day","night"],value["phase"]) { do fail("mind: invalid checkpoint schedule") }
+  let complete = value["phase"] == "day" and value["day"] > value["end"]
+  if not complete {
+    if value["tasks"] != mind_checkpoint_tasks(st["tasks"]) { do fail("mind: unfinished checkpoint curriculum changed") }
+    if value["genome"] != genome_text(put(st["g"],"days",0)) { do fail("mind: unfinished checkpoint genome changed") }
+  }
+  let data = value["state"]
+  do memory_check_library(data["lib"])
+  let records = memory_load(save_episodes(data["episodes"],data["taskdom"],data["task_tried"],data["task_won"],data["episode_age"],data["episode_retrieved"]))
+  let real = []
+  let mask = memory_word_mask(data["lib"])
+  for rec in records {
+    if slice(rec[0],0,6) == "dream:" {
+      # Dreams stay explicitly labelled simulations. They never become
+      # verified real episodes merely because a checkpoint restores them.
+      if not contains(mind_domains(),rec[2]) or not memory_shape(rec[1],data["lib"],mask,0,0) { do fail("mind: malformed checkpoint dream") }
+    } else { let real = append(real,rec) }
+  }
+  let checked = memory_restore(real,data["lib"],st["tasks"],st["pre"])
+  if checked["rejected"] != 0 {
+    # A complete historical snapshot is not authority over changed evidence.
+    # Withdraw stale episodes and their accounting together; valid memories,
+    # simulations, scheduling, and search priors can continue. Every future
+    # answer still has to pass the ordinary verifier against current evidence.
+    let invalid = []
+    for rec in real {
+      if checked["episodes"][rec[0]] == null {
+        let invalid = append(invalid,rec[0])
+        for pair in [["tried",3],["won",4]] {
+          let data = put(data,pair[0],put(data[pair[0]],rec[2],max(0,data[pair[0]][rec[2]]-rec[pair[1]])))
+        }
+      }
+    }
+    for field in ["episodes","taskdom","task_tried","task_won","episode_age","episode_retrieved","sigof"] {
+      let kept = {}
+      for name in keys(data[field]) { if not contains(invalid,name) { let kept = put(kept,name,data[field][name]) } }
+      let data = put(data,field,kept)
+    }
+    let data = put(data,"checkpoint_rejected",checked["rejected"])
+    let data = put(data,"out",data["out"] ++ "Pi withdrew " ++ str(checked["rejected"]) ++ " checkpoint memories that no longer verify.\n")
+  }
+  let failures = {}
+  for name in keys(data["nstate"]["failures"]) {
+    let f = data["nstate"]["failures"][name]
+    if f == null { let failures = put(failures,name,null) continue }
+    let task = find_task(st["tasks"][f[0]],f[1])
+    if task == null {
+      if not complete { do fail("mind: checkpoint failure references an unavailable task") }
+      continue
+    }
+    let failures = put(failures,name,[f[0],task,f[2],f[3],f[4],f[5]])
+  }
+  let data = put(data,"nstate",put(data["nstate"],"failures",failures))
+  let near = []
+  for item in data["nearmiss"] {
+    let task = find_task(st["tasks"][item[0]],item[1])
+    if task != null { let near = append(near,[item[0],task]) }
+    else if not complete { do fail("mind: checkpoint retry references an unavailable task") }
+  }
+  let data = put(data,"nearmiss",near)
+  if complete {
+    # New lessons and promoted genome settings take effect between completed
+    # runs, while an interrupted run retains its original experiment setup.
+    let old = genome_of(value["genome"])
+    if old["rot"] != st["g"]["rot"] { let data = put(data,"rot",st["rot"]) }
+    let data = put(data,"dreaming",st["dreaming"])
+    let data = put(data,"rewrites",st["rewrites"])
+    let woke = awake_lessons(data["lib"],data["active"],st["g"]["__lessons"])
+    let data = put(put(data,"lib",woke[0]),"active",woke[1])
+  }
+  for key in keys(data) { let st = put(st,key,data[key]) }
+  let st = put(put(put(st,"checkpoint_day",value["day"]),"checkpoint_phase",value["phase"]),"checkpoint_end",value["end"])
+  return st
+}
+
+skill mind_checkpoint_save(st,day,phase,end) -> Any {
+  let path = st["g"]["__checkpoint"]
+  if path == null { return true }
+  return checkpoint_write(path,mind_checkpoint_value(st,day,phase,end))
+}

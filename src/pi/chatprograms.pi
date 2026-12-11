@@ -6,6 +6,7 @@ import "sensors.pi"
 import "decision.pi"
 import "goalrequest.pi"
 import "tracestates.pi"
+import "checkpoint.pi"
 
 # Run native entry points from this checkout. Libraries have no main of their own.
 skill chat_program_name(name) -> Any {
@@ -61,6 +62,13 @@ skill chat_log_compile(name, ok, reply) -> Any {
 }
 
 skill chat_exec(command, log) -> Any {
+  if checkpoint_managed() { let command = checkpoint_command("worker") ++ " " ++ command }
+  return chat_exec_raw(command,log)
+}
+
+# Only checkpoint coordination itself bypasses the worker lease; otherwise
+# its own live lease would prevent it from publishing a quiescent generation.
+skill chat_exec_raw(command, log) -> Any {
   let h = rt_spawn_out(command,log)
   if h == null { return [false,"Could not start the program."] }
   let rc = wait(h,1000)
@@ -126,6 +134,7 @@ skill chat_spawn(st, name, args) -> Any {
   do chat_log_compile(name, built[0], built[1])
   do rt_chat_unlink(clog)
   if not built[0] or rt_file_size(exe) == 0 { return ["Compilation failed. " ++ built[1], st] }
+  if checkpoint_managed() { let cmd = checkpoint_command("worker") ++ " " ++ cmd }
   let h = rt_spawn_out(cmd, log)
   if h == null or h == 0 { return ["Could not start the program.", st] }
   let job = [id, name, args, h, exe, log, "running"]
@@ -207,7 +216,9 @@ skill job_summary(job) -> Any {
 # Collect finished background jobs: read their logs, append the outcome to
 # pi_report.txt, update pi_jobs.txt, and return [notices, st]. A no-op when
 # there are no jobs (so the suite's dialogue block is unaffected).
-skill chat_poll(st) -> Any {
+skill chat_poll(st) -> Any { return chat_poll_wait(st,0) }
+
+skill chat_poll_wait(st,ms) -> Any {
   let jobs = st["jobs"]
   if jobs == null or len(jobs) == 0 { return ["", st] }
   let notices = []
@@ -217,7 +228,7 @@ skill chat_poll(st) -> Any {
     if job[6] != "running" {
       let kept = append(kept, job)
     } else {
-      let rc = wait(job[3], 0)
+      let rc = wait(job[3], ms)
       if rc == null {
         let kept = append(kept, job)
       } else {

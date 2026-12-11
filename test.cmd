@@ -79,6 +79,15 @@ if exist out\t_heed.exe (
   fc /b out\t_heed_memory.txt examples\native\golden\heed_memory.expect >nul
   if errorlevel 1 (echo FAIL Heed lesson memory & set fail=1) else (echo ok   Heed transfers corrections across runs)
 )
+rem Native checkpoint continuation and coordinated profile recovery on Windows.
+out\t_g2.exe examples\native\chat.pi out\checkpoint-chat.exe >nul
+if errorlevel 1 (set fail=1) else (
+  out\t_g2.exe examples\native\checkpointcheck.pi out\checkpointcheck.exe >nul
+  if errorlevel 1 (set fail=1) else (
+    python tools\test_profile_checkpoint.py out\checkpointcheck.exe out\checkpoint-chat.exe
+    if errorlevel 1 set fail=1
+  )
+)
 if !fail!==0 (echo ALL PASS: fixpoint and !n! programs & exit /b 0)
 echo SOME FAILED
 exit /b 1

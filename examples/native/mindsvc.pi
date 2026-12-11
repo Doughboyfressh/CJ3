@@ -74,6 +74,7 @@ skill md_run_mode(img_in, img_out) -> Any {
   do sys_boot()
   let g = md_load_genome()
   if g == null { do fail("mindsvc: genome load failed") }
+  let g = put(put(g,"__driver_checkpoint",1),"__image_out",img_out)
   let tasks = all_tasks(false)
   let mm0 = mm_stat()
   let st = md_build_state(g, tasks)
@@ -86,7 +87,8 @@ skill md_run_mode(img_in, img_out) -> Any {
   let suffix = slice(diary, len(st["out"]), len(diary))
   if fs_append("diary.txt", swmem_text_bytes(suffix)) < 0 { do fail("mindsvc: diary suffix append failed") }
   let facts = append(facts, "mm boot used " ++ str(mm0[0]) ++ " allocs " ++ str(mm0[2]) ++ " frees " ++ str(mm0[3]))
-  let n = fs_save(img_out)
+  if not md_save_image(img_out) { do fail("mindsvc: final image checkpoint failed") }
+  let n = rt_file_size(img_out)
   let mm1 = mm_stat()
   let facts = append(facts, "mm end used " ++ str(mm1[0]) ++ " allocs " ++ str(mm1[2]) ++ " frees " ++ str(mm1[3]))
   let facts = append(facts, "files " ++ str(len(fs_list())))
@@ -194,7 +196,19 @@ skill md_hostday_mode(vocab, gfile, day_s) -> Any {
   return st["out"]
 }
 
+skill md_profile_mode() -> Any {
+  let image = chat_data("pi_softwell.swssd")
+  if rt_file_size(image) == 0 {
+    do sys_boot()
+    let g = genome_of(read_file(chat_data("pi.genome")))
+    if md_seed(genome_text(g)) != 0 { do fail("mindsvc: profile seed failed") }
+    if not md_save_image(image) { do fail("mindsvc: profile image failed") }
+  }
+  return md_run_mode(image,image)
+}
+
 skill main() -> Any {
+  if arg(1) == null and checkpoint_managed() { return md_profile_mode() }
   if arg(1) == "seed" { return md_seed_mode(arg(2), arg(3)) }
   if arg(1) == "run" { return md_run_mode(arg(2), arg(3)) }
   if arg(1) == "load" { return md_load_mode(arg(2)) }

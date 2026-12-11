@@ -1,0 +1,460 @@
+"""Transaction failure, process exclusion, and native continuation checks."""
+from pathlib import Path
+import json
+import os
+import shutil
+import subprocess
+import struct
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from profile_checkpoint import ProfileStore, CheckpointError, locked
+
+CHECK = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else None
+CHAT = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else None
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def link_or_copy(source, target):
+    try:
+        target.symlink_to(source, target_is_directory=source.is_dir())
+    except OSError:
+        if source.is_dir():
+            shutil.copytree(source, target)
+        else:
+            shutil.copy2(source, target)
+
+
+def test_compiler(target):
+    suffix = ".exe" if os.name == "nt" else ""
+    built = ROOT / "out" / ("t_g2" + suffix)
+    if not built.exists():
+        built = ROOT / "out" / ("pic" + suffix)
+    link_or_copy(built, target / ("pic" + suffix))
+
+
+def unpack(value):
+    kind, data = value
+    if kind == "t":
+        return bytes(data).decode("utf-8")
+    if kind == "l":
+        return [unpack(x) for x in data]
+    if kind == "a":
+        return data
+    if kind == "m":
+        return {unpack(k): unpack(v) for k, v in data}
+    if kind == "r":
+        return struct.unpack("<d", bytes(data))[0]
+    return data
+
+
+def native_value(output):
+    return unpack(json.loads(output.split("pi-state-1\n")[-1].splitlines()[1]))
+
+
+class Checkpoints(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.profile = self.root / ".pi-profile"
+        self.profile.mkdir()
+        (self.profile / "active").write_text("1\n")
+        (self.root / "out").mkdir()
+        self.store = ProfileStore(self.root)
+
+    def test_restore_is_one_generation_including_binary_and_removals(self):
+        (self.profile / "state.bin").write_bytes(bytes(range(256)))
+        (self.profile / "nested").mkdir()
+        (self.profile / "nested" / "fact").write_text("before")
+        anchor = self.store.commit(anchor=True)
+        (self.profile / "state.bin").write_bytes(b"new")
+        (self.profile / "new.txt").write_text("new")
+        (self.profile / "nested" / "fact").unlink()
+        self.store.commit()
+        self.store.restore(anchor)
+        self.assertEqual((self.profile / "state.bin").read_bytes(), bytes(range(256)))
+        self.assertEqual((self.profile / "nested" / "fact").read_text(), "before")
+        self.assertFalse((self.profile / "new.txt").exists())
+        self.assertEqual(self.store.read("HEAD"), anchor)
+
+    def test_failed_publication_keeps_previous_generation(self):
+        anchor = self.store.commit()
+        (self.profile / "later").write_text("uncommitted")
+        original = self.store.write
+        def broken(name, value):
+            if name == "HEAD":
+                raise OSError("injected replacement failure")
+            return original(name, value)
+        with patch.object(self.store, "write", side_effect=broken):
+            with self.assertRaises(OSError):
+                self.store.commit()
+        self.assertEqual(self.store.read("HEAD"), anchor)
+        self.store.verify(anchor)
+
+    def test_interrupted_restore_finishes_before_next_session(self):
+        (self.profile / "a").write_text("old a")
+        (self.profile / "b").write_text("old b")
+        anchor = self.store.commit(anchor=True)
+        (self.profile / "a").write_text("new a")
+        (self.profile / "b").write_text("new b")
+        self.store.commit()
+        self.store.write("RESTORE", anchor)
+        (self.profile / "a").write_text("old a")  # a process stopped halfway through restore
+        with self.store.session():
+            self.assertEqual((self.profile / "b").read_text(), "old b")
+            self.assertEqual((self.profile / "a").read_text(), "old a")
+            self.assertFalse((self.store.control / "RESTORE").exists())
+
+    def test_unclean_session_discards_only_uncommitted_changes(self):
+        with self.assertRaises(RuntimeError):
+            with self.store.session():
+                (self.profile / "fact").write_text("committed")
+                self.store.commit()
+                (self.profile / "fact").write_text("partial")
+                raise RuntimeError("process interruption")
+        with self.store.session():
+            self.assertEqual((self.profile / "fact").read_text(), "committed")
+
+    def test_unchanged_checkpoints_reuse_the_committed_generation(self):
+        first = self.store.commit()
+        self.assertEqual(first, self.store.commit(anchor=True))
+        self.assertEqual(len(list((self.store.control / "generations").iterdir())), 1)
+
+    def test_corruption_is_rejected_before_any_profile_change(self):
+        anchor = self.store.commit()
+        target, _ = self.store.verify(anchor)
+        (target / "files" / "active").write_text("corrupt")
+        (self.profile / "sentinel").write_text("kept")
+        with self.assertRaises(CheckpointError):
+            self.store.restore(anchor)
+        self.assertEqual((self.profile / "sentinel").read_text(), "kept")
+        self.assertFalse((self.store.control / "RESTORE").exists())
+
+    def test_live_writer_blocks_snapshot_and_restore(self):
+        anchor = self.store.commit()
+        lock = self.store.control / "writers" / "busy.lock"
+        with locked(lock):
+            with self.assertRaises(CheckpointError):
+                self.store.commit()
+            with self.assertRaises(CheckpointError):
+                self.store.restore(anchor)
+        self.store.restore(anchor)
+
+    def test_worker_process_holds_a_lease_until_it_exits(self):
+        with self.store.session():
+            ready = self.root / "ready"
+            program = "from pathlib import Path; import time; Path('ready').write_text('1'); time.sleep(1)"
+            worker = subprocess.Popen([sys.executable, ROOT / "tools/profile_checkpoint.py", "worker", sys.executable, "-c", program], cwd=self.root)
+            try:
+                deadline = time.monotonic() + 5
+                while not ready.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(ready.exists())
+                with self.assertRaises(CheckpointError):
+                    self.store.commit()
+                self.assertEqual(worker.wait(timeout=5), 0)
+                self.store.commit()
+            finally:
+                if worker.poll() is None:
+                    worker.kill()
+                    worker.wait()
+
+    def test_worker_supervisor_crash_cannot_unlock_a_live_child(self):
+        with self.store.session():
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], cwd=self.root)
+            claim = self.store.control / "writers" / "orphan.json"
+            (self.store.control / "writers" / "orphan.lock").touch()
+            claim.write_text(json.dumps({"pid": child.pid}))
+            try:
+                with self.assertRaises(CheckpointError):
+                    self.store.commit()
+            finally:
+                child.terminate()
+                child.wait(timeout=5)
+            self.store.commit()
+            self.assertFalse(claim.exists())
+
+    def test_launcher_crash_does_not_allow_restore_over_surviving_chat(self):
+        self.store.commit()
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], cwd=self.root)
+        self.store.write("SESSION", {"token":"old", "child_state":"running", "child_pid":child.pid})
+        initialized = []
+        try:
+            with self.assertRaises(CheckpointError):
+                with self.store.session(lambda: initialized.append(True)):
+                    self.fail("restored over live native Pi")
+            self.assertEqual(initialized, [])
+        finally:
+            child.terminate()
+            child.wait(timeout=5)
+        with self.store.session():
+            self.assertEqual(self.store.run_chat([sys.executable,"-c","pass"]), 0)
+            self.assertEqual(self.store.read("SESSION")["child_state"], "done")
+
+    def test_second_launcher_is_excluded_and_symlinks_are_rejected(self):
+        with self.store.session():
+            with self.assertRaises(CheckpointError):
+                with ProfileStore(self.root).session():
+                    self.fail("second session entered")
+        if os.name != "nt":
+            (self.profile / "outside").symlink_to(self.root / "out", target_is_directory=True)
+            with self.assertRaises(CheckpointError):
+                self.store.commit()
+
+    def test_recovery_revokes_old_worker_token_before_initialization(self):
+        self.store.commit()
+        self.store.write("SESSION", {"token":"stopped", "child_state":"done"})
+        def initialize():
+            env = dict(os.environ, PI_SESSION_TOKEN="stopped")
+            r = subprocess.run([sys.executable, ROOT / "tools/profile_checkpoint.py", "worker",
+                                sys.executable, "-c", "from pathlib import Path; Path('.pi-profile/late').write_text('bad')"],
+                               cwd=self.root, env=env, text=True, capture_output=True, timeout=10)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("Start Pi through ./pi", r.stderr)
+            self.assertFalse((self.profile / "late").exists())
+        with self.store.session(initialize):
+            self.assertFalse((self.profile / "late").exists())
+
+    def native(self, *args):
+        r = subprocess.run([CHECK, *map(str, args)], cwd=self.root, capture_output=True, text=True, timeout=90)
+        self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-1000:])
+        return r.stdout
+
+    @unittest.skipUnless(CHECK, "native executable not supplied")
+    def test_native_codec_and_torn_state(self):
+        path = self.root / "state"
+        self.assertEqual(self.native("codec", path).strip(), "1")
+        self.native("day", path)
+        path.write_bytes(path.read_bytes()[:-3])
+        r = subprocess.run([CHECK, "resume", path], cwd=self.root, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("digest mismatch", r.stdout + r.stderr)
+
+    @unittest.skipUnless(CHECK, "native executable not supplied")
+    def test_mid_life_host_restart_equals_uninterrupted_run(self):
+        direct = native_value(self.native("host", self.root / "direct.state"))
+        split = self.root / "split.state"
+        self.native("day", split)
+        resumed = native_value(self.native("resume", split))
+        self.assertEqual(direct, resumed)
+        expected = native_value((self.root / "direct.state").read_text())["state"]
+        actual = native_value(split.read_text())["state"]
+        for key in list(actual):
+            if key.startswith("checkpoint_"):
+                actual.pop(key)
+        self.assertEqual(expected, actual)  # includes scheduler, dreams, failures, and counters
+        # A completed run continues at day 3 instead of resetting the schedule.
+        more = native_value(self.native("resume", split))
+        self.assertGreater(more["triggers"]["predictions"], resumed["triggers"]["predictions"])
+        self.assertIn("day 3", more["out"])
+
+    @unittest.skipUnless(CHECK, "native executable not supplied")
+    def test_failed_task_schedule_survives_restart(self):
+        direct = native_value(self.native("failhost", self.root / "fail-direct.state"))
+        split = self.root / "fail-split.state"
+        self.native("failday", split)
+        saved = native_value(split.read_text())
+        self.assertTrue(saved["state"]["nstate"]["failures"])
+        resumed = native_value(self.native("failresume", split))
+        self.assertEqual(direct, resumed)
+
+    @unittest.skipUnless(CHECK, "native executable not supplied")
+    def test_retry_closures_are_reconstructed_from_task_names(self):
+        path = self.root / "retry.state"
+        self.native("retryday", path)
+        self.assertEqual(native_value(path.read_text())["state"]["nearmiss"], [["numbers", "x^2"]])
+        self.native("failresume", path)
+        state = native_value(path.read_text())["state"]
+        self.assertEqual(state["nearmiss"], [])
+        self.assertEqual(state["task_tried"]["x^2"], 2)
+
+    @unittest.skipUnless(CHECK, "native executable not supplied")
+    def test_genome_changes_wait_until_a_completed_run_boundary(self):
+        path = self.root / "genome.state"
+        self.native("day", path)
+        unfinished = subprocess.run([CHECK,"newgenome",path], cwd=self.root, text=True, capture_output=True, timeout=30)
+        self.assertNotEqual(unfinished.returncode, 0)
+        self.assertIn("unfinished checkpoint genome changed", unfinished.stdout + unfinished.stderr)
+        self.native("resume", path)
+        changed = native_value(self.native("newgenome", path))
+        self.assertIn("day 3", changed["out"])
+        self.assertIn("x^2", changed["episodes"])
+
+    @unittest.skipUnless(CHECK, "native executable not supplied")
+    def test_complete_state_still_requires_verified_real_memories(self):
+        path = self.root / "invalid.state"
+        self.native("invalid", path)
+        r = subprocess.run([CHECK,"resume",path], cwd=self.root, text=True, capture_output=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        result = native_value(r.stdout)
+        self.assertNotIn("x^2", result["episodes"])
+        self.assertIn("withdrew 1 checkpoint memories", result["out"])
+        restored = native_value(path.read_text())["state"]
+        self.assertNotIn("x^2", restored["task_tried"])
+        self.assertEqual(restored["tried"]["numbers"], 0)
+
+    @unittest.skipUnless(CHECK, "native executable not supplied")
+    def test_real_softwell_image_continues_the_learning_schedule(self):
+        image = self.profile / "pi_softwell.swssd"
+        first = native_value(self.native("driver", image))
+        self.assertEqual(first["day"], 2)
+        anchor = self.store.commit(anchor=True)
+        resumed = native_value(self.native("driver-resume", image))
+        self.assertEqual(resumed["day"], 4)
+        host_path = self.root / "host3.state"
+        self.native("host3", host_path)
+        host = native_value(host_path.read_text())["state"]
+        for key in ["episodes","task_tried","task_won","seed","dreamt","rot","next_at","progress","lp","fcounts","sigcounts","work","nstate"]:
+            self.assertEqual(host[key], resumed["state"][key], key)
+        # The same profile rollback also rewinds the actual saved machine image.
+        self.store.restore(anchor)
+        replay = native_value(self.native("driver-resume", image))
+        self.assertEqual(resumed, replay)
+
+    @unittest.skipUnless(CHECK, "native executable not supplied")
+    def test_live_machine_process_prevents_image_replacement(self):
+        image = self.root / "busy.swssd"
+        image.write_bytes(b"previous complete image")
+        self.assertEqual(self.native("busyimage", image).strip(), "0")
+        self.assertEqual(image.read_bytes(), b"previous complete image")
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_interrupted_rollback_stops_chat_until_recovery(self):
+        scripts = self.root / "tools"
+        scripts.mkdir()
+        coordinator = scripts / "profile_checkpoint.py"
+        shutil.copy2(ROOT / "tools/profile_checkpoint.py", coordinator)
+        with self.store.session():
+            r = subprocess.run([CHAT], cwd=self.root, input="Tom is Bob's parent.\nCheckpoint Pi\n",
+                               text=True, capture_output=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        source = coordinator.read_text()
+        call = "            self._restore(pointer)"
+        self.assertEqual(source.count(call), 1)
+        for point in ["during", "after"]:
+            with self.subTest(failure=point):
+                prefix = call if point == "after" else "            (self.profile / 'torn').write_text('partial')"
+                coordinator.write_text(source.replace(call, prefix + "\n            raise OSError('injected restore interruption')"))
+                self.store.write("SESSION", {"token":"fault", "child_state":"done"})
+                r = subprocess.run([CHAT], cwd=self.root, input="Rollback Pi\nAda is Bo's parent.\n",
+                                   env=dict(os.environ, PI_SESSION_TOKEN="fault"),
+                                   text=True, capture_output=True, timeout=30)
+                try:
+                    self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertNotIn("Ada", (self.profile / "chat_facts.txt").read_text())
+                finally:
+                    with self.store.session():
+                        self.assertFalse((self.profile / "torn").exists())
+                        self.assertIn("Tom", (self.profile / "chat_facts.txt").read_text())
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_launcher_recovers_then_starts_native_chat(self):
+        for name in ["tools", "src", "examples"]:
+            link_or_copy(ROOT / name, self.root / name)
+        shutil.copy2(ROOT / "pi", self.root / "pi")
+        binary = self.root / "out" / ("pi-chat.exe" if os.name == "nt" else "pi-chat")
+        shutil.copy2(CHAT, binary)
+        os.utime(binary, None)  # fixture already supplies the freshly compiled chat
+        def ask(text):
+            r = subprocess.run([sys.executable, self.root / "pi", "ask", text], cwd=self.root,
+                               text=True, capture_output=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertFalse((self.store.control / "SESSION").exists())
+            return r.stdout
+        ask("Tom is Bob's parent.")
+        ask("Bob is Ann's parent.")
+        anchor = self.store.read("HEAD")
+        # Simulate a stopped session with an incomplete native state file.
+        self.store.write("SESSION", {"token":"interrupted", "child_state":"done"})
+        (self.profile / "pi_chat.state").write_text("incomplete")
+        self.assertIn("Tom is Ann's grandparent.", ask("Who is Ann's grandparent?"))
+        self.store.verify(anchor)
+        self.store.verify(self.store.read("HEAD"))
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_native_chat_rollback_restores_learning_and_dialogue(self):
+        link_or_copy(ROOT / "tools", self.root / "tools")
+        points = [(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)]
+        pack = [f"Example: pack {a} crates with {b} extras => {(a+b)*b}" for a,b in points]
+        ship = [f"Example: ship {a} pallets with {b} bundles => {(a+b)*b+a}" for a,b in points]
+        def chat(lines):
+            r = subprocess.run([CHAT], cwd=self.root, input="\n".join(lines)+"\n", text=True, capture_output=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertNotIn("Checkpoint unavailable", r.stdout)
+            return r.stdout
+        with self.store.session():
+            learned = chat(["Tom is Bob's parent.","Bob is Ann's parent."] + pack + ["pack 11 crates with 7 extras?", "Checkpoint Pi"])
+            self.assertIn("Pi checkpoint saved", learned)
+            changed = chat(ship + ["ship 11 pallets with 7 bundles?", "Cognition status", "Ada is Bo's parent."])
+            self.assertIn("Solver generation: 2", changed)
+            restored = chat(["Rollback Pi", "Cognition status", "pack 13 crates with 8 extras?", "Who is Ann's grandparent?"])
+            self.assertIn("Solver generation: 1", restored)
+            self.assertIn("168", restored)
+            self.assertIn("Pi restored its checkpoint", restored)
+            self.assertIn("Tom is Ann's grandparent.", restored)
+            self.assertNotIn("Ada", (self.profile / "chat_facts.txt").read_text())
+            # The second lesson's observations are rolled back too.
+            self.assertNotIn("ship", (self.profile / "demonstrations.txt").read_text())
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_curve_arrays_and_prediction_context_survive_restart(self):
+        link_or_copy(ROOT / "tools", self.root / "tools")
+        with self.store.session():
+            for lines in ["Teach curve ramp 0=0 10=10\nCurve ramp at 5\nCheckpoint Pi\n",
+                          "Curve ramp at 6\nTeach curve ramp 6=6\nRollback Pi\nCurve ramp at 6\n"]:
+                r = subprocess.run([CHAT], cwd=self.root, input=lines, text=True, capture_output=True, timeout=30)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertNotIn("Checkpoint unavailable", r.stdout)
+            self.assertIn("6", r.stdout)
+            self.assertNotIn("6=6", (self.profile / "chat_curve_ramp.txt").read_text())
+            saved = native_value((self.profile / "pi_chat.state").read_text())
+            self.assertEqual(saved["curve_cache"][2][0], [0, 10])
+            self.assertEqual(saved["neuron_curve_prediction"][1], "6")
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_managed_sleep_job_is_joined_and_resumes_on_the_next_day(self):
+        for name in ["tools", "src", "examples"]:
+            link_or_copy(ROOT / name, self.root / name)
+        test_compiler(self.root / "out")
+        (self.profile / "pi.genome").write_text("days 1\nattempts 1\ncap 40\nshards 1\ndreams 0\nnightwords 0\n")
+        with self.store.session():
+            first = subprocess.run([CHAT], cwd=self.root, input="Sleep\nCheckpoint Pi\n", text=True, capture_output=True, timeout=120)
+            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+            self.assertIn("available after it finishes", first.stdout)
+            self.assertIn("done", first.stdout)
+            state = native_value((self.profile / "pi_mind.state").read_text())
+            self.assertEqual(state["day"], 2)
+            anchor = self.store.commit(anchor=True)
+            second = subprocess.run([CHAT], cwd=self.root, input="The sum of nells for 2 and 3 is 10.\n24.\nSleep\n", text=True, capture_output=True, timeout=120)
+            self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+            state = native_value((self.profile / "pi_mind.state").read_text())
+            self.assertEqual(state["day"], 3)
+            self.assertTrue(state["state"]["lib"])
+            self.store.restore(anchor)
+            state = native_value((self.profile / "pi_mind.state").read_text())
+            self.assertEqual(state["day"], 2)
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_managed_softwell_runner_joins_the_same_profile_checkpoint(self):
+        for name in ["tools", "src", "examples"]:
+            link_or_copy(ROOT / name, self.root / name)
+        test_compiler(self.root / "out")
+        (self.profile / "pi.genome").write_text("days 1\nattempts 1\ncap 40\nshards 1\ndreams 0\nnightwords 0\n")
+        with self.store.session():
+            first = subprocess.run([CHAT], cwd=self.root, input="run program mindsvc\nCheckpoint Pi\n", text=True, capture_output=True, timeout=120)
+            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+            self.assertNotIn("Program exited", first.stdout)
+            image = self.profile / "pi_softwell.swssd"
+            self.assertTrue(image.exists())
+            pointer = self.store.read("ANCHOR")
+            _, manifest = self.store.verify(pointer)
+            self.assertIn(image.name, manifest["files"])
+
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

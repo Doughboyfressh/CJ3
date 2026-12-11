@@ -1,0 +1,61 @@
+# Exercise production checkpoints in independent native processes.
+import "../../src/pi/minddriver.pi"
+
+skill cp_genome() -> Any {
+  let g = default_genome()
+  for pair in [["days",2],["attempts",1],["cap",100],["nightwords",0],["dreams",0],["shards",1]] { let g = put(g,pair[0],pair[1]) }
+  return g
+}
+
+skill cp_tasks() -> Any {
+  let tasks = all_tasks(false)
+  for d in keys(tasks) { let tasks = put(tasks,d,slice(tasks[d],0,2)) }
+  return tasks
+}
+
+skill main() -> Any {
+  if arg(1) == "busyimage" {
+    do sys_boot()
+    do sys_e_put(0,sw_e_state(),sw_st_blocked())
+    return str(md_save_image(arg(2)))
+  }
+  if arg(1) == "codec" {
+    let value = {"text":"quotes \" and slash \\ and\nnew\tline\rend π café 🚀", "items":[null,true,false,-7,1.5,1.23456789012345,0.000000001]}
+    let array = arr(2)
+    do aset(array,0,37)
+    do aset(array,1,0-8)
+    let value = put(value,"array",array)
+    if not checkpoint_write(arg(2),value) { return "write failed" }
+    return str(checkpoint_text(checkpoint_parse(read_file(arg(2)))) == checkpoint_text(value))
+  }
+  let g = cp_genome()
+  if arg(1) == "newgenome" { let g = put(g,"cap",80) }
+  if contains(["failhost","failday","failresume","retryday"],arg(1)) { let g = put(g,"cap",1) }
+  let tasks = cp_tasks()
+  if contains(["host","resume","host3","failhost","failresume","newgenome"],arg(1)) {
+    if arg(1) == "host3" { let g = put(g,"days",3) }
+    let g = put(g,"__checkpoint",arg(2))
+    let life = live(g,null,tasks)
+    return checkpoint_text(life)
+  }
+  if contains(["day","failday","invalid","retryday"],arg(1)) {
+    let st = live_state(g,null,tasks)
+    let st = live_day(st,1)
+    # A queued retry carries a native task closure in memory. Checkpoints
+    # must reconstruct that closure from the current task identity.
+    if arg(1) == "retryday" { let st = put(st,"nearmiss",[["numbers",tasks["numbers"][0]]]) }
+    if arg(1) == "invalid" { let st = put(st,"episodes",put(st["episodes"],"x^2",Q(99))) }
+    if not checkpoint_write(arg(2),mind_checkpoint_value(st,1,"night",2)) { return "write failed" }
+    return "day saved"
+  }
+  if arg(1) == "driver" or arg(1) == "driver-resume" {
+    if arg(1) == "driver-resume" { if rt_sw_ssd_load(arg(2)) <= 0 { return "image load failed" } }
+    do sys_boot()
+    if arg(1) == "driver" { if md_seed(genome_text(g)) != 0 { return "seed failed" } }
+    let g = put(put(g,"__driver_checkpoint",1),"__image_out",arg(2))
+    let st = md_build_state(g,tasks)
+    let r = md_run_days(st,g,1,if arg(1) == "driver" { 1 } else { 2 },0,{})
+    return swmem_bytes_text(fs_read("mind.state"))
+  }
+  return "unknown check"
+}

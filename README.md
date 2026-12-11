@@ -458,6 +458,32 @@ returns 0, the extra experiment costs one reply without finding a plan.
 This estimate tracks recent prediction errors; its value is not a calibrated
 probability for a new domain.
 
+### Evolving the prediction unit
+
+Stage 1 is an experiment in choosing between shared and specialized predictions. The [native implementation](src/pi/chatneuron.pi) keeps the original estimate and two candidates, one for curve errors and one for planner errors. The three numbers occupy 24 bytes on the same Softwell page, up from 8. Pi also keeps counters in the session. Each new curve or plan observation adds a domain tag on a separate line before its bit in `chat_neuron.log`. Older builds can read the bits. Existing untagged history, inventory and repair feedback train only the shared unit.
+
+| Chat command | Effect |
+| --- | --- |
+| `Neuron status` | Show the original shared estimate. |
+| `Neuron evolution` | Show the proposed routing, candidate estimates, split and merge counts, and average squared prediction errors in millionths. Lower error is better. |
+| `Neuron trial on` | Use the proposed routing for this conversation's curve checks and optional planner probes. The feedback remains in the profile. |
+| `Neuron trial off` | Immediately use the shared estimate again. This is also the default on every restart. |
+
+Pi scores each tagged bit using the estimates from before that observation. It keeps training all three estimates in the background. Every 16 tagged observations it checks whether each source has at least four examples and each candidate reduces its own mean squared error by more than 1/16 relative to the shared unit. Two consecutive qualifying blocks enable separate predictions starting on the next observation. While split, one block with insufficient coverage or either gain at or below 1/64 restores shared predictions and resets the candidates to the parent. These thresholds and source labels are hand chosen. The trial changes which estimate controls a check. It never changes the verifier.
+
+**First results.** The first design split on noise in 24 of 100 development streams. Requiring two qualifying blocks reduced that to zero. The table uses fresh seeds 100–199, with 100 synthetic streams per row and 256 observations per stream. The source order is random. The rates give the probability of a surprise for curves and plans. Each column reports mean squared error on the same observations, including the initial learning period.
+
+| Surprise rates | Shared | Adaptive | Always separate | Adaptive wins / ties / losses vs shared |
+| --- | ---: | ---: | ---: | ---: |
+| 90% and 10% | 0.286029 | 0.162719 | 0.105757 | 100 / 0 / 0 |
+| 75% and 25% | 0.285961 | 0.280205 | 0.216165 | 54 / 36 / 10 |
+| 50% and 50% | 0.285024 | 0.285024 | 0.284952 | 0 / 100 / 0 |
+| 90% and 10%, then both 50% halfway through | 0.285394 | 0.238706 | 0.200308 | 99 / 0 / 1 |
+
+The adaptive unit never split on the 100 fresh noise streams. **Permanently separate predictors had lower average error in all four conditions.** The extra delay before a split has a cost. The shared unit remains the default. These tests measure error prediction, and leave open whether switching improves task completion, preserves useful transfer or saves questions in real conversations.
+
+To reproduce on Linux, run `./build.sh examples/native/chat.pi` then `python3 tools/test_neuron_evolution.py out/chat`. On Windows use `build.cmd examples\native\chat.pi` then `python tools\test_neuron_evolution.py out\chat.exe`. The [tests](tools/test_neuron_evolution.py) use temporary profiles. They also exercise live chat feedback, restart, rollback, partial logs and both decision paths.
+
 ### Repair history in chat
 
 Build `examples/native/heed.pi` and `examples/native/chat.pi` and run chat

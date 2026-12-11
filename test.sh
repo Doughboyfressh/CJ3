@@ -130,6 +130,7 @@ fi
   root=$PWD
   out/t_g2 examples/native/chat.pi "$profile/chat" >/dev/null
   out/t_g2 examples/native/ask.pi "$profile/ask" >/dev/null
+  python3 tools/test_neuron_evolution.py "$profile/chat"
   cd "$profile"
   ./chat < "$root/examples/native/golden/agent_teach.in" >/dev/null
   ./chat < "$root/examples/native/golden/agent_recall.in" > recall.txt

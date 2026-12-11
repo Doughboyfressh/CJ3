@@ -150,6 +150,13 @@ skill chat_handle(st,line) -> Any {
   }
   if text != "" { let st = put(st,"last_prediction",null) }
   let st = neuron_start(st)
+  if text == "neuron evolution" { return [neuron_report(st),st,false] }
+  if text == "neuron trial on" or text == "neuron trial off" {
+    if st["neuron_slot"] < 0 { return ["Shared unit unavailable: Softwell SSD is full.",st,false] }
+    let enabled = text == "neuron trial on"
+    let reply = if enabled { "Adaptive trial on for this session. Only split units change curve and plan checks." } else { "Adaptive trial off. Using the shared unit." }
+    return [reply,put(st,"neuron_trial",enabled),false]
+  }
   if text == "neuron status" {
     let slot = st["neuron_slot"]
     if slot < 0 { return ["Shared unit unavailable: Softwell SSD is full.",st,false] }

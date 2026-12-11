@@ -716,7 +716,7 @@ skill chat_plan_observed(st,request,bit) -> Any {
   let witness = null
   let probed = st["neuron_probed"]
   if st["neuron_expected"] != null {
-    let st = neuron_observe(st,if bit == st["neuron_expected"] { 0 } else { 1 })
+    let st = neuron_feedback(st,"plan",if bit == st["neuron_expected"] { 0 } else { 1 })
   }
   let raw = current[0] ++ "\n" ++ trim(bit ++ " " ++ pending)
   let goal = current[1]
@@ -761,7 +761,7 @@ skill chat_unmeasured(raw,prefix) -> Any {
 skill chat_plan_advance(st,raw,goal,prefix,witness,probed) -> Any {
   let expected = null
   let answer = if witness == null { ts_observations(raw,prefix,null,goal) } else { witness }
-  if answer == "Goal unreachable in learned model." and (st["plan_simulated"] or (not probed and neuron_gate(st))) {
+  if answer == "Goal unreachable in learned model." and (st["plan_simulated"] or (not probed and neuron_domain_gate(st,"plan"))) {
     let check = if st["plan_simulated"] { chat_unmeasured(raw,prefix) } else { ts_observations(raw,prefix,2,goal) }
     if slice(check,0,8) == "observe " {
       let answer = check

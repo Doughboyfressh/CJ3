@@ -111,7 +111,7 @@ skill chat_curve(st,text) -> Any {
       for record in reverse(slice(words,i+1,len(words))) {
         let pair = split(record,"=")
         if prior[1] == pair[0] {
-          let st = neuron_observe(st,if prior[2] == pair[1] { 0 } else { 1 })
+          let st = neuron_feedback(st,"curve",if prior[2] == pair[1] { 0 } else { 1 })
           let st = put(st,"neuron_curve_prediction",null)
           break
         }
@@ -123,7 +123,7 @@ skill chat_curve(st,text) -> Any {
       let reply = cn_predict(net,cn_int(words[i+2]))
       if reply != "Outside the taught range." {
         let st = put(st,"neuron_curve_prediction",[path,words[i+2],reply,source])
-        if neuron_gate(st) {
+        if neuron_domain_gate(st,"curve") {
           let token = words[i+2] ++ "="
           let known = slice(source,0,len(token)) == token
           for sep in [" ","\n","\t","\r"] { if contains(source,sep ++ token) { let known = true } }

@@ -2312,7 +2312,11 @@ skill build_exe(chunks, strs, os) -> Any {
   for s in strs {
     let bs = decode(s)
     let strmap = put(strmap, s, sbase + len(sdata))
-    let sdata = sdata ++ le64(1) ++ le64(len(bs)) ++ bs ++ zeros((8 - len(bs) % 8) % 8)
+    # Simple self-concatenations let ownership analysis reuse the literal buffer.
+    let sdata = sdata ++ le64(1)
+    let sdata = sdata ++ le64(len(bs))
+    let sdata = sdata ++ bs
+    let sdata = sdata ++ zeros((8 - len(bs) % 8) % 8)
   }
   let cx = {"raw": false, "vars": {}, "funcs": funcs, "strs": strmap, "gbase": gbase, "ftbase": ftbase, "caps": {}, "os": os}
   let base = len(stub(cx, 0))
@@ -2861,17 +2865,20 @@ skill expand(path, seen) -> Any {
   let src = read_file(path)
   if src == null { do fail("pic: cannot read " ++ str(path)) }
   let dir = dirof(path)
-  let out = ""
+  # Join once per file instead of copying the growing source text for each line.
+  let out = []
   for line in split(src, "\n") {
     if slice(trim(line), 0, 7) == "import " {
       let r = expand(dir ++ import_path(trim(line)), seen)
-      let out = out ++ r[0] ++ "\n"
+      let out = append(out, r[0])
+      let out = append(out, "\n")
       let seen = r[1]
     } else {
-      let out = out ++ line ++ "\n"
+      let out = append(out, line)
+      let out = append(out, "\n")
     }
   }
-  return [out, seen]
+  return [join(out, ""), seen]
 }
 
 skill compile_file(src_path, out_path, os, base) -> Any {

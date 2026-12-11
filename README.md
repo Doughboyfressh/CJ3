@@ -34,7 +34,7 @@ Measured 2026-12-06, on the locked test and held-out tasks. No hype, no projecti
 
 Composition is the open bottleneck: Pi's unseen tasks compose two practice shapes, and no single transported program solves them. Analogy transfer scored 0/49; primitive invention from failures found 0 residuals. Const-difference harvesting moved locked 12/15 → 13/15 — the first locked move from Pi noticing something in its own data.
 
-Next: the Softwell software stack — the mind layer as services (Mind as the main process, the dream job as a night daemon, the word library as shared libraries, episodic memory as a database); the learnability gate (practice at the frontier Pi can sometimes but not always solve); and eating language models — see [Eating language models](#eating-language-models) below. The system layer is done and merged. Novel composition is paused.
+The [Mind service layer](src/pi/minddriver.pi) has since landed in [#45](https://github.com/Doughboyfressh/CJ3/pull/45). The measurements above predate that merge. See the [roadmap](#roadmap-for-a-self-improving-pi) for the proposed experiments.
 
 An earlier experiment plugged a foreign language model in as a chat brain on Pi's own engine; that was a separate experiment, not Pi's brain. Pi's brain is Mind: it learns by brute-force search over small programs, verified exactly. The native learning path uses examples, program search, and feedback. For the learning design and language reference, see [BRAIN.md](BRAIN.md) and [LANGUAGE.md](LANGUAGE.md).
 
@@ -52,7 +52,52 @@ The eating prototypes live in [research/eating/](research/eating/) — code, rep
 
 ## Current research
 
-The current work is the Softwell software stack: the tensor path and the system layer are on main, the mind layer as services is next — plus eating language models and the learnability gate, queued after it. Composition is paused and replay-dreaming is merged — see "Where Pi stands" above. The `pi/neural-list-router` branch holds earlier Heed research (hidden states, planning, repair strategies); its repair driver now lives in `tools/` on main.
+The Softwell tensor, system and Mind service layers are on main. Open research includes the learnability gate, eating language models and the experiments below. Novel composition is paused and replay-dreaming is merged. The `pi/neural-list-router` branch holds earlier Heed research. Its repair driver lives in `tools/` on main.
+
+## Roadmap for a self-improving Pi
+
+**Can Pi discover a better way to learn, test it independently, and use it to solve the next unfamiliar problem?** This is the research goal. The [measurements above](#where-pi-stands--measured) describe what has worked so far. The proposals below are hypotheses, including the equations. Passing one experiment establishes only the ability it tests.
+
+Keep one Pi. [Mind](src/pi/mindcore.pi) learns and reuses programs. [Softwell](softwell/README.md) supplies the machine for memory, scheduling and experiments. The [Mind driver](src/pi/minddriver.pi) already runs the day and night cycle with saved state. Chat should use discoveries from that same cycle and tell the user which evidence supports them.
+
+### Eight stages and their tests
+
+| Stage | What Pi should learn to do | What would count as progress |
+| --- | --- | --- |
+| 1. Evolving neurons | Give a unit local state, memory, a function, a learning rule and connections. Let it split, specialize, merge and eventually propose new functions. | Beat a shared unit on unseen, mixed observations. When specialization stops helping, merge and recover the simpler behavior. Verify the result after restart. |
+| 2. Expandable mathematics | When apparently identical situations produce conflicting outcomes, propose a measurable distinction. Add it to the representation and retire it when redundant. | Resolve new cases using the distinction, transfer it to another task and lose that benefit when it is removed. Reject a shuffled feature. |
+| 3. Executable knowledge | Turn verified discoveries into named Pi operations with examples, scope and dependencies. Compose those operations into new programs. | Solve a held-out combination of skills under the same search budget. Compare against a run without the new operation. |
+| 4. Autonomous curiosity | Notice a gap during an ordinary request, keep competing explanations and choose a useful, affordable experiment. | With no investigation command, gather a missing observation in an authorized environment, finish the original request and reuse the result later. |
+| 5. Internal simulation | Generate practice worlds, alternative laws, plans and counterexamples. Keep imagined outcomes separate from observations. | Predict the consequences of an unseen intervention before observing it. Revise a wrong model when the real observation arrives. |
+| 6. Algorithm invention | Write candidate search, memory and learning procedures in Pi. Compare them with the existing procedure under equal limits. | A newly generated procedure improves learning on fresh task families beyond what tuning existing settings achieves. |
+| 7. Recursive self-improvement | Let a verified learning procedure propose a further improvement, including changes to how units connect. Keep versioned state and a way back. | A second generation improves on independent tasks, preserves earlier capabilities and passes a rollback test. |
+| 8. Unified cognition | Use one memory and one chain of evidence across language, perception, planning, reasoning, imagination and action. | Start in chat, discover a missing rule, verify and save it, then apply it in a different conversation and domain after restart. |
+
+### Proposed mathematics
+
+A candidate neuron is $N_i=(S_i,M_i,F_i,L_i,C_i)$, with state, memory, executable function, learning rule and connections. A change to any component is a proposal. Start with a fixed update rule so the effect of changing the connections can be measured separately.
+
+**Representation.** Extend the current representation by one feature, $S_{t+1}=S_t \oplus \phi^*$. Rank candidate features by
+
+$$
+\phi^* = \arg\max_{\phi} \frac{\Delta P + \alpha \Delta R + \beta \Delta T}{1 + \lambda K(\phi)}.
+$$
+
+Here the deltas are gains in prediction, reasoning and transfer over the unchanged representation. $K$ measures the cost of computing and storing the feature. For example, a count can change when an item arrives even though it was promised earlier. Can Pi discover which event matters from observations alone?
+
+**Knowledge.** Grow the executable vocabulary through $\mathcal F_{t+1}=\mathcal F_t \cup \operatorname{Verify}(\operatorname{Invent}(\mathcal F_t))$. Record where each operation works, the tests it passed and any counterexamples. Let new discoveries call earlier ones.
+
+**Curiosity.** Rank experiments by $Q(a)=D(a)U(a)T(a)/(1+C(a))$. Estimate how much disagreement the observation would resolve, its usefulness for the pending goal, its likely reuse and its cost. Compare against random probes and the existing disagreement rule.
+
+**Architecture.** A candidate priority is $J(A)=G(A)R(A)E(A)/(1+\lambda C(A))$, using generalization, retention, learning efficiency and resource cost. Define scales and weights on development data before comparing candidates. These rankings allocate experiments only. Acceptance still requires independent checks.
+
+### First experiment and promotion rules
+
+Start with the [shared prediction unit](#a-shared-recurrent-unit-for-checking-predictions). It observes surprises in both curve learning and goal planning. Can two specialists predict errors better than one shared unit? Predict before reading each outcome, compare both designs on the same stream, and keep the original unit available. Include streams with distinct behavior, identical behavior and a change halfway through. Measure prediction error, extra state, transitions and any change to chat decisions. A better error predictor alone does not establish better planning.
+
+For every stage, run candidates in isolation with bounded resources. Keep the verifier and held-out answers outside the candidate's control. Check correctness, generalization, retained skills and cost against the prior version. Record failures, retain a rollback path and keep simulated evidence separate. Reserve fresh final tests for evaluation after selection.
+
+The milestones are **learning knowledge**, **learning how to learn**, then **inventing and improving learning mechanisms**. Success at the first leaves the other two open.
 
 ## Start Pi
 

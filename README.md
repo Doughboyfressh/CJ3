@@ -75,6 +75,11 @@ Keep one Pi. [Mind](src/pi/mindcore.pi) learns and reuses programs. [Softwell](s
 
 ### Proposed mathematics
 
+Implementation checkpoint: [architecture continuation](ARCHITECTURE_PROGRESS.md).
+The first Stage 2 experiment selects a supplied binary feature to resolve
+conflicting numeric observations; seven external development tests pass.
+It remains a standalone bounded experiment, pending integration into chat.
+
 A candidate neuron is $N_i=(S_i,M_i,F_i,L_i,C_i)$, with state, memory, executable function, learning rule and connections. A change to any component is a proposal. Start with a fixed update rule so the effect of changing the connections can be measured separately.
 
 **Representation.** Extend the current representation by one feature, $S_{t+1}=S_t \oplus \phi^*$. Rank candidate features by

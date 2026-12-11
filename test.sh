@@ -285,6 +285,12 @@ fi
   ./ask 'Please make the ribbon flutter.' | grep -Fx 'Reused channel 2 for ribbon from the saved calibration.'
 )
 if [ "$?" = 0 ]; then echo "ok   native chat and ask share persistent facts"; else echo "FAIL native dialogue integration"; fail=1; fi
+if python3 tools/test_representation.py out/t_representation; then
+  echo "ok   representation selection and external evaluation"
+else
+  echo "FAIL representation selection and external evaluation"
+  fail=1
+fi
 if [ "$fail" = 0 ]; then echo "ALL PASS: fixpoint and $n programs"; exit 0; fi
 echo "SOME FAILED"
 exit 1

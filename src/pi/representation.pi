@@ -1,0 +1,80 @@
+# Bounded representation experiment. Rows are [x, binary features, observed y].
+# Models are [feature index (-1 for none), affine rules [slope, intercept]].
+# The candidate language is deliberately finite; this does not invent mathematics.
+skill rep_predict(model, row) -> Any {
+  if model == null { return null }
+  let f = model[0]
+  let group = 0
+  if f >= 0 {
+    if f >= len(row[1]) { return null }
+    let group = row[1][f]
+    if group != 0 and group != 1 { return null }
+  }
+  let rule = model[1][group]
+  return rule[0]*row[0]+rule[1]
+}
+
+skill rep_correct(model, rows) -> Any {
+  let n = 0
+  for row in rows { if rep_predict(model,row) == row[2] { n += 1 } }
+  return n
+}
+
+skill rep_fit(rows, feature) -> Any {
+  let rules = []
+  let groups = if feature < 0 { 1 } else { 2 }
+  for group in range(0,groups) {
+    let samples = []
+    let xs = []
+    for row in rows {
+      let take = feature < 0
+      if feature >= 0 {
+        if feature >= len(row[1]) { return null }
+        if row[1][feature] != 0 and row[1][feature] != 1 { return null }
+        let take = row[1][feature] == group
+      }
+      if take {
+        let samples = append(samples,row)
+        if not contains(xs,row[0]) { let xs = append(xs,row[0]) }
+      }
+    }
+    # Two distinct inputs identify an affine rule; one sample cannot.
+    if len(xs) < 2 { return null }
+    let found = null
+    for a in range(0-4,5) {
+      for b in range(0-8,9) {
+        let good = true
+        for row in samples { if a*row[0]+b != row[2] { let good = false } }
+        if good { let found = [a,b] }
+      }
+    }
+    if found == null { return null }
+    let rules = append(rules,found)
+  }
+  return [feature,rules]
+}
+
+# Validation gates admission, never coefficient fitting. Prefer the smallest
+# exact representation, which also retires a feature when it becomes redundant.
+skill rep_select(train, validation, width) -> Any {
+  if len(train) < 2 or len(validation) < 2 or width < 0 or width > 16 { return null }
+  for feature in range(0-1,width) {
+    let candidate = rep_fit(train,feature)
+    if candidate != null and rep_correct(candidate,validation) == len(validation) {
+      let covered = feature < 0
+      if feature >= 0 {
+        let zero = false
+        let one = false
+        for row in validation {
+          if feature < len(row[1]) {
+            if row[1][feature] == 0 { let zero = true }
+            if row[1][feature] == 1 { let one = true }
+          }
+        }
+        let covered = zero and one
+      }
+      if covered { return candidate }
+    }
+  }
+  return null
+}

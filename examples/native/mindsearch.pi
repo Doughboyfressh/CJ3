@@ -15,5 +15,17 @@ skill main() -> Any {
   do print(solve(tr, held, [], [], prior, pre, 3, 24))
   # A training fit must still pass the independent check.
   do print(solve(tr, [[6, 99]], [], [], pl, pre, 3, 40))
+  # n and n*n agree on training. Only the duplicate fits held-out data.
+  do print(solve([[0, 0], [1, 1]], [[2, 4], [3, 9]], [], [], pl, pre, 3, 200))
+  # Invalidate the whole vector on a bad argument, even after a valid one.
+  let limit = 1000000000000000
+  do print(apply_values(value_action("*"), [0, limit], [limit, 0 - 1]))
+  do print(apply_values(value_action("*"), [0, limit], [limit, 2]))
+  do print(apply_values(value_action("+"), [3, limit + 1], [5, 0]))
+  for op in ["//", "%"] { do print(apply_values(value_action(op), [8, 5], [2, 0])) }
+  do print(apply_values(value_action("take"), [0, 2, 4], [[1], [2, 3, 4], [5]]))
+  do print(apply_values(value_action("head"), [[1], []], null))
+  # Nested lists contribute a length marker for each row.
+  do print(vkey([[[1, 2], [0, 3]], [[4], [5]]], "G"))
   return 0
 }

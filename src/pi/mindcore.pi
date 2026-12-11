@@ -521,32 +521,92 @@ skill graph_comp(v) -> Any {
   return c
 }
 
-skill opv(name, u, w, lib) -> Any {
-  if name == "+" or name == "-" or name == "*" or name == "//" or name == "%" {
+# Resolve frequent value operations once for a whole search form.
+# Scalar evaluation in sev uses the same definitions and arithmetic bounds.
+skill large_pair(u, w) -> Any {
+  return typeof(u) == "int" and typeof(w) == "int" and (big(u) or big(w))
+}
+
+skill list_extreme(u, maximum) -> Any {
+  if len(u) == 0 { return null }
+  let m = u[0]
+  for v in u {
+    if maximum {
+      if v > m { let m = v }
+    } else {
+      if v < m { let m = v }
+    }
+  }
+  return m
+}
+
+skill value_action(name) -> Any {
+  if name == "+" { return fn(u, w) {
+    if large_pair(u, w) { return null }
+    return u + w
+  } }
+  if name == "-" { return fn(u, w) {
+    if large_pair(u, w) { return null }
+    return u - w
+  } }
+  if name == "*" { return fn(u, w) {
     if typeof(u) == "int" and typeof(w) == "int" {
       if big(u) or big(w) { return null }
-    }
-  }
-  if name == "+" { return u + w }
-  if name == "-" { return u - w }
-  if name == "*" {
-    if typeof(u) == "int" and typeof(w) == "int" {
-      # the product must stay within 10^15 (checked by division, before multiplying)
-      if u != 0 {
-        if abs(w) > 1000000000000000 // abs(u) { return null }
-      }
+      # Check by division before multiplying.
+      if u != 0 and abs(w) > 1000000000000000 // abs(u) { return null }
     }
     return u * w
-  }
-  if name == "//" or name == "%" {
-    if w == 0 { return null }
-    if name == "//" { return u // w }
+  } }
+  if name == "//" { return fn(u, w) {
+    if large_pair(u, w) or w == 0 { return null }
+    return u // w
+  } }
+  if name == "%" { return fn(u, w) {
+    if large_pair(u, w) or w == 0 { return null }
     return u % w
-  }
-  if name == "max" { return max(u, w) }
-  if name == "min" { return min(u, w) }
-  if name == "<" { return u < w }
-  if name == "==" { return u == w }
+  } }
+  if name == "max" { return fn(u, w) => max(u, w) }
+  if name == "min" { return fn(u, w) => min(u, w) }
+  if name == "<" { return fn(u, w) => u < w }
+  if name == "==" { return fn(u, w) => u == w }
+  if name == "++" { return fn(u, w) => u ++ w }
+  if name == "take" { return fn(u, w) {
+    if u <= 0 { return [] }
+    return slice(w, 0, min(u, len(w)))
+  } }
+  if name == "drop" { return fn(u, w) {
+    if u <= 0 { return w }
+    return slice(w, min(u, len(w)), len(w))
+  } }
+  if name == "len" { return fn(u, w) => len(u) }
+  if name == "sum" { return fn(u, w) => sum(u) }
+  if name == "rev" { return fn(u, w) => reverse(u) }
+  if name == "sort" { return fn(u, w) => sort(u) }
+  if name == "maxl" { return fn(u, w) => list_extreme(u, true) }
+  if name == "minl" { return fn(u, w) => list_extreme(u, false) }
+  if name == "head" { return fn(u, w) {
+    if len(u) == 0 { return null }
+    return u[0]
+  } }
+  if name == "last" { return fn(u, w) {
+    if len(u) == 0 { return null }
+    return u[len(u) - 1]
+  } }
+  if name == "tail" { return fn(u, w) {
+    if len(u) == 0 { return null }
+    return slice(u, 1, len(u))
+  } }
+  return null
+}
+
+skill opv(name, u, w, lib) -> Any {
+  let action = value_action(name)
+  if action != null { return action(u, w) }
+  return other_opv(name, u, w, lib)
+}
+
+# Search has already tried value_action when it reaches this path.
+skill other_opv(name, u, w, lib) -> Any {
   if name == "tmins" or name == "twday" {
     if moment_ok(u) == false { return null }
     if name == "twday" { return u[0] % 7 }
@@ -621,7 +681,6 @@ skill opv(name, u, w, lib) -> Any {
     if name == "gneigh" { return graph_neigh(u, w) }
     return graph_reach(u, w)
   }
-  if name == "len" { return len(u) }
   if name == "isprime" or name == "primen" or name == "ndiv" or name == "sigma" or name == "digsum" or name == "ndig" { return numk(name, u) }
   if name == "binom" { return binom_of(u, w) }
   # upto(n) = [1, 2, ..., n]: with fold, a recurrence a(n) = f(a(n-1), n)
@@ -631,18 +690,6 @@ skill opv(name, u, w, lib) -> Any {
     let out = []
     for i in range(1, u + 1) { let out = append(out, i) }
     return out
-  }
-  if name == "sum" { return sum(u) }
-  if name == "rev" { return reverse(u) }
-  if name == "sort" { return sort(u) }
-  if name == "++" { return u ++ w }
-  if name == "take" {
-    if u <= 0 { return [] }
-    return slice(w, 0, min(u, len(w)))
-  }
-  if name == "drop" {
-    if u <= 0 { return w }
-    return slice(w, min(u, len(w)), len(w))
   }
   if name == "gflipv" { return reverse(u) }
   if name == "gfliph" {
@@ -706,19 +753,8 @@ skill opv(name, u, w, lib) -> Any {
     }
     return out
   }
-  if len(u) == 0 { return null }
-  if name == "head" { return u[0] }
-  if name == "last" { return u[len(u) - 1] }
-  if name == "tail" { return slice(u, 1, len(u)) }
-  let m = u[0]
-  for v in u {
-    if name == "maxl" {
-      if v > m { let m = v }
-    } else {
-      if v < m { let m = v }
-    }
-  }
-  return m
+  # Preserve the scalar evaluator's minimum-of-list fallback.
+  return list_extreme(u, false)
 }
 
 # a word's parameter types ("L", or "I,L" for two parameters)
@@ -1214,31 +1250,30 @@ skill verify(tree, held, lib, pre) -> Any {
 skill mix1(h, v) -> Any { return (h * 1000003 + v % 1073741789 + 1) % 1073741789 }
 skill mix2(h, v) -> Any { return (h * 999983 + v % 1073741783 + 7) % 1073741783 }
 
-skill hv(hs, v) -> Any {
-  if typeof(v) == "list" {
-    let h1 = mix1(hs[0], 77777 + len(v))
-    let h2 = mix2(hs[1], 77777 + len(v))
-    for el in v {
-      if typeof(el) == "list" {
-        let hh = hv([h1, h2], el)
-        let h1 = hh[0]
-        let h2 = hh[1]
-      } else {
-        let h1 = mix1(h1, el)
-        let h2 = mix2(h2, el)
-      }
+# Keep both hashes in locals across scalar elements. Lists still contribute
+# their length marker before their elements, including nested grid rows.
+skill hash_items(h1, h2, items) -> Any {
+  for v in items {
+    if typeof(v) == "list" {
+      let marker = 77777 + len(v)
+      let sub = hash_items(mix1(h1, marker), mix2(h2, marker), v)
+      let h1 = sub[0]
+      let h2 = sub[1]
+    } else {
+      let h1 = mix1(h1, v)
+      let h2 = mix2(h2, v)
     }
-    return [h1, h2]
   }
-  return [mix1(hs[0], v), mix2(hs[1], v)]
+  return [h1, h2]
 }
 
 skill vkey(vec, ty) -> Any {
-  let hs = [len(ty), 3 * len(ty)]
-  if ty == "L" { let hs = [91, 17] }
-  if ty == "C" { let hs = [71, 29] }
-  if ty == "G" { let hs = [53, 211] }
-  for v in vec { let hs = hv(hs, v) }
+  let h1 = len(ty)
+  let h2 = 3 * h1
+  if ty == "L" { let h1 = 91 let h2 = 17 }
+  if ty == "C" { let h1 = 71 let h2 = 29 }
+  if ty == "G" { let h1 = 53 let h2 = 211 }
+  let hs = hash_items(h1, h2, vec)
   return hs[0] * 1073741783 + hs[1]
 }
 
@@ -1265,18 +1300,12 @@ skill pools() -> Any {
   }
   let f3 = []
   for name in ["+", "-", "*", "//", "%"] {
+    let action = value_action(name)
     for a in f1 {
       for b in f1 {
-        let ok = true
-        let vec = []
-        for j in range(0, len(sample)) {
-          if ok {
-            let v = opv(name, a[1][j], b[1][j], [])
-            if v == null { let ok = false } else { let vec = append(vec, v) }
-          }
-        }
-        if ok {
-          if hset_add(seen, vkey(vec, "F")) { let f3 = append(f3, [["op", name, [a[0], b[0]]], vec]) }
+        let vec = apply_values(action, a[1], b[1])
+        if vec != null and hset_add(seen, vkey(vec, "F")) {
+          let f3 = append(f3, [["op", name, [a[0], b[0]]], vec])
         }
       }
     }
@@ -1288,10 +1317,10 @@ skill pools() -> Any {
     for sb in [1, 3] {
       if sa + sb <= 4 {
         for name in ["<", "=="] {
+          let action = value_action(name)
           for a in fs[sa] {
             for b in fs[sb] {
-              let vec = []
-              for j in range(0, len(sample)) { let vec = append(vec, opv(name, a[1][j], b[1][j], [])) }
+              let vec = apply_values(action, a[1], b[1])
               let any = false
               let all = true
               for v in vec {
@@ -1799,6 +1828,26 @@ skill best_of_two(b1, b2, tr, lib) -> Any {
   return b1
 }
 
+# Plain operations act on value vectors. A unary form has no right vector.
+# Words and function arguments still use their per-example bindings.
+skill apply_values(action, left, right) -> Any {
+  let vec = []
+  for j in range(0, len(left)) {
+    let w = 0
+    if right != null { let w = right[j] }
+    let v = action(left[j], w)
+    if v == null { return null }
+    let vec = append(vec, v)
+  }
+  return vec
+}
+
+skill candidate_tree(tag, op, arity, a, b, c) -> Any {
+  if arity == 1 { return [tag, op, [a[0]]] }
+  if arity == 2 { return [tag, op, [a[0], b[0]]] }
+  return [tag, op, [a[0], b[0], c[0]]]
+}
+
 # active: which words are awake (not downscaled); -> [word-form tree or null, kept]
 skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
   let n = len(train)
@@ -1892,7 +1941,9 @@ skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
       let fcb = cost_bits(counts, form_key(fm[0]), T, K)
       if capx != null { let fcb = min(fcb, u + capx) }
     }
-    let costed = append(costed, [fm[0], fm[1], fm[2], fcb])
+    let action = null
+    if fm[0][0] == "op" { let action = value_action(fm[0][1]) }
+    let costed = append(costed, [fm[0], fm[1], fm[2], fcb, action])
   }
   let forms = costed
   let levels = []
@@ -1939,6 +1990,7 @@ skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
       let word = tag == "w"
       let body = null
       if word { let body = lib[op][0] }
+      let action = fm[4]
       let cf = fm[3]
       let parts = []
       if arity == 1 {
@@ -1970,40 +2022,44 @@ skill solve(train, held, lib, active, pl, pre, maxsize, cap) -> Any {
               if total >= cap or memused() >= memlimit { break }
               # a candidate that turns out a duplicate (or invalid) gives back everything it allocated
               let cm0 = mark()
-              let ok = true
-              let vec = []
-              for j in range(0, n) {
-                let av = argv(a, af, j)
-                let bv = 0
-                if arity >= 2 { let bv = argv(b, bf, j) }
-                let v = null
-                if word {
-                  if arity == 1 {
-                    let v = sev(body, av, xs[j], null, lib)
+              let vec = null
+              if action != null {
+                let vec = apply_values(action, a[1], b[1])
+              } else {
+                let vec = []
+                for j in range(0, n) {
+                  let av = argv(a, af, j)
+                  let bv = 0
+                  if arity >= 2 { let bv = argv(b, bf, j) }
+                  let v = null
+                  if word {
+                    if arity == 1 {
+                      let v = sev(body, av, xs[j], null, lib)
+                    } else {
+                      let v = sev(body, ["#P", av, bv], xs[j], null, lib)
+                    }
                   } else {
-                    let v = sev(body, ["#P", av, bv], xs[j], null, lib)
+                    if arity == 3 {
+                      let v = op3(op, av, bv, argv(c3, zf, j), xs[j], lib)
+                    } else {
+                      let v = other_opv(op, av, bv, lib)
+                    }
                   }
-                } else {
-                  if arity == 3 {
-                    let v = op3(op, av, bv, argv(c3, zf, j), xs[j], lib)
-                  } else {
-                    let v = opv(op, av, bv, lib)
-                  }
+                  if v == null { let vec = null break }
+                  let vec = append(vec, v)
                 }
-                if v == null { let ok = false break }
-                let vec = append(vec, v)
               }
-              if not ok { do release(cm0, 0) continue }
-              let kids = [a[0]]
-              if arity == 2 { let kids = [a[0], b[0]] }
-              if arity == 3 { let kids = [a[0], b[0], c3[0]] }
-              if fm[2] == tty and vec == target and fits < 64 {
+              if vec == null { do release(cm0, 0) continue }
+              # Build trees only for held-out checks and new behaviours.
+              # A duplicate can generalise differently, so verify it first.
+              let tree = null
+              if fm[2] == tty and fits < 64 and vec == target {
                 let fits = fits + 1
-                let tree = [tag, op, kids]
+                let tree = candidate_tree(tag, op, arity, a, b, c3)
                 if verify(tree, held, lib, pre) { return [tree, total, null] }
               }
               if hset_add(seen, vkey(vec, fm[2])) {
-                let tree = [tag, op, kids]
+                if tree == null { let tree = candidate_tree(tag, op, arity, a, b, c3) }
                 if fm[2] == tty {
                   let dist = vec_dist(vec, target)
                   if bestrec == null or dist <= bestrec[1] {
@@ -4261,7 +4317,7 @@ skill trace_ep_lines(text) -> Any {
 # ---- replay-dreaming outcome cache (R2): library-indexed ----------------------
 # An attempt's outcome is a pure function of its input tuple (solve() is
 # deterministic): (task, domain, search keys, lib, active, consts, counts,
-# __solved). The key is the canonical JSON of that tuple, versioned "cache-v2"
+# __solved). The key is the canonical JSON of that tuple, versioned "cache-v3"
 # (bumped on ANY change to solve() / attempt_task_g / the curriculum / pools /
 # prelude / verify — the CREP contract). The search keys are the genome keys
 # that reach a with-library search: maxsize, cap, diffconst, analogy,
@@ -4276,7 +4332,7 @@ skill trace_ep_lines(text) -> Any {
 skill cache_key(g, domain, task, lib, active, consts, counts) -> Any {
   let solved = g["__solved"]
   if solved == null { let solved = [] }
-  return json_canon({"v": "cache-v2", "maxsize": g["maxsize"], "cap": g["cap"], "diffconst": g["diffconst"], "analogy": g["analogy"], "fallback": g["fallback"], "prior": g["prior"], "d": domain, "t": task[0], "lib": trace_text_lines(save_lib(lib)), "active": active, "consts": consts, "counts": counts, "solved": solved})
+  return json_canon({"v": "cache-v3", "maxsize": g["maxsize"], "cap": g["cap"], "diffconst": g["diffconst"], "analogy": g["analogy"], "fallback": g["fallback"], "prior": g["prior"], "d": domain, "t": task[0], "lib": trace_text_lines(save_lib(lib)), "active": active, "consts": consts, "counts": counts, "solved": solved})
 }
 
 # attempt_cached(cache, task, domain, lib, active, pl, pre, g) ->

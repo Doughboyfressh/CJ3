@@ -1,6 +1,7 @@
 import "demoframe.pi"
 import "chatprofile.pi"
 import "json.pi"
+import "cycles.pi"
 
 # Losing a training, validation or deciding observation forces a refit.
 # Even five or more surviving rows can leave several programs tied.
@@ -14,7 +15,8 @@ skill discovery_evidence(entry,rows) -> Any {
   }
   if typeof(entry["examples"]) != "list" or len(entry["examples"]) < minimum { return false }
   for example in entry["examples"] { if not contains(rows,example) { return false } }
-  return true
+  if cycle_method(entry["method"]) { return cycle_evidence(entry) }
+  return entry["axis"] == null and entry["levels"] == null
 }
 
 # Chat, night and both memory backends check the same two representations.
@@ -36,6 +38,7 @@ skill cog_eval(t,x,depth) -> Any {
   if op == "+" { return a+b }
   if op == "-" { return a-b }
   if op == "*" { return a*b }
+  if op == "%" { return if b > 0 { a % b } else { null } }
   if op == "//" { return if b != 0 and a % b == 0 { a // b } else { null } }
   if op == "<" { return if a < b { 1 } else { 0 } }
   if op == "=" { return if a == b { 1 } else { 0 } }
@@ -91,7 +94,7 @@ skill discovery_ancestry(graph,goal) -> Any {
 }
 
 skill discovery_named(entry) -> Any {
-  return contains(["learned polynomial","operation composition","operation threshold"],entry["method"])
+  return cycle_method(entry["method"]) or contains(["learned polynomial","operation composition","operation threshold"],entry["method"])
 }
 
 # Resolve a named call into the same Mind tree used by chat, memory and
@@ -147,7 +150,9 @@ skill discovery_graph(lib) -> Any {
       let e = lib[name]
       if ready[name] != null or not discovery_named(e) { continue }
       if depth == 0 {
-        if e["method"] != "learned polynomial" or e["call"] != null { continue }
+        if cycle_method(e["method"]) {
+          if not cycle_bound(e,lib) { continue }
+        } else if e["method"] != "learned polynomial" or e["call"] != null { continue }
       } else if not discovery_binding(e,ready) { continue }
       if not discovery_tree_ok(e["mind"],0) { continue }
       let tree = cog_unmind(e["mind"])
@@ -165,10 +170,14 @@ skill discovery_graph(lib) -> Any {
 skill discovery_operations(state,data,pre) -> Any {
   let graph = discovery_graph(state["library"])
   let live = {}
-  for depth in range(0,discovery_levels()+1) {
+  # Check source coordinates before transfers. Both compile to root
+  # programs, so a change to a source output is never a simulated input.
+  for stage in range(0,discovery_levels()+2) {
+    let depth = max(0,stage-1)
     for name in keys(graph) {
       let e = graph[name]
-      if e["depth"] != depth { continue }
+      if e["depth"] != depth or (stage == 1) != (e["method"] == "transferred cycle") { continue }
+      if stage == 1 and not cycle_bound(e,live) { continue }
       let ok = true
       if depth > 0 {
         for source in e["call"][1] { if live[source] == null { let ok = false } }
@@ -176,6 +185,7 @@ skill discovery_operations(state,data,pre) -> Any {
       if not ok { continue }
       let rows = discovery_rows(data,name)
       if len(rows) > 128 or not discovery_evidence(e,rows) or not cog_fit(e["tree"],rows) { continue }
+      if stage == 1 and cycle_disputed(e,rows,live) { continue }
       if pre == null { let pre = prelude() }
       if verify(e["mind"],rows,[],pre) { let live = put(live,name,put(e,"examples",rows)) }
     }
@@ -263,6 +273,12 @@ skill discovery_tree_ok(t,depth) -> Any {
   if t[0] == "q" { return len(t) == 2 and typeof(t[1]) == "int" and abs(t[1]) <= 1000000 }
   if t[0] == "v" { return len(t) == 2 and t[1] == "x" }
   if t[0] != "op" or len(t) != 3 or typeof(t[2]) != "list" { return false }
+  if t[1] == "%" {
+    if len(t[2]) != 2 { return false }
+    let den = t[2][1]
+    if typeof(den) != "list" or len(den) != 2 or den[0] != "q" or typeof(den[1]) != "int" or den[1] < 2 or den[1] > 8 { return false }
+    return discovery_tree_ok(t[2][0],depth+1)
+  }
   let arities = {"head":1,"last":1,"+":2,"-":2,"*":2,"<":2,"==":2,"ite":3}
   let n = arities[t[1]]
   if n == null or len(t[2]) != n { return false }

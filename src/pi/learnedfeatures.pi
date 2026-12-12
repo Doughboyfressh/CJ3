@@ -139,6 +139,9 @@ skill feature_explain(lib,goal,xs) -> Any {
   if values == null { return "I could not verify the intermediate results." }
   for name in order {
     let y = values[name]
+    if cycle_method(lib[name]["method"]) {
+      let lines = append(lines,cycle_explain(lib[name],xs) ++ ".")
+    }
     let lines = append(lines,demo_fill(name,xs) ++ " = " ++ str(y))
   }
   return join(lines,"\n")
@@ -148,12 +151,15 @@ skill feature_report(lib) -> Any {
   let lines = []
   for name in sort(keys(lib)) {
     let entry = lib[name]
-    if entry["method"] == "learned polynomial" or entry["call"] != null {
+    if cycle_method(entry["method"]) {
+      let line = name ++ " uses " ++ cycle_formula(entry["axis"],entry["levels"],entry["basis"])
+      let lines = append(lines,line ++ " (" ++ str(len(entry["examples"])) ++ " examples)")
+    } else if entry["method"] == "learned polynomial" or entry["call"] != null {
       let line = name ++ " = " ++ feature_formula(entry["mind"],entry["call"])
       let lines = append(lines,line ++ " (" ++ str(len(entry["examples"])) ++ " examples)")
     }
   }
-  if len(lines) == 0 { return "No verified polynomial operations yet." }
+  if len(lines) == 0 { return "No verified polynomial or repeating operations yet." }
   return join(lines,"\n")
 }
 
@@ -288,6 +294,45 @@ skill feature_search(rows,lib,used,cap) -> Any {
     if tree != null and cog_fit(tree,train) and cog_fit(tree,valid) {
       return [[tree],used,"learned polynomial",[degree]]
     }
+  }
+  return cycle_search(rows,lib,used,cap)
+}
+
+# Compare every candidate within a tier. New coordinates come from the
+# training labels only. Transfers reuse the coordinate but refit every
+# output. Two reserved answers never fill a missing position.
+skill cycle_search(rows,lib,used,cap) -> Any {
+  let train = slice(rows,0,len(rows)-2)
+  let valid = slice(rows,len(rows)-2,len(rows))
+  let labels = []
+  for row in train { if not contains(labels,row[1]) { let labels = append(labels,row[1]) } }
+  let p = len(labels)
+  for method in ["learned cycle","transferred cycle"] {
+    let axes = []
+    let sources = []
+    let transfer = method == "transferred cycle"
+    if transfer {
+      let retained = cycle_sources(lib)
+      let axes = retained[0]
+      let sources = retained[1]
+    } else if len(train) >= 2*p { let axes = cycle_axes(p) }
+    let found = []
+    let fits = []
+    for i in range(0,len(axes)) {
+      if used >= cap { return [[],used,"budget exhausted"] }
+      used += 1
+      let axis = axes[i]
+      let m = mark()
+      let table = release(m,cycle_fit(train,axis,transfer))
+      if table == null { continue }
+      let tree = cog_unmind(cycle_body(axis,table))
+      if not cog_fit(tree,train) or not cog_fit(tree,valid) or contains(found,tree) { continue }
+      if len(found) >= 16 { return [[],used,"too many explanations"] }
+      let basis = if transfer { sources[i] } else { null }
+      let found = append(found,tree)
+      let fits = append(fits,[axis,table,basis])
+    }
+    if len(found) > 0 { return [found,used,method,fits] }
   }
   return [[],used,"no operation"]
 }

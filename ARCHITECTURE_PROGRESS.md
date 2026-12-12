@@ -22,7 +22,7 @@ candidates must pass the new task's evidence and independent verifier.
 | Stage | Integrated mechanism | Remaining requirement |
 | --- | --- | --- |
 | 1. Evolving neurons | Curve, planning, math and stock checks can learn a hidden function or a selector across three feedback sources, including a recurrent connection. Each input must improve held-out predictions. | General neuron function/rule/connection invention is unproven. Adaptive routing retains its session trial. |
-| 2. Expandable mathematics | Pi can fit a polynomial and use its output as a new numeric variable or learn a threshold on it. It can also transfer a verified threshold between tasks. | Two integer inputs, integer coefficients and total degree at most three for new polynomials. |
+| 2. Expandable mathematics | Pi can reuse polynomial outputs, learn thresholds and discover repeating coordinates. A second task can reuse a coordinate with different outputs. | Two integer inputs, polynomial degree up to three and periods from two to eight. New cycles need distinct outputs for each position. |
 | 3. Executable knowledge | Pi can reuse verified compositions and threshold rules. Chat, nightly learning and memory restore check every dependency. Supported nightly words return to chat as candidates. | Named operations can have up to four levels of calls. Broader skill composition remains open. |
 | 4. Autonomous curiosity | Pi selects independent measurements, tests competing explanations and traces missing evidence back to earlier operations. | Automatic measurements require an unambiguous local simulated instrument and share eight reads per request. |
 | 5. Internal universe | Chat simulates input and intermediate changes through verified operations. Competing models forecast test readings before Pi asks or measures. A counterexample can replace a rule and appear in its explanation. | Simulations cover two integer inputs and learned dependencies. Causality beyond the supplied calculation remains untested. |
@@ -68,11 +68,12 @@ A `.pair` file's first line is the exact two-slot wording, for example
 `pack @a crates with @b extras`. Remaining lines are integer `a b output`
 records. Place files in `examples/native/measurements/`; use lowercase letters,
 digits, or hyphens for the basename. Before measuring an output, Pi ranks
-settings using only the inputs and candidate predictions. When competing
+settings using the inputs, completed readings and candidate predictions. When competing
 programs exist, Pi groups them by predicted reading. It prefers the setting
 with the fewest possible answers to the original question in the worst
-case, then the one separating the most pairs of programs. Without a model
-it favors independent constraints for the quadratic and cubic fits, breaking
+case, then the one separating the most pairs of programs. With no complete
+model, Pi can look for missing repeats of a possible cycle. Otherwise it
+favors independent constraints for the quadratic and cubic fits, breaking
 ties with previously unseen input values.
 
 A pending question can carry predictions across a restart. Only an answer
@@ -207,6 +208,73 @@ rechecks the observations, source versions and dependencies of the program.
   can leave a name awaiting verification. A profile rollback restores the
   assignments, evidence, plans and inventory together.
 
+## Transferring a repeating coordinate
+
+In a fresh profile, teach Pi seven observations and ask it to predict a
+new setting. These observations alone leave the rule unresolved.
+
+```
+Example: sort 0 crates with 0 shifts => 42
+Example: sort 1 crates with 0 shifts => 9
+Example: sort 2 crates with 0 shifts => 12
+Example: sort 3 crates with 0 shifts => 25
+Example: sort 4 crates with 0 shifts => 6
+Example: sort 1 crates with 3 shifts => 12
+Example: sort 3 crates with 4 shifts => 9
+sort 11 crates with 7 shifts
+```
+
+Teach a second task with a different output at every position.
+
+```
+Example: rotate 0 trays with 0 steps => 17
+Example: rotate 1 trays with 0 steps => 4
+Example: rotate 2 trays with 0 steps => 13
+Example: rotate 3 trays with 0 steps => 8
+Example: rotate 4 trays with 0 steps => 21
+Example: rotate 0 trays with 1 steps => 13
+Example: rotate 1 trays with 1 steps => 8
+Example: rotate 2 trays with 1 steps => 21
+Example: rotate 3 trays with 1 steps => 17
+Example: rotate 4 trays with 1 steps => 4
+Example: rotate 4 trays with 4 steps => 13
+Example: rotate 6 trays with 2 steps => 17
+rotate 11 trays with 7 steps
+```
+
+Pi predicts 17. Try the first question again, even after restarting Pi.
+
+```
+sort 11 crates with 7 shifts
+Why?
+Learned operations
+Imagine: sort 11 crates with 7 shifts | set @position = 3
+Use sort to estimate parcels
+We have 10 crates
+We have 3 shifts
+Using our inventory, find the fewest crates from 1 to 20 for at least 40 parcels
+```
+
+Both tasks use position `(@a + 2 * @b) mod 5`. At position zero, the tray
+lesson returns 17 and the crate lesson returns 42. Setting position three
+in imagination returns 25 without changing either lesson. The inventory
+search finds that four crates yield 42 parcels with three shifts.
+
+The [coordinate learner](src/pi/cycles.pi) tests `(u*a + v*b) mod p`
+for periods 2 through 8. One coefficient is 1 and the other ranges from
+1 to p−1. It skips equivalent relabelings. The number of distinct training
+answers supplies the initial period. Each position needs two distinct input
+pairs, and changing each input while holding the other fixed must change
+the answer in at least one case. A transfer needs one training pair per
+position and fits its own table. Both reserve two additional examples for
+validation. Constant tables and tables with a shorter period are rejected.
+
+If a second verified coordinate also explains the transfer, Pi suspends
+the dependent operation and can ask for a distinguishing reading. A
+correction such as `Example: rotate 1 trays with 1 steps => 0` withdraws
+both operations. Chat, nightly learning and both memory backends recheck
+the same source evidence.
+
 ## Evidence and bounds
 
 The learner accepts two nonnegative integer inputs through existing example
@@ -231,18 +299,19 @@ the training requirement to two distinct inputs per side. A correction that
 invalidates the source also withdraws dependent interpretations in chat,
 nightly import and memory restore.
 
-The [operation learner](src/pi/learnedfeatures.pi) tries verified polynomial
+The [operation learner](src/pi/learnedfeatures.pi) tries verified operation
 outputs singly, in sums, differences or products, and as inputs to threshold
 tests. Each composition needs new observations for its own parameters and
 validation. If reuse fails, Pi generates polynomial terms and solves for
 integer coefficients with exact elimination. A quadratic needs six
 independent training rows and a cubic needs ten. Both reserve two more
-rows. Each operation fit and each generated polynomial term uses one unit
-of the search budget. `Learned operations` shows the current formulas.
-Pi rebuilds dependency order from names on every load. A polynomial is
-level zero. A composition or threshold is one level above its deepest
+rows. Each operation fit, generated polynomial term or candidate coordinate
+uses one unit of the search budget. `Learned operations` shows the current formulas.
+Pi rebuilds dependency order from names on every load. Polynomials and repeating coordinates
+start at level zero. Pi rechecks each transferred coordinate against its
+original source before resolving calls. A composition or threshold is one level above its deepest
 source, up to level four and the existing expression depth of 16. Missing
-sources and cycles prevent dependent programs from executing.
+sources and circular calls prevent dependent programs from executing.
 
 Validation participates in selection: it is not an untouched final benchmark.
 Mind's existing independent `verify` checks the compiled trees. The external

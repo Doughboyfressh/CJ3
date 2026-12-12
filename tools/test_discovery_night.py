@@ -93,6 +93,28 @@ class DiscoveryNight(unittest.TestCase):
         self.assertEqual(len(report["after_withdrawal"]),3)
         self.assertFalse(any(r[0].startswith(("chat:price","chat:weigh","chat:bill")) for r in report["after_withdrawal"]))
 
+    def test_night_rechecks_the_transferred_coordinate(self):
+        source = [(a,b) for b in (0,1) for a in range(5)]+[(4,4),(6,2)]
+        target = [(a,0) for a in range(5)]+[(1,3),(3,4)]
+        turns = []
+        for pattern,points,levels in [
+            ("rotate {a} trays with {b} steps",source,[17,4,13,8,21]),
+            ("sort {a} crates with {b} shifts",target,[42,9,12,25,6]),
+        ]:
+            turns.extend(f"Example: {pattern.format(a=a,b=b)} => {levels[(a+2*b)%5]}"
+                         for a,b in points)
+            turns.append(pattern.format(a=11,b=7))
+        result = subprocess.run([CHAT],cwd=self.root,input="\n".join(turns)+"\n",
+                                text=True,capture_output=True,check=True,timeout=45)
+        self.assertIn("42\n",result.stdout)
+        data = (self.profile/"demonstrations.txt").read_text()
+        report = self.run_night(replacement=data+"\nanswer|rotate 1 trays with 1 steps||0|end\n")
+        self.assertEqual(report["imported"],5)
+        self.assertEqual(report["restored_after_rebuild"],5)
+        self.assertEqual(len(report["after_withdrawal"]),3)
+        self.assertFalse(any(r[0].startswith(("chat:rotate","chat:sort"))
+                             for r in report["after_withdrawal"]))
+
     def test_alias_does_not_inflate_real_use_count(self):
         path=self.profile/"cognition.txt"
         state=json.loads(path.read_text().strip().splitlines()[-1][:-4])

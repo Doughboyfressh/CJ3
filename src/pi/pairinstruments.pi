@@ -1,5 +1,5 @@
 # Simulated two-input instruments use the same inventory/call interface as
-# existing measurement tools. The selector receives settings, never answers.
+# existing measurement tools. The selector cannot see unread answers.
 skill pair_inventory() -> Any {
   let folder = "examples/native/measurements/"
   let files = listdir(folder)
@@ -112,9 +112,13 @@ skill pair_probe(frame,trees,rows) -> Any {
   if tool == null { return null }
   let inputs = []
   for row in rows { let inputs = append(inputs,row[0]) }
-  let key = pair_select(tool["settings"],trees,inputs,world_predictions(trees,frame[1]))
+  let key = null
+  if len(trees) == 0 { let key = pair_cycle_probe(tool["settings"],inputs,rows) }
+  let cycle = key != null
+  if key == null { let key = pair_select(tool["settings"],trees,inputs,world_predictions(trees,frame[1])) }
   if key == null { return null }
   let why = if len(trees) == 0 { "Seeking a new constraint." } else { "Separating candidate programs." }
+  if cycle { let why = "Testing a possible repeating coordinate." }
   let point = []
   for n in split(key) { let point = append(point,hm_number(n)) }
   let trial = world_trial(trees,frame,point,rows)
@@ -132,7 +136,16 @@ skill pair_probe(frame,trees,rows) -> Any {
 skill pair_recover(state,data,pattern,budget) -> Any {
   let graph = discovery_graph(state["library"])
   if graph[pattern] == null { return null }
-  let needs = discovery_ancestry(graph,pattern)
+  let needs = []
+  for name in discovery_ancestry(graph,pattern) {
+    let entry = graph[name]
+    if entry["method"] == "transferred cycle" {
+      let basis = entry["basis"]
+      if graph[basis] == null { return null }
+      if not contains(needs,basis) { let needs = append(needs,basis) }
+    }
+    if not contains(needs,name) { let needs = append(needs,name) }
+  }
   let tools = pair_inventory()
   let plan = []
   for name in needs {
@@ -183,4 +196,52 @@ skill pair_recover(state,data,pattern,budget) -> Any {
     }
   }
   return [why ++ "\n" ++ join(lines,"\n"),budget,false]
+}
+
+# Use completed observations to identify a missing repeat. Only the
+# settings, never the unread values of the instrument, enter the choice.
+skill pair_cycle_probe(settings,inputs,rows) -> Any {
+  if len(rows) < 2 or len(rows) >= 16 { return null }
+  if len(rows) == 2 and rows[0][1] == rows[1][1] {
+    # A diagonal can conceal a whole cycle. Hold one input fixed.
+    for pair in [[0,1],[1,0]] {
+      let key = str(inputs[pair[0]][0]) ++ " " ++ str(inputs[pair[1]][1])
+      if contains(settings,key) and inputs[0][0] != inputs[1][0] and inputs[0][1] != inputs[1][1] { return key }
+    }
+    return null
+  }
+  let labels = []
+  for row in rows { if not contains(labels,row[1]) { let labels = append(labels,row[1]) } }
+  let p = len(labels)
+  if p >= len(rows) or len(rows) >= 2*p { return null }
+  let axes = []
+  for axis in cycle_axes(p) {
+    if cycle_fit(rows,axis,true) == null { continue }
+    let counts = {}
+    for x in inputs {
+      let slot = cycle_position(axis,x)
+      let counts = put(counts,slot,get(counts,slot,0)+1)
+    }
+    let axes = append(axes,[axis,counts])
+  }
+  if len(axes) == 0 { return null }
+  let best = 0
+  let chosen = null
+  for key in settings {
+    let cells = split(key)
+    let x = [hm_number(cells[0]),hm_number(cells[1])]
+    if contains(inputs,x) { continue }
+    let gain = 0
+    for pair in axes {
+      if pair[1][cycle_position(pair[0],x)] == 1 { let gain = gain+1 }
+    }
+    if gain == 0 { continue }
+    let shared = [0,0]
+    for seen in inputs {
+      for j in [0,1] { if x[j] == seen[j] { shared[j] = 1 } }
+    }
+    let score = gain*3+shared[0]+shared[1]
+    if score > best { let best = score let chosen = key }
+  }
+  return chosen
 }

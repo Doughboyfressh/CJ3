@@ -350,6 +350,168 @@ class Cognition(unittest.TestCase):
         self.assertIn("5 * [score",r)
         self.assertIn("predicted 51 for charge 0 beams with 1 struts. The recorded answer was 16.",r)
 
+    def cycle_source(self,verb="rotate",v=2,table=(17,4,13,8,21)):
+        pattern = verb+" {a} trays with {b} steps"
+        points = [(a,b) for b in (0,1) for a in range(5)]+[(4,4),(6,2)]
+        self.teach(pattern,points,lambda a,b:table[(a+v*b)%5])
+        return self.chat(pattern.format(a=11,b=7))
+
+    def cycle_target(self,points=None):
+        if points is None:
+            points = [(a,0) for a in range(5)]+[(1,3),(3,4)]
+        self.teach("sort {a} crates with {b} shifts",points,
+                   lambda a,b:[42,9,12,25,6][(a+2*b)%5])
+        return "sort 11 crates with 7 shifts"
+
+    def test_coordinate_transfers_without_copying_answers_and_drives_inventory(self):
+        prompt = self.cycle_target()
+        self.assertIn("No verified program",self.chat(prompt))
+        self.assertEqual(self.cycle_source(),"17\n")
+        before = self.state()
+        preview = self.chat("Compare models: "+prompt)
+        self.assertIn("Prediction 42",preview)
+        self.assertIn("(@a + 2 * @b) mod 5",preview)
+        self.assertEqual(before,self.state())
+        reply = self.chat(prompt,"Why?")
+        self.assertTrue(reply.startswith("42\n"))
+        self.assertIn("transferred cycle",reply)
+        source = "rotate @a trays with @b steps"
+        target = "sort @a crates with @b shifts"
+        lib = self.state()["library"]
+        self.assertEqual(lib[source]["method"],"learned cycle")
+        self.assertEqual(lib[target]["basis"],source)
+        self.assertIn("Repeating coordinates: 1",self.chat("Cognition status"))
+        self.assertEqual(lib[target]["axis"],[5,1,2])
+        self.assertEqual(lib[target]["levels"],[42,9,12,25,6])
+        self.assertLessEqual(max(e["effort"] for e in lib.values()),8192)
+        journal = self.profile/"demonstrations.txt"
+        history = journal.read_bytes()
+        result = self.chat("Imagine: "+prompt+" | set @position = 3",
+                           "Imagine: "+prompt+" | set @b = 3")
+        self.assertIn("Position: 0 -> 3 (set)",result)
+        self.assertIn("Simulated prediction: 25.",result)
+        self.assertIn("Simulated prediction: 12.",result)
+        self.assertIn("0 through 4",self.chat("Imagine: "+prompt+" | set @position = 5"))
+        self.assertEqual(lib,self.state()["library"])
+        self.chat("Use sort to estimate parcels")
+        goal = "Using our inventory, find the fewest crates from 1 to 20 for at least 40 parcels"
+        result = self.chat("We have 10 crates","We have 3 shifts",goal,"Why?")
+        self.assertIn("4 crates, yielding 42 parcels",result)
+        self.assertIn("coordinate from ["+source+"]",result)
+        self.assertIn("position 0",result)
+        self.assertEqual(history,journal.read_bytes())
+        self.assertNotIn(prompt.encode(),history)
+        self.chat("Example: rotate 1 trays with 1 steps => 0")
+        self.assertIn("Verified demonstration programs: 0",self.chat("Cognition status"))
+        self.assertIn("cannot establish a minimum",self.chat("We have 10 crates","We have 3 shifts",goal))
+
+    def test_cycle_extrapolates_all_supported_orientations(self):
+        import math
+        cases = 0
+        for p in range(2,9):
+            axes = [(1,k) for k in range(1,p)]
+            axes += [(k,1) for k in range(2,p) if math.gcd(p,k)!=1]
+            for u,v in axes:
+                for file in ("cognition.txt","demonstrations.txt"):
+                    (self.profile/file).unlink(missing_ok=True)
+                levels = [17,4,13,8,21,52,38,91][:p]
+                train = [(a,b) if u==1 else (b,a) for b in (0,1) for a in range(p)]
+                pattern = "rotate {a} trays with {b} steps"
+                def fn(a,b): return levels[(u*a+v*b)%p]
+                self.teach(pattern,train+[(p+2,p+1),(p+3,p+2)],fn)
+                self.assertEqual(self.chat(pattern.format(a=11,b=7)),f"{fn(11,7)}\n")
+                entry = self.state()["library"][pattern.format(a="@a",b="@b")]
+                self.assertEqual(entry["axis"],[p,u,v])
+                self.assertEqual(entry["levels"],levels)
+                fresh = [(100+a,89+b) for a in range(p) for b in range(p)]
+                reply = self.chat(*(pattern.format(a=a,b=b) for a,b in fresh))
+                self.assertEqual(reply.splitlines(),[str(fn(a,b)) for a,b in fresh])
+                cases += 1
+        self.assertEqual(cases,35)
+
+    def test_cycle_rejects_shuffled_labels_and_missing_training_support(self):
+        import random
+        records = [(a,b) for b in (0,1) for a in range(5)]+[(4,4),(6,2)]
+        def fn(a,b): return [17,4,13,8,21][(a+2*b)%5]
+        shuffled = [fn(a,b) for a,b in records]
+        random.Random(68).shuffle(shuffled)
+        pattern = "rotate {a} trays with {b} steps"
+        # Validation cannot fill a training gap, and duplicate input
+        # settings cannot count as additional support.
+        for points,formula in [
+            (records,lambda a,b:shuffled[records.index((a,b))]),
+            (records[:3]+records[4:],fn),
+            (records[:5]*2+records[-2:],fn),
+            ([(i,1) for i in range(12)],fn),
+            (records,lambda a,b:45 if (a,b)==records[-1] else fn(a,b)),
+        ]:
+            self.teach(pattern,points,formula)
+            self.assertIn("No verified program",self.chat(pattern.format(a=11,b=7)))
+            (self.profile/"demonstrations.txt").unlink()
+        self.teach(pattern,records,lambda a,b:3)
+        self.assertEqual(self.chat("rotate 11 trays with 7 steps"),"3\n")
+        self.assertNotIn("axis",next(iter(self.state()["library"].values())))
+
+    def test_new_coordinate_reopens_a_disputed_transfer_and_resumes(self):
+        self.assertEqual(self.cycle_source(),"17\n")
+        prompt = self.cycle_target([(a,0) for a in range(7)])
+        self.assertEqual(self.chat(prompt),"42\n")
+        self.assertEqual(self.cycle_source("tumble",3,[53,18,7,54,19]),"7\n")
+        self.assertNotIn("sort @a",self.chat("Learned operations"))
+        self.assertIn("need a verified",self.chat("Imagine: "+prompt))
+        preview = self.chat("Compare models: "+prompt)
+        self.assertIn("Prediction 42",preview)
+        self.assertIn("Prediction 12",preview)
+        self.assertIn("candidate programs disagree",self.chat(prompt))
+        question = self.state()["pending"][0]
+        self.assertIn("Proposed test: "+question,preview)
+        _,a,_,_,b,_ = question.split()
+        actual = [42,9,12,25,6][(int(a)+2*int(b))%5]
+        self.assertEqual(self.chat("Discovery answer: "+str(actual)),"42\n")
+        self.assertIsNone(self.state()["pending"])
+        self.assertEqual(self.chat(prompt),"42\n")
+
+    def test_cycle_measurement_budget_and_source_recheck(self):
+        folder = self.root/"examples/native/measurements"
+        folder.mkdir(parents=True)
+        path = folder/"rotate.pair"
+        table = [11,5,32]
+        path.write_text("rotate @a trays with @b steps\n"+"".join(
+            f"{a} {b} {table[(a+2*b)%3]}\n" for a in range(6) for b in range(6)))
+        question = "rotate 11 trays with 7 steps"
+        result = self.chat(question)
+        self.assertTrue(result.endswith("5\n"),result)
+        self.assertEqual(result.count("Measured pair/rotate"),8)
+        self.assertNotIn("at 11 7",result)
+        self.assertEqual(self.chat(question),"5\n")
+        path.write_text(path.read_text()+"\n")
+        self.assertIn("need a verified",self.chat("Imagine: "+question))
+        refreshed = self.chat(question)
+        self.assertEqual(refreshed.count("Measured pair/rotate"),8)
+        self.assertTrue(refreshed.endswith("5\n"),refreshed)
+
+    def test_damaged_cycle_metadata_cannot_restore_a_dependent_program(self):
+        self.cycle_source()
+        prompt = self.cycle_target()
+        self.chat(prompt)
+        self.teach("budget {a} crates with {b} shifts",[(i,0) for i in range(5)],
+                   lambda a,b:3*[42,9,12,25,6][a]+5)
+        reply = self.chat("budget 11 crates with 7 shifts","Why?")
+        self.assertTrue(reply.startswith("131\n"))
+        self.assertIn("(@a + 2 * @b) mod 5",reply)
+        self.assertIn("Simulated prediction: 32.",self.chat(
+            "Imagine: budget 11 crates with 7 shifts | set sort = 9"))
+        original = self.state()
+        for key,value in (("basis","missing"),("axis",[0,1,2]),("axis",[5,2,1]),
+                          ("levels",[1,2]),("levels",[42,9,12,25,8]),
+                          ("method","forward enumeration")):
+            changed = json.loads(json.dumps(original))
+            changed["library"]["sort @a crates with @b shifts"][key] = value
+            with (self.profile/"cognition.txt").open("a") as f:
+                f.write("\n"+json.dumps(changed)+"|end\n")
+            self.assertIn("Verified demonstration programs: 1",self.chat("Cognition status"))
+            self.assertIn("need a verified",self.chat("Imagine: budget 11 crates with 7 shifts"))
+
     def test_retained_program_composition(self):
         p = "pack {a} crates with {b} extras"
         q = "ship {a} pallets with {b} bundles"

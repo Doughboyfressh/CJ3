@@ -10,6 +10,8 @@ from operator import add, mul
 from pathlib import Path
 import random
 import secrets
+import subprocess
+import sys
 import shutil
 from string import ascii_lowercase
 import tempfile
@@ -134,6 +136,32 @@ def evaluate_schedule(root, chat, rota, prompt, valid):
     return "correct" if admitted and lines[0] in valid else "wrong"
 
 
+def fixed_control(compiler, work):
+    """Build the first-triple control in a separate source tree.
+
+    Keep the production arithmetic, fit, proof and holdouts. Restrict
+    reduction search to its first instruction before seeing any fixtures.
+    """
+    repo = Path(__file__).resolve().parents[1]
+    for name in ("src", "examples"):
+        shutil.copytree(repo / name, work / name)
+    path = work / "src/pi/gridprograms.pi"
+    source = path.read_text()
+    start = source.index("skill grid_extend(")
+    end = source.index("skill grid_synthesize(", start)
+    body = source[start:end]
+    for full, fixed in (("for start in [0,1,2]", "for start in [0]"),
+                        ("for order in grid_permutations()", "for order in [[0,1,2]]")):
+        if body.count(full) != 1:
+            raise AssertionError("cannot identify the production reduction search")
+        body = body.replace(full, fixed)
+    path.write_bytes((source[:start] + body + source[end:]).encode())
+    binary = "fixed.exe" if sys.platform == "win32" else "fixed"
+    subprocess.run([compiler, "examples/native/chat.pi", binary], cwd=work,
+                   check=True, stdout=subprocess.DEVNULL, timeout=180)
+    return work / binary
+
+
 def benchmark(chat, seed, rounds):
     rng = random.Random(seed)
     labels = set()
@@ -176,6 +204,7 @@ def benchmark(chat, seed, rounds):
         if (gains["grid_lost"] or gains["schedule_lost"]
                 or not gains["grid_gained"] or not gains["schedule_gained"]):
             raise AssertionError(f"{family} failed to improve on both tasks without losses")
+    return scores
 
 
 def main():
@@ -183,14 +212,26 @@ def main():
     parser.add_argument("chat", type=Path)
     parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument("--seed", type=int)
+    parser.add_argument("--fixed-control", type=Path, metavar="COMPILER",
+                        help="also run a native first-triple control on identical cases")
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("positive rounds required")
     seed = args.seed if args.seed is not None else secrets.randbits(32)
     print("seed", seed, "rounds", args.rounds, flush=True)
-    start = time.perf_counter()
-    benchmark(args.chat.resolve(), seed, args.rounds)
-    print("elapsed seconds", round(time.perf_counter() - start, 2))
+    with tempfile.TemporaryDirectory() as tmp:
+        fixed = fixed_control(args.fixed_control.resolve(), Path(tmp)) if args.fixed_control else None
+        for name, binary in (("search", args.chat.resolve()), ("first triple", fixed)):
+            if binary is None:
+                continue
+            print(name, flush=True)
+            start = time.perf_counter()
+            scores = benchmark(binary, seed, args.rounds)
+            print("elapsed seconds", round(time.perf_counter() - start, 2))
+            if name == "search":
+                original = scores
+            else:
+                print("same accuracy counts by family and stage", original == scores)
 
 
 if __name__ == "__main__":

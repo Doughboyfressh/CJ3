@@ -1,0 +1,226 @@
+# Replay publication and the frontier's single-use verdict share a short
+# writer lock. No lock is held while searching or running a life. The
+# genome is the commit point. A marker written before the final rename
+# lets the next writer distinguish a stopped publication from a winner.
+import "mindcore.pi"
+
+# Same local file handles as rt.pi. Windows shares only with readers. On
+# Linux the runtime handle is fd + 4096 and flock is released on close,
+# including process death. Never unlink the lock file out from under a peer.
+skill rt_deploy_lock(path) -> Any {
+  let h = wcall("CreateFileA",rt_cstr(path),1073741824,1,0,4,128,0)
+  if h == 0 - 1 { return 0 }
+  if ostarget() {
+    if lsys(73,h-4096,6) != 0 { do wcall("CloseHandle",h) return 0 }
+  }
+  return rt_tag(h)
+}
+
+skill rt_deploy_unlock(handle) -> Any {
+  do wcall("CloseHandle",rt_untag(handle))
+  return 0
+}
+
+# Only numeric genome maps, fixed labels and hex digests enter this codec.
+# json_text cannot quote embedded JSON strings. Store the maps themselves
+# and verify the frame before passing the body to the legacy JSON parser.
+skill deployment_frame(body) -> Any {
+  return "{\"data\":" ++ body ++ ",\"sha256\":\"" ++ rt_sw_sha256_hex(body) ++ "\"}"
+}
+
+skill deployment_read(text) -> Any {
+  if text == null { return null }
+  let header = len("{\"data\":")
+  let suffix = len(deployment_frame(""))-header
+  if len(text) <= header+suffix { return null }
+  let body = slice(text,header,len(text)-suffix)
+  if deployment_frame(body) != text { return null }
+  let record = json_parse(body)
+  if typeof(record) != "map" or record["version"] != 2 { return null }
+  return record
+}
+
+skill deployment_valid(g) -> Any {
+  let expected = default_genome()
+  if typeof(g) != "map" or len(g) != len(expected) { return false }
+  for k in keys(expected) { if typeof(g[k]) != "int" { return false } }
+  return true
+}
+
+skill deployment_digest(value) -> Any {
+  if typeof(value) != "text" or len(value) != 64 { return false }
+  for i in range(0,64) {
+    if not contains("0123456789abcdef",slice(value,i,i+1)) { return false }
+  }
+  return true
+}
+
+skill deployment_valid_record(record) -> Any {
+  if record == null or typeof(record["id"]) != "int" or record["id"] < 1 { return false }
+  if not deployment_valid(record["winner"]) or not deployment_valid(record["prev"]) { return false }
+  if genome_text(record["prev"]) == genome_text(record["winner"]) { return false }
+  if contains(["accepted","reverting","reverted"],record["phase"]) {
+    return deployment_digest(record["prior_digest"]) and deployment_digest(record["winner_digest"])
+  }
+  return contains(["pending","unverified","aborted","superseded"],record["phase"])
+}
+
+skill deployment_mark(record,phase) -> Any {
+  let data = deployment_frame(json_canon(put(record,"phase",phase)))
+  return memory_save(chat_data("pi_deploy.txt"),data)
+}
+
+# Caller holds the writer lock. Reversion is redoable once the durable
+# decision exists. Never copy a corrupted backup or replace a later policy.
+skill deployment_recover(record,raw) -> Any {
+  let phase = record["phase"]
+  if phase != "pending" and phase != "reverting" { return null }
+  let before = genome_text(record["prev"])
+  let after = genome_text(record["winner"])
+  if raw != after {
+    let end = "superseded"
+    if genome_text(genome_of(raw)) == before {
+      let end = if phase == "pending" { "aborted" } else { "reverted" }
+    }
+    if not deployment_mark(record,end) { return "Could not close an interrupted deployment." }
+    return null
+  }
+  if read_file(chat_data("pi.genome.prev")) != before { return "Cannot verify the previous genome. Deployment recovery stopped." }
+  if phase == "reverting" {
+    if not memory_save(chat_data("pi.genome"),before) { return "Reversion pending. Could not restore the previous genome." }
+    if not deployment_mark(record,"reverted") { return "Previous genome restored. The reversion receipt needs recovery." }
+  }
+  return null
+}
+
+# Capture the active genome and the exact deployment generation, even for
+# two successive runs with identical settings. Discard late results if
+# either changes during the experiment.
+skill deployment_snapshot_locked() -> Any {
+  let path = chat_data("pi.genome")
+  let marker = chat_data("pi_deploy.txt")
+  let text = read_file(marker)
+  let raw = read_file(path)
+  let record = {"version":2,"id":0,"phase":"none"}
+  if text != null {
+    # Earlier versions nested unescaped JSON in strings. Never treat
+    # those records as permission to replace the active policy.
+    let legacy = "{\"winner\":\"{"
+    if slice(text,0,len(legacy)) != legacy {
+      let record = deployment_read(text)
+      if not deployment_valid_record(record) {
+        return {"error":"Cannot verify the deployment record. Genome unchanged."}
+      }
+      let issue = deployment_recover(record,raw)
+      if issue != null { return {"error":issue} }
+      if read_file(marker) != text {
+        let text = read_file(marker)
+        let record = deployment_read(text)
+        if not deployment_valid_record(record) { return {"error":"Cannot verify the recovered deployment."} }
+        let raw = read_file(path)
+      }
+    }
+  }
+  let base = genome_of(raw)
+  if not deployment_valid(base) { return {"error":"Cannot verify the active genome. Genome unchanged."} }
+  return {"raw":raw,"base":base,"record":record,"marker":text}
+}
+
+skill deployment_snapshot() -> Any {
+  let h = rt_deploy_lock(chat_data("pi_deploy.lock"))
+  if h == null { return {"error":"Another genome writer is active or the deployment lock is unavailable."} }
+  let snapshot = deployment_snapshot_locked()
+  do rt_deploy_unlock(h)
+  return snapshot
+}
+
+skill deployment_current(ticket) -> Any {
+  return ticket["error"] == null and read_file(chat_data("pi.genome")) == ticket["raw"] and read_file(chat_data("pi_deploy.txt")) == ticket["marker"]
+}
+
+skill deployment_blocked(ticket) -> Any {
+  if ticket["error"] != null { return ticket["error"] }
+  if ticket["record"]["phase"] == "pending" {
+    return "The replay winner is awaiting a verdict. Run the frontier check before replacing it."
+  }
+  return null
+}
+
+# Explicit absolute paths and ./ aliases of the profile genome must also
+# participate in the writer lock. Compare parent directories so this works
+# before the first genome exists.
+skill rt_deploy_same_dir(a,b) -> Any {
+  if ostarget() {
+    let left = rt_alloc(144)
+    let right = rt_alloc(144)
+    if lsys(4,rt_cstr(a),left) != 0 or lsys(4,rt_cstr(b),right) != 0 { return rt_tag(0) }
+    return rt_tag(peek(left) == peek(right) and peek(left+8) == peek(right+8))
+  }
+  let left = rt_alloc(32768)
+  let right = rt_alloc(32768)
+  let full = rt_proc("kernel32.dll","GetFullPathNameA")
+  let n = wcallp(full,rt_cstr(a),32768,left,0)
+  let m = wcallp(full,rt_cstr(b),32768,right,0)
+  if n <= 0 or m != n or n >= 32768 { return rt_tag(0) }
+  return rt_tag(wcallp(rt_proc("kernel32.dll","lstrcmpiA"),left,right) == 0)
+}
+
+skill deployment_profile(path) -> Any {
+  let target = chat_data("pi.genome")
+  if path == target { return true }
+  let path = join(split(path,"\\"),"/")
+  let parts = split(path,"/")
+  let name = parts[len(parts)-1]
+  if platform() == "windows" { let name = lower(name) }
+  if name != "pi.genome" { return false }
+  let dir = if len(parts) == 1 { "." } else { slice(path,0,len(path)-len(name)) ++ "." }
+  return rt_deploy_same_dir(dir,split(target,"/")[0] ++ "/.")
+}
+
+skill deployment_ready(path) -> Any {
+  if not deployment_profile(path) { return null }
+  return deployment_blocked(deployment_snapshot())
+}
+
+skill deployment_save_improvement(path,original,next) -> Any {
+  if not deployment_profile(path) { return read_file(path) == original and memory_save(path,next) }
+  let h = rt_deploy_lock(chat_data("pi_deploy.lock"))
+  if h == null { return false }
+  let ticket = deployment_snapshot_locked()
+  let ok = deployment_blocked(ticket) == null and ticket["raw"] == original and memory_save(path,next)
+  do rt_deploy_unlock(h)
+  return ok
+}
+
+skill deployment_intent(ticket,winner) -> Any {
+  return {"version":2,"id":ticket["record"]["id"]+1,"prev":ticket["base"],"winner":winner,"phase":"pending"}
+}
+
+skill deployment_publish_locked(ticket,winner) -> Any {
+  let issue = deployment_blocked(ticket)
+  if issue != null { return issue }
+  if not deployment_current(ticket) { return "A newer policy or deployment replaced the starting state. Candidate discarded." }
+  if not deployment_valid(winner) or genome_text(winner) == genome_text(ticket["base"]) { return "No distinct candidate to deploy." }
+  let record = deployment_intent(ticket,winner)
+  let backup = chat_data("pi.genome.prev")
+  let path = chat_data("pi.genome")
+  if not deployment_mark(record,"pending") { return "Could not save the deployment record. Genome unchanged." }
+  let prev = genome_text(ticket["base"])
+  if not memory_save(backup,prev) or read_file(backup) != prev {
+    do deployment_mark(record,"aborted")
+    return "Could not verify the backup. Genome unchanged."
+  }
+  if read_file(path) != ticket["raw"] or not memory_save(path,genome_text(winner)) {
+    do deployment_mark(record,"aborted")
+    return "Could not publish the candidate. No new genome installed."
+  }
+  return null
+}
+
+skill deployment_publish(ticket,winner) -> Any {
+  let h = rt_deploy_lock(chat_data("pi_deploy.lock"))
+  if h == null { return "Deployment lock unavailable. No new genome installed." }
+  let result = deployment_publish_locked(ticket,winner)
+  do rt_deploy_unlock(h)
+  return result
+}

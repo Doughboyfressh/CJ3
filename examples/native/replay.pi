@@ -9,7 +9,7 @@
 #   mode "check": as print, plus compare the replayed diary against the
 #     recorded diary file (arg 4) and the replayed final state against the
 #     trace's final record; print REPLAY PROOF: PASS/FAIL.
-#   mode "dream": the full dream phase (R3; not built yet).
+#   mode "dream": compare candidates and publish a provisional winner.
 # The locked test is never read here. No reward: the comparison is
 # judge_verdict (replay_compare), never a scalar.
 import "../../src/pi/replay.pi"
@@ -17,6 +17,10 @@ import "../../src/pi/replay.pi"
 skill main() -> Any {
   let mode = arg(3)
   if mode == null { let mode = "print" }
+  if mode == "dream" {
+    let blocked = deployment_ready(chat_data("pi.genome"))
+    if blocked != null { return "replay: " ++ blocked }
+  }
   # dream mode (R3): the pool is the profile's banked traces when arg(1) is
   # "pool" (the chat phrase's form); the genome is arg(2) (the profile
   # genome). Handled before the single-trace load, which would reject "pool".

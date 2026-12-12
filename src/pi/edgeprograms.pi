@@ -130,21 +130,29 @@ skill edge_exam(parent,body,known) -> Any {
 
 skill edge_program_path() -> Any { return chat_data("transition_programs.state") }
 
-# Reconstruct the entire chain from still-verified source programs.
-# Never dispatch instructions read from disk without reproducing them.
-skill edge_history(verified) -> Any {
+# Read the envelope separately so a missing teacher cannot prevent
+# removal of the dependent suffix. Never execute a deserialized body.
+skill edge_records() -> Any {
   let text = read_file(edge_program_path())
   if text == null { return [] }
-  if verified == null or len(text) > 32768 { return null }
+  if len(text) > 32768 { return null }
   let lines = split(text,"\n")
   if len(lines) != 3 or lines[0] != "pi-state-1" or str(rt_sw_sha256_words(lines[2])) != lines[1] { return null }
   let saved = checkpoint_parse(text)
   if typeof(saved) != "map" or saved["version"] != 1 { return null }
   let history = saved["history"]
   if typeof(history) != "list" or len(history) > 3 { return null }
+  for entry in history {
+    if typeof(entry) != "map" or typeof(entry["name"]) != "text" or typeof(entry["word"]) != "text"
+        or typeof(entry["stamp"]) != "text" or typeof(entry["body"]) != "list" { return null }
+  }
+  return history
+}
+
+skill edge_reconstruct(history,verified) -> Any {
+  if history == null or verified == null { return null }
   let parent = []
   for entry in history {
-    if typeof(entry) != "map" or typeof(entry["name"]) != "text" or typeof(entry["word"]) != "text" { return null }
     let name = entry["name"]
     let source = verified[name]
     if source == null or source[1] != entry["stamp"] { return null }
@@ -155,6 +163,10 @@ skill edge_history(verified) -> Any {
     let parent = body
   }
   return history
+}
+
+skill edge_history(verified) -> Any {
+  return edge_reconstruct(edge_records(),verified)
 }
 
 skill edge_current(verified) -> Any {
@@ -205,16 +217,22 @@ skill edge_generation_turn(st,text) -> Any {
   let collected = meter_collect({"name":""},get(st,"meter_cache",{}))
   let st = put(st,"meter_cache",collected[1])
   let verified = collected[0][4]
-  let history = edge_history(verified)
+  let saved = edge_records()
+  if text == "rollback transition search" and saved != null and len(saved) > 0 {
+    let depth = len(saved)-1
+    let prior = slice(saved,0,depth)
+    if edge_records() != saved or not checkpoint_write(edge_program_path(),{"version":1,"history":prior}) {
+      return ["Could not save the previous procedure.",st,false]
+    }
+    if edge_reconstruct(prior,verified) == null {
+      return ["Removed the latest generation. An earlier lesson still needs verification.",st,false]
+    }
+    return ["Restored transition search generation " ++ str(depth) ++ ".",st,false]
+  }
+  let history = edge_reconstruct(saved,verified)
   if history == null { return ["I could not verify the procedure history. Using the original search.",st,false] }
   if text == "evolve transition search" { return [edge_evolve(verified,history),st,false] }
   if len(history) == 0 { return ["No generated procedure. Study transitions and try 'Evolve transition search'.",st,false] }
-  if text == "rollback transition search" {
-    let depth = len(history)-1
-    let saved = {"version":1,"history":slice(history,0,depth)}
-    if not checkpoint_write(edge_program_path(),saved) { return ["Could not save the previous procedure.",st,false] }
-    return ["Restored transition search generation " ++ str(depth) ++ ".",st,false]
-  }
   let lines = []
   for entry in history {
     let body = entry["body"]

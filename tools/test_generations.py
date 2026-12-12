@@ -86,6 +86,21 @@ class Generations(unittest.TestCase):
         self.chat(EVOLVE)
         self.assertEqual(second, self.program.read_bytes())
 
+    def test_rollback_after_losing_the_last_teacher_requires_an_intact_history(self):
+        self.study()
+        self.chat(EVOLVE, EVOLVE, "Study transitions for pinwheel")
+        second = self.program.read_bytes()
+        self.assertIn("generation 3.", self.chat(EVOLVE))
+        third = self.program.read_bytes()
+        (self.folder / "pinwheel.jobs").unlink()
+        self.assertIn("could not verify", self.chat(SHOW))
+        self.program.write_bytes(third + b"!")
+        self.assertIn("could not verify", self.chat(UNDO))
+        self.assertEqual(self.program.read_bytes(), third + b"!")
+        self.program.write_bytes(third)
+        self.assertIn("Restored transition search generation 2.", self.chat(UNDO))
+        self.assertEqual(self.program.read_bytes(), second)
+
     def test_third_generation_retains_earlier_probes(self):
         self.study()
         self.chat(EVOLVE, EVOLVE, "Study transitions for pinwheel")

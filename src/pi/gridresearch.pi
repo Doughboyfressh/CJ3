@@ -37,7 +37,7 @@ skill grid_records() -> Any {
   let path = grid_search_path()
   if read_at(path,0,1) == null { return [] }
   let history = grid_read_state(path)["history"]
-  if typeof(history) != "list" or len(history) > 4 { return null }
+  if typeof(history) != "list" or len(history) > 6 { return null }
   return history
 }
 
@@ -55,14 +55,14 @@ skill grid_experiments() -> Any {
   let path = grid_search_path()
   if read_at(path,0,1) == null { return [] }
   let saved = grid_read_state(path)
-  if saved == null or typeof(saved["history"]) != "list" or len(saved["history"]) > 4 { return null }
+  if saved == null or typeof(saved["history"]) != "list" or len(saved["history"]) > 6 { return null }
   if not contains(keys(saved),"experiments") { return [] }
   let entries = saved["experiments"]
   return if grid_valid_experiments(entries,len(saved["history"])) { entries } else { null }
 }
 
 skill grid_save(history,experiments) -> Any {
-  if typeof(history) != "list" or len(history) > 4 or not grid_valid_experiments(experiments,len(history)) { return false }
+  if typeof(history) != "list" or len(history) > 6 or not grid_valid_experiments(experiments,len(history)) { return false }
   let saved = {"version":1,"history":history}
   if len(experiments) > 0 { let saved = put(saved,"experiments",experiments) }
   # Never replace a readable history with one beyond the reader's limit.
@@ -75,10 +75,18 @@ skill grid_generation(program) -> Any {
   return if program[1] == null { 1 } else { 2 }
 }
 
+# A translated program is one family across all calibrated origins.
+skill grid_known_body(roots,body) -> Any {
+  for prior in roots {
+    if prior == body or (grid_centered(prior) and grid_centered(body)) { return true }
+  }
+  return false
+}
+
 # A step links to the exact earlier body it calls. Replay that branch only
 # through verified parents. A missing source cannot erase an unrelated law.
 skill grid_checked(history) -> Any {
-  if typeof(history) != "list" or len(history) > 4 { return null }
+  if typeof(history) != "list" or len(history) > 6 { return null }
   let roots = []
   let extended = []
   let checked = []
@@ -89,7 +97,7 @@ skill grid_checked(history) -> Any {
     let body = program[0]
     let parent = null
     if program[1] == null {
-      if len(roots) >= 2 or contains(roots,body) { continue }
+      if len(roots) >= 3 or grid_known_body(roots,body) { continue }
     } else {
       if not contains(roots,body) or contains(extended,body) { continue }
       let parent = [body,null]
@@ -127,7 +135,8 @@ skill grid_check_report(record) -> Any {
   for check in record["checks"] {
     let checks = append(checks,check[0] ++ " = " ++ str(check[1]))
   }
-  return "Predicted and verified " ++ join(checks,", ") ++ "."
+  let prefix = if record["offset"] == null { "" } else { "Calibrated offset " ++ str(record["offset"]) ++ " on two rectangles. " }
+  return prefix ++ "Predicted and verified " ++ join(checks,", ") ++ "."
 }
 
 skill grid_winner(trials) -> Any {
@@ -147,7 +156,7 @@ skill grid_winner(trials) -> Any {
 # Decide the exercise from settings alone. A three-cell lesson proposes a
 # new root. A longer one challenges every learned root on the same cells.
 skill grid_propose(tool,history,limit) -> Any {
-  if len(history) >= 4 { return [null,"Both grid procedures already have a recursive step."] }
+  if len(history) >= 6 { return [null,"All three grid procedures already have a recursive step."] }
   let design = grid_training_design(tool["settings"])
   if design == null { return [null,"I need four independent examples of one supported path length."] }
   let parents = []
@@ -164,11 +173,11 @@ skill grid_propose(tool,history,limit) -> Any {
   let program = trial[0]["program"]
   for entry in history {
     let p = entry["program"]
-    if p[0] == program[0] and grid_generation(p) == grid_generation(program) {
-      return [null,"I already have this grid procedure."]
+    if grid_known_body([p[0]],program[0]) and grid_generation(p) == grid_generation(program) {
+      return [null,"I already have this grid procedure.","duplicate"]
     }
   }
-  if program[1] == null and len(grid_available(history)) >= 2 { return [null,"Both grid families are occupied."] }
+  if program[1] == null and len(grid_available(history)) >= 3 { return [null,"All three grid families are occupied."] }
   if program[1] != null and not contains(parents,[grid_unroll(program,3),null]) {
     return [null,"I cannot retain the parent procedure."]
   }
@@ -280,7 +289,7 @@ skill grid_prediction(tool,history,key) -> Any {
 # A batch such as a schedule can replay its evidence once and use the
 # same immutable verified record for every candidate assignment.
 skill grid_estimate(tool,record,key) -> Any {
-  let program = record["program"]
+  let program = grid_effective(record)
   let generation = grid_generation(program)
   let values = record["observed"]
   if values[key] != null { return ["Measured " ++ str(values[key]) ++ " " ++ tool["unit"] ++ ".",tool["source"] ++ " contains " ++ key ++ ".",values[key]] }
@@ -345,7 +354,7 @@ skill grid_turn(st,text) -> Any {
     }
     if grid_checked(earlier) != earlier { return ["Removed one generation. Another lesson still needs verification.",st,false] }
     if len(grid_available(earlier)) > 1 {
-      return ["Removed the latest grid promotion. I retained " ++ str(n) ++ " verified lessons across two procedures.",st,false]
+      return ["Removed the latest grid promotion. I retained " ++ str(n) ++ " verified lessons across " ++ str(len(grid_available(earlier))) ++ " procedures.",st,false]
     }
     return ["Restored grid search generation " ++ str(n) ++ ".",st,false]
   }

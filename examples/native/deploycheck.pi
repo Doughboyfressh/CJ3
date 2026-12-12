@@ -1,0 +1,53 @@
+# Synthetic transaction driver. Requires the test runner's private work
+# directory and never loads a task file or an active profile.
+import "../../src/pi/frontierscores.pi"
+import "../../src/pi/replay.pi"
+
+skill main() -> Any {
+  if profile_active() or read_file("out/deploy-test-only") != "synthetic" {
+    return "Use the isolated deployment test runner."
+  }
+  let command = arg(1)
+  if command == "retention" {
+    let prior = {"score":[1,100,1],"tasks":{"a":true},"practice":{"x":true}}
+    let gain = {"score":[2,100,2],"tasks":{"a":true,"b":true},"practice":{"y":true,"z":true}}
+    if replay_eligible(gain,prior) { do fail("lost verified practice task") }
+    if replay_eligible(put(prior,"score",[1,100,2]),prior) { do fail("unverified practice gain") }
+    if not replay_eligible(put(gain,"practice",{"x":true,"y":true}),prior) { do fail("rejected retained gain") }
+    return "retained"
+  }
+  if command == "check" { return deployment_ready(chat_data("pi.genome")) }
+  let ticket = deployment_snapshot()
+  if ticket["error"] != null { return ticket["error"] }
+  let base = ticket["base"]
+  if command == "recover" { return ticket["record"]["phase"] }
+  if command == "busy" {
+    let h = rt_deploy_lock(chat_data("pi_deploy.lock"))
+    if h == null { do fail("cannot acquire test lock") }
+    let result = deployment_publish(ticket,put(base,"attempts",6))
+    do rt_deploy_unlock(h)
+    return result
+  }
+  if command == "late-publish" {
+    if not deployment_save_improvement(chat_data("pi.genome"),ticket["raw"],genome_text(put(base,"attempts",4))) { do fail("test improvement failed") }
+    return deployment_publish(ticket,put(base,"attempts",6))
+  }
+  if command == "publish" {
+    let message = deployment_publish(ticket,put(base,"attempts",num(arg(2))))
+    if message != null { return message }
+    return "published"
+  }
+  if command == "improve" {
+    return deployment_save_improvement(chat_data("pi.genome"),ticket["raw"],genome_text(put(base,"attempts",4)))
+  }
+  if command == "score" or command == "late" {
+    let g = frontier_settings(base,num(arg(4)))
+    if arg(5) == "override" { let g = put(g,"monotropic",1-g["monotropic"]) }
+    if command == "late" {
+      # Stand in for another worker completing a deployment during a run.
+      if deployment_publish(ticket,put(base,"attempts",6)) != null { do fail("test publication failed") }
+    }
+    return frontier_record(ticket,g,rt_sw_sha256_hex(arg(3)),15,num(arg(2)))
+  }
+  return "unknown test command"
+}

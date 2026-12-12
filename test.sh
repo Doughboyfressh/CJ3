@@ -145,6 +145,13 @@ fi
   python3 tools/test_rotas.py "$profile/chat"
   python3 tools/test_methods.py "$profile/chat" "$profile/procedurecheck"
   python3 tools/benchmark_methods.py "$profile/chat" --rounds 1 --seed 1836914662
+  out/t_g2 examples/native/deploycheck.pi "$profile/deploycheck" >/dev/null
+  python3 tools/test_deployment.py "$profile/deploycheck"
+  python3 tools/test_answer_memory.py "$profile/chat"
+  python3 tools/test_centered.py "$profile/chat" "$profile/procedurecheck"
+  python3 tools/test_joint_rotas.py "$profile/chat"
+  python3 tools/test_rota_goals.py "$profile/chat"
+  python3 tools/benchmark_autonomy.py "$profile/chat" --rounds 2 --seed 1836914662
   out/t_g2 examples/native/discoverynight.pi "$profile/discoverynight" >/dev/null
   python3 tools/test_discovery_night.py "$profile/chat" "$profile/discoverynight"
   out/t_g2 examples/native/memorycheck.pi "$profile/memorycheck" >/dev/null

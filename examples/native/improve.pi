@@ -40,6 +40,8 @@ skill main() -> Any {
   let rounds = 12
   if arg(2) != null { let rounds = num(arg(2)) }
   if rounds < 1 { return "No rounds requested. Genome unchanged." }
+  let blocked = deployment_ready(path)
+  if blocked != null { return blocked }
   let original = read_file(path)
   let start = genome_of(original)
   let history = path ++ ".improve"
@@ -56,7 +58,8 @@ skill main() -> Any {
   if mu == null { return "All single-setting alternatives tested. Genome unchanged." }
 
   let val = split_unseen(false) ++ own_exam(5)
-  let bs = evaluate(best, val)
+  let baseline = judge_evidence(best, val)
+  let bs = baseline["score"]
   do print("Pi starts from:  " ++ join(split(genome_text(start), "\n"), ", "))
   do print("validation: " ++ str(bs[0]) ++ " of " ++ str(len(val)) ++ " never-practised tasks, effort " ++ str(bs[1]) ++ ", practice learned " ++ str(bs[2]))
   do print("  triggers: " ++ trigger_text(bs[3]))
@@ -64,15 +67,18 @@ skill main() -> Any {
   for round in range(1, rounds + 1) {
     if round > 1 { let mu = improve_next(best, cursor, tried) }
     if mu == null { break }
-    let sc = evaluate(mu[0], val)
+    let candidate = judge_evidence(mu[0], val)
+    let sc = candidate["score"]
     let cursor = mu[2]
     let tried = put(tried, mu[3], true)
     let line = "validation: round " ++ str(round) ++ ": " ++ mu[1] ++ " -> " ++ str(sc[0]) ++ " of " ++ str(len(val)) ++ ", effort " ++ str(sc[1]) ++ ", practice learned " ++ str(sc[2])
-    if judge_beats(sc, bs) {
+    if judge_improves(candidate, baseline) {
       let best = mu[0]
-      let bs = sc
+      let baseline = candidate
       let kept = kept + 1
       let line = line ++ "   KEPT"
+    } else if not judge_retains(candidate, baseline) {
+      let line = line ++ "   rejected (lost a validation or verified practice task)"
     } else {
       let line = line ++ "   rejected"
     }
@@ -85,16 +91,20 @@ skill main() -> Any {
   let passed = false
   if kept > 0 {
     let locked = split_unseen(true)
-    let t0 = evaluate(start, locked)
-    let t1 = evaluate(best, locked)
+    let previous = judge_evidence(start, locked)
+    let proposed = judge_evidence(best, locked)
+    let t0 = previous["score"]
+    let t1 = proposed["score"]
     do print("LOCKED TEST (" ++ str(len(locked)) ++ " never-practised tasks, never used in selection):")
     do print("  starting genome: " ++ str(t0[0]) ++ " solved, effort " ++ str(t0[1]) ++ ", practice learned " ++ str(t0[2]))
     do print("  proposed genome: " ++ str(t1[0]) ++ " solved, effort " ++ str(t1[1]) ++ ", practice learned " ++ str(t1[2]))
-    let passed = t1[0] >= t0[0]
+    let passed = judge_retains(proposed, previous)
   }
 
   # A long-running worker must not overwrite a newer search or champion.
   # Record completed trials first. Each file is staged, verified and renamed.
+  let blocked = deployment_ready(path)
+  if blocked != null { return blocked }
   if read_file(path) != original or read_file(history) != prior {
     return "The genome or improvement history changed during evaluation. Discarded this run."
   }
@@ -102,8 +112,8 @@ skill main() -> Any {
     return "Could not save improvement history. Genome unchanged."
   }
   if kept == 0 { return "Validation kept 0 changes. Genome unchanged." }
-  if not passed { return "NOT DEPLOYED. The proposed genome solved fewer final tasks. Genome unchanged." }
+  if not passed { return "NOT DEPLOYED. The proposed genome lost a final or verified practice task. Genome unchanged." }
   if read_file(path) != original { return "The genome changed during evaluation. Discarded this proposal." }
-  if not memory_save(path, genome_text(best)) { return "Could not publish the improved genome. Genome unchanged." }
+  if not deployment_save_improvement(path, original, genome_text(best)) { return "Could not publish the improved genome. Genome unchanged." }
   return "deployed: Pi kept " ++ str(kept) ++ " changes in " ++ path ++ "."
 }

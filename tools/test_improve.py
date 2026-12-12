@@ -43,6 +43,18 @@ class Improve(unittest.TestCase):
         return subprocess.run([IMPROVE, path, str(rounds)], cwd=self.root,
                               text=True, capture_output=True, timeout=45, check=check)
 
+    def test_per_task_validation_final_and_verified_practice_gates(self):
+        helper = self.root / "out" / ("improvecheck.exe" if os.name == "nt" else "improvecheck")
+        build = subprocess.run([PIC, "examples/native/improvecheck.pi", helper], cwd=ROOT,
+                               text=True, capture_output=True, timeout=120)
+        self.assertTrue(build.returncode == 0 and helper.is_file(), build.stdout + build.stderr)
+        run = subprocess.run([helper], cwd=self.root, text=True, capture_output=True, timeout=45)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("improvecheck PASS", run.stdout)
+        self.assertNotIn("LOCKED TEST", run.stdout)
+        self.assertFalse(self.history.exists())
+        self.assertEqual(self.genome.read_bytes(), SHORT.encode())
+
     def test_chat_advances_and_checkpoint_replays_next_proposal(self):
         for name in ("examples", "src", "tools"):
             link_or_copy(ROOT / name, self.root / name)
@@ -81,6 +93,19 @@ class Improve(unittest.TestCase):
         self.assertIn("round 1: dreams 0 -> 2", result.stdout)
         self.assertNotIn("round 1: nightwords 2 -> 3", result.stdout)
 
+    def test_more_practice_solves_cannot_replace_earlier_successes(self):
+        # Interleaving domains solves five practice tasks instead of three,
+        # but loses two of the number tasks. The aggregate rule would win.
+        original = WINNER.replace("attempts 4", "attempts 5").encode()
+        self.genome.write_bytes(original)
+        result = self.worker(self.genome, 8)
+        baseline = re.search(r"validation: (\d+ of \d+).*practice learned 3\n", result.stdout)
+        self.assertIsNotNone(baseline, result.stdout)
+        self.assertRegex(result.stdout, rf"monotropic 1 -> 0 -> {baseline[1]}.*practice learned 5 +rejected \(lost")
+        self.assertNotIn("LOCKED TEST", result.stdout)
+        self.assertNotIn("deployed:", result.stdout)
+        self.assertEqual(self.genome.read_bytes(), original)
+
     def test_explicit_genome_deploys_only_the_winning_change(self):
         custom = self.root / "out" / "custom.genome"
         custom.write_text(WINNER)
@@ -104,6 +129,21 @@ class Improve(unittest.TestCase):
         self.assertIn("state digest mismatch", result.stdout + result.stderr)
         self.assertEqual(self.genome.read_text(), WINNER)
         self.assertEqual(self.history.read_bytes(), b"pi-state-1\ncorrupt\n[0]")
+
+    def test_profile_aliases_respect_unreadable_deployment_evidence(self):
+        marker = self.profile / "pi_deploy.txt"
+        marker.write_bytes(b"broken")
+        for path in (self.genome, "./.pi-profile/pi.genome"):
+            result = self.worker(path)
+            self.assertIn("Cannot verify the deployment record", result.stdout)
+            self.assertNotIn("validation:", result.stdout)
+            self.assertFalse(self.history.exists())
+        custom = self.root / "out" / "pi.genome"
+        custom.write_bytes(SHORT.encode())
+        self.assertIn("validation: round 1:", self.worker(custom).stdout)
+        self.assertTrue(custom.with_suffix(".genome.improve").is_file())
+        self.assertEqual(self.genome.read_bytes(), SHORT.encode())
+        self.assertEqual(marker.read_bytes(), b"broken")
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux file name limit")
     def test_failed_history_write_blocks_deployment(self):

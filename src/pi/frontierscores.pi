@@ -1,0 +1,89 @@
+# Only the frontier evaluator calls these skills. The dream never opens
+# the evaluation suite or reads its results to choose a candidate.
+import "deployment.pi"
+import "judge.pi"
+
+# The frontier always runs two lives with retrieval. Record what ran,
+# including its evaluation duration, alongside the exact profile identity.
+skill frontier_settings(base,days) -> Any {
+  return put(put(base,"days",days),"retrieval",1)
+}
+
+# A score is comparable only under the same protocol and suite. No
+# examples, names, solution trees or individual answers enter this log.
+skill frontier_score(base,g,suite,total,solved) -> Any {
+  return {"version":2,"solver":crep_version(),"profile":base,"evaluated":g,"suite":suite,"total":total,"solved":solved}
+}
+
+skill frontier_previous(lines,base,days,suite,total) -> Any {
+  # A previous evaluation under another setup cannot spend a pending
+  # verdict. Keep it open until the same experiment is run again.
+  let other = null
+  for line in reverse(lines) {
+    if line == "" { continue }
+    let record = deployment_read(line)
+    if record == null or record["solver"] != crep_version() or json_canon(record["profile"]) != json_canon(base) { continue }
+    let g = record["evaluated"]
+    if typeof(g) != "map" or typeof(g["days"]) != "int" or g["days"] < 1 or json_canon(g) != json_canon(frontier_settings(base,g["days"])) { continue }
+    let n = record["solved"]
+    if not deployment_digest(record["suite"]) or typeof(record["total"]) != "int" or record["total"] < 1 or typeof(n) != "int" or n < 0 or n > record["total"] { continue }
+    if record["suite"] == suite and record["total"] == total and g["days"] == days { return record }
+    let other = -1
+  }
+  return other
+}
+
+skill frontier_record_locked(ticket,g,suite,total,solved) -> Any {
+  if not deployment_current(ticket) { return "Stale frontier result discarded. The policy or deployment changed." }
+  let base = ticket["base"]
+  let days = g["days"]
+  if typeof(days) != "int" or days < 1 or json_canon(frontier_settings(base,days)) != json_canon(g) {
+    return "Experimental settings differ from the profile. No deployment verdict."
+  }
+  if not deployment_digest(suite) or typeof(total) != "int" or total < 1 or typeof(solved) != "int" or solved < 0 or solved > total {
+    return "Invalid evaluation. No deployment verdict."
+  }
+  let path = chat_data("pi_locked.txt")
+  let text = read_file(path)
+  if text == null { let text = "" }
+  if text != "" and slice(text,len(text)-1,len(text)) != "\n" { let text = text ++ "\n" }
+  let row = frontier_score(base,g,suite,total,solved)
+  if not memory_save(path,text ++ deployment_frame(json_canon(row)) ++ "\n") {
+    return "Could not record the frontier score. No deployment verdict."
+  }
+  let record = ticket["record"]
+  if record["phase"] != "pending" { return "Frontier score recorded." }
+  if genome_text(record["winner"]) != genome_text(base) or read_file(chat_data("pi.genome.prev")) != genome_text(record["prev"]) {
+    return "Cannot verify the replay winner and backup. No deployment verdict."
+  }
+  let prior = frontier_previous(split(text,"\n"),record["prev"],days,suite,total)
+  if prior == -1 { return "Previous score uses a different suite or duration. Deployment still pending." }
+  if prior == null {
+    if not deployment_mark(record,"unverified") { return "Could not save the unverified verdict. Deployment still pending." }
+    return "No comparable previous score. The replay winner remains active without a verified comparison."
+  }
+  # Receipts can be joined to exact score rows by digest. The shared
+  # deployment marker never carries evaluation scores into a dream.
+  let old = prior["solved"]
+  let evidence = put(put(record,"prior_digest",rt_sw_sha256_hex(json_canon(prior))),"winner_digest",rt_sw_sha256_hex(json_canon(row)))
+  if solved >= old {
+    if not deployment_mark(evidence,"accepted") { return "Could not save the verdict. Deployment still pending." }
+    return "ACCEPTED. The replay winner retained the previous total (" ++ str(solved) ++ " vs " ++ str(old) ++ ")."
+  }
+  # The intent must reach disk before touching the genome. A restart can
+  # finish the same verified reversion without a second evaluation.
+  let intent = put(evidence,"phase","reverting")
+  if not deployment_mark(intent,"reverting") { return "Could not persist the reversion. Deployment still pending." }
+  let issue = deployment_recover(intent,read_file(chat_data("pi.genome")))
+  if issue != null { return issue }
+  if read_file(chat_data("pi.genome")) != genome_text(record["prev"]) { return "The active policy changed. Could not verify reversion." }
+  return "REVERTED. Frontier score fell from " ++ str(old) ++ " to " ++ str(solved) ++ ". Restored the previous genome."
+}
+
+skill frontier_record(ticket,g,suite,total,solved) -> Any {
+  let h = rt_deploy_lock(chat_data("pi_deploy.lock"))
+  if h == null { return "Deployment lock unavailable. No deployment verdict." }
+  let result = frontier_record_locked(ticket,g,suite,total,solved)
+  do rt_deploy_unlock(h)
+  return result
+}

@@ -24,11 +24,11 @@ candidates must pass the new task's evidence and independent verifier.
 | 1. Evolving neurons | Curve, planning, math and stock checks can learn a hidden function or a selector across three feedback sources, including a recurrent connection. Each input must improve held-out predictions. | General neuron function/rule/connection invention is unproven. Adaptive routing retains its session trial. |
 | 2. Expandable mathematics | Pi can reuse polynomial outputs, learn thresholds and discover repeating coordinates. A second task can reuse a coordinate with different outputs. | Two integer inputs, polynomial degree up to three and periods from two to eight. New cycles need distinct outputs for each position. |
 | 3. Executable knowledge | Pi can combine results or pass one learned result into either input of another skill. Chat, nightly learning and memory restore check both sources. Supported nightly words return to chat as candidates. | Up to four levels of named calls on two integer inputs. Sequences require examples of the combined task. |
-| 4. Autonomous curiosity | Pi can complete a lesson before a question arrives. Before sleep it chooses a topic, separates competing rules or challenges a saved prediction. | One local simulated pair table per experiment, at most eight readings. No experiments run while Pi is closed. |
+| 4. Autonomous curiosity | A [scheduling request](#learning-from-a-scheduling-request) can trigger an experiment and retry. Before sleep it chooses a topic, separates competing rules or challenges a saved prediction. | Before sleep, one local pair table with at most eight new readings. No experiments run while Pi is closed. |
 | 5. Internal universe | Pi can compare several decisions under a shared budget, adapt later choices to observed results and replan after a real example. Chat also simulates changes to inputs and intermediate results. | A two-input rule, one integer state, up to six steps and 8,192 simulated model steps. Results depend on the available models and the assumed feedback from one step to the next. |
 | 6. Algorithm invention | Pi can synthesize inverses, a two-row solver, a decision program for competing rates and measurement procedures for directed transitions. It can [learn a rewrite](#learning-a-transition-grammar) that generates new measurement procedures. | The transition model, representation and tests are supplied. The two rates share a pair of features and always return the lower or always the higher value. |
 | 7. Recursive self-improvement | A solver can add a feature to its inputs or learn how to pass part of a problem to its predecessor. A verified three-rate lesson can teach the next solver to recover four competing rates. Pi can also [extend a transition search procedure](#evolving-a-transition-search-procedure) from its own unresolved terms. | Each rate family can add two levels. Transition procedures have at most three cancellation instructions. [Sparse tables](#learning-to-complete-sparse-tables) support one recursive extension. Admission rules and evaluators remain fixed. |
-| 8. Unified cognition | Chat, inventory and action planning share verified programs. Pi can learn history-dependent charges, transfer a program to another device, check the effect and resume after restart. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
+| 8. Unified cognition | Chat, inventory and action planning share verified programs. Pi can jointly optimize worker assignments and job order using learned durations and history-dependent setup charges. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
 
 These are bounded engineering mechanisms. The eight research goals are not
 marked complete. General or superhuman intelligence is not established.
@@ -1333,8 +1333,8 @@ reserved predictions. An incomplete sweep, disagreement or failed
 prediction prevents publication. Native execution requires exact integer
 division and a bounded result. Mind independently checks the expression.
 
-A new study fits no coefficients. It predicts every non-tree reading
-before measuring any of them. [Chat](src/pi/gridresearch.pi) replays
+An unshifted study fits no coefficients. It predicts every non-tree
+reading before measuring any of them. [Chat](src/pi/gridresearch.pi) replays
 lesson and study records against current source identities. Predictions
 check all shortest paths within the limits of 256 paths and 8,192
 partial proposals. Competing reversible rules that fit the component
@@ -1372,7 +1372,7 @@ edge. The learner receives paths of numbers without an arithmetic
 family label. It has to infer which arithmetic, if any, fits each table.
 
 - **Memory.** The [history](src/pi/gridresearch.pi) accepts the earlier
-  version-one format and holds two distinct three-input programs, each
+  version-one format and holds three distinct three-input programs, each
   with one optional refinement. A refinement calls its own verified
   parent. Failed replay isolates that branch. Studies retain their exact
   program across unrelated promotions.
@@ -1401,8 +1401,8 @@ family label. It has to infer which arithmetic, if any, fits each table.
   measured assignment looks attractive, because an unknown pair might
   improve it.
 
-The [paired benchmark](tools/benchmark_methods.py) teaches both arithmetic
-families in one profile. It gives the experimental copy two seven-cell
+The [paired benchmark](tools/benchmark_methods.py) teaches additive and
+multiplicative arithmetic in one profile. It gives the experimental copy two seven-cell
 rota lessons and two separate five-cell grids for admission. Only then
 does it generate fresh questions for both frozen profiles. Each schedule
 has seven workers and three jobs. Python scores all 210 assignments using
@@ -1410,7 +1410,7 @@ hidden factors and accepts every tied optimum. No optimal pair is listed
 in the rota. Grid questions use distances 3, 5, 7 and 9.
 
 ```sh
-python3 tools/benchmark_methods.py out/chat --rounds 12 --seed 279151328
+python3 tools/benchmark_methods.py out/chat --rounds 12 --seed 279151328 --fixed-control out/t_g2
 ```
 
 | Fresh cases across both families | Before rota lessons | After rota lessons |
@@ -1420,14 +1420,113 @@ python3 tools/benchmark_methods.py out/chat --rounds 12 --seed 279151328
 | Disconnected pairs declined | 48/48 | 48/48 |
 | Incorrect answers | 0 | 0 |
 
+The optional control builds a temporary native chat restricted to the
+first reduction, combining the first three cells in order. It still
+learns the parent law and must pass fitting, proof and independent
+checks. The fixed step matched the 18-candidate search on all counts,
+including 96 estimates and 24 schedules. This experiment demonstrates
+the value of longer paths. It leaves the benefit of searching for the
+step unresolved.
+
 The gains are on synthetic additive and multiplicative data with a
 shared two-role structure. Both adapters, the scheduling objective
 and the optimizer are supplied. The experiment tests transfer of
 learned arithmetic and reduction steps within that structure. It
 does not establish general learning across arbitrary domains.
 
+### Learning from a scheduling request
+
+The [goal handler](src/pi/rotagoal.pi) can choose independent lessons,
+check a proposed method, study the requested rota, gather setup readings
+and retry the original job list within one turn. The [chat guide](docs/chat.md#learning-across-tables-and-schedules)
+covers explicit research, automatic first use, restart and cancellation.
+The request and its source digest can survive a failed attempt. A renamed
+copy with the same worker and job pairs is excluded from the experiment.
+The selection limit is 32 distinct candidate settings lists, with up to
+six lessons and six tests. This is a bounded heuristic and can miss a
+useful lesson in a large collection.
+
+**Fixed-fee arithmetic.** If ordinary synthesis finds no reversible law,
+Pi can try a translated version of the same 192 expressions. For a
+three-cell path `x, y, z` with measured fourth cell `v`, the supplied
+calibration model is `(x-k)(z-k) = (y-k)(v-k)`. Two distinct informative
+rectangles must identify the same nonzero integer offset within ±1,000,000.
+The learner must still find a unique arithmetic rule and verify its
+reserved predictions. On a new table the first two three-cell exercises
+calibrate a local offset. At least two other exercises remain for checks.
+The original programs forecast all cells before calibration. Only the
+translated program uses the calibration values. The [tests](tools/test_centered.py)
+cover both signs, different offsets, longer paths, ambiguity, stale lessons
+and tampered evidence. The translation model is supplied by the developer.
+
+**Joint decision.** The [scheduler](src/pi/rotas.pi) enumerates up to
+24 job orders. For each position it adds the receiving worker's marginal
+setup time to each possible labor cost. It finds the minimum assignment
+for each order with a subset dynamic program. This assumes the setup
+meter depends on the job sequence and current worker. It cannot model
+arbitrary dependencies on earlier worker identities. In the [demo](examples/autonomy.in)
+the best of 1,260 order and worker combinations costs 87 minutes. Restricting
+the search to minimum-labor assignments raises the best total to 114.
+
+**Paired evaluation.** The [generator](tools/benchmark_autonomy.py)
+draws new tables, names, setup costs and device fees for each case.
+Both profiles see identical files and use the same native optimizer.
+The parent learns the two ordinary rules with explicit commands. The
+other profile gets one `Solve rota` request. Every missing duration has
+a three-cell path, so this comparison isolates the new arithmetic from
+recursive reduction. Python checks each result against all assignments
+and orders using hidden factors and transitions. The quoted times are
+from one Linux run during testing and include native process startup.
+
+```sh
+python3 tools/benchmark_autonomy.py out/chat --rounds 12 --seed 279151328
+```
+
+| Family, 12 cases each | Parent optimum | Solve optimum | Declined, parent / Solve | Retained readings, parent / Solve | Seconds, parent / Solve |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sum | 12 | 12 | 0 / 0 | 1,138 / 1,330 | 1.33 / 2.12 |
+| Product | 12 | 12 | 0 / 0 | 1,134 / 1,326 | 1.36 / 1.66 |
+| Product with a fixed fee | 0 | 12 | 12 / 0 | 384 / 1,326 | 0.42 / 1.80 |
+| Ambiguous | — | — | 12 / 12 | 384 / 576 | 0.43 / 0.36 |
+| Inconsistent core | — | — | 12 / 12 | 384 / 576 | 0.40 / 0.30 |
+| Visible worker exception | — | — | 12 / 12 | 384 / 576 | 0.38 / 0.42 |
+| Inconsistent setup | — | — | 12 / 12 | 960 / 1,152 | 1.08 / 1.03 |
+
+There were zero wrong answers and zero lost successes. Both arms have
+the same per-device limits. The automatic run retained 6,862 distinct
+readings versus 4,768 and referenced 2,268 extra validation cells by
+digest. Counts omit repeated reads and discarded observations. Time to
+first decision totaled 7.69 seconds versus 5.42 across 84 versus 383
+launches. These workflows perform different amounts of work.
+
+Against the best sequence for any minimum-labor assignment, joint
+planning won 27 times and tied nine times. Totals were 15,814 and
+19,752 synthetic minutes respectively. The benchmark uses four workers
+and two or three jobs. The [joint tests](tools/test_joint_rotas.py) also
+exercise eight workers and four jobs. All optima depend on the simulated
+laws. An exception confined to an unobserved pair can be undetectable.
+
 ### Replay, evidence and checkpoint integrity
 
+- Chat saves the result, proof and eligible word correction together.
+  A failed calculation clears that answer. Managed restart and rollback
+  preserve their association. Older unlinked fields are discarded.
+  [Regression tests](tools/test_answer_memory.py) check the journal bytes.
+- [Ordinary improvement](src/pi/judge.pi) and replay must retain prior
+  individual validation and verified practice successes. A held-back
+  comparison can veto an ordinary promotion. [Replay publication](src/pi/deployment.pi)
+  records both policies and a generation, verifies the backup and makes
+  the candidate visible last. Cooperating writers serialize changes.
+  The [frontier check](src/pi/frontierscores.pi) ties an aggregate score
+  to the solver, profile, effective settings, duration, suite digest and
+  count. A comparable decline restores the previous policy only while the
+  same winner is active. Missing evidence cannot certify a win.
+  [Synthetic tests](tools/test_deployment.py) include a 9-to-7 regression,
+  interrupted writes, stale results and a second promotion. This tests
+  process interruption. Power-loss durability has not been demonstrated.
+- A meter rechecks every recorded observation against the active source.
+  A transition procedure can roll back past a missing final teacher when
+  the history checksum and structure are intact.
 - Ordinary improvement records effective policy keys and a cursor next
   to the genome. Replay checks the search settings of each recorded
   attempt. Both dream drivers cache validation separately from practice

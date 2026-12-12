@@ -96,10 +96,62 @@ skill chat_saved_probe() -> Any {
   return null
 }
 
+# Handlers publish these fields during one turn. Consume them together so a
+# new answer can never inherit the previous calculation or correction target.
+skill chat_clear_output(st) -> Any {
+  for key in ["program_result","number_reason","argument_reason","evidence_reason","last_prediction"] {
+    if st[key] != null { let st = put(st,key,null) }
+  }
+  return st
+}
+
+skill chat_record_answer(turn) -> Any {
+  let st = turn[1]
+  let result = st["program_result"]
+  let reason = st["number_reason"]
+  let numeric = reason != null
+  if st["argument_reason"] != null { let reason = st["argument_reason"] }
+  if st["evidence_reason"] != null { let reason = st["evidence_reason"] }
+  # Grid predictions, schedules and other numeric answers supply a proof
+  # with their reply. A refusal supplies neither a result nor a proof.
+  if result == null and reason != null { let result = turn[0] }
+  let answer = null
+  if result != null {
+    let answer = {"result":result,"reason":reason,"numeric":numeric,"lesson":st["last_prediction"]}
+  }
+  return [turn[0],put(chat_clear_output(st),"current_answer",answer),turn[2]]
+}
+
 skill chat_handle(st,line) -> Any {
   let text = lower(trim(line))
   if ends(text,".") or ends(text,"?") { let text = trim(slice(text,0,len(text)-1)) }
   let st = neuron_start(st)
+  if text == "" { return ["",st,false] }
+  let current = st["current_answer"]
+  if text == "remember that result" {
+    if current == null { return ["Run a program or ask for a result first.",st,false] }
+    return [note_command(true,current["result"]),st,false]
+  }
+  let why_number = text == "how did you get that number"
+  if why_number or contains(["why","why will that work","why does that work","how did you get that"],text) {
+    if current != null and current["reason"] != null and (not why_number or current["numeric"]) {
+      return [current["reason"],st,false]
+    }
+    if why_number { return ["Which calculation do you mean?",st,false] }
+    return ["Which result do you mean?",st,false]
+  }
+  for prefix in ["no, it should be ", "it should be ", "the correct answer is "] {
+    if slice(text,0,len(prefix)) != prefix { continue }
+    let prediction = current["lesson"]
+    if prediction == null { return ["Which result? Give the word, inputs, and corrected answer.",st,false] }
+    let answer = trim(slice(text,len(prefix),len(text)))
+    if hm_number(answer) == null { return ["Give a whole-number correction.",st,false] }
+    return chat_record_answer(chat_word_turn(st,["teach",prediction[0],prediction[1],answer],null))
+  }
+  return chat_record_answer(chat_dispatch(st,line,text))
+}
+
+skill chat_dispatch(st,line,text) -> Any {
   let methods = method_turn(st,text)
   if methods != null { return methods }
   let grid = grid_turn(st,text)
@@ -146,30 +198,9 @@ skill chat_handle(st,line) -> Any {
     if len(questions) == 0 { return ["There is no pending goal observation.",st,false] }
     return [join(questions,"\n"),put(st,"stock_await_number",id != null and len(questions) == 1),false]
   }
-  let why_number = text == "how did you get that number"
-  let why_either = contains(["why","why will that work","why does that work","how did you get that"],text)
-  if why_number or why_either {
-    if not why_number and st["evidence_reason"] != null { return [st["evidence_reason"],st,false] }
-    if not why_number and st["argument_reason"] != null { return [st["argument_reason"],st,false] }
-    if st["number_reason"] != null { return [st["number_reason"],st,false] }
-    if why_number { return ["Which calculation do you mean?",st,false] }
-    if st["planning"] != null { return [chat_plan_reason(st),st,false] }
-  }
-  if text != "" { let st = put(st,"number_reason",null) }
-  let st = put(put(st,"argument_reason",null),"evidence_reason",null)
   let argument = chat_argument(st,text)
   if argument != null { return argument }
   let request = chat_lesson(text)
-  for prefix in ["no, it should be ", "it should be ", "the correct answer is "] {
-    if slice(text,0,len(prefix)) != prefix { continue }
-    let prediction = st["last_prediction"]
-    if prediction == null { return ["Which result? Give the word, inputs, and corrected answer.",st,false] }
-    let answer = trim(slice(text,len(prefix),len(text)))
-    if hm_number(answer) == null { return ["Give a whole-number correction.",st,false] }
-    let request = ["teach",prediction[0],prediction[1],answer]
-    break
-  }
-  if text != "" { let st = put(st,"last_prediction",null) }
   if text == "neuron evolution" { return [neuron_report(st),st,false] }
   if text == "neuron trial on" or text == "neuron trial off" {
     if st["neuron_slot"] < 0 { return ["Shared unit unavailable: Softwell SSD is full.",st,false] }
@@ -207,14 +238,15 @@ skill chat_handle(st,line) -> Any {
   if text == "what can you do" {
     return ["Teach me facts, list or grid operations, language examples, or numeric curves. Numeric examples can also teach compound and conditional programs; I ask when candidates disagree and reuse verified discoveries after restart. Assign output units with 'use pack to estimate parcels' and inspect 'learned quantities'. I can also investigate local tables after examples or before sleep. Try 'compare futures: grow 2 buds with 1 to 4 drops | 2 steps | budget 5 | maximize' to plan with a learned rule. Try 'Study costs for cargo lift' or 'Please raise the platform | minimize joules | 2 steps' to learn from a sequence meter. Add '| minimize joules | 2 steps | EVENT = INPUTS' with one entry per control to compare action costs on a bench. Say 'curiosity status', 'curiosity off' or 'curiosity on'. Say 'cognition status', 'imagine: QUESTION | set @a = 2', 'compare models: QUESTION', 'last experiment' or 'rollback cognition' to inspect that learning. 'Search procedures' shows generated inverse routines; 'rollback search' restores their earlier discovery and replay checkpoint while retaining observations. When started through ./pi, 'checkpoint Pi' saves a rollback point for the whole profile, 'rollback Pi' restores it, and 'checkpoint status' reports the saved state. Ask me to remember or recall a note, research a question, read the screen, plan a goal from observations, or compare repairs with repair task NAME. Ask 'list programs' for native programs. Say 'sleep' to run a night, 'live a day' for one day, 'improve yourself' for a genome round, 'run the frontier check', 'grow the language', 'run a population', 'check yourself', or 'check the world NAME' to probe a generated-instrument world. Ask 'what did you learn?' or 'what's running?' for the report.",st,false]
   }
-  if text == "remember that result" {
-    if st["program_result"] == null { return ["Run a program or ask for a result first.",st,false] }
-    return [note_command(true,st["program_result"]),st,false]
-  }
   let notebook = chat_note(trim(line))
   if notebook != null { return [notebook,st,false] }
   let plan = chat_goal_turn(st,trim(line))
-  if plan != null { return plan }
+  if plan != null {
+    if plan[1]["planning"] != null and plan[1]["program_result"] != null {
+      return [plan[0],put(plan[1],"evidence_reason",chat_plan_reason(plan[1])),plan[2]]
+    }
+    return plan
+  }
   let finding = chat_research(st,trim(line))
   if finding != null { return finding }
   let program = chat_program_turn(st,trim(line))
@@ -240,6 +272,11 @@ skill chat_handle(st,line) -> Any {
     let grounded = chat_grounded(st,text,line)
     return if grounded == null { fact } else { grounded }
   }
+  return chat_word_turn(st,request,target)
+}
+
+skill chat_word_turn(st,request,target) -> Any {
+  let pending = st["lesson_probe"]
   let ws = request[1]
   let xs = request[2]
   let command = request[0]
@@ -265,19 +302,27 @@ skill chat_handle(st,line) -> Any {
       let reason = "The learned rule " ++ show(law[0]) ++ " maps " ++ hm_csv(xs) ++ " to " ++ hm_csv(values) ++ ". Their " ++ ws[0] ++ " is " ++ r[0] ++ "."
       let reply = reply ++ ". I applied " ++ show(law[0]) ++ " to each input, then took the " ++ ws[0] ++ " of " ++ hm_csv(values) ++ "."
     } else {
+      let reduced = sev(hm_reduce(ws[0],V("x")),null,xs,null,[])
+      let reason = "The " ++ ws[0] ++ " of " ++ hm_csv(xs) ++ " is " ++ str(reduced) ++ ". Applying " ++ show(law[0]) ++ " gives " ++ r[0] ++ "."
       let reply = reply ++ ". I took the " ++ ws[0] ++ " first, then applied " ++ show(law[0]) ++ "."
     }
     let st = put(st,"number_reason",reason)
   }
   let last = null
-  if command == "use" and hm_number(r[0]) != null { let last = [ws,xs] }
+  if command == "use" and hm_number(r[0]) != null {
+    let last = [ws,xs]
+    let st = put(st,"program_result",reply)
+    if r[2] == null {
+      let reason = "Several rules fit the examples for " ++ ws[1] ++ ". They agree on the " ++ ws[0] ++ " for " ++ hm_csv(xs) ++ " and give " ++ reply ++ "."
+      let st = put(st,"number_reason",reason)
+    }
+  }
   let st = put(st,"last_prediction",last)
   return [reply,put(st,"lesson_probe",next),false]
 }
 
 # One chat turn: collect finished background jobs first, then handle the line.
 # The job notices come first so the user sees what finished before the answer.
-# chat_ask keeps calling chat_handle directly (one turn, no jobs in memory).
 skill chat_respond(st, line) -> Any {
   let polled = chat_poll(st)
   let st = polled[1]
@@ -343,7 +388,10 @@ skill chat_apply(st,text) -> Any {
     return ["Give a list of integers, for example 4,9,1.",st,false]
   }
   let result = ht_command(domain,path,"use",join(steps,", then "),raw,null)
-  if slice(result,0,1) == "[" { let st = put(st,"transform_request",[domain,steps,raw]) }
+  if slice(result,0,1) == "[" {
+    let st = put(st,"transform_request",[domain,steps,raw])
+    let st = put(st,"program_result",result)
+  }
   return [result,st,false]
 }
 
@@ -382,7 +430,7 @@ skill chat_grounded(st,text,line) -> Any {
       if names == null { let names = phrase }
       let action = chat_apply(st,"apply " ++ lower(names) ++ " to " ++ raw)
       if action != null {
-        if slice(action[0],0,1) == "[" { return [action[0],put(action[1],"program_result",action[0]),false] }
+        if slice(action[0],0,1) == "[" { return action }
         let book = hm_load(chat_data("chat_lessons.txt"))
         if taught or (book != null and book[domain ++ ":" ++ phrase] != null) { return action }
       }

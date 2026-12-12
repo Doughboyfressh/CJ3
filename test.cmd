@@ -113,6 +113,21 @@ if errorlevel 1 (set fail=1) else (
     if errorlevel 1 set fail=1
     python tools\benchmark_methods.py out\checkpoint-chat.exe --rounds 1 --seed 1836914662
     if errorlevel 1 set fail=1
+    out\t_g2.exe examples\native\deploycheck.pi out\deploycheck.exe >nul
+    if errorlevel 1 (set fail=1) else (
+      python tools\test_deployment.py out\deploycheck.exe
+      if errorlevel 1 set fail=1
+    )
+    python tools\test_answer_memory.py out\checkpoint-chat.exe
+    if errorlevel 1 set fail=1
+    python tools\test_centered.py out\checkpoint-chat.exe out\procedurecheck.exe
+    if errorlevel 1 set fail=1
+    python tools\test_joint_rotas.py out\checkpoint-chat.exe
+    if errorlevel 1 set fail=1
+    python tools\test_rota_goals.py out\checkpoint-chat.exe
+    if errorlevel 1 set fail=1
+    python tools\benchmark_autonomy.py out\checkpoint-chat.exe --rounds 2 --seed 1836914662
+    if errorlevel 1 set fail=1
   )
   out\t_g2.exe examples\native\checkpointcheck.pi out\checkpointcheck.exe >nul
   if errorlevel 1 (set fail=1) else (

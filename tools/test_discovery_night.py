@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import sequence_lessons as seq
 import unittest
 
 CHAT = Path(sys.argv.pop(1) if len(sys.argv)>1 else "out/chat").resolve()
@@ -113,6 +114,19 @@ class DiscoveryNight(unittest.TestCase):
         self.assertEqual(report["restored_after_rebuild"],5)
         self.assertEqual(len(report["after_withdrawal"]),3)
         self.assertFalse(any(r[0].startswith(("chat:rotate","chat:sort"))
+                             for r in report["after_withdrawal"]))
+
+    def test_night_withdraws_a_sequence_when_the_first_skill_changes(self):
+        result = subprocess.run([CHAT],cwd=self.root,input="\n".join(seq.lesson())+"\n",
+                                text=True,capture_output=True,check=True,timeout=45)
+        self.assertIn("16907\n",result.stdout)
+        data = (self.profile/"demonstrations.txt").read_text()
+        report = self.run_night(replacement=data+"\nanswer|weigh 1 beams with 1 struts||99|end\n")
+        self.assertEqual(report["imported"],6)
+        self.assertEqual(report["restored_after_rebuild"],6)
+        self.assertIn("chat:invoice @a beams with @b struts",[r[0] for r in report["database"]])
+        self.assertEqual(len(report["after_withdrawal"]),4)
+        self.assertFalse(any(r[0].startswith(("chat:weigh","chat:invoice"))
                              for r in report["after_withdrawal"]))
 
     def test_alias_does_not_inflate_real_use_count(self):

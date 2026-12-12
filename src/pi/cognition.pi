@@ -240,6 +240,9 @@ skill cog_pipeline(rows,pool,lib,s) -> Any {
       }
     }
   }
+  if search[2] == "no operation" and search[1] < 8192 {
+    return sequence_search(rows,lib,search[1],8192,discovery_levels())
+  }
   return search
 }
 
@@ -543,7 +546,7 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   }
   let explain = false
   if call != null {
-    let explain = lib[frame[0]]["depth"] > 1
+    let explain = call[0] == "then" or lib[frame[0]]["depth"] > 1
     for name in call[1] { if cycle_method(lib[name]["method"]) { let explain = true } }
   }
   if explain {

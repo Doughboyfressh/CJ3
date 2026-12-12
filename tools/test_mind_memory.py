@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import sequence_lessons as seq
 import unittest
 
 CHECK=Path(sys.argv.pop(1) if len(sys.argv)>1 else "out/memorycheck").resolve()
@@ -194,6 +195,27 @@ class MindMemory(unittest.TestCase):
             self.assertEqual(self.run_check(mode,path)["memory_restored"],1)
         with (profile/"demonstrations.txt").open("a") as f:
             f.write("\nanswer|rotate 1 trays with 1 steps||0|end\n")
+        for mode,path in [("host",self.records),("softwell",image)]:
+            self.assertEqual(self.run_check(mode,path)["memory_restored"],0)
+
+    def test_sequence_requires_the_second_skill_on_both_memory_backends(self):
+        profile = self.root/".pi-profile"
+        profile.mkdir()
+        (profile/"active").write_text("1\n")
+        result = subprocess.run([CHAT],cwd=self.root,input="\n".join(seq.lesson())+"\n",
+                                text=True,capture_output=True,check=True,timeout=45)
+        self.assertIn("16907\n",result.stdout)
+        state = json.loads((profile/"cognition.txt").read_text().strip().splitlines()[-1][:-4])
+        name = seq.INVOICE.format(a="@a",b="@b")
+        entry = state["library"][name]
+        self.assertEqual(entry["call"][0],"then")
+        self.store([["chat:"+name,entry["mind"],"lists",1,1,0,0]])
+        image = self.root/"memory.swssd"
+        self.assertGreater(self.run_check("seed",self.records,image)["saved"],0)
+        for mode,path in [("host",self.records),("softwell",image)]:
+            self.assertEqual(self.run_check(mode,path)["memory_restored"],1)
+        with (profile/"demonstrations.txt").open("a") as f:
+            f.write("\nanswer|rate 1 grams with 1 struts||99|end\n")
         for mode,path in [("host",self.records),("softwell",image)]:
             self.assertEqual(self.run_check(mode,path)["memory_restored"],0)
 

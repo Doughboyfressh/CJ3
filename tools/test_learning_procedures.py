@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import sequence_lessons as seq
 import unittest
 
 CHAT = Path(sys.argv.pop(1) if len(sys.argv)>1 else "out/chat").resolve()
@@ -34,6 +35,45 @@ class LearningProcedures(unittest.TestCase):
 
     def state(self):
         return json.loads((self.profile/"cognition.txt").read_text().strip().splitlines()[-1][:-4])
+
+    def test_sequences_transfer_to_fresh_arguments_in_both_slots(self):
+        # Same two previously learned skills and five target observations
+        # in each profile. The three evaluation inputs never enter a lesson.
+        for u in (2,3,5):
+            for v in (1,2,3,4):
+                for slot in (0,1):
+                    with self.subTest(u=u,v=v,slot=slot):
+                        for file in ("cognition.txt","demonstrations.txt"):
+                            (self.profile/file).unlink(missing_ok=True)
+                        def target(a,b):
+                            w = seq.weight(a,b,u)
+                            return seq.rate(w,b,v) if slot==0 else seq.rate(a,w,v)
+                        self.chat(*seq.sources(u,v),*seq.examples(seq.INVOICE,seq.FEW,target))
+                        questions = [seq.INVOICE.format(a=a,b=b) for a,b in seq.FRESH]
+                        answers = [str(target(a,b)) for a,b in seq.FRESH]
+                        journal = self.profile/"demonstrations.txt"
+                        before = journal.read_bytes()
+                        self.assertEqual(self.chat(questions[0]),answers[0]+"\n")
+                        saved = self.state()["library"][seq.INVOICE.format(a="@a",b="@b")]
+                        self.assertEqual(saved["call"],["then",[
+                            seq.WEIGH.format(a="@a",b="@b"),
+                            seq.RATE.format(a="@a",b="@b")],0,[slot,1-slot]])
+                        self.assertLessEqual(saved["effort"],8192)
+                        self.assertEqual(self.chat(*questions[1:]).splitlines(),answers[1:])
+                        self.assertEqual(journal.read_bytes(),before)
+
+    def test_sequence_partial_search_cannot_choose_a_winner(self):
+        self.chat(*seq.sources(),*seq.examples(seq.INVOICE,seq.FEW,seq.invoice))
+        def search(cap):
+            r = subprocess.run([CHECK,"sequence",seq.INVOICE.format(a="@a",b="@b"),str(cap)],
+                               cwd=self.root,capture_output=True,text=True,check=True,timeout=45)
+            return json.loads(r.stdout)
+        # Two distinct source orders, two inner permutations, two destination
+        # slots, and two choices of which original argument to carry.
+        complete = search(16)
+        self.assertEqual(len(complete[0]),1)
+        self.assertEqual(complete[1],16)
+        self.assertEqual(search(15),[[],15,"budget exhausted"])
 
     def generations(self,n=2):
         tasks=[("pack {a} crates with {b} extras",lambda a,b:(a+b)*b),

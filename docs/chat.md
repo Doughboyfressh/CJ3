@@ -107,6 +107,10 @@ to teach both tasks, inspect the shared formula with `Learned operations`
 and try `Imagine: sort 11 crates with 7 shifts | set @position = 3` without
 changing any observations.
 
+The [invoice example](../ARCHITECTURE_PROGRESS.md#learning-a-sequence-of-operations)
+shows how Pi can learn to pass a calculated weight into a price rule.
+Ask `Why?` to see which inputs each step received.
+
 ## Simulating changes and testing explanations
 
 Continue the shipping example in the same profile.

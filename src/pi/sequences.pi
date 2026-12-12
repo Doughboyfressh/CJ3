@@ -1,0 +1,90 @@
+# ["then", [inner,outer], reverse, [slot,carry]] passes one result
+# into a named operation. Use the same argument mapping on syntax trees,
+# on measured input pairs, and on hypothetical values.
+skill sequence_first(call,xs) -> Any {
+  return if call[2] == 0 { xs } else { [xs[1],xs[0]] }
+}
+
+skill sequence_second(call,xs,value) -> Any {
+  let other = xs[call[3][1]]
+  return if call[3][0] == 0 { [value,other] } else { [other,value] }
+}
+
+# Substitute only the two input reads of the original body. Descending
+# into an inserted argument would capture its own input variables.
+skill sequence_bind(t,args) -> Any {
+  if t[0] != "op" { return t }
+  if t[1] == "head" { return args[0] }
+  if t[1] == "last" { return args[1] }
+  let children = []
+  for child in t[2] { let children = append(children,sequence_bind(child,args)) }
+  return O(t[1],children)
+}
+
+skill sequence_body(call,bodies) -> Any {
+  if typeof(call[3]) != "list" or len(call[3]) != 2 { return null }
+  for n in [call[2],call[3][0],call[3][1]] {
+    if typeof(n) != "int" or n < 0 or n > 1 { return null }
+  }
+  let xs = [HD(V("x")),O("last",[V("x")])]
+  let first = sequence_bind(bodies[0],sequence_first(call,xs))
+  let body = sequence_bind(bodies[1],sequence_second(call,xs,first))
+  # Repeated arguments can multiply the expanded size at every level.
+  if not discovery_tree_ok(body,0) or tsize(body) > 512 { return null }
+  return body
+}
+
+# Test actual calls before allocating an expanded tree. Require the
+# intermediate to vary and to affect at least one training answer.
+skill sequence_fit(call,lib,train,valid) -> Any {
+  let first = lib[call[1][0]]["tree"]
+  let second = lib[call[1][1]]["tree"]
+  let anchor = null
+  let used = false
+  for row in train {
+    let xs = row[0]
+    let value = cog_eval(first,sequence_first(call,xs),0)
+    if value == null or abs(value) > 1000000 { return null }
+    let args = sequence_second(call,xs,value)
+    if cog_eval(second,args,0) != row[1] { return null }
+    if anchor == null { let anchor = value }
+    if not used and anchor != value {
+      let baseline = cog_eval(second,sequence_second(call,xs,anchor),0)
+      if baseline != null and baseline != row[1] { let used = true }
+    }
+  }
+  if not used { return null }
+  let tree = cog_unmind(discovery_call(call,lib))
+  if tree == null or not cog_fit(tree,train) or not cog_fit(tree,valid) { return null }
+  return tree
+}
+
+# Prefer the shallowest complete tier. Each ordered pair has eight
+# argument mappings. An incomplete comparison cannot authorize a choice.
+skill sequence_search(rows,lib,used,cap,levels) -> Any {
+  if len(rows) < 5 or len(rows) > 128 { return [[],used,"insufficient data"] }
+  let names = feature_names(lib)
+  if len(names) < 2 { return [[],used,"no operation"] }
+  let train = slice(rows,0,len(rows)-2)
+  let valid = slice(rows,len(train),len(rows))
+  for depth in range(1,levels+1) {
+    let found = []
+    let calls = []
+    for first in names { for second in names {
+      if first == second or max(lib[first]["depth"],lib[second]["depth"])+1 != depth { continue }
+      for flip in [0,1] { for slot in [0,1] { for carry in [0,1] {
+        if used >= cap { return [[],used,"budget exhausted"] }
+        used += 1
+        let m = mark()
+        let call = ["then",[first,second],flip,[slot,carry]]
+        let tree = release(m,sequence_fit(call,lib,train,valid))
+        if tree == null or contains(found,tree) { continue }
+        if len(found) >= 16 { return [[],used,"too many explanations"] }
+        let found = append(found,tree)
+        let calls = append(calls,["then",[first,second],flip,[slot,carry]])
+      } } }
+    } }
+    if len(found) > 0 { return [found,used,"operation composition",calls] }
+  }
+  return [[],used,"no operation"]
+}

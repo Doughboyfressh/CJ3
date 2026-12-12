@@ -1,15 +1,35 @@
-# Simulations read already checked programs. Changed values live only in
-# this invocation. Rebind every named edge to the upstream result, including
-# a shared source used at several different depths.
-skill world_trace(lib,order,xs,forced) -> Any {
+# A named operation can run at different inputs within one calculation.
+# Trace each invocation with its actual inputs. The verified call graph
+# bounds recursion. Keep the same order for both sides of an intervention.
+skill world_trace(lib,name,xs,forced) -> Any {
+  let entry = lib[name]
+  let call = entry["call"]
+  let steps = []
   let sources = {}
-  let values = {}
-  for name in order {
-    let entry = lib[name]
-    let y = forced[name]
-    if y == null {
+  let y = forced[name]
+  if call != null {
+    let inputs = xs
+    if call[0] == "then" { let inputs = sequence_first(call,xs) }
+    for source in call[1] {
+      let part = world_trace(lib,source,inputs,forced)
+      if part == null { return null }
+      let steps = steps ++ part
+      let result = part[len(part)-1][2]
+      if call[0] == "then" {
+        if source == call[1][0] {
+          if abs(result) > 1000000 { return null }
+          let inputs = sequence_second(call,xs,result)
+        }
+      } else {
+        let sources = put(sources,source,put(lib[source],"mind",Q(result)))
+      }
+    }
+  }
+  if y == null {
+    if call != null and call[0] == "then" {
+      let y = steps[len(steps)-1][2]
+    } else {
       let body = cog_mind(entry["tree"])
-      let call = entry["call"]
       if call != null {
         let body = discovery_call(call,sources)
         if body == null { return null }
@@ -20,12 +40,10 @@ skill world_trace(lib,order,xs,forced) -> Any {
       }
       let y = cog_eval(cog_unmind(body),xs,0)
       if y == null or sev(body,null,xs,null,[]) != y { return null }
-      if len(keys(forced)) == 0 and cog_eval(entry["tree"],xs,0) != y { return null }
     }
-    let values = put(values,name,y)
-    let sources = put(sources,name,put(entry,"mind",Q(y)))
+    if len(keys(forced)) == 0 and cog_eval(entry["tree"],xs,0) != y { return null }
   }
-  return values
+  return append(steps,[name,xs,y])
 }
 
 # An exact pattern or an unambiguous leading word identifies an upstream
@@ -53,9 +71,10 @@ skill world_imagine(prompt) -> Any {
   if lib[goal] == null { return "I need a verified program for that question before simulating it." }
   let order = if lib[goal]["call"] == null { [goal] } else { discovery_ancestry(lib,goal) }
   let limit = "I cannot simulate these inputs within the program's limits."
-  let base = world_trace(lib,order,xs,{})
+  let base = world_trace(lib,goal,xs,{})
   if base == null { return limit }
-  if len(parts) == 1 { return "Simulated prediction: " ++ str(base[goal]) ++ ". This is not an observation." }
+  let original = base[len(base)-1][2]
+  if len(parts) == 1 { return "Simulated prediction: " ++ str(original) ++ ". This is not an observation." }
   if len(parts) > 5 { return "I can simulate up to four changes at once." }
   let changes = {}
   for part in slice(parts,1,len(parts)) {
@@ -84,7 +103,7 @@ skill world_imagine(prompt) -> Any {
     if y != table[position] { return limit }
     let changes = put(changes,goal,y)
   }
-  let changed = world_trace(lib,order,next,changes)
+  let changed = world_trace(lib,goal,next,changes)
   if changed == null { return limit }
   let lines = ["Simulation for " ++ demo_fill(goal,next) ++ ". This is not an observation."]
   if cycle_method(lib[goal]["method"]) {
@@ -92,11 +111,22 @@ skill world_imagine(prompt) -> Any {
     let note = if position == null { "" } else { " (set)" }
     let lines = append(lines,"Position: " ++ str(cycle_position(axis,xs)) ++ " -> " ++ str(simulated) ++ note)
   }
-  for name in order {
+  let seen = []
+  for i in range(0,len(base)) {
+    let name = base[i][0]
+    let key = [name,base[i][1],changed[i][1]]
+    if contains(seen,key) { continue }
+    let seen = append(seen,key)
     let note = if changes[name] != null and name != goal { " (set)" } else { "" }
-    let lines = append(lines,name ++ ": " ++ str(base[name]) ++ " -> " ++ str(changed[name]) ++ note)
+    let label = name
+    if base[i][1] != xs or changed[i][1] != next {
+      let label = demo_fill(name,base[i][1])
+      if base[i][1] != changed[i][1] { let label = label ++ " -> " ++ demo_fill(name,changed[i][1]) }
+    }
+    let lines = append(lines,label ++ ": " ++ str(base[i][2]) ++ " -> " ++ str(changed[i][2]) ++ note)
   }
-  return join(lines,"\n") ++ "\nSimulated prediction: " ++ str(changed[goal]) ++ ". Change: " ++ str(changed[goal]-base[goal]) ++ "."
+  let result = changed[len(changed)-1][2]
+  return join(lines,"\n") ++ "\nSimulated prediction: " ++ str(result) ++ ". Change: " ++ str(result-original) ++ "."
 }
 
 # Preserve alignment between forecasts. Two models can agree at the proposed

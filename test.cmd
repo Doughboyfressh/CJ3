@@ -148,6 +148,12 @@ if errorlevel 1 (set fail=1) else (
       if errorlevel 1 set fail=1
       python tools\test_softwell_batch.py out\checkpoint-chat.exe out\probecheck.exe
       if errorlevel 1 set fail=1
+      python tools\test_softwell_pool.py out\checkpoint-chat.exe out\probecheck.exe
+      if errorlevel 1 set fail=1
+      python tools\test_softwell_schedule.py
+      if errorlevel 1 set fail=1
+      python tools\test_softwell_transfer.py out\checkpoint-chat.exe out\probecheck.exe
+      if errorlevel 1 set fail=1
     )
     python tools\benchmark_calibration.py out\checkpoint-chat.exe --demo >nul
     if errorlevel 1 set fail=1

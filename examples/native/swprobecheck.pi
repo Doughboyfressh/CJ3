@@ -13,10 +13,61 @@ skill rt_swprobe_intact(previous) -> Any {
   return rt_tag(peek(gaddr(10)) == 1234 and peek(gaddr(11)) == 56789 and peek(gaddr(22)) == rt_untag(previous))
 }
 
+# Inspect all guest data, the partition, registers and result after a run.
+# The cache may retain code, offsets and counters only.
+skill rt_swprobe_clean(pool) -> Any {
+  for i in range(0,152) { if peek(pool+16+8*i) != 0 { return rt_tag(0) } }
+  return rt_tag(1)
+}
+
+skill rt_swprobe_counts(pool) -> Any {
+  let counts = rt_list_new(2)
+  do poke(counts+16,rt_tag(peek(pool+16+2752)))
+  do poke(counts+24,rt_tag(peek(pool+16+2760)))
+  return counts
+}
+
+skill check_pool() -> Any {
+  let previous = rt_swprobe_seed()
+  let pool = swprobe_pool()
+  # Compact a second, populated workspace as a chat turn would. Its
+  # instruction offsets and hit counts must survive moving the buffer.
+  let small = {"rows":[[1],[2]],"targets":[1,2],"budget":1}
+  let region = mark()
+  let expected = swprobe_candidate(small)
+  let isolated = swprobe_pool()
+  if swprobe_cached(small,isolated) != expected { do fail("pool initialization") }
+  let isolated = release(region,isolated)
+  if swprobe_cached(small,isolated) != swprobe_candidate(small) { do fail("pool compaction") }
+  let baseline = rt_memused()
+  while true {
+    let m = mark()
+    let line = input()
+    if line == null { do exit(0) }
+    let p = probe_parse(line)
+    let result = swprobe_cached(p,pool)
+    if result != swprobe_cached(p,null) or not rt_swprobe_clean(pool) { do fail("pooled result") }
+    if result != null {
+      let original = swprobe_pooled(p,4352,0,pool)
+      if original != swprobe_masks(p) or not rt_swprobe_clean(pool) { do fail("pooled reference") }
+      if swprobe_pooled(p,result[2],1,pool) != null or not rt_swprobe_clean(pool) { do fail("pooled timeout") }
+      if swprobe_pooled(p,original[2],0,pool) != null or not rt_swprobe_clean(pool) { do fail("reference timeout") }
+      if swprobe_cached(p,pool) != result or not rt_swprobe_clean(pool) { do fail("pooled recovery") }
+      if swprobe_cached(p,"") != null or swprobe_pooled(p,4352,2,pool) != null { do fail("invalid workspace or variant") }
+    }
+    if not rt_swprobe_intact(previous) or rt_swprobe_counts(isolated) != [1,1] { do fail("shared executor state") }
+    do print(json_text([result,rt_swprobe_counts(pool)]))
+    do release(m,null)
+    if rt_memused() != baseline { do fail("pool retained request memory") }
+  }
+}
+
 # Exercise all allowed search expressions, including the ones the training
 # run discarded. Each optimization must preserve the exact reference tree.
 skill check_probe_programs() -> Any {
   let tasks = probe_exercises(19,3)
+  let tables = []
+  for p in tasks { let tables = append(tables,arr(170*rt_probe_bit(len(p["rows"])))) }
   let frontier = [["pairs"],["worlds"]]
   let checked = 0
   for depth in [1,2,3] {
@@ -27,6 +78,23 @@ skill check_probe_programs() -> Any {
           let body = append(prefix,[fold,charge])
           let m = mark()
           if not release(m,probe_compare(tasks,body,[0,1,2,3]) != null) { do fail("probe program diverged") }
+          let mark2 = mark()
+          let parent = {"body":body,"flags":3}
+          let lessons = probe_lesson_set(tasks,parent)
+          let index = 0
+          for sample in lessons {
+            let tree = sample[2]["tree"]
+            let ids = rt_probe_bit(len(sample[0]["rows"]))-1
+            if probe_count_tree(tree,sample[1],ids) != probe_score(sample[0],tree) { do fail("mask score diverged") }
+            let cached = probe_train_plan(sample[0],body,sample[1],tables[index],probe_prefixes(body))
+            if cached != probe_plan(sample[0],body) { do fail("prefix cache changed canonical work or decisions") }
+            index += 1
+          }
+          for program in probe_programs(depth) {
+            let trial = mark()
+            if not release(trial,probe_program_trial(lessons,parent,program) != null) { do fail("schedule diverged") }
+          }
+          do release(mark2,null)
           let next = append(next,body)
           checked += 1
         }
@@ -37,11 +105,33 @@ skill check_probe_programs() -> Any {
   return checked
 }
 
+skill check_fallback() -> Any {
+  let p = probe_exercise(81)
+  let saved = probe_research()
+  let parent = probe_tune(saved["body"])
+  let opt = probe_evolve(parent)
+  let reference = probe_plan(p,saved["body"])
+  let before = probe_mask_plan(p,saved["body"],swprobe_candidate(p),opt["flags"])
+  let wrong = put(before,"tree",[99,[]])
+  let more = put(before,"work",before["work"]+1)
+  for sample in [[wrong,2],[more,2],[before,3],[null,2]] {
+    let cache = probe_session([],saved,opt)
+    let guard = cache["guard"]
+    if probe_shadow(guard,reference,before,2,sample[0],sample[1]) != reference { do fail("unsafe plan") }
+    if aget(guard,1) != 1 or probe_run(p,cache,false) != reference { do fail("fallback did not persist") }
+  }
+  let cache = probe_session([],saved,opt)
+  if probe_run(p,cache,true)["tree"] != reference["tree"] or aget(cache["guard"],1) != 0 { do fail("false rollback") }
+  return "ok"
+}
+
 # Train before reading any inputs. Time only planning, including mask
 # preparation. Interleave modes in both orders to reduce order effects.
 skill time_probe_plans() -> Any {
   let body = probe_research()["body"]
-  let flags = probe_tune(body)["flags"]
+  let parent = probe_tune(body)
+  let flags = parent["flags"]
+  let winner = probe_evolve(parent)["schedule"]["program"]
   if flags == null { do fail("no verified optimization") }
   let tasks = []
   while true {
@@ -54,25 +144,49 @@ skill time_probe_plans() -> Any {
   }
   let check = probe_compare(tasks,body,[flags])
   if check == null or len(tasks) != 288 { do fail("unverified timing input") }
+  let score = probe_program_trial(probe_lesson_set(tasks,parent),parent,winner)
+  if score == null { do fail("unverified schedule") }
+  let pool = swprobe_pool()
   let samples = []
   for round in range(0,5) {
-    for mode in [0,1,2,2,1,0] {
+    for mode in [0,1,2,3,4,4,3,2,1,0] {
       let work = 0
+      let schedule = if mode == 4 { winner } else { null }
       let start = rt_usec()
       for p in tasks {
         let m = mark()
-        let work = work+release(m,probe_variant(p,body,mode,flags)["work"])
+        let plan = if mode < 3 { probe_variant(p,body,mode,flags) } else { probe_program_plan(p,body,swprobe_cached(p,pool),flags,schedule,null) }
+        let work = work+release(m,plan["work"])
       }
       let elapsed = rt_usec()-start
       let expected = if mode == 0 { check[0] } else { check[1][flags-1] }
+      if mode == 4 { let expected = score[0] }
       if work != expected { do fail("timing work mismatch") }
       let samples = append(samples,[mode,elapsed])
     }
   }
-  return json_text({"flags":flags,"original_steps":check[3],"steps":check[2],"before":check[0],"after":check[1][flags-1],"samples":samples})
+  # Time just the kernel, including mutable-state cleanup on pooled calls.
+  let kernels = []
+  for round in range(0,5) {
+    for mode in [0,1,1,0] {
+      let workspace = if mode == 0 { null } else { pool }
+      let steps = 0
+      let start = rt_usec()
+      for p in tasks {
+        let m = mark()
+        let steps = steps+release(m,swprobe_cached(p,workspace)[2])
+      }
+      let elapsed = rt_usec()-start
+      if steps != check[2] { do fail("timing instruction mismatch") }
+      let kernels = append(kernels,[mode,elapsed])
+    }
+  }
+  return json_text({"flags":flags,"original_steps":check[3],"steps":check[2],"before":check[0],"after":check[1][flags-1],"generated_work":score[0],"generated_calls":score[1],"samples":samples,"kernels":kernels})
 }
 
 skill main() -> Any {
+  if arg(1) == "fallback" { return check_fallback() }
+  if arg(1) == "pool" { return check_pool() }
   if arg(1) == "programs" { return check_probe_programs() }
   if arg(1) == "timing" { return time_probe_plans() }
   let previous = rt_swprobe_seed()

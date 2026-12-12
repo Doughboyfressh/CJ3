@@ -76,8 +76,10 @@ investigation can learn it again. See the
 ### Optimizing investigations
 
 Use `Optimize Softwell` to test a faster execution plan for investigations.
-Pi learns the probe strategy first if needed. `Softwell optimization status`
-shows the verified work counts. `Rollback Softwell optimization` removes
+Pi learns the probe strategy first if needed. It generates execution
+schedules, then checks the winner on separate cases. The command also
+upgrades a verified older optimization. `Softwell optimization status`
+shows the selected program and verified work counts. `Rollback Softwell optimization` removes
 only the execution choice and ends any pending investigation. Saved evidence
 is rechecked on restart. See [Softwell execution and checkpoints](softwell.md)
 for the tests, measurements and batch runner.

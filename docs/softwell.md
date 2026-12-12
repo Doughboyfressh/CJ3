@@ -77,53 +77,104 @@ binary fell from 325 ms to 112 ms.
 ### Learning and choosing an execution plan
 
 [The original planner](../src/pi/probeplans.pi) remains the independent
-reference for decisions. During synthesis Pi builds partitions once per
-practice problem and reuses them across the 168 strategy programs. It
-rechecks the winning strategy with the original evaluator. A session caches
-verified evidence only while both source files still match byte for byte.
-New processes and restored checkpoints verify the evidence again.
+reference. During synthesis, Pi reuses partitions and answers to common
+subproblems across 168 question strategies. The cache key includes the
+exercise, surviving rows and expression prefix. Entries include the
+equivalent uncached work so previous evidence replays byte for byte.
+Pi independently scores the winning tree before saving it.
 
-[The compiler for measurement masks](../src/pi/swprobe.pi) emits a bounded
-vCPU program for each table shape. Each bit records whether two hypotheses
-predict the same measurement. One program tests every ordered pair. The
-candidate compares each unordered pair once and updates both rows. Both
-run in private memory under an instruction limit. Native Pi uses the
-resulting masks to plan subsequent questions.
+[The measurement kernel](../src/pi/swprobe.pi) groups hypotheses that
+predict the same reading. The reference kernel tests every ordered pair.
+The symmetric kernel compares each unordered pair once and updates both
+rows. Each worker or active chat owns a 285,952-byte workspace plus a
+16-byte header. The cache holds at most 192 compiled programs, covering
+12 row counts, eight column counts and two kernels. Only the shape enters
+the code. A launch clears its data, registers, partition and result area
+even when it runs out of instructions. Restoring a checkpoint or changing
+the strategy rebuilds the session.
 
-[The tuner](../src/pi/probeopt.pi) checks both programs against independent
-native partitions and tries three search variants. One reuses solved
-subproblems, one stops evaluating alternatives that cannot win, and one
-combines them. Pi measures 16 practice cases, freezes the best choice, then
-checks eight separate cases. Promotion requires identical decisions, no
-per-case work increases, and lower total instruction and column counts on
-both sets. Measurements are deterministic. Wall-clock timings do not decide
-promotion. The candidates are supplied transformations. Pi does not edit
-its own runtime source.
+[The tuner](../src/pi/probeopt.pi) first verifies both kernels against
+independent native partitions and tries memoization, early stopping and
+their combination. It chooses on 16 practice cases and checks eight
+separate cases. This produces the version 1 execution plan.
 
-On the [288 public cases](../ARCHITECTURE_PROGRESS.md#frozen-transfer-trials)
-every decision tree matched the original. Column checks fell from 42,977 to
-13,701. Comparing the two virtual kernels, retired instructions fell from
-541,612 to 248,306. These are separate measures of work. The original
-planner required no virtual kernel. The tests check the underlying masks,
-all 168 strategy expressions, saved evidence, tampering and rollback.
+Next Pi builds a program for each combination of instructions at each
+search depth. It can omit a measurement that is already known, resolve a
+unanimous or terminal child directly, combine those operations, or leave
+the search unchanged. With three levels it generates 64 schedules.
+Pi benchmarks these programs on 16 further practice problems using
+column checks and forecast calls. It freezes one winner before generating
+eight more validation problems. To replace version 1, the winner must
+match every reference decision, increase neither counter on any case,
+and reduce both totals on each set. Otherwise Pi keeps version 1.
+These operations define a bounded search space. Pi does not edit its
+runtime source or use host timing to promote a program.
+
+The selected schedule `[3,3,2]` combines both operations at the two lower
+levels and resolves simple children directly at the top. On the eight
+validation tasks it reduced column checks from 395 to 274 and forecast
+calls from 490 to 212. Use `Optimize Softwell` to upgrade a verified
+version 1 record. Read-only use continues to accept both versions.
+New processes replay the matching search before trusting a saved record.
+
+Chat compares every optimized investigation to the original planner.
+Workers compare the first problem and every 64 problems thereafter.
+If the kernel fails, a checked tree differs or a checked work counter
+regresses, that session falls back to the original planner. This leaves
+the saved evidence untouched. `Rollback Softwell optimization` explicitly
+removes the execution record while retaining the question strategy.
 
 ### Parallel replay
 
-[The batch runner](../tools/softwell_batch.py) uses Python to schedule
-independent native processes. Each verifies a private copy of the same
-two records. A cost estimate spreads difficult cases across workers.
-Results are validated and returned in input order only after every worker
-succeeds. A worker cannot update the user's chat profile. The scheduler
-defaults to one worker for small jobs and two for larger ones when available.
-An explicit limit allows up to four, with at least 96 problems per worker
-when using multiple workers. This parallelism covers independent problems.
-A single conversation still runs sequentially.
+[The batch runner](../tools/softwell_batch.py) runs independent native
+processes in private temporary profiles. The host validates every output
+tree by replaying its reachable paths. It publishes a batch in request
+order only after all workers succeed. A conversation stays sequential.
 
-On the generated 4,096-case stress batch, one and two workers made
-2,236,672 column checks each and returned identical trees. Local median
-elapsed time over three runs per configuration was 4.21 s and 2.61 s.
-These times include worker startup, evidence replay and output validation.
-The initial training run is timed separately. Timings vary with host load.
+With `--serve`, [persistent workers](../tools/softwell_pool.py) verify
+the records once, then reuse the session for later batches. The native
+process still checks both records on each problem. Changed evidence,
+malformed responses, timeouts and failed batches discard the pool and
+its timing history. Closing standard input stops the workers.
+
+[The scheduler](../tools/softwell_schedule.py) starts with one or two
+workers based on estimated work. In persistent mode it learns throughput
+for similar batch sizes and costs, separates startup from warm timing,
+and tries additional workers when their estimated savings can repay
+startup. It prefers fewer workers within 5% of the best time and
+periodically retries alternatives. Worker count is capped by available
+CPUs, `--workers`, four processes and at least 96 problems per worker
+when running in parallel.
+
+### Checks and measurements
+
+On the [288 published problems](../ARCHITECTURE_PROGRESS.md#frozen-transfer-trials)
+all trees matched. The original planner used 42,977 column checks,
+version 1 used 13,701 and the generated schedule used 10,997.
+The symmetric kernel still retires 248,306 instructions versus 541,612
+for the ordered-pair kernel. These are separate measures of work.
+[Another 120 cases](../tools/test_softwell_transfer.py) cover every table
+shape, ambiguous rows, repeated measurements, distances and periodic
+signals. All matched both the reference trees and exact optimal scores.
+These are now regression cases in the same problem format.
+
+Local Linux median batch times on a shared host, in milliseconds, were
+
+| Cases | Previous one-shot | New one-shot | New warm pool |
+| --- | ---: | ---: | ---: |
+| First published problem | 297 | 147 | 1.22 |
+| 288 published problems | 419 | 198 | 64 |
+| 4,096 stress problems | 2,669 | 2,024 | 2,010 |
+
+The comparison interleaved the previous build (`02919ee`) with the new
+build and checked every tree. The first two rows used five runs with
+one worker. The stress row used three runs with a limit of two workers.
+The warm pool tried two, one and two workers in that order. All three
+paths include I/O and validation. Only one-shot timings include fresh
+processes and policy replay. Training and pool initialization were
+measured separately. The host was also running tests, so small timing
+differences are inconclusive. The stress batch used 1,741,842 column
+checks, down from 2,236,672.
 
 ## Reproduce on Linux
 
@@ -145,7 +196,24 @@ cmp out/one.jsonl out/two.jsonl
 ```
 
 The timing test interleaves ten passes each of reference planning, native
-masks and optimized Softwell masks. It excludes training, input parsing and
+masks, standalone Softwell, pooled Softwell and the generated schedule. It excludes training, input parsing and
 file access. For your own batch, omit `--frozen` and `--stress` and supply up
 to 4,096 [investigation objects](chat.md#choosing-what-to-measure), one
 JSON object per line on standard input.
+
+For a persistent session run the following command and send one JSON array
+per line. The example repeats a problem to show worker reuse. The program
+writes one array of plans to standard output and a timing report to
+standard error for each completed batch.
+
+```sh
+python3 tools/softwell_batch.py out/chat out/probecheck --serve <<'BATCHES'
+[{"rows":[[5],[9]],"targets":[8,12],"budget":1}]
+[{"rows":[[5],[9]],"targets":[8,12],"budget":1}]
+BATCHES
+```
+
+Use matching builds of the native programs and Python tools. To limit
+concurrency add `--workers 2`. The first report includes training time.
+Check `started` and `reused` for process counts and `batch_ms` for the
+elapsed time of that batch.

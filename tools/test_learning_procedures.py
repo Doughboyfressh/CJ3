@@ -342,6 +342,56 @@ class LearningProcedures(unittest.TestCase):
             self.assertEqual(self.state()["solver"]["generation"],prior_generation+n-1)
         return self.state()["solver"]
 
+    def test_action_cost_uses_recursive_rates_on_unseen_transition_graphs(self):
+        self.recursive_rates()
+        rules = {name:rate_lesson(n)[1] for name,n in [("freight",3),("capacity",4)]}
+        for name in rules:
+            self.chat(f"Use {name} to estimate {name} credits")
+        journal = self.profile/"demonstrations.txt"
+        before = journal.read_bytes()
+        benches = self.root/"examples/native/benches"
+        benches.mkdir(parents=True)
+        rng = random.Random(83421)
+        controls = ("north","south")
+        traces = [p for n in range(5) for p in product(range(2),repeat=n)]
+        cheaper = longer = 0
+        for index in range(48):
+            # Independently evaluate every trace on a fresh graph. Keep
+            # reachable goals so each trial has a known minimum.
+            while True:
+                edges = [[rng.randrange(5) for _ in controls] for _ in range(5)]
+                labels = [0,0,rng.randrange(2),0,1]
+                winners = []
+                for path in traces:
+                    state = 0
+                    for move in path:
+                        state = edges[state][move]
+                    if labels[state]:
+                        winners.append(path)
+                if winners:
+                    break
+            rows = [f"s{i} {labels[i]} north s{x} south s{y}" for i,(x,y) in enumerate(edges)]
+            (benches/f"road{index}.bench").write_text("reset s0\n"+"\n".join(rows)+"\n")
+            inputs = [(rng.randint(1,12),rng.randint(1,12)) for _ in controls]
+            settings = "".join(f" | {event} = {x} cases with {y} labels"
+                               for event,(x,y) in zip(controls,inputs))
+            for name,rule in rules.items():
+                charges = [rule(*xs) for xs in inputs]
+                def total(path):
+                    return sum(charges[i] for i in path)
+                best = min(winners,key=total)
+                cheaper += total(best) < total(winners[0])
+                longer += len(best) > len(winners[0])
+                query = f"Plan goal 1 for road{index} | minimize {name} credits | 4 steps"+settings
+                with self.subTest(world=index,price=name):
+                    result = self.chat(query)
+                    self.assertEqual(result.splitlines()[0],"plan "+" ".join(controls[i] for i in best))
+                    self.assertIn(f"steps: {total(best)} {name} credits.",result)
+                    self.assertIn(result,self.chat("Imagine: "+query))
+        self.assertGreater(cheaper,0)
+        self.assertGreater(longer,0)
+        self.assertEqual(before,journal.read_bytes())
+
     def test_recursive_rates_reproduce_from_each_parent_and_restore_both(self):
         s=self.recursive_rates(prior_generation=5)
         self.assertEqual(s["generation"],8)

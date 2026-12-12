@@ -3,6 +3,7 @@
 [Instruments](#discover-and-use-local-instruments) ·
 [Teaching](#learning-from-numeric-demonstrations) ·
 [Simulation](#simulating-changes-and-testing-explanations) ·
+[Action costs](#choosing-actions-by-estimated-cost) ·
 [Reasoning](#reasoning-about-events-in-conversation) ·
 [Commands](#other-capabilities-in-chat) ·
 [Prediction](#evolving-the-prediction-unit)
@@ -288,6 +289,60 @@ Use 5 to 128 distinct observations, 1 to 6 steps and up to 8 consecutive
 choices. States, choices and budgets are integers from 0 to 1,000,000.
 Pi declines the comparison if it cannot check every affordable path
 within 8,192 model steps or if any transition falls outside that range.
+
+## Choosing actions by estimated cost
+
+A short plan can be expensive. Pi can learn a cost rule in one
+conversation and use it to choose controls on a different simulator
+after restart. Try these two runs from a fresh checkout.
+
+```sh
+./pi < examples/learn-meter.in
+./pi < examples/plan-lift.in
+```
+
+The [first conversation](../examples/learn-meter.in) assigns joules to
+the meter's output. Pi selects readings from a [simulated meter](../examples/native/measurements/wattmeter.pair),
+checks its rule against the examples and predicts 147 joules for
+7 amps over 3 ticks.
+
+The [second conversation](../examples/plan-lift.in) asks Pi to raise a
+platform. The shortest plan is `boost`. Give the same goal with the
+cost of each control described in the meter's input units.
+
+```text
+Please raise the platform | minimize joules | 2 steps | boost = 4 amps for 3 ticks | prime = 2 amps for 2 ticks | lift = 3 amps for 2 ticks
+Why?
+```
+
+| Plan from reset | Meter calculation | Estimated energy |
+| --- | --- | ---: |
+| `boost` | 4 × 4 × 3 | 48 joules |
+| `prime lift` | 2 × 2 × 2 + 3 × 3 × 2 | 26 joules |
+
+Pi chooses `prime lift`. The lift simulator confirms that the platform
+rose. The energy figures are predictions from the meter rule. `Why?`
+shows the rule, its evidence, the estimated cost of each action and
+the recorded outcome.
+
+Prefix the request with `Imagine: ` and change the boost setting to
+`2 amps for 3 ticks`. The saved readings now support `boost` at 12 joules.
+Imagination cannot collect missing readings, calibrate a sensor or
+train a rule. It leaves the original plan available to `Continue plan`.
+
+For another device, use a known effect or `Plan goal 1 for NAME`.
+Give a setting for every control in the exact units and order of the
+assigned rule. A live comparison can learn a missing rule from examples
+or a matching instrument. It can also ask for more evidence. After
+supplying it, say `Continue plan`. With `./pi`, this works after restart.
+`Cancel plan` clears the request.
+
+The search starts at reset and includes doing nothing. It covers one
+to six steps and up to 512 sequences including reset. Each action has
+a fixed additive cost. Inputs and costs must be integers from 0 to
+1,000,000. Equal costs favor fewer steps, then the bench's control order.
+A turn can collect 32 new bench outcomes before pausing. Pi only proposes
+actions on these resettable simulators. It does not operate equipment.
 
 ## Reasoning about events in conversation
 

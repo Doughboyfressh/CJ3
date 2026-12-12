@@ -1,0 +1,222 @@
+# A bench supplies control names and binary readings. A quantity assignment
+# supplies a price model. Only the user can say which inputs each control uses.
+skill action_goal(st,phrase) -> Any {
+  let words = split(phrase)
+  if len(words) >= 5 and slice(words,0,2) == ["plan","goal"] and words[3] == "for" {
+    if not contains(["0","1"],words[2]) { return null }
+    return [join(slice(words,4,len(words))," "),words[2]]
+  }
+  return chat_effect_goal(st,phrase)
+}
+
+skill action_inputs(parts,events,spec) -> Any {
+  let inputs = {}
+  let verb = split(spec[0]," @a ")[0]
+  for part in parts {
+    let pair = split(part,"=")
+    let event = trim(pair[0])
+    if len(pair) != 2 or not contains(events,event) or inputs[event] != null { return null }
+    let frame = demo_frame(verb ++ " " ++ trim(pair[1]))
+    if frame == null or frame[0] != spec[0] or max(frame[1][0],frame[1][1]) > 1000000 { return null }
+    let inputs = put(inputs,event,frame[1])
+  }
+  return if len(keys(inputs)) == len(events) { inputs } else { null }
+}
+
+# Use the quantity evaluator's rival check and independent Mind execution.
+# Preflight every action, even the ones the winning sequence does not take.
+skill action_prices(net,spec,unit,events,inputs) -> Any {
+  let costs = {}
+  let reasons = []
+  for event in events {
+    let xs = inputs[event]
+    let facts = put(put({},spec[1],[xs[0],1]),spec[2],[xs[1],1])
+    let value = qty_compute(net,spec,facts)
+    if value == null or value[0] > 1000000 { return null }
+    let costs = put(costs,event,value[0])
+    if len(reasons) == 0 {
+      let reasons = append(reasons,qty_rule_reason(net,spec,xs))
+    }
+    let reasons = append(reasons,event ++ " (" ++ demo_fill(spec[0],xs) ++ ") costs an estimated " ++ str(value[0]) ++ " " ++ unit ++ ".")
+  }
+  return [costs,reasons]
+}
+
+# Enumerate the entire bounded space before probing. Integer keys order
+# traces by total cost, then length (0..6). Within a tie use bench order.
+# A cheap prefix need not lead to a cheap solution. Do not merge prefixes
+# with equal readings, since a subsequent control may distinguish them.
+skill action_order(events,steps,costs) -> Any {
+  let level = [["",0]]
+  let groups = {}
+  for depth in range(0,steps+1) {
+    let next = []
+    for path in level {
+      let rank = 7*path[1]+depth
+      let groups = put(groups,rank,append(get(groups,rank,[]),path[0]))
+      if depth == steps { continue }
+      for event in events {
+        let next = append(next,[trim(path[0] ++ " " ++ event),path[1]+costs[event]])
+      }
+    }
+    let level = next
+  }
+  let paths = []
+  for rank in sort(keys(groups)) {
+    for trace in groups[rank] { let paths = append(paths,[trace,rank//7]) }
+  }
+  return paths
+}
+
+# Do not look inside the bench graph. Every cheaper trace must have a
+# contrary reading before we can claim a minimum. A missing reading in
+# imagination is a gap, never a reason to run an instrument.
+skill action_probe(bench,subject,goal,paths,imagine) -> Any {
+  let channel = null
+  let notes = []
+  if bench[4] != null {
+    if imagine {
+      let channel = sensor_saved(bench)
+      if channel == null { return [null,"I need a saved sensor calibration.",[]] }
+    } else {
+      let cal = sensor_calibrate(bench)
+      let channel = cal[0]
+      let notes = cal[1]
+      if channel == null { return [null,join(notes,"\n"),[]] }
+    }
+  }
+  let saved = bench_recall(bench,channel)
+  let known = chat_known_outcomes(subject)
+  let fresh = []
+  let checked = 0
+  let chosen = null
+  let message = "No trace reached outcome " ++ goal ++ " within the requested limit."
+  for path in paths {
+    let trace = path[0]
+    let where = if trace == "" { "reset" } else { "reset then " ++ trace }
+    let bit = saved[trace]
+    let other = known[research_key(chat_probe_question(subject,trace))]
+    if bit == null {
+      if imagine { let message = "I need a recorded outcome for " ++ where ++ " before I can compare costs." break }
+      if len(fresh) >= 32 { let message = "I reached 32 new readings. Say 'continue plan' to check the remaining traces." break }
+      let item = chat_bench_probe(bench,trace,channel)
+      if item == null { let message = "I could not measure " ++ where ++ ". I cannot establish a minimum." break }
+      let bit = item[0]
+      let fresh = append(fresh,trim(bit ++ " " ++ trace))
+    }
+    if bit == "conflict" or (other != null and other[0] != bit) {
+      let message = "Sources disagree for " ++ where ++ ". I cannot establish a minimum."
+      break
+    }
+    if bit == goal {
+      let chosen = path
+      let notes = append(notes,"The recorded outcome at " ++ where ++ " was " ++ goal ++ ".")
+      if checked > 0 { let notes = append(notes,"I ruled out every cheaper trace. Earlier traces checked: " ++ str(checked) ++ ".") }
+      break
+    }
+    checked += 1
+  }
+  if len(fresh) > 0 and not bench_remember(bench,channel,fresh) {
+    return [null,"I could not save the new bench readings.",[]]
+  }
+  let count = checked + if chosen == null { 0 } else { 1 }
+  let notes = append(notes,bench[0] ++ " supplied " ++ str(count) ++ " outcomes, including " ++ str(len(fresh)) ++ " new readings.")
+  return [chosen,message,notes]
+}
+
+skill action_plan(st,request,imagine) -> Any {
+  let subject = request["subject"]
+  let goal = request["goal"]
+  let bench = chat_bench(subject)
+  if bench == null or len(bench[3]) == 0 { return ["I need a resettable bench for " ++ subject ++ ".",st,false] }
+  let events = bench[3]
+  let steps = request["steps"]
+  let size = 1
+  for i in range(0,steps) { let size = 1+size*len(events) }
+  if size > 512 { return ["This search exceeds 512 traces. Choose fewer steps.",st,false] }
+  let unit = request["unit"]
+  let net = qty_network(st,unit)
+  let spec = net["rules"][unit]
+  if spec == null { return ["Assign a cost rule first, for example 'Use meter to estimate " ++ unit ++ "'.",st,false] }
+  if request["pattern"] != null and request["pattern"] != spec[0] {
+    return ["The assigned cost rule changed. Give the plan again.",st,false]
+  }
+  let inputs = action_inputs(request["fields"],events,spec)
+  if inputs == null {
+    return ["Give one setting for each of " ++ join(events,", ") ++ " matching " ++ spec[0] ++ ".",st,false]
+  }
+  let report = []
+  if not imagine {
+    let st = put(put(put(st,"goal_request",null),"planning",null),"neuron_expected",null)
+    let st = put(put(st,"plan_subject",subject),"cost_request",put(request,"pattern",spec[0]))
+  }
+  let name = spec[0]
+  if net["library"][name] == null {
+    let prompt = demo_fill(name,inputs[events[0]])
+    let state = cog_load()
+    if not imagine and state["pending"] == null and state["library"][name] == null {
+      let lesson = cog_answer(st,prompt,demo_frame(prompt))
+      let net = qty_network(st,unit)
+      if lesson != null {
+        if net["library"][name] == null { let report = append(report,lesson[0]) }
+        else {
+          for line in split(lesson[0],"\n") {
+            if slice(line,0,9) == "Measured " { let report = append(report,line) }
+          }
+        }
+      }
+    }
+    if net["library"][name] == null {
+      let msg = "I need a verified cost rule for " ++ name ++ "."
+      if not imagine { let msg = msg ++ " Check " ++ prompt ++ " and say 'continue plan'." }
+      return [join(append(report,msg),"\n"),st,false]
+    }
+  }
+  let prices = action_prices(net,spec,unit,events,inputs)
+  if prices == null { return ["I need an unambiguous cost from 0 to 1000000 for every control.",st,false] }
+  let result = action_probe(bench,subject,goal,action_order(events,steps,prices[0]),imagine)
+  let path = result[0]
+  let reason = join(prices[1] ++ result[2],"\n")
+  let reply = result[1]
+  if path != null {
+    let choice = if path[0] == "" { "No action needed" } else { "plan " ++ path[0] }
+    let horizon = if steps == 1 { "1 step" } else { str(steps) ++ " steps" }
+    let reply = choice ++ "\nMinimum estimated cost for " ++ subject ++ " within " ++ horizon ++ ": " ++ str(path[1]) ++ " " ++ unit ++ "."
+    let terms = []
+    for event in split(path[0]) { let terms = append(terms,str(prices[0][event])) }
+    if len(terms) > 1 { let reason = reason ++ "\n" ++ join(terms," + ") ++ " = " ++ str(path[1]) ++ " " ++ unit ++ "." }
+  }
+  if imagine { let reply = "Simulated comparison using saved readings only.\n" ++ reply }
+  let reply = join(append(report,reply),"\n")
+  return [reply,put(put(st,"number_reason",reason),"program_result",reply),false]
+}
+
+skill action_turn(st,text) -> Any {
+  let current = st["cost_request"]
+  if current != null and text == "cancel plan" {
+    return ["Plan cleared.",put(put(st,"cost_request",null),"number_reason",null),false]
+  }
+  let resume = current != null and text == "continue plan"
+  let explain = current != null and contains(["explain the plan","why will that plan work","why will that action work"],text)
+  if not resume and not explain and not contains(text,"|") { return null }
+  let imagine = slice(text,0,9) == "imagine: "
+  if imagine { let text = slice(text,9,len(text)) }
+  let fields = split(text,"|")
+  if not resume and not explain and (len(fields) < 2 or slice(trim(fields[1]),0,9) != "minimize ") { return null }
+  let st = put(put(put(st,"number_reason",null),"evidence_reason",null),"argument_reason",null)
+  if not resume and not explain {
+    let target = action_goal(st,research_key(fields[0]))
+    if target == null { return ["Give a known effect or 'Plan goal 1 for NAME' before the cost settings.",st,false] }
+    let objective = split(fields[1])
+    let unit = qty_unit(slice(objective,1,len(objective)))
+    let horizon = if len(fields) >= 3 { split(fields[2]) } else { [] }
+    let steps = if len(horizon) == 2 { hm_number(horizon[0]) } else { null }
+    if unit == null or steps == null or steps < 1 or steps > 6 or not contains(["step","steps"],horizon[1]) {
+      return ["Specify '| minimize UNIT | 1 to 6 steps' followed by the settings for each control.",st,false]
+    }
+    let current = {"subject":target[0],"goal":target[1],"unit":unit,"steps":steps,"fields":slice(fields,3,len(fields))}
+  }
+  let r = action_plan(st,current,imagine or explain)
+  if explain and r[1]["number_reason"] != null { return [r[0] ++ "\n" ++ r[1]["number_reason"],r[1],false] }
+  return r
+}

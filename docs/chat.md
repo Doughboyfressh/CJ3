@@ -1,0 +1,595 @@
+# Pi chat guide
+
+[Instruments](#discover-and-use-local-instruments) ·
+[Teaching](#learning-from-numeric-demonstrations) ·
+[Simulation](#simulating-changes-and-testing-explanations) ·
+[Reasoning](#reasoning-about-events-in-conversation) ·
+[Commands](#other-capabilities-in-chat) ·
+[Prediction](#evolving-the-prediction-unit)
+
+## Start Pi
+
+Run `./pi` for a conversation or `./pi ask "QUESTION"` for one turn.
+On Windows use `pi.cmd`. The launcher uses Python 3 and builds the native
+chat program on first use or after its dialogue sources change. Calling the launcher by its full path from another
+directory uses the same checkout and profile. Both modes can teach and save
+lessons. Each invocation starts a fresh conversation with the saved knowledge.
+
+The first launch copies existing facts, notes, language and curve lessons,
+research records, pending lesson questions, and neuron feedback from `out/`
+into `.pi-profile/`. Rebuilding or removing the compiled binaries preserves
+those files. Repair history is imported into the same profile on launch, including for an existing profile. Standalone experimental outputs still use
+`out/`. To refresh the launcher binary after editing the sources, run
+`./build.sh examples/native/chat.pi out/pi-chat` (Windows:
+`build.cmd examples/native/chat.pi out/pi-chat.exe`).
+
+## Discover and use local instruments
+
+Ask `List instruments` to see the available simulated benches and measurement
+tables, with their input controls or units and their output. For example,
+`Read instrument measure/press | 2` measures impressions after two cycles.
+`Read instrument bench/studio-lamp | brighten` replays the control from reset.
+A direct reading enters the same observation memory that planning and estimation
+consult on later turns and after restart. Adding a supported instrument file
+makes it discoverable on the next request.
+
+Two-input simulated tables use `.pair` files in `examples/native/measurements/`.
+The supplied `pair/packing` instrument can be investigated just by asking
+`pack 11 crates with 7 extras?`: Pi measures available settings, learns a
+program, and predicts the unlisted setting. Reads use the shared observation
+journal, are limited to eight per request, and are invalidated if the source
+table changes. Pi favors readings that distinguish competing explanations
+or add independent information. If a saved rule depends on a changed table,
+Pi can recheck earlier readings within that same limit. A contradiction
+stops the recheck. See [the architecture checkpoint](../ARCHITECTURE_PROGRESS.md)
+for the file format and measured limits.
+
+## Learning from numeric demonstrations
+
+Give Pi a new wording and an observed answer in chat:
+
+```text
+Example: tile a 7 by 3 rectangle => 21
+Example: tile a 4 by 8 rectangle => 32
+Example: connect 2 racks of 5 channels => 10
+connect 3 racks of 8 channels?
+```
+
+Pi compares addition, subtraction, multiplication and division in both operand
+orders where relevant. It can reuse a rule on new wording once an example
+supports the transfer. When compatible calculations disagree, Pi can ask
+a question with different inputs and use your answer to finish the original
+request. The demonstration history is saved with the profile.
+
+For a compound rule, supply a worked example such as
+`Example: from 43 tokens reserve 7 then share among 3 players => (43-7)/3`.
+Use two or three separate nonnegative integer inputs. A worked formula must
+use distinct input values so Pi can bind each value to its position. Future
+questions keep the demonstrated wording and may change the numbers.
+
+### Reusing a learned operation
+
+Pi can infer an integer polynomial from two-input examples and use the
+result as a new variable in another lesson. Try this in a fresh profile.
+
+```text
+Example: weigh 0 beams with 0 struts => 7
+Example: weigh 1 beams with 0 struts => 10
+Example: weigh 0 beams with 1 struts => 8
+Example: weigh 1 beams with 1 struts => 13
+Example: weigh 2 beams with 0 struts => 19
+Example: weigh 0 beams with 2 struts => 9
+Example: weigh 4 beams with 3 struts => 82
+Example: weigh 3 beams with 5 struts => 69
+weigh 5 beams with 4 struts
+Example: ship 1 beams with 2 struts => 91
+Example: ship 2 beams with 3 struts => 181
+Example: ship 3 beams with 1 struts => 216
+Example: ship 4 beams with 3 struts => 421
+Example: ship 1 beams with 5 struts => 136
+ship 5 beams with 4 struts
+Why?
+Learned operations
+```
+
+Pi predicts a weight of 126 and a shipping cost of 641. The shipping
+rule multiplies the learned weight by five and adds eleven. The operation
+names use `@a` and `@b` for the first and second inputs. If a correction
+invalidates the weight rule, Pi also withdraws its dependent shipping rule.
+Later lessons can reuse shipping itself, up to four levels of calls. Ask
+`Why?` after a prediction to see intermediate results in dependency order.
+These calculations never count as new observations.
+
+Pi can also discover a repeating position from two counts. For example,
+two processes can follow the same five-step cycle and give different
+answers at each step. See [the worked example](../ARCHITECTURE_PROGRESS.md#transferring-a-repeating-coordinate)
+to teach both tasks, inspect the shared formula with `Learned operations`
+and try `Imagine: sort 11 crates with 7 shifts | set @position = 3` without
+changing any observations.
+
+## Simulating changes and testing explanations
+
+Continue the shipping example in the same profile.
+
+```
+Imagine: ship 5 beams with 4 struts | set weigh = 10
+Imagine: ship 5 beams with 4 struts | set @a = 3
+```
+
+The first simulation holds the weight at 10 and changes the shipping
+prediction from 641 to 61. The second changes the beam count, so Pi
+recalculates the weight and predicts 321. Combine up to four changes with
+`| set`. Use a unique first word or the full upstream pattern from
+`Learned operations`. These changes apply only to that simulation.
+
+To see how Pi chooses between explanations, try a new task.
+
+```
+Example: mix 1 bags with 1 bins => 2
+Example: mix 2 bags with 2 bins => 8
+Example: mix 3 bags with 3 bins => 18
+Example: mix 4 bags with 4 bins => 32
+Example: mix 5 bags with 5 bins => 50
+Example: mix 6 bags with 6 bins => 72
+Compare models: mix 9 bags with 4 bins
+mix 9 bags with 4 bins
+```
+
+Here all examples use equal inputs. Both `(a+b)*a` and `(a+b)*b` fit.
+In a fresh profile Pi proposes testing one bag with two bins. The rules
+predict 3 and 6 respectively. If the observed answer is 6, enter
+`Discovery answer: 6`, then `Last experiment`. Pi reports 52 for the
+original question. A different reading can eliminate every candidate.
+
+`Compare models` previews one formula per distinct pair of predictions.
+It leaves pending questions and observations unchanged. An ordinary
+question can request a reading or use a matching local instrument.
+Pi rechecks the observations before saving a rule. Ask `Why?` after a
+revised prediction to see which example disproved the earlier rule.
+
+## Reasoning about events in conversation
+
+Tell Pi `We have 18 screws. Seven more were promised. How many can we use now?`
+Pi reports 18. Say `They just arrived` and it reports 25. Ask `Why?` for
+the calculation. Given `Assume 2 washers per 1 screws`, asking
+`Using our inventory, how many washers?` uses the available screws.
+
+To plan with a learned rule, tell Pi what the result counts. With the bundled
+packing simulator, try these turns in a fresh profile.
+
+```
+Use pack to estimate parcels
+Find the fewest crates from 1 to 20 for at least 120 parcels
+Seven
+Why?
+```
+
+Pi asks for extras. With seven extras the first setting that meets the goal
+is 11 crates, yielding 126 parcels. After restarting, say `We have 11 crates`,
+then `We have 7 extras`, then `Using our inventory, how many parcels?`.
+Pi checks the same program against the current evidence. See
+[planning with discoveries](../ARCHITECTURE_PROGRESS.md#planning-with-discoveries)
+for chaining, evidence checks and limits.
+
+Pi can also infer how an unfamiliar verb changes a count. After
+`Three screws were daxed`, report the new total with `We now have 22 screws`.
+After `Two screws were daxed`, report 20. In a new conversation, Pi can use
+those observations to predict what happens when four batteries are daxed.
+It considers three effects: add the stated quantity, subtract it, or leave
+the count unchanged. Conflicting observations withdraw the prediction.
+After a discrepancy, Pi shows the starting count, prediction and observed
+outcome, then asks you to check the starting count. Reply with a number.
+After restarting, ask `What do you need?` to resume that check. A corrected
+starting count can restore the rule. Pi also asks for confirmation when one
+prediction supplied the starting count for another lesson.
+Current stock belongs to the conversation. Verb observations persist in the profile.
+
+## Estimates from counts and observations
+
+Ask `About how many pianos?`, then supply scenario assumptions such as
+`Assume 1200 people`, `Assume 3 people per 1 household`, and
+`Assume 2 pianos per 100 household`. Pi resumes the question as each
+assumption arrives. Ask `Why?` to see the unit conversions behind the
+estimate of eight. Keep unit names consistent. Updating an assumption
+recalculates the answer. `Clear estimate` clears the current scenario.
+
+You can also supply observations such as `I counted 12 seats in 3 vans`.
+If the same ratio holds across at least three distinct group sizes, Pi
+can reuse it after a restart, including in reverse or as one step of a
+longer calculation. A contrary observation withdraws the fitted rate.
+These estimates depend on the assumption that the observed rate continues
+to apply. Explicit scenario rates take priority over fitted rates.
+
+For simulated measurement tasks, ask `How many impressions in 7 cycles?`.
+The press table omits that setting. Pi discovers the instrument by its
+input and output units, chooses settings spread over its range, fits an
+exact model, probes further settings, and estimates 63. Its selected
+observations can be reused across restarts. Try `Test whether impressions = 3x for cycles`
+to search for a measured counterexample. A matching finite set of
+measurements is reported with the number of settings checked.
+Changing the underlying table
+invalidates the saved measurements for that instrument. Instrument files
+in `examples/native/measurements` have an `input | output` header and
+one positive integer setting and nonnegative integer output per row.
+When needed, Pi can investigate a chain of instruments to reach a goal.
+
+When a constant rate fails, Pi also tests polynomial laws up to degree
+three. Each candidate must fit every distinct observed size, with at
+least two sizes beyond those required for interpolation. Fitted laws
+can be used by name in later calculations, derivatives, or equations,
+such as `Differentiate impressions(x)`. Estimates and their derivatives
+are conditional on the fitted models.
+
+## Attributed knowledge
+
+Tell Pi `According to Fieldbook, Kiri is a glider.` and
+`According to Manual, a glider can float.` A later question such as
+`Can Kiri float?` can use both statements, with the premises and their
+sources shown in the answer. A source supporting the opposite ability
+produces a conflict report. Source names identify supplied statements.
+
+## Exact mathematics
+
+Try `Calculate -2^2 + 5/3`, `Differentiate (2x+1)^3`,
+`Integrate 3x^2+1/2`, `Solve 6x^2+5x-6=0`, or
+`Verify identity (x+1)(x-1)=x^2-1`. Ask `Why?` for the calculation.
+Pi normalizes polynomials in one variable over rational coefficients.
+Equation solving covers real linear and quadratic equations, including
+irrational roots. Input expressions have bounded size and degree.
+
+## Checking an argument
+
+Try `Check argument: If rain then wet streets. Wet streets. Therefore rain.`
+Pi treats each clause as a proposition. It checks all truth assignments,
+shows a counterexample if the conclusion can be false, and reports
+inconsistent premises separately. Use `and`, `or`, prefix `not`,
+`if ... then ...`, and parentheses. This checks the stated logical form.
+Whether the premises are true in the world needs separate evidence.
+
+## Probability with incomplete observations
+
+Record disjoint groups with a common label set, for example
+`Cohort bench | flagged | 5 | signal, fault`. Re-enter a group name
+to replace its count and labels. Omitted labels remain unknown. Ask
+`Probability of fault given signal in bench?` for the exact fraction
+or the range allowed by the records. In a follow-up such as
+`Is the probability of fault given signal in bench above 20%?`,
+Pi checks whether missing labels can affect the decision. If it asks
+how many cases have a label, answer `3 of them`. The counts persist,
+and Pi recomputes the original question. These are frequencies within
+the recorded groups.
+
+For named individuals, enter `Case fleet | Kiri | tested`. When a query
+needs a missing label such as `can float`, Pi checks its attributed facts
+and follows their inference rules. Try `Probability of can float given
+tested in fleet?`. The result includes the supporting statements. Conflicting
+sources leave that case unresolved. If a new attributed statement settles
+a pending named-case question, Pi resumes the decision in the same turn.
+
+## Weighted decisions
+
+In chat, try `decision matrix | cost=2, time=1 | Bus=9,4 | Train=6,8`. Enter an importance weight (0–100) for each criterion and rate each option in the same order (0–10). A higher rating always means a better outcome, so the cheaper option gets the higher cost rating. Pi shows each calculation and reports all options tied for first.
+
+## Autonomous investigation
+
+Say `investigate on your own` to start one experiment in Pi’s integer-program
+world. Pi generates a hidden arithmetic program, ranks inputs by disagreement
+among 584 candidate programs, and observes the result of each selected input.
+When the survivors agree across the probe range, it checks the shortest survivor
+on six reserved inputs and saves a passing rule. Say `use discovery on 7` to
+evaluate the last saved rule. Another investigation advances the generator to
+a new episode. The experiment language and the probe-selection criterion are
+supplied by the software.
+
+## Native chat
+
+Build `examples/native/chat.pi` and `examples/native/ask.pi` with the build
+script for your platform. From the repository root, run `out/chat` and enter
+`Tom is Bob's parent.` and `Bob is Ann's parent.` on separate lines. After
+ending input, `out/ask "Who is Ann's grandparent?"` answers
+`Tom is Ann's grandparent.` Both commands use the profile's `chat_facts.txt` (`.pi-profile/` with the `./pi` launcher; `out/` for standalone runs). Chat
+also supports `--remember NOTE` and `--recall QUERY`, which use a separate
+plain-text notebook at the profile's `brain_memory.txt`. On Windows use the .exe files.
+
+In ordinary chat, enter `The sum of nells for 2 and 3 is 10.` Pi asks for
+their product. Reply `24`, restart chat, and ask `What's the product of nells
+for 2, 4, and 6?` Pi answers 384 and shows the transformed inputs 4, 8, 12.
+Chat saves observations in the profile's `chat_lessons.txt`. Chat also saves its pending question and the original request in
+the profile's `chat_questions.txt`. After a restart it repeats the pending question.
+Reply with a signed integer, or type `cancel` to clear it across sessions.
+When the clarification settles an earlier question, Pi answers it immediately.
+
+To correct a numeric prediction, reply `No, it should be 12.` Pi records the
+corrected result for the same word, operation and inputs, then fits the rule
+to the saved observations again. The correction applies to the immediately
+preceding prediction in this chat. After changing subjects or restarting,
+give the observation explicitly.
+
+Chat uses Pi's native English fact and question grammar. Use `chat memory` with the same arguments as [`heed memory`](development.md#quick-start) to teach
+and apply executable rules. Both commands share the same lesson reader and
+can take turns updating the same file.
+
+In the same chat, teach spatial operations by showing input and output grids.
+Separate columns with commas and rows with slashes.
+
+```text
+Navo maps grid 1,1/2,3 to 1,1/3,2.
+Zemi maps grid 1,1/2,3 to 1,2/1,3.
+Apply navo, then zemi to grid 1,2,3/4,5,6.
+Reverse the order.
+```
+
+The two results are `[[3, 6], [2, 5], [1, 4]]` and `[[4, 1], [5, 2], [6, 3]]`.
+Chat keeps the last successful transformation and its original input during the
+conversation. The learned operations persist alongside arithmetic lessons in
+the profile's `chat_lessons.txt`. Heed can use that same file with `heed grid`.
+
+Teach a list operation with `Biggest first maps list 2,1,3 to 3,2,1.`
+Then `Apply biggest first to 4,9,1.` returns `[9, 4, 1]`. Chat reads a flat
+input as a list and slash-separated rows as a grid. Specify `to grid` for
+a single-row grid. A phrase can have a different learned meaning for each
+input type. Both support sequences and the follow-up `Reverse the order.`
+
+### Other capabilities in chat
+
+Start chat from the repository root after building it with the normal build
+script. These turns use the existing notebook, Tongue, trace planner, research
+program, and screen reader.
+
+| Chat turn | Result |
+| --- | --- |
+| `Remember that my telescope is called Juniper.` | Saves a notebook entry available across sessions and through `--recall`. |
+| `Recall my note about the telescope.` | Retrieves matching entries. |
+| `Teach language dax => RED` | Saves a phrase and its meaning. A later example with the same phrase corrects it. |
+| `Interpret dax twice` | Uses Tongue's rules induced from your examples. Teach examples of “twice” first. |
+| `Plan goal 1 &#124; out/queue.obs` | Finds an action sequence from a trace log, or requests a missing observation. An optional third field supplies events already taken. The first line of the log is `events` followed by the alphabet. Subsequent lines contain an outcome (0 or 1) followed by its events. |
+| `Research Who discovered Ceres?` | Runs the research program and returns its answer and evidence when available. |
+| `Read the screen` | Runs Look on the runtime's screen. Linux uses the modeled desktop. |
+| `List programs` | Discovers native source files with a main entry point in this checkout. |
+| `Run program tongue &#124; mini` | Compiles and runs the named entry point. Each field after the name is one argument. |
+| `Remember that result` | Saves the last program, planning, or language reply to the notebook. |
+
+To plan without preparing a file, say `Plan goal 1 using events on`. Pi asks
+for the outcome at reset, then for the outcome of specific sequences starting
+from reset. Give each result as `outcome 0` or `outcome 1`. You can ask an
+unrelated question and return to the pending experiment. A bare 0 or 1 also
+works when no arithmetic clarification is pending. With outcomes 0 at reset,
+1 after `on`, and 1 after `on on`, Pi returns `plan on`. Ask `Plan goal 0`
+to reuse those observations. A bare `plan` means the starting state already
+meets the goal. The inferred model and its observations belong to this chat
+session; `Cancel plan` clears them. When starting from a trace file, chat
+holds a snapshot and keeps subsequent answers in the session.
+
+Try `Find a way to turn on studio lamp.` in ordinary chat. The planner
+gets the available controls from a local simulated instrument. Whenever
+it needs a reading missing from the research notebook, it resets the
+simulator, replays its chosen sequence, and feeds the measured bit back
+into the pending plan. Chat displays the probes and returns `plan brighten`.
+Ask `Why will that work?` to see the observation supporting the action.
+
+Try “The studio lamp is dark. How can I light it?” or “It’s stuffy in here.
+Can you get the air moving?” on one line. The effect catalog in
+`examples/native/benches/outcomes.txt` links request phrases to a device
+and desired sensor reading. It contains no plans. Chat can also interpret
+a taught phrase that resolves to a catalog phrase. The fan requires
+two controls in sequence. When the initial model predicts the goal is
+unreachable on a simulated bench, Pi tries further observation-table
+checks within its probe budget.
+
+Ask `Please make the ribbon flutter.` to run a calibration inside a
+planning task. The vent fan exposes two anonymous sensor bits and a
+separate simulated ribbon reading. Pi replays short control sequences,
+requests reference readings where candidate channels disagree, checks
+the surviving channel on the remaining sampled traces, and plans using
+that channel. A fresh session can reuse the calibration for the same
+bench definition. Identical channels or a constant reference leave the
+calibration unresolved. The language-to-effect description and independent
+reference instrument are supplied.
+
+Simulated instruments live in `examples/native/benches/`. For example,
+`studio-lamp.bench` starts with `reset dark`. Each following row gives
+a state, its binary reading, and pairs of event and destination names.
+Pi remembers measured traces for the exact simulated bench definition and
+reuses them after restart. If its current model declares a goal unreachable,
+it investigates successively longer unmeasured traces. A turn can run up
+to 32 new probes. Say `continue plan` to keep exploring with the same goal. An unavailable reading or conflicting
+notebook evidence leaves the planner's question open.
+
+Say `Find a way to turn on lamp A.` to start a named plan. Pi treats
+`on` as the available event and 1 as the desired outcome (`off` uses 0).
+To specify other actions, say `Plan goal 1 for lamp A using events press reset`.
+Pi checks saved research for each requested trace, cites the source, and
+continues planning. It asks for the first missing or conflicting observation,
+then resumes when you answer. Ask `What do you need?` to see the exact
+observation currently pending. Research and chat deliver answers to the same
+request, which carries the operation to resume. Ask `Why will that work?` to see the recorded outcome for the proposed sequence, or whether Pi inferred it from its model. These commands propose actions from reset.
+
+During a planning question, say `Research plan for lamp A` to identify the
+system. Pi looks up the exact question about that system and the requested
+event sequence. A recorded answer of 0 or 1 with a source and evidence goes
+to the planner immediately. Chat shows the evidence and the next question or
+plan. Say `Research plan` for the next observation. If the lookup cannot
+supply a sourced binary answer, the question stays open for a manual outcome.
+
+Ordinary turns can also use what Pi has learned. Teach a list operation with
+`Pivot maps list 2,1,3 to 3,1,2.`, then give the language example
+`Teach language kef => pivot`. After restarting chat, `Kef on 4,9,1`
+returns `[1, 9, 4]`. Tongue interprets the phrase and Heed evaluates the
+operation on the supplied input. Learned phrases can also resolve to a
+sequence such as `pivot then pivot`.
+
+For questions the fact engine cannot settle, chat checks saved research for
+the same question and includes its recorded source and evidence. If there is
+no matching research, it can return related notebook entries as quotations
+under a separate label. Explicit `Research` requests still use the research
+program.
+
+Program calls use the local compiler under `out/`, share the checkout's working
+directory, and return up to 64 KiB of output. They run with the same file, device,
+and data requirements as standalone calls. Child programs receive end-of-input
+on stdin. Libraries are reached through their callers. Python experiment drivers
+on other branches require their own checkout and dependencies.
+
+### Growing a neural curve in chat
+
+`Teach curve tide 0=0 2=3 4=0 6=3 8=0` learns a scalar function with three hidden
+ReLU units. Ask `Curve tide neurons` for its size and `Curve tide at 3` for the
+exact interpolated value `3/2`. Teaching another value at the same input corrects
+that lesson. Names use letters. Each name has its own lesson file under the profile (`.pi-profile/` with the launcher; `out/` for standalone runs).
+Input and output lessons accept integers from −100,000,000 to 100,000,000.
+
+Pi joins consecutive observations with straight lines. Each change of slope at
+a breakpoint contributes one hidden ReLU, weighted by the difference between
+successive slopes. The network uses the first line as its affine baseline.
+Within the observed range this represents the same function as summing all
+those weighted ReLUs. Chat stores the breakpoints and selects the active
+segment by binary search. Collinear samples require no extra units. The
+learner retains original observations so that a correction can restore a bend.
+A single example supports only that input. Predictions outside the taught
+range are withheld. A lookup also checks the lesson file for changes.
+
+### A shared recurrent unit for checking predictions
+
+Curve learning and goal planning use one scalar state on Softwell's modeled
+SSD. If a later observed integer confirms or contradicts a curve prediction
+at the same input, the shared unit updates. A planner probe with a known
+model prediction supplies the same feedback. The update moves the estimate
+one quarter of the way toward 1 for a surprise or 0 for an agreement, rounded
+in units of 1/1024. The neutral initial estimate is 1/2. A feedback log in
+the profile's `chat_neuron.log` restores the state for new chat sessions.
+
+A score over 1/2 enables one extra conformance probe when the planner reports
+an unreachable goal. The checker uses a two-state bound to propose that probe;
+this is a search heuristic, not a bound on the actual world. A measured cold
+Softwell page read during the gate raises the threshold by 1/8. If an observed
+sequence reaches the requested goal from the requested prefix, chat can return
+that witnessed plan immediately. The same gate asks for an observed value
+when chat interpolates a previously untaught curve input.
+
+Use `Neuron status` to inspect the estimate. For example, teach `ramp` with
+`0=0 4=4`, ask for its value at 2, and teach the correction `2=3`.
+Then say `Plan goal 1 using events press` and reply with outcomes 0, 0 and 1.
+The extra experiment discovers `plan press press`. For a switch that always
+returns 0, the extra experiment costs one reply without finding a plan.
+This estimate tracks recent prediction errors; its value is not a calibrated
+probability for a new domain.
+
+### Evolving the prediction unit
+
+The [prediction unit](../src/pi/chatneuron.pi) tracks feedback from curves, planning, learned numeric programs and inventory. A single Softwell page holds five estimates, the last two errors for each source and 24 one-bit memory cells (296 bytes total). The profile journal stores tagged feedback. Untagged history and repair observations still train the shared estimate.
+
+Pi can [learn a rule](../src/pi/neuronrule.pi) for requesting an extra check during ordinary chat. It compares one or two recent errors with a one-bit memory updated by a binary function of the previous state and the incoming error. Each source supports six candidate updates. Pi fits a rule on 32 observations of the target task. Mind checks the response and any selected update on all four binary input combinations. Pi then freezes the rule for two further blocks of 16 observations. In each block it must predict at least 13 outcomes correctly, improve squared error over the existing predictors and identify more useful than unnecessary extra checks. Feedback delayed across another observation updates the history but stays out of rule fitting and scoring.
+
+Pi can also [build a circuit](../src/pi/neuroncircuit.pi) from three different feedback sources. It can learn a hidden function that combines two signals and passes its result to a third, or use one signal to select between two learned functions. One connection may read an earlier event or a recurrent memory cell. Every connection has to improve predictions on later observations when compared with leaving it out. The [circuit tests and limits](../ARCHITECTURE_PROGRESS.md#learning-connections-between-three-feedback-sources) cover what Pi can currently learn.
+
+An accepted rule can ask for an additional curve observation, planner probe, numeric result or stock count. The answer still requires the usual evidence. Pi retires the rule after a weak block or three net false alarms within a block. Restart and profile rollback reconstruct the rule from the journal.
+
+| Chat command | Effect |
+| --- | --- |
+| `Neuron status` | Show the original shared estimate. |
+| `Neuron evolution` | Show learned inputs, outputs, validation progress, retirements and prediction errors. |
+| `Neuron trial on` | Also enable the experimental split routing for this session. |
+| `Neuron trial off` | Use only the shared estimate for this session. Feedback still trains the predictors. |
+
+For example, after `Use pack to estimate parcels`, an inventory estimate from two reported counts can trigger a request to check `pack 11 crates with 7 extras`. Reply with `Example: pack 11 crates with 7 extras => 126` only if you observed that value. A minimum search can try hundreds of settings without training the neuron on its own predictions.
+
+On restart, verified extra checks are enabled and experimental split routing is off.
+
+The split trial covers curve and plan feedback. Pi scores each of these bits using the estimates from before that observation. Every 16 curve or plan observations it checks whether each source has at least four examples and each candidate reduces its own mean squared error by more than 1/16 relative to the shared unit. Two consecutive qualifying blocks enable separate predictions starting on the next observation. While split, one block with insufficient coverage or either gain at or below 1/64 restores shared predictions and resets the candidates to the parent. These thresholds and source labels are hand chosen. The trial changes which estimate controls a check. It never changes the verifier.
+
+**First results.** The first design split on noise in 24 of 100 development streams. Requiring two qualifying blocks reduced that to zero. The table uses fresh seeds 100–199, with 100 synthetic streams per row and 256 observations per stream. The source order is random. The rates give the probability of a surprise for curves and plans. Each column reports mean squared error on the same observations, including the initial learning period.
+
+| Surprise rates | Shared | Adaptive | Always separate | Adaptive wins / ties / losses vs shared |
+| --- | ---: | ---: | ---: | ---: |
+| 90% and 10% | 0.286029 | 0.162719 | 0.105757 | 100 / 0 / 0 |
+| 75% and 25% | 0.285961 | 0.280205 | 0.216165 | 54 / 36 / 10 |
+| 50% and 50% | 0.285024 | 0.285024 | 0.284952 | 0 / 100 / 0 |
+| 90% and 10%, then both 50% halfway through | 0.285394 | 0.238706 | 0.200308 | 99 / 0 / 1 |
+
+The adaptive unit never split on the 100 fresh noise streams. **Permanently separate predictors had lower average error in all four conditions.** The extra delay before a split has a cost. The shared unit remains the baseline for these split tests. These tests measure error prediction, and leave open whether switching improves task completion, preserves useful transfer or saves questions in real conversations.
+
+To reproduce on Linux, run `./build.sh examples/native/chat.pi` then `python3 tools/test_neuron_evolution.py out/chat`. On Windows use `build.cmd examples\native\chat.pi` then `python tools\test_neuron_evolution.py out\chat.exe`. The [tests](../tools/test_neuron_evolution.py) use temporary profiles. They also exercise live chat feedback, restart, rollback, partial logs and both decision paths.
+
+### Repair history in chat
+
+Build `examples/native/heed.pi` and `examples/native/chat.pi` and run chat
+from the checkout with Python 3 on PATH. Alternate `repair task slow` and
+`repair task fast` to run the two bundled resettable dispenser simulations.
+The Python driver in `tools/` chooses a repair strategy from
+paired observation costs stored in `.pi-profile/repair_history.sqlite` when using the launcher (standalone runs without a profile use `out/repair_history.sqlite`). Once both
+diagnostic outcomes have enough support, it buys an early observation only
+when the observed savings would cover the cost. Chat reports the chosen
+strategy and the number of times the target was actually observed. The
+alternative strategy is measured by replay against the verified inferred
+table. Only completed pairs update the cost history.
+
+The shared unit breaks a tie between equally costly strategies (a high
+surprise estimate favors trying the pattern library). After a paid probe
+with a historical majority prediction, its observed bit updates the shared
+unit. An even split produces no prediction feedback. To use a custom
+simulation, put `repair_NAME.json` in `out/` following the bundled examples.
+The target table supplies reset-and-run outcomes; the selector sees only
+those observations. The historical database format and context keys match
+the research driver; a matching research database can be used at the same
+path. These counts measure simulated target interactions.
+
+- **Language, its own way.** `tonguelib.pi` learns a language from example sentences with no network and
+  nothing trained: it keeps the smallest set of readable rules that explains everything it heard, and checks
+  each rule against all of it. `tongue.pi` measures it on the SCAN benchmark: from the 422 shortest commands
+  it reads the other 20,488 correctly, including every sentence the benchmark's splits hold back. `heed.pi`
+  uses the same learner on the mind's own tasks: an English instruction Pi was never given is read as a
+  program and run. When it is then shown examples for one it got wrong, it checks its own reading against
+  them and mends it (a new word, a wrong order) before it falls back on searching.
+
+### Refining a provisional model
+
+The frozen fraction learner merges `acbc` and `aa` into the same rejecting
+state. Appending `c` distinguishes them. The action names and binary labels
+are the only information supplied to the learner. The optional refiner looks
+for short loops that restore a state elsewhere in the inferred table, then
+tries inserting them in observed successful traces where the model predicts
+failure. On disagreement, native `states-refine` bisects a counterexample
+and adds one distinguishing suffix to the observation table. This is an
+experimental strategy for spending a remaining observation budget.
+
+Starting with a fresh log, run from the repository root:
+
+```sh
+python3 tools/trace_agent.py out/heed out/fraction.obs --events a b c --goal 1 --finish-model --budget 96 --oracle python3 tools/frozen_tasks.py --observe fraction
+python3 tools/refine_model.py out/heed out/fraction.obs --budget 96 --oracle python3 tools/frozen_tasks.py --observe fraction
+python3 tools/check_refinement.py out/heed
+```
+
+The refiner extends the log in place and charges the original observations
+against the same limit. It returns a table only when consistent with all
+logged observations. On the fraction task the first challenge found a missed
+positive at observation 57. The six-state model finished after 75. Excluding
+every trace used by either run, positive recall through length seven rose
+from 25/78 to 34/78 with zero false positives in both cases. The probe design
+was developed after inspecting this task. In a separate twelve-seed panel of
+generated finite machines under a 96-query cap, ten runs yielded both models.
+Errors on their 7,243 common unseen length-six traces fell from 74 to 12;
+all of that improvement came from one seed. One baseline did not finish and
+one refinement did not finish. The baseline stops when it finds a consistent
+table and can spend fewer observations. These figures do not establish an
+advantage over every alternative use of the remaining budget.
+
+For a cost-matched control, keep a copy of the original 56-observation log
+before running refinement. Both arms use the focused suffix splitter. Only
+the choice of probe differs. The control tries the shortest unseen trace,
+and gets exactly the number of observations the targeted arm used, including
+refits. The evaluation excludes the union of both training logs.
+
+```sh
+python3 tools/check_refinement.py out/heed --fraction-log out/fraction-original.obs
+python3 tools/check_refinement.py out/heed --matched --first-seed 100 --machines 48
+```
+
+On the fraction task, each arm spent 75 observations total. Of 52 unseen
+positive traces of exactly length seven, targeted probes recognized 20 and
+the control recognized 14, with zero false positives in either arm. On 48
+fresh finite machines, three initial models exhausted the budget. Among the
+45 remaining, targeted refinement completed 38 models and shortest-unseen
+completed 40. On all 36 paired completions the error counts tied, totaling
+130 errors per arm across 26,032 common unseen length-six traces. The
+fraction result does not justify preferring targeted probes by default.

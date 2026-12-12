@@ -1,0 +1,93 @@
+# Pi developer guide
+
+Run the commands in this guide from the repository root. To start a conversation, see the [chat guide](chat.md#start-pi).
+
+## Quick start
+
+From the repository root, build Heed and give it two lessons using a fresh lesson file. The sum alone leaves several explanations for “ravels.” The product distinguishes doubling each element from doubling the final result.
+
+**Linux x64**
+
+```sh
+./build.sh examples/native/heed.pi
+out/heed memory out/lessons.txt teach "sum of ravels" 2,3 10
+out/heed memory out/lessons.txt teach "product of ravels" 2,3 24
+out/heed memory out/lessons.txt use "product of ravels" 3,5,7
+```
+
+**Windows x64 (Command Prompt)**
+
+```bat
+build.cmd examples\native\heed.pi
+out\heed.exe memory out\lessons.txt teach "sum of ravels" 2,3 10
+out\heed.exe memory out\lessons.txt teach "product of ravels" 2,3 24
+out\heed.exe memory out\lessons.txt use "product of ravels" 3,5,7
+```
+
+The last command prints **840**. Heed applies the learned rule to the new inputs and multiplies 6 × 10 × 14. Each command starts a fresh process and reads the same lesson file.
+
+Run `./test.sh` on Linux or `test.cmd` on Windows for the compiler self-build and golden-output checks. The build scripts also accept other Pi source files. The compiler supports cross-compilation with `pic SOURCE OUTPUT linux` and `pic SOURCE OUTPUT windows`.
+
+## Teach Heed a word
+
+The [quick start](#quick-start) teaches “ravels” and applies it to a new list. The following examples explore how Heed handles ambiguous lessons and learns more complex rules.
+
+The lesson file stores observations. Repeating the same word, operation, and input with a new
+answer corrects that observation. The same file is a Mind lesson: a word with one meaning becomes a building block the search can use, and Softwell runs a program made from it. The learner tries small shifts and scales first. If all of
+them fail, it tries a bounded search for a scalar expression and checks it against every saved
+example for the word. Supported operations are sum, product, count, largest, and smallest on
+nonempty lists of integers.
+
+Run `out/heed review out/lessons.txt` to use that memory in the ordinary Heed curriculum.
+When practice examples support multiple readings, Heed can save them and ask for a distinguishing
+example. Answer with `teach` and rerun `review` to see how the correction transfers.
+
+When a `use` request has several possible answers, Heed tries questions on other small
+lists. It chooses a question that minimizes how many different answers to your original
+request could remain after the reply. Teach the reply and repeat the original request.
+Different meanings can agree on that request and still disagree on a later one.
+
+For example, teach that the product of “vems” on `0` is `0`, then ask for the product
+on `4,5,6`. Heed asks for the product on `3,5,7`. If you teach `-105`, it can answer
+`-120` on the original list while it still needs another observation for `7,8`.
+
+Run `./build.sh examples/native/inquiry.pi` and `out/inquiry compare` to compare
+the two question policies. It prints the number of ambiguous requests, the number
+of request/rule pairs, and how many each policy resolves with one reply.
+
+## Layout — one structure
+
+Pi is one structure: a core, organs around it, worlds it lives in, and tools.
+Nothing else is core.
+
+| Path | What |
+|---|---|
+| `src/pi/` | **the core** — shared modules: `mindcore.pi` (Mind: episodes, word library, genome, day/night loop), Heed learner, Tongue library, `interp.pi` verifier, chat and domain modules |
+| `examples/pic.pi` | compiler organ (compiles itself); `seed/` holds bootstrap fixpoints |
+| `examples/native/` | **the catalog** — every runnable program and native library; `rt.pi` is the runtime organ, one-line shims re-export `src/pi/` modules by bare name, `list programs` in chat enumerates mains. Worlds live here too: chip, data, population, primitive invention, instruments |
+| `examples/native/golden/` | golden programs and memory checks (`test.sh`/`test.cmd`) |
+| `examples/native/benches/`, `measurements/`, `data/` | instrument and dataset files beside their worlds |
+| `softwell/` | Pi's machine: virtual vCPU, vGPU, vNPU, vRAM and vSSD on the modeled chip (512 MiB RAM, 1 GiB SSD, 16 KiB TMEM, 32-byte bus, 256 SMs), one shared clock. No physical chip |
+| `tools/` | Python tools: repair/memory (live), refinement checks, world generators and scorers (locked-law side, never Pi-visible) |
+| `research/eating/` | Eating language models — the prototypes, reports, and verify data for every round (warm, cold 1–7, word-reuse, cold interventions); files over 50 MB are excluded and reproducible from the scripts |
+| `seed/pic.exe`, `seed/pic` | the bootstrap compilers for Windows and Linux. The bundled seed is stale — run `./build.sh reseed` once the suite passes to refresh it; reseeding is a separate decision, not part of a normal build. |
+| `build.cmd`, `test.cmd` | build and test on Windows |
+| `build.sh`, `test.sh` | build and test on Linux |
+| `LANGUAGE.md` | the full language — syntax, words, modules, and how it runs |
+| `BRAIN.md` | the brain's design — the learning principles behind Pi's core loop |
+
+The older `.pi` files directly in `examples/` predate the self-hosted compiler and don't all build yet; the
+working code lives in `src/pi/` and `examples/native/`. See `LANGUAGE.md` for the details.
+
+## Local data
+
+The build scripts write generated binaries to `out/`. Local experiments also keep lesson logs, indexes, reference text, and model snapshots in the profile (`.pi-profile/` with the launcher) or `out/` for standalone runs. The bundled bootstrap compilers live in `seed/`; the Heed quick start creates its own lesson log.
+
+## Status
+
+A personal research project. Windows x64 and Linux x64.
+
+On Linux the language, the runtime, files, folders, child processes (`spawn`, `par for`), sockets and the clock
+all work, and the whole test suite passes against the same golden files as Windows. Softwell is the machine on
+both hosts. There is no NVIDIA driver to load. What is still Windows-only: `http()` (WinHTTP), and the screen,
+mouse, keyboard and sound words. A program that reaches for one of those on Linux stops with a message naming it.

@@ -2,7 +2,32 @@
 # injected into promotion. Exercise budget exhaustion and independent refusal.
 import "chatentry.pi"
 
+# Read the actual promoted procedure from an ordinary chat session.
+skill check_paired() -> Any {
+  let state = cog_load()
+  let solver = solver_state(state)
+  let body = paired_active(solver)
+  if body == null { return "null" }
+  let lib = cog_library(state,read_file(chat_data("demonstrations.txt")))
+  let traces = paired_traces(lib)
+  let inverse = solver["rules"]["*:0"]
+  let full = paired_propose(traces,inverse,8192)
+  let short = paired_propose(traces,inverse,full[1]-1)
+  let rows = []
+  for x in [[2,3],[3,4],[4,2],[5,3],[6,4],[7,2]] { let rows = append(rows,[x,17*x[0]-11*x[1]]) }
+  let run = paired_search(rows,{},body,0,8192)
+  let incomplete = paired_search(rows,{},body,8193-run[1],8192)
+  let last = solver["history"][len(solver["history"])-1]
+  let before = last["before"]
+  let after = last["after"]
+  let slow = put(after,"effort",before["effort"]*2)
+  return json_text({"reproduced":full[0] == body,"short":short,"count":full[1],
+    "complete":len(run[0]),"incomplete":incomplete,"slow":paired_beats(slow,before),
+    "fraction":cog_eval(body,[2,0,0,1,1,5],0),"singular":cog_eval(body,[1,2,2,4,5,10],0)})
+}
+
 skill main() -> Any {
+  if arg(1) == "paired" { return check_paired() }
   let rows = []
   for x in [[2,3],[3,4],[4,2],[5,3],[6,4],[7,2]] { let rows = append(rows,[x,x[0]+x[1]+11]) }
   let samples = [[[9,2],7],[[13,4],9],[[19,6],13]]

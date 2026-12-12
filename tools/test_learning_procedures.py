@@ -43,6 +43,148 @@ class LearningProcedures(unittest.TestCase):
             self.assertEqual(self.chat(p.format(a=11,b=7)),str(fn(11,7))+"\n")
         self.assertEqual(self.state()["solver"]["generation"],n)
 
+    def paired_generation(self):
+        self.generations()
+        lessons=[("price {a} parts with {b} fees",lambda a,b:19*a+b),
+                 ("fill {a} bins with {b} layers",lambda a,b:(a+23)*b)]
+        evidence=self.profile/"demonstrations.txt"
+        for i,(pattern,fn) in enumerate(lessons):
+            self.teach(pattern,fn)
+            before=evidence.read_bytes()
+            self.assertEqual(self.chat(pattern.format(a=11,b=7)),str(fn(11,7))+"\n")
+            self.assertEqual(before,evidence.read_bytes())
+            self.assertEqual(self.state()["solver"]["generation"],2+i)
+        return self.state()["solver"]
+
+    def test_two_row_synthesis_promotion_cost_and_budget_cutoffs(self):
+        s=self.paired_generation()
+        h=s["history"][-1]
+        self.assertEqual(h["body"],s["paired"])
+        self.assertIsNone(h["paired"])
+        self.assertEqual(h["added"],"two-row")
+        before,after=h["before"],h["after"]
+        self.assertEqual(before["trial"],after["trial"])
+        self.assertEqual(before["budget"],after["budget"])
+        self.assertEqual(before["budget"],8192)
+        self.assertEqual(sum(before["solved"]),6)
+        self.assertEqual(sum(after["solved"]),9)
+        self.assertGreaterEqual(after["traces"],8)
+        self.assertLessEqual(after["synthesis"],8192)
+        self.assertGreater(9*before["effort"],6*after["effort"])
+        for old,new,ok in zip(before["costs"],after["costs"],before["solved"]):
+            self.assertLessEqual(new,8192)
+            if ok:
+                self.assertLessEqual(new,old)
+        self.assertIn("Two-row procedure",self.chat("Search procedures"))
+        self.assertIn("promoted two-row generation 3",self.chat("What did you learn?"))
+        r=subprocess.run([CHECK,"paired"],cwd=self.root,text=True,capture_output=True,
+                         timeout=45,check=True)
+        result=json.loads(r.stdout)
+        self.assertTrue(result["reproduced"])
+        self.assertEqual(result["count"],after["synthesis"])
+        self.assertEqual(result["short"],[None,result["count"]-1])
+        self.assertGreater(result["complete"],0)
+        self.assertEqual(result["incomplete"],[[],8192,"budget exhausted"])
+        self.assertFalse(result["slow"])
+        self.assertIsNone(result["fraction"])
+        self.assertIsNone(result["singular"])
+
+    def test_frozen_two_row_program_generalizes_and_rolls_back(self):
+        s=self.paired_generation()
+        tasks=[("tally",lambda a,b:17*a-11*b),
+               ("grade",lambda a,b:7*a*b+13*b*b),
+               ("balance",lambda a,b:5*a**3-9*b*b)]
+        for verb,fn in tasks:
+            pattern=verb+" {a} beams with {b} struts"
+            self.teach(pattern,fn)
+            reply=self.chat(pattern.format(a=11,b=7),"Why?")
+            self.assertTrue(reply.startswith(str(fn(11,7))+"\n"),reply)
+            self.assertIn("generated two-row procedure",reply)
+            entry=self.state()["library"][pattern.format(a="@a",b="@b")]
+            self.assertLessEqual(entry["effort"],8192)
+            self.assertEqual(entry["solver_generation"],3)
+            self.assertEqual(len(entry["fit"]),2)
+            for row in entry["fit"]:
+                self.assertIn(row,entry["examples"][:-2])
+                self.assertIn(pattern.format(a=row[0][0],b=row[0][1])+" = "+str(row[1]),reply)
+            self.assertEqual(self.state()["solver"]["paired"],s["paired"])
+            self.assertEqual(self.chat(pattern.format(a=17,b=8)),str(fn(17,8))+"\n")
+            self.assertIn("Simulated prediction: "+str(fn(8,5))+".",
+                          self.chat("Imagine: "+pattern.format(a=8,b=5)))
+        journal=self.profile/"demonstrations.txt"
+        before=journal.read_bytes()
+        self.assertIn("generation 2",self.chat("Rollback search"))
+        self.assertIsNone(self.state()["solver"].get("paired"))
+        self.assertEqual(self.state()["library"],s["history"][-1]["library"])
+        self.assertEqual(self.state()["solver"]["rules"],s["rules"])
+        self.assertEqual(self.chat("price 11 parts with 7 fees"),"216\n")
+        # The same observations and all prior solvers remain available.
+        for verb,_ in tasks:
+            self.assertIn("No verified program fits",self.chat(verb+" 11 beams with 7 struts"))
+        self.assertEqual(self.state()["solver"]["generation"],2)
+        self.assertEqual(before,journal.read_bytes())
+
+    def test_two_row_candidates_use_an_actual_experiment(self):
+        self.paired_generation()
+        self.teach("fees {a} beams with {b} struts",lambda a,b:17*a+13*b*b,
+                   [(i,i) for i in [1,3,4,5,6,7]])
+        journal=self.profile/"demonstrations.txt"
+        before=journal.read_bytes()
+        goal="fees 5 beams with 4 struts"
+        preview=self.chat("Compare models: "+goal)
+        self.assertIn("Prediction 293, test reading 69",preview)
+        self.assertEqual(preview.count("Prediction "),6)
+        self.assertIn("fees 1 beams with 2 struts?",self.chat(goal))
+        self.assertEqual(len(self.state()["pending"][2]["pairs"]),6)
+        self.assertEqual(before,journal.read_bytes())
+        self.assertEqual(self.chat("Discovery answer: 69"),"293\n")
+        self.assertIn("Remaining predictions for "+goal+": 293.",self.chat("Last experiment"))
+        self.assertEqual(self.chat("fees 11 beams with 7 struts"),"824\n")
+        self.assertNotIn(goal,journal.read_text())
+
+    def test_collinear_prefix_holdout_fraction_and_counterexample(self):
+        self.paired_generation()
+        fn=lambda a,b:17*a-11*b
+        # Two reserved rows would supply missing rank. They must stay reserved.
+        self.teach("melt {a} beams with {b} struts",fn,[(1,1),(2,2),(3,3),(3,2),(4,3)])
+        self.assertIn("No verified program",self.chat("melt 5 beams with 4 struts"))
+        self.teach("halve {a} beams with {b} struts",lambda a,b:a//2+7*b,
+                   [(2,3),(6,1),(4,2),(10,3),(6,4),(8,2)])
+        self.assertIn("No verified program",self.chat("halve 5 beams with 4 struts"))
+        self.teach("idle {a} beams with {b} struts",fn,[(0,0),(1,2),(2,4),(2,3),(4,3),(1,5)])
+        goal="idle 11 beams with 7 struts"
+        self.assertEqual(self.chat(goal),"110\n")
+        self.chat("Example: "+goal+" => 999")
+        self.assertIn("need a verified",self.chat("Imagine: "+goal))
+        self.assertIn("No verified program",self.chat(goal))
+
+    def test_two_row_search_reuses_a_verified_conditional(self):
+        self.paired_generation()
+        points=[(1,4),(4,1),(2,5),(5,2),(3,3),(6,6),(3,7),(7,3)]
+        route=lambda a,b:a if a<b else a*b
+        self.teach("route {a} loads with {b} ports",route,points)
+        self.assertEqual(self.chat("route 9 loads with 4 ports"),"36\n")
+        self.teach("move {a} loads with {b} ports",lambda a,b:7*route(a,b)-5*b*b)
+        r=self.chat("move 11 loads with 7 ports","Why?")
+        self.assertTrue(r.startswith("294\n"),r)
+        self.assertIn("generated two-row procedure",r)
+        self.assertEqual(self.chat("move 4 loads with 9 ports"),"-377\n")
+
+    def test_damaged_two_row_program_is_never_executed(self):
+        s=self.paired_generation()
+        state=self.state()
+        self.teach("tally {a} beams with {b} struts",lambda a,b:17*a-11*b)
+        body=s["paired"]
+        # Same grammar but invalid arithmetic, then out-of-bounds and
+        # truncated trees. None can replace the verified execution path.
+        for broken in [["//",body[2],body[1]],["v",7],["//"]]:
+            state["solver"]["paired"]=broken
+            with (self.profile/"cognition.txt").open("a",newline="\n") as f:
+                f.write("\n"+json.dumps(state)+"|end\n")
+            self.assertIn("failed verification",self.chat("Search procedures"))
+            self.assertIn("No verified program",self.chat("tally 11 beams with 7 struts"))
+            self.assertEqual(self.chat("pack 11 crates with 7 extras"),"126\n")
+
     def test_two_generations_preserve_capabilities_and_report(self):
         self.generations()
         s=self.state()["solver"]

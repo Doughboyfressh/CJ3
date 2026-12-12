@@ -26,7 +26,7 @@ candidates must pass the new task's evidence and independent verifier.
 | 3. Executable knowledge | Pi can reuse verified compositions and threshold rules. Chat, nightly learning and memory restore check every dependency. Supported nightly words return to chat as candidates. | Named operations can have up to four levels of calls. Broader skill composition remains open. |
 | 4. Autonomous curiosity | Pi selects independent measurements, tests competing explanations and traces missing evidence back to earlier operations. | Automatic measurements require an unambiguous local simulated instrument and share eight reads per request. |
 | 5. Internal universe | Chat simulates input and intermediate changes through verified operations. Competing models forecast test readings before Pi asks or measures. A counterexample can replace a rule and appear in its explanation. | Simulations cover two integer inputs and learned dependencies. Causality beyond the supplied calculation remains untested. |
-| 6. Algorithm invention | Pi synthesizes executable arithmetic inverse routines from verified-program traces. Those routines derive unknown parameters in new tasks, pass independent checks, and improve coverage under equal candidate caps. | The inverse-search scaffold, operator grammar, and promotion curriculum are supplied by us. This is bounded procedure synthesis, not general invention of learning algorithms. |
+| 6. Algorithm invention | Pi uses a generated arithmetic inverse to synthesize a two-row procedure for learning both coefficients of a new rule. Its promotion requires more correct tasks per candidate, no loss of solved tasks, and independent checks. | The expression grammar, feature set and selection tasks are supplied. The new procedure handles two integer coefficients on two features. |
 | 7. Recursive self-improvement | Successive inverse-search generations inherit earlier routines and must solve additional selection tasks without losing previous successes. Tests freeze two generations, check new families, and restore the discovery/replay checkpoint on rollback. | The generator does not redesign itself or neuron connections. The checked changes concern a small solver, not general recursive architectural improvement. |
 | 8. Unified cognition | Discovery, instruments, clarification, verification, nightly word learning, prediction feedback and simulation share the runtime/profile. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
 
@@ -249,8 +249,8 @@ What did you learn?
 
 `Search procedures` shows the generated bodies, and `Cognition status` reports
 the solver generation separately from the older replay generation.
-`Rollback search` restores the prior inverse routines, discovery library,
-replay procedure and replay history; it clears the pending discovery and
+`Rollback search` restores the previous solver, discovery library, replay
+procedure and replay history. It clears the pending discovery and
 in-memory prediction. Observations remain available. Rejected and rolled-back
 proposals remain recorded so the same generation is not immediately promoted
 again. This rollback does not rewind unrelated profile changes or the native
@@ -265,11 +265,69 @@ out/pic examples/native/procedurecheck.pi out/procedurecheck
 python3 tools/test_learning_procedures.py out/chat out/procedurecheck
 ```
 
-The tests cover two successive generations, fixed budgets, incorrect inverse
+The tests cover three successive generations, fixed budgets, incorrect inverse
 rejection, independent final families, retained conditional composition,
 singular initial examples, contradictory evidence, restart, rollback, and
-separation of mathematical experiments from observations. All seven passed
-in the full Linux suite recorded above.
+separation of mathematical experiments from observations.
+
+### Learning two coefficients from two rows
+
+Continue in the same profile after the packing and shipping lessons above.
+
+```
+Example: price 2 parts with 3 fees => 41
+Example: price 3 parts with 4 fees => 61
+Example: price 4 parts with 2 fees => 78
+Example: price 5 parts with 3 fees => 98
+Example: price 6 parts with 4 fees => 118
+Example: price 7 parts with 2 fees => 135
+price 11 parts with 7 fees
+Example: fill 2 bins with 3 layers => 75
+Example: fill 3 bins with 4 layers => 104
+Example: fill 4 bins with 2 layers => 54
+Example: fill 5 bins with 3 layers => 84
+Example: fill 6 bins with 4 layers => 116
+Example: fill 7 bins with 2 layers => 60
+fill 11 bins with 7 layers
+Search procedures
+```
+
+Pi learns `19*a+b` and `(a+23)*b`. For each verified arithmetic program
+with one inferred constant, Pi temporarily substitutes zero and one.
+The difference between those evaluations gives the part scaled by the
+constant. The zero evaluation gives the remaining part. Only training
+examples supply these traces. The substitutions never enter the journal.
+
+Pi searches for an expression to combine two columns of values, using its
+earlier inverse routine to divide exactly. With these lessons it finds the
+two-variable form of Cramer's rule after 1,078 candidates. Swapping the
+columns recovers the second coefficient. The native evaluator and independent
+interpreter check signed examples. The procedure must abstain on singular
+systems and nonintegral coefficients.
+
+The third generation solved nine of nine selection tasks, up from six under
+the same 8,192-candidate limit per task. Total candidate checks across the
+nine tasks rose from 26,070 to 26,406. Cost on the six earlier successes
+stayed the same. The gate checks both retention and solved tasks per
+candidate. The selection tasks are separate from the following example.
+
+```
+Example: tally 2 beams with 3 struts => 1
+Example: tally 3 beams with 4 struts => 7
+Example: tally 4 beams with 2 struts => 46
+Example: tally 5 beams with 3 struts => 52
+Example: tally 6 beams with 4 struts => 58
+Example: tally 7 beams with 2 struts => 97
+tally 11 beams with 7 struts
+Why?
+```
+
+Pi predicts 110 from `17*a-11*b`. The explanation identifies the two
+training rows. The final two examples remain reserved for checking.
+The new search runs after the existing solvers, using the remaining budget.
+It considers pairs of monomials through degree three and up to six verified
+conditional programs. When predictions disagree, ordinary chat asks for a
+distinguishing observation or uses a matching local instrument.
 
 ## Verified memory across restart
 

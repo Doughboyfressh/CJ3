@@ -192,6 +192,15 @@ skill solver_retains(rules,lib) -> Any {
   return true
 }
 
+# Inverse bodies and multi-row procedures share one rollback history.
+skill solver_promote(state,lib,s,next,before,after,name,body) -> Any {
+  let checkpoint = {"rules":s["rules"],"paired":s["paired"],"generation":s["generation"],"library":lib,
+    "policy":state["policy"],"policies":state["policies"],"replay_generation":state["generation"],
+    "before":before,"after":after,"added":name,"body":body}
+  let next = put(next,"history",append(s["history"],checkpoint))
+  return put(state,"solver",put(next,"generation",s["generation"]+1))
+}
+
 skill solver_evolve(state,tree,rows,lib) -> Any {
   let s = solver_state(state)
   if len(keys(s["rules"])) >= 6 { return state }
@@ -209,9 +218,7 @@ skill solver_evolve(state,tree,rows,lib) -> Any {
       let before = solver_score(s["rules"],trial)
       let after = solver_score(rules,trial)
       if not solver_beats(after,before) or not solver_retains(rules,lib) { continue }
-      let checkpoint = {"rules":s["rules"],"generation":s["generation"],"library":lib,"policy":state["policy"],"policies":state["policies"],"replay_generation":state["generation"],"before":before,"after":after,"added":name,"body":rule}
-      let s = put(put(put(s,"history",append(s["history"],checkpoint)),"rules",rules),"generation",s["generation"]+1)
-      return put(state,"solver",s)
+      return solver_promote(state,lib,s,put(s,"rules",rules),before,after,name,rule)
     }
   }
   return put(state,"solver",s)
@@ -224,19 +231,27 @@ skill solver_turn(st,text) -> Any {
   if text == "search procedures" {
     let lines = ["Solver generation " ++ str(s["generation"]) ++ "; candidate budget 8192."]
     for name in sort(keys(s["rules"])) { let lines = append(lines,name ++ " = " ++ show(cog_mind(s["rules"][name]))) }
+    if s["paired"] != null {
+      let body = paired_active(s)
+      if body == null { let lines = append(lines,"Saved two-row procedure failed verification and is disabled.") }
+      else {
+        let lines = append(lines,"Two-row procedure for y = p*u + q*v. Rows 0 and 1 give p = " ++ paired_show(body) ++ ". Swap u and v to learn q.")
+      }
+    }
     return [join(lines,"\n"),st,false]
   }
   let history = s["history"]
-  if len(history) == 0 { return ["No earlier inverse-search generation is saved.",st,false] }
+  if len(history) == 0 { return ["No earlier solver generation is saved.",st,false] }
   let prev = history[len(history)-1]
   let s = put(put(put(s,"rules",prev["rules"]),"generation",prev["generation"]),"history",slice(history,0,len(history)-1))
+  let s = put(s,"paired",prev["paired"])
   let state = put(put(state,"solver",s),"library",prev["library"])
   let state = put(put(put(state,"policy",prev["policy"]),"policies",prev["policies"]),"generation",prev["replay_generation"])
   let state = put(state,"pending",null)
-  if not cog_save(state) { return ["Could not save inverse-search rollback.",st,false] }
-  do pi_report_append("cognition: restored inverse-search generation " ++ str(s["generation"]) ++ ", discovery library and replay procedure. Observations retained.\n")
+  if not cog_save(state) { return ["Could not save solver rollback.",st,false] }
+  do pi_report_append("cognition: restored solver generation " ++ str(s["generation"]) ++ ", discovery library and replay procedure. Observations retained.\n")
   let st = put(put(put(st,"cog_prediction",null),"number_reason",null),"demo_cache",null)
-  return ["Restored inverse-search generation " ++ str(s["generation"]) ++ " with its discovery library and replay procedure. Observations retained.",st,false]
+  return ["Restored solver generation " ++ str(s["generation"]) ++ " with its discovery library and replay procedure. Observations retained.",st,false]
 }
 
 skill solver_report(state) -> Any {
@@ -246,5 +261,7 @@ skill solver_report(state) -> Any {
   let after = 0
   for ok in h["before"]["solved"] { if ok { before += 1 } }
   for ok in h["after"]["solved"] { if ok { after += 1 } }
-  return "promoted inverse-search generation " ++ str(s["generation"]) ++ ": " ++ h["added"] ++ " = " ++ show(cog_mind(h["body"])) ++ "; selection tasks " ++ str(before) ++ " -> " ++ str(after) ++ "/6 at 8192 candidates per task; retained programs checked."
+  let kind = if h["added"] == "two-row" { "two-row" } else { "inverse-search" }
+  let formula = if kind == "two-row" { paired_show(h["body"]) } else { show(cog_mind(h["body"])) }
+  return "promoted " ++ kind ++ " generation " ++ str(s["generation"]) ++ ". " ++ h["added"] ++ " = " ++ formula ++ ". Selection tasks " ++ str(before) ++ " -> " ++ str(after) ++ "/" ++ str(len(h["after"]["solved"])) ++ " at 8192 candidates per task. Retained programs checked."
 }

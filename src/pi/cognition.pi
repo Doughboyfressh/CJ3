@@ -27,36 +27,6 @@ skill cog_verified_with(t,rows,pre) -> Any {
   return verify(cog_mind(t),rows,[],pre)
 }
 
-skill cog_eval(t,x,depth) -> Any {
-  if depth > 16 or t == null or typeof(t) != "list" or len(t) < 2 { return null }
-  let op = t[0]
-  if op == "v" { return if t[1] >= 0 and t[1] < len(x) { x[t[1]] } else { null } }
-  if op == "k" { return t[1] }
-  if op == "if" {
-    if len(t) != 4 { return null }
-    let p = cog_eval(t[1],x,depth+1)
-    if p == null { return null }
-    return cog_eval(if p != 0 { t[2] } else { t[3] },x,depth+1)
-  }
-  if len(t) != 3 { return null }
-  let a = cog_eval(t[1],x,depth+1)
-  let b = cog_eval(t[2],x,depth+1)
-  if a == null or b == null or abs(a) > 1000000 or abs(b) > 1000000 { return null }
-  if op == "+" { return a+b }
-  if op == "-" { return a-b }
-  if op == "*" { return a*b }
-  if op == "//" { return if b != 0 and a % b == 0 { a // b } else { null } }
-  if op == "<" { return if a < b { 1 } else { 0 } }
-  if op == "=" { return if a == b { 1 } else { 0 } }
-  return null
-}
-
-skill cog_fit(t,rows) -> Any {
-  if len(rows) == 0 { return false }
-  for r in rows { if cog_eval(t,r[0],0) != r[1] { return false } }
-  return true
-}
-
 skill cog_rows(data,pattern) -> Any { return discovery_rows(data,pattern) }
 
 skill cog_load() -> Any { return discovery_load() }
@@ -65,20 +35,33 @@ skill cog_save(state) -> Any {
   return rt_append_file(chat_data("cognition.txt"),"\n" ++ json_text(state) ++ "|end\n")
 }
 
+# An unrelated discovery should not erase a chain awaiting fresh readings.
+# Keep old recipes in the snapshot only. Only current programs are passed
+# to the solver, and they always take priority within the 32 slots.
+skill cog_snapshot(state,lib,data) -> Any {
+  if data == null or not contains(data,"instrument|") { return lib }
+  let old = state["library"]
+  for name in sort(keys(old)) {
+    if len(keys(lib)) >= 32 { break }
+    if lib[name] == null and discovery_named(old[name]) {
+      let lib = put(lib,name,old[name])
+    }
+  }
+  return lib
+}
+
 # Never load a cached rule without checking all current observations. The
 # observation journal remains authoritative after correction or rollback.
 skill cog_library(state,data) -> Any {
-  let lib = {}
+  let lib = discovery_operations(state,data,null)
   let pre = null
   for name in keys(state["library"]) {
     let entry = state["library"][name]
+    if discovery_named(entry) { continue }
     let rows = cog_rows(data,name)
     if len(rows) < 5 or len(rows) > 128 { continue }
     if pre == null { let pre = prelude() }
     if not discovery_supported(entry,rows,state,data,pre) { continue }
-    if entry["method"] == "learned polynomial" or entry["call"] != null {
-      if not discovery_tree_ok(entry["mind"],0) or cog_unmind(entry["mind"]) != entry["tree"] { continue }
-    }
     if cog_verified_with(entry["tree"],rows,pre) {
       let lib = put(lib,name,put(entry,"examples",rows))
     }
@@ -117,24 +100,6 @@ skill cog_inline(t,lib,args,ceiling,depth) -> Any {
   }
   let tree = [t[0],t[1],children]
   return if discovery_tree_ok(tree,0) { tree } else { null }
-}
-
-skill cog_unmind(t) -> Any {
-  if t == null { return null }
-  if t[0] == "q" { return ["k",t[1]] }
-  if t[0] != "op" { return null }
-  if t[1] == "head" or t[1] == "last" {
-    if t[2][0] != V("x") { return null }
-    return ["v",if t[1] == "head" { 0 } else { 1 }]
-  }
-  let op = if t[1] == "ite" { "if" } else { if t[1] == "==" { "=" } else { t[1] } }
-  let tree = [op]
-  for a in t[2] {
-    let child = cog_unmind(a)
-    if child == null { return null }
-    let tree = append(tree,child)
-  }
-  return tree
 }
 
 skill cog_night_pool() -> Any {
@@ -331,7 +296,7 @@ skill cog_turn(st,text) -> Any {
     let lib = cog_library(state,data)
     if text == "learned operations" { return [feature_report(lib),st,false] }
     let solver = solver_state(state)
-    return ["Verified demonstration programs: " ++ str(len(keys(lib))) ++ ". Search procedure generation: " ++ str(state["generation"]) ++ ". Solver generation: " ++ str(solver["generation"]) ++ ", generated inverse routines: " ++ str(len(keys(solver["rules"]))) ++ ". Reusable distinctions: " ++ str(len(dim_retained(lib))) ++ ". Polynomial operations: " ++ str(len(feature_names(lib))) ++ ". Pending observation: " ++ str(state["pending"] != null) ++ ".",st,false]
+    return ["Verified demonstration programs: " ++ str(len(keys(lib))) ++ ". Search procedure generation: " ++ str(state["generation"]) ++ ". Solver generation: " ++ str(solver["generation"]) ++ ", generated inverse routines: " ++ str(len(keys(solver["rules"]))) ++ ". Reusable distinctions: " ++ str(len(dim_retained(lib))) ++ ". Named operations: " ++ str(len(feature_names(lib))) ++ ". Pending observation: " ++ str(state["pending"] != null) ++ ".",st,false]
   }
   let state = cog_load()
   let pending = state["pending"]
@@ -359,6 +324,28 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   if frame == null or len(frame[1]) != 2 { return null }
   let data = read_file(chat_data("demonstrations.txt"))
   let rows = cog_rows(data,frame[0])
+  let inputs = []
+  for row in rows {
+    if contains(inputs,row[0]) {
+      return ["No verified program fits. I have conflicting observations for " ++ demo_fill(frame[0],row[0]) ++ ".",st,false]
+    }
+    let inputs = append(inputs,row[0])
+  }
+  let state = cog_load()
+  let lib = null
+  let prior = state["library"][frame[0]]
+  if budget == 8 and prior != null and discovery_named(prior) and data != null and contains(data,"instrument|") {
+    let lib = cog_library(state,data)
+    if lib[frame[0]] == null {
+      let recovery = pair_recover(state,data,frame[0],budget)
+      if recovery != null {
+        if recovery[2] { return [recovery[0],st,false] }
+        let r = cog_answer_budget(st,prompt,frame,recovery[1])
+        if r == null { return [recovery[0] ++ "\nMore observations are needed.",st,false] }
+        return [recovery[0] ++ "\n" ++ r[0],r[1],false]
+      }
+    }
+  }
   if len(rows) < 5 {
     if budget > 0 {
       let measured = pair_probe(frame[0],[],rows)
@@ -370,8 +357,7 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
     }
     return null
   }
-  let state = cog_load()
-  let lib = cog_library(state,data)
+  if lib == null { let lib = cog_library(state,data) }
   let cached = lib[frame[0]]
   let trees = []
   let effort = 0
@@ -418,11 +404,8 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   if question == null and len(cog_outputs(trees,frame[1])) > 1 { let question = frame[1] }
   if fitting and question == null and len(trees) > 1 {
     let question = dim_question(trees,rows)
-    if question == null {
-      return ["Multiple numeric rules still fit. I need another example before I can save one.",st,false]
-    }
   }
-  if question != null {
+  if question != null or (fitting and len(trees) > 1) {
     if budget > 0 {
       let measured = pair_probe(frame[0],trees,rows)
       if measured != null {
@@ -430,8 +413,11 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
         return [measured ++ "\n" ++ r[0],r[1],false]
       }
     }
+    if question == null {
+      return ["Multiple numeric rules still fit. I need another example before I can save one.",st,false]
+    }
     let ask = demo_fill(frame[0],question)
-    let state = put(put(state,"library",lib),"pending",[ask,prompt])
+    let state = put(state,"pending",[ask,prompt])
     if not cog_save(state) { return ["Could not save the pending observation.",st,false] }
     return ["My candidate programs disagree. What is the answer to: " ++ ask ++ "?",st,false]
   }
@@ -443,10 +429,11 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   if cached == null {
     if len(keys(lib)) >= 32 { return ["The current discovery library has reached its 32-program limit.",st,false] }
     let entry = {"tree":tree,"mind":cog_mind(tree),"examples":rows,"effort":effort,"source":"demonstrations.txt","validation":2,"method":method,"solver_generation":solver_state(state)["generation"]}
-    if degree != null { let entry = put(entry,"degree",degree) }
+    if degree != null { let entry = put(put(entry,"degree",degree),"depth",0) }
     if call != null {
       let entry = put(entry,"call",call)
-      if not discovery_call_supported(entry,state,data,prelude()) {
+      let entry = put(entry,"depth",discovery_depth(call,lib))
+      if entry["depth"] > discovery_levels() or not discovery_binding(entry,lib) {
         return ["I could not verify the source operations for this program.",st,false]
       }
     }
@@ -460,7 +447,7 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
       }
     }
     let lib = put(lib,frame[0],entry)
-    let state = put(state,"library",lib)
+    let state = put(state,"library",cog_snapshot(state,lib,data))
     let state = cog_evolve(state,frame[0],tree,rows,lib)
     let oldsolver = solver_state(state)["generation"]
     let state = solver_evolve(state,tree,rows,lib)
@@ -475,6 +462,9 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
     let description = feature_formula(cog_mind(tree),call) ++ ", where @a and @b are your first and second numbers"
   }
   let reason = "Learned " ++ description ++ ". I checked " ++ str(len(rows)) ++ " recorded examples (last two reserved during selection). Source: demonstrations.txt. Search method: " ++ method ++ ". Predictions beyond these observations remain conditional."
+  if call != null and lib[frame[0]]["depth"] > 1 {
+    let reason = reason ++ "\n" ++ feature_explain(lib,frame[0],frame[1])
+  }
   let st = put(st,"number_reason",reason)
   # A known answer is a retrieval, not a new test of the program.
   if contains(rows,[frame[1],value]) { return [str(value),put(st,"cog_prediction",null),false] }

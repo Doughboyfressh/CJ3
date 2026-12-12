@@ -164,7 +164,10 @@ The supplied `pair/packing` instrument can be investigated just by asking
 `pack 11 crates with 7 extras?`: Pi measures available settings, learns a
 program, and predicts the unlisted setting. Reads use the shared observation
 journal, are limited to eight per request, and are invalidated if the source
-table changes. See [the architecture checkpoint](ARCHITECTURE_PROGRESS.md)
+table changes. Pi favors readings that distinguish competing explanations
+or add independent information. If a saved rule depends on a changed table,
+Pi can recheck earlier readings within that same limit. A contradiction
+stops the recheck. See [the architecture checkpoint](ARCHITECTURE_PROGRESS.md)
 for the file format and measured limits.
 
 ## Learning from numeric demonstrations
@@ -219,6 +222,9 @@ Pi predicts a weight of 126 and a shipping cost of 641. The shipping
 rule multiplies the learned weight by five and adds eleven. The operation
 names use `@a` and `@b` for the first and second inputs. If a correction
 invalidates the weight rule, Pi also withdraws its dependent shipping rule.
+Later lessons can reuse shipping itself, up to four levels of calls. Ask
+`Why?` after a prediction to see intermediate results in dependency order.
+These calculations never count as new observations.
 
 ## Reasoning about events in conversation
 

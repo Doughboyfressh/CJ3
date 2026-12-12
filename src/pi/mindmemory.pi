@@ -97,6 +97,7 @@ skill memory_restore(records,lib,tasks,pre) -> Any {
   let mask = memory_word_mask(lib)
   let state = discovery_load()
   let data = read_file(chat_data("demonstrations.txt"))
+  let operations = null
   let identities = []
   let curriculum = all_tasks(false)
   for name in sort(keys(latest)) {
@@ -114,7 +115,12 @@ skill memory_restore(records,lib,tasks,pre) -> Any {
         let entry = state["library"][pattern]
         let rows = discovery_rows(data,pattern)
         let ok = d == "lists" and entry != null and len(rows) >= 5 and len(rows) <= 128
-        if ok { let ok = discovery_tree_ok(entry["mind"],0) and discovery_supported(entry,rows,state,data,pre) }
+        if ok and discovery_named(entry) {
+          if operations == null { let operations = discovery_operations(state,data,pre) }
+          let ok = operations[pattern] != null
+        } else if ok {
+          let ok = discovery_tree_ok(entry["mind"],0) and discovery_supported(entry,rows,state,data,pre)
+        }
         if ok {
           let identity = ser(entry["mind"])
           let ok = not contains(identities,identity) and verify(rec[1],rows,lib,pre)

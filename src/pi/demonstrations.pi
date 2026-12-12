@@ -155,6 +155,7 @@ skill chat_demonstration(st,text) -> Any {
       let answer = demo_value(code,frame[1],[0,1,2])
       if answer == null { return ["That calculation is undefined.",st,false] }
     }
+    let before = read_file(path)
     if not rt_append_file(path,"\n" ++ join([kind,prompt,code,answer,"end"],"|") ++ "\n") { return ["Could not save the demonstration.",st,false] }
     let predicted = st["cog_prediction"]
     if predicted != null and predicted[0] == frame[0] and predicted[1] == frame[1] {
@@ -171,6 +172,10 @@ skill chat_demonstration(st,text) -> Any {
       if pending == null and wait != null and demo_frame(wait)[0] == frame[0] {
         let resumed = qty_resume(st)
         if resumed != null { return ["Recorded the example with result " ++ answer ++ ".\n" ++ resumed[0],resumed[1],false] }
+      }
+      if len(frame[1]) == 2 {
+        let report = curiosity_run(st,frame[0],before)
+        if report != "" { return ["Recorded the example with result " ++ answer ++ ".\n" ++ report,st,false] }
       }
     }
     return ["Recorded the example with result " ++ answer ++ ".",st,false]

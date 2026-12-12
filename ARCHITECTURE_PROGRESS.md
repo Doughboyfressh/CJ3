@@ -24,7 +24,7 @@ candidates must pass the new task's evidence and independent verifier.
 | 1. Evolving neurons | Curve, planning, math and stock checks can learn a hidden function or a selector across three feedback sources, including a recurrent connection. Each input must improve held-out predictions. | General neuron function/rule/connection invention is unproven. Adaptive routing retains its session trial. |
 | 2. Expandable mathematics | Pi can reuse polynomial outputs, learn thresholds and discover repeating coordinates. A second task can reuse a coordinate with different outputs. | Two integer inputs, polynomial degree up to three and periods from two to eight. New cycles need distinct outputs for each position. |
 | 3. Executable knowledge | Pi can combine results or pass one learned result into either input of another skill. Chat, nightly learning and memory restore check both sources. Supported nightly words return to chat as candidates. | Up to four levels of named calls on two integer inputs. Sequences require examples of the combined task. |
-| 4. Autonomous curiosity | Pi selects independent measurements, tests competing explanations and traces missing evidence back to earlier operations. | Automatic measurements require an unambiguous local simulated instrument and share eight reads per request. |
+| 4. Autonomous curiosity | Pi can complete a lesson before a question arrives. Before sleep it chooses a topic, separates competing rules or challenges a saved prediction. | One local simulated pair table per experiment, at most eight readings. No experiments run while Pi is closed. |
 | 5. Internal universe | Chat simulates input and intermediate changes through verified operations. Competing models forecast test readings before Pi asks or measures. A counterexample can replace a rule and appear in its explanation. | Simulations cover two integer inputs and learned dependencies. Causality beyond the supplied calculation remains untested. |
 | 6. Algorithm invention | Pi uses a generated arithmetic inverse to synthesize a two-row procedure for learning both coefficients of a new rule. Its promotion requires more correct tasks per candidate, no loss of solved tasks, and independent checks. | The expression grammar, feature set and selection tasks are supplied. The new procedure handles two integer coefficients on two features. |
 | 7. Recursive self-improvement | A verified solver can connect an extra feature to its own inputs. The next generation can repeat the process on a lesson it solved. Each change must preserve prior successes, improve coverage per candidate and pass separate arithmetic checks. | This changes solver connections in two bounded steps. The search grammar, admission rules and evaluator remain fixed. |
@@ -87,7 +87,7 @@ When a table changes, an ordinary request can trace a suspended operation
 back to the original instrument. Pi rechecks missing settings in dependency
 order, stopping at a contradiction. Recovery and new measurements share
 eight reads per request. Ambiguous instruments cannot supply automatic
-measurements. Simulation, nightly learning and restore never trigger them.
+measurements. Simulation and profile restore never trigger them.
 
 `Sleep` runs the existing native Mind night cycle with the profile. Current
 discoveries are reverified against current observations before import.
@@ -101,6 +101,47 @@ its existing registry. These are two existing persistence paths sharing the
 same night implementation, not a claim that they are one storage backend.
 Both now restore saved episodes through `mindmemory.pi`, and the ordinary
 `Sleep` entry point enables episode input as well as output.
+
+## Autonomous experiments
+
+[Native chat](src/pi/curiosity.pi) has two opportunities to start
+an experiment in an active profile. A new two-input integer example
+can extend its own unfinished lesson once three distinct observations
+are available. Before chat starts a `Sleep` or `Live a day` worker, it
+considers up to 32 unambiguous local pair tables in filename order.
+It chooses one topic using these priorities, breaking ties in that order.
+
+1. Separate competing rules if an available reading can distinguish them.
+2. Learn a missing rule for a quantity the user assigned.
+3. Continue an unfinished lesson.
+4. Explore an untouched table.
+5. Test a saved prediction against an unused setting.
+
+The planner receives settings, observed rows and proposed programs.
+It chooses a setting before the instrument returns its value. Without
+a target question, Pi ranks tests by how many pairs of candidate rules
+they separate. When no candidate fits yet it looks for missing repeats
+or independent constraints. Predicted readings must agree in both
+evaluators. Only a successful read adds an instrument observation.
+
+An experiment stops after at most eight readings. Each new row prompts
+another check against the current journal. Chat and automatic experiments
+share the search, independent verification and admission code. A failed
+prediction can withdraw a rule and its dependents before the night imports
+episodes. When evidence is insufficient the journal survives for a future
+attempt. Automatic experiments never open a pending question or supply
+an answer to one. Their forecasts appear in `What did you learn?`, leaving
+`Last experiment` available for the user's model comparison.
+
+The [chat tests](tools/test_cognition.py) give three examples of each of
+12 quadratic rules to fresh profiles with curiosity enabled and disabled.
+Each simulated table covers inputs from zero through six. The enabled
+profiles select five more readings each, then correctly simulate all
+36 input pairs across the 12 tasks outside the tables. The disabled
+profiles abstain on all 36. This tests what Pi learns before a prediction
+request. Answering a direct question can still trigger measurements in
+either mode. The [managed profile tests](tools/test_profile_checkpoint.py)
+check topic selection, nightly import, counterexamples and rollback.
 
 ## Learning connections between three feedback sources
 

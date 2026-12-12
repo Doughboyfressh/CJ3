@@ -141,11 +141,14 @@ skill chat_spawn(st, name, args) -> Any {
   let error = chat_build(name, src, exe, clog, suffix)
   do rt_chat_unlink(clog)
   if error != null { return [error, st] }
+  # Complete the experiment before the night worker reads the profile.
+  let report = if name == "mind" { curiosity_run(st,null,null) } else { "" }
+  if report != "" { let report = report ++ "\n" }
   if checkpoint_managed() { let cmd = checkpoint_command("worker") ++ " " ++ cmd }
   let h = rt_spawn_out(cmd, log)
   if h == null or h == 0 {
     do rt_chat_unlink(exe)
-    return ["Could not start the program.", st]
+    return [report ++ "Could not start the program.", st]
   }
   let job = [id, name, args, h, exe, log, "running"]
   let jobs = st["jobs"]
@@ -153,7 +156,7 @@ skill chat_spawn(st, name, args) -> Any {
   let jobs = append(jobs, job)
   let st = put(put(st, "jobs", jobs), "next_job", id + 1)
   do pi_jobs_write(jobs)
-  return ["Started job " ++ str(id) ++ " (" ++ name ++ "). I'll report when it finishes; ask 'what's running?' to check.", st]
+  return [report ++ "Started job " ++ str(id) ++ " (" ++ name ++ "). I'll report when it finishes; ask 'what's running?' to check.", st]
 }
 
 # A one-day genome for "live a day": the profile genome (the current champion)

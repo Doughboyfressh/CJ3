@@ -27,7 +27,7 @@ candidates must pass the new task's evidence and independent verifier.
 | 4. Autonomous curiosity | Pi can complete a lesson before a question arrives. Before sleep it chooses a topic, separates competing rules or challenges a saved prediction. | One local simulated pair table per experiment, at most eight readings. No experiments run while Pi is closed. |
 | 5. Internal universe | Pi can compare several decisions under a shared budget, adapt later choices to observed results and replan after a real example. Chat also simulates changes to inputs and intermediate results. | A two-input rule, one integer state, up to six steps and 8,192 simulated model steps. Results depend on the available models and the assumed feedback from one step to the next. |
 | 6. Algorithm invention | Pi can synthesize inverses, a two-row solver, a decision program for competing rates and measurement procedures for directed transitions. It can [learn a rewrite](#learning-a-transition-grammar) that generates new measurement procedures. | The transition model, representation and tests are supplied. The two rates share a pair of features and always return the lower or always the higher value. |
-| 7. Recursive self-improvement | A solver can add a feature to its inputs or learn how to pass part of a problem to its predecessor. A verified three-rate lesson can teach the next solver to recover four competing rates. Pi can also [choose a transition search order](#choosing-a-search-order-under-a-deadline) by timing its earlier tasks. | Each rate family can add two levels. The transition learner uses a fixed rule family and two supplied search orders. Admission rules and evaluators remain fixed. |
+| 7. Recursive self-improvement | A solver can add a feature to its inputs or learn how to pass part of a problem to its predecessor. A verified three-rate lesson can teach the next solver to recover four competing rates. Pi can also [extend a transition search procedure](#evolving-a-transition-search-procedure) from its own unresolved terms. | Each rate family can add two levels. Transition procedures have at most three cancellation instructions. Admission rules and evaluators remain fixed. |
 | 8. Unified cognition | Chat, inventory and action planning share verified programs. Pi can learn history-dependent charges, transfer a program to another device, check the effect and resume after restart. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
 
 These are bounded engineering mechanisms. The eight research goals are not
@@ -1261,6 +1261,74 @@ more tables than transfer at 50 ms. Early enumeration had the lowest
 mean time at both limits. The margin in coverage is small, timings
 vary with host load, and the cases share the adjacent-charge model.
 The replay threshold provides no guarantee of a speedup on new tasks.
+
+### Evolving a transition search procedure
+
+[Native generation](src/pi/edgeprograms.pi) starts with a variable probe.
+It runs the current program on probes from independently verified
+formulas. If an unwanted charge remains, that failure determines which
+coordinate the next instruction can target. Pi tries inserting a
+companion probe at each position. The available operations repeat a
+control, swap the controls or reverse the probe. Integer elimination
+determines the coefficients from the new settings. The generated
+program contains no instrument names, stored prices or fixed weights.
+
+The first successful edit is frozen before assessment. Pi compares it
+with its parent on all 255 normalized open words of lengths two through
+nine. Each word supplies its ordered substitutions and the two isolated
+controls. A promotion must retain every earlier solution and add at
+least two solutions outside the source lessons. The arithmetic check
+covers every counted solution. Two new ones must additionally pass the
+independent meter and Mind checks. This gate measures the generated
+procedure alone. The complete planner still tries exact reuse first
+and can fall back to the earlier searches. Every deployed proposal
+requires the full proof and two fresh challenges on its target.
+
+The [evaluation driver](tools/benchmark_generations.py) freezes each
+profile before creating target instruments. It checks every reading,
+the full price table, budgets and journal integrity. The probe shapes
+are covered by the structural gate. Labels, prices, extra settings and
+target observations are absent from synthesis and promotion.
+
+```sh
+python3 tools/benchmark_generations.py out/chat out/procedurecheck --ms 1000 --third
+```
+
+| Frozen profile | Original sweep, correct / 78 open | Multi-switch sweep, correct / 40 open |
+| --- | ---: | ---: |
+| Seven lessons and tuning | 66 | — |
+| First generation | 66 | — |
+| Second generation | 78 | 9 |
+| Second generation plus an alternating lesson | — | 9 |
+| Third generation with the same alternating lesson | — | 20 |
+
+In this Linux run with seed 1836914662, each sweep also included eight
+closed controls. Every planner declined those eight. No table was wrong
+and neither successor lost a previously solved target in the paired
+comparisons. The second generation recovered six previously missed
+shapes at two price draws each. The third gained eleven cases over its
+parent with identical lessons. Twenty open multi-switch cases still
+went unsolved. These are tests of bounded procedure generation within
+one adjacent-charge model. The editor, verifier, 15-term width limit
+and 8,192-proposal ceiling are fixed.
+
+### Replay, evidence and checkpoint integrity
+
+- Ordinary improvement records effective policy keys and a cursor next
+  to the genome. Replay checks the search settings of each recorded
+  attempt. Both dream drivers cache validation separately from practice
+  effort and learned episodes. Losing a baseline validation task blocks
+  admission. Run `out/t_replayscorecheck all` after the Linux suite to
+  compare all 57 candidates with fresh scoring in both orders.
+- Polynomial comparisons are bound to the solver, expression and ordered
+  observations. Nightly import and restoration withhold unchecked
+  programs and their descendants. A normal query can revalidate a
+  legacy profile after a solver change.
+- A live session can reuse a teacher after checking the source stamp
+  and every saved record byte. The cache is discarded on restart or
+  rollback. The launcher acknowledges ordinary commits over private
+  pipes. Unchanged data can reuse a digest after a byte comparison.
+  Pending observations save the plan kind and context for restart.
 
 ## Verified memory across restart
 

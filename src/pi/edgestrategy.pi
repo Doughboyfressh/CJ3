@@ -52,12 +52,13 @@ skill edge_plan(settings,used,teachers,limit,mode,verified,budget) -> Any {
   # cannot distinguish a price table from one shifted by a potential.
   if span > edge_depth() {
     let elapsed = rt_usec()-start
-    return [edge_miss(0),"closed",elapsed,false,budget != null and elapsed >= budget]
+    return [edge_miss(0),"closed",elapsed,false,budget != null and elapsed >= budget,null]
   }
   let tuned = false
   let route = mode
   if mode == "adaptive" {
     let route = "transfer"
+    let settings = put(settings,"program",edge_current(verified))
     let policy = edge_policy(verified)
     if policy != null {
       let route = edge_route(policy[0],span)
@@ -74,7 +75,7 @@ skill edge_plan(settings,used,teachers,limit,mode,verified,budget) -> Any {
   # A verifier can finish past the deadline. Drop the entire proposal
   # before requesting any experiment, even if its proof passed.
   if not ok or late { let proposal = edge_miss(proposal[3]) }
-  return [proposal,route,elapsed,tuned,late]
+  return [proposal,route,elapsed,tuned,late,settings["program"]]
 }
 
 # A row contains the source name, span and two median proof times.

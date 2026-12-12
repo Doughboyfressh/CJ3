@@ -592,6 +592,10 @@ skill value_action(name) -> Any {
     if len(u) == 0 { return null }
     return u[len(u) - 1]
   } }
+  if name == "nth" { return fn(u, w) {
+    if typeof(u) != "list" or typeof(w) != "int" or w < 0 or w >= len(u) { return null }
+    return u[w]
+  } }
   if name == "tail" { return fn(u, w) {
     if len(u) == 0 { return null }
     return slice(u, 1, len(u))

@@ -130,12 +130,15 @@ fi
   root=$PWD
   out/t_g2 examples/native/chat.pi "$profile/chat" >/dev/null
   python3 tools/test_job_cache.py out/t_g2 "$profile/chat"
+  out/t_g2 examples/native/improve.pi "$profile/improve" >/dev/null
+  python3 tools/test_improve.py "$profile/improve" "$profile/chat" out/t_g2
   out/t_g2 examples/native/ask.pi "$profile/ask" >/dev/null
   python3 tools/test_neuron_evolution.py "$profile/chat"
   python3 tools/test_cognition.py "$profile/chat"
   out/t_g2 examples/native/procedurecheck.pi "$profile/procedurecheck" >/dev/null
   python3 tools/test_learning_procedures.py "$profile/chat" "$profile/procedurecheck"
   python3 tools/test_cost_research.py "$profile/chat" "$profile/procedurecheck"
+  python3 tools/test_generations.py "$profile/chat" "$profile/procedurecheck"
   out/t_g2 examples/native/discoverynight.pi "$profile/discoverynight" >/dev/null
   python3 tools/test_discovery_night.py "$profile/chat" "$profile/discoverynight"
   out/t_g2 examples/native/memorycheck.pi "$profile/memorycheck" >/dev/null

@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from threading import Timer
 import unittest
 
 CHAT = Path(sys.argv.pop(1)).resolve()
@@ -262,6 +263,48 @@ class CostResearch(unittest.TestCase):
         return self.chat("Study transitions for loom", "Study transitions for dryer",
                          "Study transitions for furnace", "Transition grammar")
 
+    def test_teacher_changes_in_a_live_session_require_fresh_replay(self):
+        self.lessons()
+        active = "Learned from loom and dryer. Reproduced furnace."
+        inactive = "No active transition rewrite"
+        with subprocess.Popen([CHAT], cwd=self.root, text=True, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as chat:
+            timeout = Timer(60, chat.kill)
+            timeout.start()
+            try:
+                def grammar():
+                    # The second reply marks the end of a variable-length report.
+                    chat.stdin.write("Transition grammar\nSchedule jobs missing | job\n")
+                    chat.stdin.flush()
+                    lines = []
+                    while True:
+                        line = chat.stdout.readline()
+                        self.assertTrue(line, "chat exited before replying")
+                        if "I need a job timing table" in line:
+                            return "".join(lines)
+                        lines.append(line)
+
+                self.assertIn(active, grammar())
+                self.assertIn(active, grammar())
+                state = self.profile/"cost_loom.state"
+                for path in (self.tables/"loom.bench", self.tables/"loom.meter",
+                             self.tables/"dryer.jobs", state):
+                    original = path.read_bytes()
+                    # A changed payload with the original digest must miss too.
+                    path.write_bytes(original[:-1]+b" " if path == state else original+b"\n")
+                    self.assertIn(inactive, grammar())
+                    path.write_bytes(original)
+                    self.assertIn(active, grammar())
+                    path.unlink()
+                    self.assertIn(inactive, grammar())
+                    path.write_bytes(original)
+                    self.assertIn(active, grammar())
+            finally:
+                chat.stdin.close()
+                chat.wait(timeout=60)
+                timeout.cancel()
+            self.assertEqual(chat.returncode, 0)
+
     def test_rewrite_requires_replay_and_pays_for_each_application(self):
         self.assertIn("No active transition rewrite", self.chat("Transition grammar"))
         self.assertIn("No active transition rewrite", self.chat(
@@ -306,6 +349,17 @@ class CostResearch(unittest.TestCase):
         self.assertIn("14 + 2 + 11 = 27 minutes.", r)
         self.assertIn("Schedule weft weft warp. Estimated 23 minutes", r)
         self.assertEqual(state.read_bytes(), before)
+
+    def test_research_reopens_two_stalled_devices_in_order(self):
+        r = self.chat("Study transitions for loom", "Study transitions for dryer",
+                      "Study transitions for weaver", "Study transitions for spinner")
+        self.assertEqual(r.count("No complete measurement operator"), 2)
+        r = self.chat("Study transitions for furnace", "Research costs", "Research costs")
+        self.assertLess(r.index("Cost research on spinner."), r.index("Cost research on weaver."))
+        self.assertEqual(r.count("Replayed the edit from loom and dryer on furnace."), 2)
+        self.assertEqual(r.count("two fresh challenges"), 3)
+        self.assertNotIn("Measured twist alone", r)
+        self.assertNotIn("Measured warp alone", r)
 
     def test_rewrite_needs_local_evidence_and_respects_probe_limits(self):
         self.lessons()

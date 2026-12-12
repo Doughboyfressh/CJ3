@@ -1,0 +1,120 @@
+"""Native improvement jobs continue deterministic trials across chat sessions."""
+from pathlib import Path
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from profile_checkpoint import ProfileStore
+
+ROOT = Path(__file__).resolve().parents[1]
+IMPROVE, CHAT, PIC = [Path(sys.argv.pop(1)).resolve() for _ in range(3)]
+SHORT = "days 1\nattempts 1\ncap 40\nmaxsize 4\nshards 1\ndreams 0\nnightwords 3\nfallback 0\n"
+WINNER = SHORT.replace("attempts 1", "attempts 4").replace("nightwords 3", "nightwords 0")
+
+
+def link_or_copy(source, target):
+    try:
+        target.symlink_to(source, target_is_directory=source.is_dir())
+    except OSError:
+        if source.is_dir():
+            shutil.copytree(source, target)
+        else:
+            shutil.copy2(source, target)
+
+
+class Improve(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=ROOT / "out")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.profile = self.root / ".pi-profile"
+        self.profile.mkdir()
+        (self.profile / "active").write_text("1\n")
+        (self.root / "out").mkdir()
+        self.genome = self.profile / "pi.genome"
+        self.genome.write_bytes(SHORT.encode())
+        self.history = self.profile / "pi.genome.improve"
+
+    def worker(self, path, rounds=1, check=True):
+        return subprocess.run([IMPROVE, path, str(rounds)], cwd=self.root,
+                              text=True, capture_output=True, timeout=45, check=check)
+
+    def test_chat_advances_and_checkpoint_replays_next_proposal(self):
+        for name in ("examples", "src", "tools"):
+            link_or_copy(ROOT / name, self.root / name)
+        link_or_copy(PIC, self.root / "out" / ("pic.exe" if os.name == "nt" else "pic"))
+        store = ProfileStore(self.root)
+
+        def chat_round():
+            with store.session():
+                chat = subprocess.run([CHAT], cwd=self.root, input="improve yourself\n",
+                                      text=True, capture_output=True, timeout=120)
+                self.assertEqual(chat.returncode, 0, chat.stdout + chat.stderr)
+                self.assertIn("done", chat.stdout)
+            report = (self.profile / "pi_report.txt").read_text()
+            self.assertIn("Validation kept 0 changes. Genome unchanged.", report)
+            self.assertNotIn("deployed:", report)
+            self.assertNotIn("LOCKED TEST", report)
+            self.assertEqual(self.genome.read_bytes(), SHORT.encode())
+            return re.findall(r"validation: round 1: (.+?) -> \d+ of ", report)[-1]
+
+        self.assertEqual(chat_round(), "nightwords 3 -> 2")
+        first = self.history.read_bytes()
+        anchor = store.commit(anchor=True)
+        self.assertEqual(chat_round(), "nightwords 3 -> 4")
+        second = self.history.read_bytes()
+        self.assertNotEqual(first, second)
+        store.restore(anchor)
+        self.assertEqual(self.history.read_bytes(), first)
+        self.assertEqual(chat_round(), "nightwords 3 -> 4")
+        self.assertEqual(self.history.read_bytes(), second)
+
+    def test_previous_baseline_is_skipped_after_a_genome_change(self):
+        self.worker(self.genome)
+        # Cursor 1 now points at 2 -> 3, the starting policy already measured.
+        self.genome.write_text(SHORT.replace("nightwords 3", "nightwords 2"))
+        result = self.worker(self.genome)
+        self.assertIn("round 1: dreams 0 -> 2", result.stdout)
+        self.assertNotIn("round 1: nightwords 2 -> 3", result.stdout)
+
+    def test_explicit_genome_deploys_only_the_winning_change(self):
+        custom = self.root / "out" / "custom.genome"
+        custom.write_text(WINNER)
+        result = self.worker(custom, 2)
+        self.assertIn("round 1: dreams 0 -> 2", result.stdout)
+        self.assertIn("round 2: attempts 4 -> 6", result.stdout)
+        self.assertEqual(result.stdout.count("LOCKED TEST"), 1)
+        self.assertIn("deployed:", result.stdout)
+        values = dict(line.split() for line in custom.read_text().splitlines())
+        self.assertEqual((values["attempts"], values["dreams"]), ("6", "0"))
+        self.assertTrue(custom.with_suffix(".genome.improve").is_file())
+        self.assertFalse(self.history.exists())
+        self.assertEqual(self.genome.read_bytes(), SHORT.encode())
+        self.assertFalse(list(custom.parent.glob("*.next-*")))
+
+    def test_torn_history_never_overwrites_a_champion(self):
+        self.genome.write_text(WINNER)
+        self.history.write_bytes(b"pi-state-1\ncorrupt\n[0]")
+        result = self.worker(self.genome, 2, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("state digest mismatch", result.stdout + result.stderr)
+        self.assertEqual(self.genome.read_text(), WINNER)
+        self.assertEqual(self.history.read_bytes(), b"pi-state-1\ncorrupt\n[0]")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux file name limit")
+    def test_failed_history_write_blocks_deployment(self):
+        # The requested file fits NAME_MAX but staging its history exceeds it.
+        target = self.root / "out" / ("x" * 245)
+        target.write_bytes(WINNER.encode())
+        result = self.worker(target, 2)
+        self.assertIn("Could not save improvement history", result.stdout)
+        self.assertNotIn("deployed:", result.stdout)
+        self.assertEqual(target.read_bytes(), WINNER.encode())
+
+
+if __name__ == "__main__":
+    unittest.main()

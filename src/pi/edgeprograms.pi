@@ -1,0 +1,225 @@
+# Search programs act on a variable probe. An instruction constructs a
+# companion probe and cancels one residual transition count. The order
+# matters because cancellation can introduce other unwanted terms.
+skill edge_bind(word,op) -> Any {
+  if op == "reverse" { return join(reverse(chars(word)),"") }
+  let out = ""
+  for c in chars(word) {
+    if op == "swap" { let out = out ++ if c == "a" { "b" } else { "a" } }
+    else { let out = out ++ op }
+  }
+  return out
+}
+
+# Integer row elimination. Keep a signed expression for the same linear
+# combination of readings. Three pivots on rows of length <= 9 bound the
+# intermediate products independently of the prices on any real meter.
+skill edge_execute(body,word) -> Any {
+  let row = edge_vector(word)
+  let terms = put({},word,1)
+  for step in body {
+    let col = step[0]
+    if row[col] == 0 { continue }
+    let probe = edge_bind(word,step[1])
+    let other = edge_vector(probe)
+    if other[col] == 0 { continue }
+    let g = gcd_of(row[col],other[col])
+    let scale = other[col]//g
+    let factor = row[col]//g
+    for j in range(0,6) { row[j] = scale*row[j]-factor*other[j] }
+    for key in keys(terms) { let terms = put(terms,key,terms[key]*scale) }
+    let terms = put(terms,probe,get(terms,probe,0)-factor)
+  }
+  # A failed run supplies the unresolved coordinates to the editor.
+  let gaps = []
+  for j in [2,3,4] { if row[j] != 0 { let gaps = append(gaps,j) } }
+  if len(gaps) > 0 or row[5] <= 0 { return [null,gaps] }
+  let terms = put(put(terms,"a",0-row[0]),"b",0-row[1])
+  let g = row[5]
+  for key in keys(terms) { let g = gcd_of(g,terms[key]) }
+  let pos = []
+  let neg = []
+  for key in keys(terms) {
+    let count = terms[key]//g
+    if abs(count) > edge_width() { return [null,[]] }
+    for i in range(0,abs(count)) {
+      if count > 0 { let pos = append(pos,key) } else { let neg = append(neg,key) }
+    }
+  }
+  if len(pos) != len(neg) or len(pos) > edge_width() { return [null,[]] }
+  return [[pos,neg,row[5]//g],[]]
+}
+
+# Run the actual parent, then try inserting one instruction at each
+# position. Never consult the later evaluation probes to choose an edit.
+skill edge_extend(parent,word) -> Any {
+  let run = edge_execute(parent,word)
+  if run[0] != null or len(parent) >= 3 { return null }
+  for col in run[1] {
+    for op in ["a","b","swap","reverse"] {
+      let step = [col,op]
+      if contains(parent,step) { continue }
+      for i in range(0,len(parent)+1) {
+        let body = slice(parent,0,i) ++ [step] ++ slice(parent,i,len(parent))
+        let plan = edge_execute(body,word)[0]
+        if plan != null and edge_divisor(plan[0],plan[1]) == plan[2] { return body }
+      }
+    }
+  }
+  return null
+}
+
+# Only independent lessons can supply exercises. A derived measurement
+# can be reused exactly, but cannot certify its own search procedure.
+skill edge_exercises(verified) -> Any {
+  let words = {}
+  for name in sort(keys(verified)) {
+    let teacher = verified[name][0]
+    if len(teacher) != 2 { continue }
+    for word in teacher[1][0] ++ teacher[1][1] {
+      if slice(word,0,1) == "a" and ends(word,"b") and words[word] == null {
+        let words = put(words,word,name)
+      }
+    }
+  }
+  return words
+}
+
+# Test every normalized open probe up to the search depth. One probe
+# makes its two constant and its swapped instantiations available. A
+# reversal might be unavailable and is never assumed to have been read.
+skill edge_single(body,word) -> Any {
+  let plan = edge_execute(body,word)[0]
+  if plan == null { return null }
+  let support = ["a","b",word,edge_bind(word,"a"),edge_bind(word,"b"),edge_bind(word,"swap")]
+  for key in plan[0] ++ plan[1] { if not contains(support,key) { return null } }
+  if edge_divisor(plan[0],plan[1]) != plan[2] { return null }
+  return plan
+}
+
+skill edge_exam(parent,body,known) -> Any {
+  let retained = 0
+  let gains = 0
+  let proofs = []
+  let prefixes = ["a"]
+  for depth in range(2,edge_depth()+1) {
+    let next = []
+    for prefix in prefixes {
+      let word = prefix ++ "b"
+      let next = next ++ [prefix ++ "a",word]
+      let m = mark()
+      let before = edge_single(parent,word)
+      let after = edge_single(body,word)
+      if before != null {
+        if after == null { return release(m,null) }
+        let retained = retained+1
+      } else if after != null and known[word] == null {
+        let gains = gains+1
+        if len(proofs) < 2 {
+          if not edge_valid(after) { return release(m,null) }
+          let proofs = append(proofs,word)
+        }
+      }
+      let proofs = release(m,proofs)
+    }
+    let prefixes = next
+  }
+  if len(proofs) < 2 { return null }
+  return [retained,gains,proofs]
+}
+
+skill edge_program_path() -> Any { return chat_data("transition_programs.state") }
+
+# Reconstruct the entire chain from still-verified source programs.
+# Never dispatch instructions read from disk without reproducing them.
+skill edge_history(verified) -> Any {
+  let text = read_file(edge_program_path())
+  if text == null { return [] }
+  if verified == null or len(text) > 32768 { return null }
+  let lines = split(text,"\n")
+  if len(lines) != 3 or lines[0] != "pi-state-1" or str(rt_sw_sha256_words(lines[2])) != lines[1] { return null }
+  let saved = checkpoint_parse(text)
+  if typeof(saved) != "map" or saved["version"] != 1 { return null }
+  let history = saved["history"]
+  if typeof(history) != "list" or len(history) > 3 { return null }
+  let parent = []
+  for entry in history {
+    if typeof(entry) != "map" or typeof(entry["name"]) != "text" or typeof(entry["word"]) != "text" { return null }
+    let name = entry["name"]
+    let source = verified[name]
+    if source == null or source[1] != entry["stamp"] { return null }
+    let word = entry["word"]
+    if edge_exercises(put({},name,source))[word] == null { return null }
+    let body = edge_extend(parent,word)
+    if body == null or body != entry["body"] { return null }
+    let parent = body
+  }
+  return history
+}
+
+skill edge_current(verified) -> Any {
+  let history = edge_history(verified)
+  if history == null or len(history) == 0 { return null }
+  return history[len(history)-1]["body"]
+}
+
+skill edge_instructions(body) -> Any {
+  let lines = []
+  for step in body {
+    let op = step[1]
+    if len(op) == 1 { let op = "repeat " ++ op }
+    let lines = append(lines,op ++ " to cancel " ++ ["aa","ba","bb"][step[0]-2])
+  }
+  return join(lines,", then ")
+}
+
+skill edge_evolve(verified,history) -> Any {
+  let known = edge_exercises(verified)
+  let parent = if len(history) == 0 { [] } else { history[len(history)-1]["body"] }
+  let words = sort(keys(known))
+  for n in range(2,edge_depth()+1) {
+    for word in words {
+      if len(word) != n { continue }
+      let body = edge_extend(parent,word)
+      if body == null { continue }
+      let plan = edge_single(body,word)
+      if plan == null or not edge_valid(plan) { continue }
+      let evidence = edge_exam(parent,body,known)
+      if evidence == null { return "The successor failed the retention or new-probe checks. Search unchanged." }
+      let name = known[word]
+      let entry = {"name":name,"word":word,"stamp":verified[name][1],"body":body}
+      let saved = {"version":1,"history":append(history,entry)}
+      if not checkpoint_write(edge_program_path(),saved) { return "Could not save the search procedure." }
+      return "Promoted transition search generation " ++ str(len(body)) ++ ".\n"
+        ++ "On " ++ name ++ " (" ++ word ++ "), learned to " ++ edge_instructions(body) ++ ".\n"
+        ++ "Open probes retained " ++ str(evidence[0]) ++ ". Solved " ++ str(evidence[1])
+        ++ " new ones outside its lessons. Independently verified " ++ join(evidence[2]," and ") ++ "."
+    }
+  }
+  return "No new procedure from the available verified lessons. Search unchanged."
+}
+
+skill edge_generation_turn(st,text) -> Any {
+  if not contains(["evolve transition search","transition procedures","rollback transition search"],text) { return null }
+  let st = put(st,"number_reason",null)
+  let collected = meter_collect({"name":""},get(st,"meter_cache",{}))
+  let st = put(st,"meter_cache",collected[1])
+  let verified = collected[0][4]
+  let history = edge_history(verified)
+  if history == null { return ["I could not verify the procedure history. Using the original search.",st,false] }
+  if text == "evolve transition search" { return [edge_evolve(verified,history),st,false] }
+  if len(history) == 0 { return ["No generated procedure. Study transitions and try 'Evolve transition search'.",st,false] }
+  if text == "rollback transition search" {
+    let depth = len(history)-1
+    let saved = {"version":1,"history":slice(history,0,depth)}
+    if not checkpoint_write(edge_program_path(),saved) { return ["Could not save the previous procedure.",st,false] }
+    return ["Restored transition search generation " ++ str(depth) ++ ".",st,false]
+  }
+  let lines = []
+  for entry in history {
+    let body = entry["body"]
+    let lines = append(lines,"Generation " ++ str(len(body)) ++ " learned from " ++ entry["name"] ++ " (" ++ entry["word"]
+        ++ ") to " ++ edge_instructions(body) ++ ".")
+  }
+  return [join(lines,"\n"),st,false]
+}

@@ -42,11 +42,12 @@ skill cog_save(state) -> Any {
   return rt_append_file(chat_data("cognition.txt"),"\n" ++ json_text(state) ++ "|end\n")
 }
 
-# An unrelated discovery should not erase a chain awaiting fresh readings.
+# An unrelated discovery should not erase a chain awaiting fresh readings
+# from an instrument or a decision between a polynomial and new rates.
 # Keep old recipes in the snapshot only. Only current programs are passed
 # to the solver, and they always take priority within the 32 slots.
 skill cog_snapshot(state,lib,data) -> Any {
-  if data == null or not contains(data,"instrument|") { return lib }
+  if data == null or (not contains(data,"instrument|") and solver_state(state)["rates"] == null) { return lib }
   let old = state["library"]
   for name in sort(keys(old)) {
     if len(keys(lib)) >= 32 { break }
@@ -60,7 +61,9 @@ skill cog_snapshot(state,lib,data) -> Any {
 # Never load a cached rule without checking all current observations. The
 # observation journal remains authoritative after correction or rollback.
 skill cog_library(state,data) -> Any {
-  let lib = discovery_operations(state,data,null)
+  let s = solver_state(state)
+  let compare = fn(tree,rows) => rates_compare(s,rows,[[tree],0,"learned polynomial",[]],8192)[2] == "learned polynomial"
+  let lib = discovery_resolve(state,data,null,compare)
   let pre = null
   for name in keys(state["library"]) {
     let entry = state["library"][name]
@@ -224,10 +227,18 @@ skill cog_outputs(trees,x) -> Any {
   return answers
 }
 
-# Only cached tasks can use replay shortcuts. Comparison and admission
-# use the same search budget, retained operations and validation split.
-skill cog_candidates(state,lib,rows) -> Any {
-  return cog_pipeline(rows,cog_pool(lib),lib,solver_state(state))
+# Reopen a disputed polynomial before looking for a shortcut. A later
+# synonym or nightly word can re-create its answer, but observations from
+# another task cannot settle the disagreement on this one.
+skill cog_candidates(state,lib,pattern,rows) -> Any {
+  let s = solver_state(state)
+  let prior = state["library"][pattern]
+  if s["rates"] != null and prior != null and prior["method"] == "learned polynomial" and len(rows) >= 8 {
+    # Fit anew from this journal only, even if the deciding row was lost.
+    let fit = feature_search(rows,{},0,8192)
+    if fit[2] == "learned polynomial" { return rates_compare(s,rows,fit,8192) }
+  }
+  return cog_pipeline(rows,cog_pool(lib),lib,s)
 }
 
 skill cog_pipeline(rows,pool,lib,s) -> Any {
@@ -368,6 +379,15 @@ skill cog_turn(st,text) -> Any {
 skill cog_resume(st,state,y) -> Any {
   let pending = state["pending"]
   if len(pending) > 2 { let state = world_observed(state,pending[2],y) }
+  # A deciding observation can confirm the old polynomial. In that case
+  # the resumed request will hit the cache, so retain the new evidence and
+  # comparison now for the next night and for memory restoration.
+  let frame = demo_frame(pending[1])
+  if frame != null and state["library"][frame[0]]["method"] == "learned polynomial" and solver_state(state)["rates"] != null {
+    let data = read_file(chat_data("demonstrations.txt"))
+    let lib = cog_library(state,data)
+    let state = put(state,"library",cog_snapshot(state,lib,data))
+  }
   if not cog_save(put(state,"pending",null)) { return ["Observation saved, but could not clear the question.",st,false] }
   # Resume the request that needed the observation. Run discovery once,
   # inside that request, so a numeric answer cannot become a stock update.
@@ -406,7 +426,12 @@ skill cog_admit(state,lib,data,pattern,rows,search) -> Any {
       return [null,"I could not verify the repeating coordinate."]
     }
   }
-  if degree != null { let entry = put(put(entry,"degree",degree),"depth",0) }
+  if degree != null {
+    let entry = put(put(entry,"degree",degree),"depth",0)
+    # cog_pipeline already compared this fit with all active rates.
+    let s = solver_state(state)
+    if s["rates"] != null { let entry = put(entry,"rate_check",discovery_rate_stamp(s,tree,rows)) }
+  }
   if call != null {
     let entry = put(entry,"call",call)
     let entry = put(entry,"depth",discovery_depth(call,lib))
@@ -497,7 +522,7 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
     if cached["method"] != null { let method = cached["method"] }
   }
   else {
-    let search = cog_candidates(state,lib,rows)
+    let search = cog_candidates(state,lib,frame[0],rows)
     # Existing profiles may already have both source lessons. Upgrade on
     # a real search gap and spend only the original task's remaining budget.
     if search[2] == "no operation" and solver_state(state)["paired"] == null {
@@ -526,6 +551,12 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
       if upgrade != null {
         let state = upgrade[0]
         let search = upgrade[1]
+        # A promotion can introduce rivals for older programs. Refresh
+        # their checks before saving, replaying or reusing any descendants.
+        if len(search[0]) > 0 and solver_state(state)["rates"] != null {
+          let lib = cog_library(state,data)
+          let state = put(state,"library",cog_snapshot(state,lib,data))
+        }
         if not cog_save(state) { return ["Could not save the solver trial.",st,false] }
         if len(search[0]) > 0 { do pi_report_append("cognition: " ++ solver_report(state) ++ "\n") }
       }
@@ -572,6 +603,11 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
     if saved[0] == null { return [saved[1],st,false] }
     let lib = saved[0]
     let call = lib[frame[0]]["call"]
+  } else if cached["rate_check"] != null and cached["rate_check"] != prior["rate_check"] {
+    # A legacy profile or an unsolicited example can require a comparison
+    # outside promotion and pending questions. Persist only on a real use.
+    let state = put(state,"library",put(state["library"],frame[0],cached))
+    if not cog_save(state) { return ["Could not save the updated rate comparison.",st,false] }
   }
   let description = show(cog_mind(tree)) ++ ", where head(x) and last(x) are your first and second numbers"
   if method == "learned polynomial" or layer_method_fit(method) or call != null {

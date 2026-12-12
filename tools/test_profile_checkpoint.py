@@ -121,8 +121,25 @@ class Checkpoints(unittest.TestCase):
 
     def test_unchanged_checkpoints_reuse_the_committed_generation(self):
         first = self.store.commit()
-        self.assertEqual(first, self.store.commit(anchor=True))
+        with patch("os.link") as link:
+            self.assertEqual(first, self.store.commit(anchor=True))
+            link.assert_not_called()
         self.assertEqual(len(list((self.store.control / "generations").iterdir())), 1)
+
+    def test_same_size_rewrites_are_checked_even_if_timestamp_is_restored(self):
+        path = self.profile / "sensor.bin"
+        path.write_bytes(b"a" * 131072)
+        original = path.stat()
+        first = self.store.commit()
+        path.write_bytes(b"b" * original.st_size)
+        os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+        with patch("os.link", side_effect=OSError("no hard links")):
+            second = self.store.commit()
+        self.assertNotEqual(first, second)
+        target, _ = self.store.verify(second)
+        (target / "files" / path.name).write_bytes(b"c" * original.st_size)
+        with self.assertRaises(CheckpointError):
+            self.store.commit()
 
     def test_corruption_is_rejected_before_any_profile_change(self):
         anchor = self.store.commit()
@@ -351,29 +368,77 @@ class Checkpoints(unittest.TestCase):
                         self.assertFalse((self.profile / "torn").exists())
                         self.assertIn("Tom", (self.profile / "chat_facts.txt").read_text())
 
-    @unittest.skipUnless(CHAT, "native chat not supplied")
-    def test_launcher_recovers_then_starts_native_chat(self):
+    def install_launcher(self):
         for name in ["tools", "src", "examples"]:
             link_or_copy(ROOT / name, self.root / name)
         shutil.copy2(ROOT / "pi", self.root / "pi")
         binary = self.root / "out" / ("pi-chat.exe" if os.name == "nt" else "pi-chat")
         shutil.copy2(CHAT, binary)
         os.utime(binary, None)  # fixture already supplies the freshly compiled chat
-        def ask(text):
-            r = subprocess.run([sys.executable, self.root / "pi", "ask", text], cwd=self.root,
-                               text=True, capture_output=True, timeout=30)
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertFalse((self.store.control / "SESSION").exists())
-            return r.stdout
-        ask("Tom is Bob's parent.")
-        ask("Bob is Ann's parent.")
+
+    def launch(self, *args, turns=()):
+        r = subprocess.run([sys.executable, self.root / "pi", *args], cwd=self.root,
+                           input="".join(t + "\n" for t in turns), text=True, capture_output=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("Checkpoint unavailable", r.stdout)
+        self.assertFalse((self.store.control / "SESSION").exists())
+        return r.stdout
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_launcher_recovers_then_starts_native_chat(self):
+        self.install_launcher()
+        self.launch("ask", "Tom is Bob's parent.")
+        self.launch("ask", "Bob is Ann's parent.")
         anchor = self.store.read("HEAD")
         # Simulate a stopped session with an incomplete native state file.
         self.store.write("SESSION", {"token":"interrupted", "child_state":"done"})
         (self.profile / "pi_chat.state").write_text("incomplete")
-        self.assertIn("Tom is Ann's grandparent.", ask("Who is Ann's grandparent?"))
+        self.assertIn("Tom is Ann's grandparent.", self.launch("ask", "Who is Ann's grandparent?"))
         self.store.verify(anchor)
         self.store.verify(self.store.read("HEAD"))
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_launcher_resumes_pending_observation_after_restart_and_rollback(self):
+        self.install_launcher()
+        question = "Plan goal 1 using events on"
+        self.assertIn("before any events?", self.launch("ask", question))
+        self.assertIn("before any events?", self.launch(turns=["What do you need?", "Checkpoint Pi"]))
+        self.assertIn("Plan cleared.", self.launch("ask", "Cancel plan"))
+        self.assertIn("Pi restored its checkpoint", self.launch("ask", "Rollback Pi"))
+        self.assertIn("after on?", self.launch("ask", "outcome 0"))
+        self.assertIn("after on on?", self.launch(turns=["1"]))
+        self.assertEqual(self.launch("ask", "1").strip(), "plan on")
+        self.assertIn("no pending goal", self.launch("ask", "What do you need?"))
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_launcher_recovery_keeps_only_acknowledged_turns(self):
+        # No profile_checkpoint.py command in this working directory. Normal
+        # commits must go through the live launcher and wait for its reply.
+        script = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from profile_checkpoint import CheckpointError, ProfileStore
+store = ProfileStore(".")
+with store.session():
+    commit = store.commit
+    def save():
+        pointer = commit()
+        def broken():
+            raise CheckpointError("injected failure")
+        store.commit = broken
+        return pointer
+    store.commit = save
+    sys.exit(store.run_chat([sys.argv[2]]))
+"""
+        r = subprocess.run([sys.executable, "-c", script, ROOT / "tools", CHAT], cwd=self.root,
+                           input="Tom is Bob's parent.\nAda is Bo's parent.\n",
+                           text=True, capture_output=True, timeout=30)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Checkpoint unavailable: injected failure", r.stdout)
+        with self.store.session():
+            facts = (self.profile / "chat_facts.txt").read_text()
+            self.assertIn("Tom", facts)
+            self.assertNotIn("Ada", facts)
 
     @unittest.skipUnless(CHAT, "native chat not supplied")
     def test_native_chat_rollback_restores_learning_and_dialogue(self):

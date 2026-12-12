@@ -12,7 +12,7 @@ skill chat_checkpoint_state(st) -> Any {
   for key in keys(st) {
     # Rebuild Softwell and rule state together from the checkpointed log.
     # Preserve pending predictions, but never persist session-only switches.
-    if not contains(["jobs","neuron_slot","neuron_stats","neuron_trial","neuron_partial","neuron_unsaved"],key) {
+    if not contains(["jobs","meter_cache","neuron_slot","neuron_stats","neuron_trial","neuron_partial","neuron_unsaved"],key) {
       let data = put(data,key,st[key])
     }
   }
@@ -34,12 +34,61 @@ skill chat_checkpoint_call(op) -> Any {
   return r
 }
 
+# Only the launcher's direct child can use these inherited pipes. Mark them
+# private before spawning a worker so it cannot keep a crashed chat alive.
+skill rt_chat_private_pipe(handle) -> Any {
+  let h = rt_untag(handle)
+  if ostarget() { return rt_tag(lsys(72,h,2,1) == 0) }  # F_SETFD, FD_CLOEXEC
+  return rt_tag(wcallp(rt_proc("kernel32.dll","SetHandleInformation"),h,1,0) != 0)
+}
+
+skill chat_checkpoint_pipes() -> Any {
+  let session = json_parse(read_file(".pi-checkpoints/SESSION"))
+  let pipes = session["commit_pipes"]
+  if pipes == null { return null }
+  if session["child_state"] != "starting" and session["child_pid"] != rt_chat_pid() { return null }
+  for h in pipes {
+    if not rt_chat_private_pipe(h) { do fail("chat: cannot isolate checkpoint pipes") }
+  }
+  return pipes
+}
+
+# One synchronous request, then a byte count and that many bytes of error
+# text. Zero means committed. A broken channel must never count as success.
+skill rt_chat_commit(request,reply) -> Any {
+  let w = rt_untag(request)
+  let r = rt_untag(reply)
+  # The Linux runtime represents a Windows file handle as fd + 4096.
+  if ostarget() { let w = w+4096 let r = r+4096 }
+  let byte = rt_alloc(8)
+  let n = rt_alloc(8)
+  do pokeb(byte,67)
+  if wcall("WriteFile",w,byte,1,n,0) == 0 or rt_peek32(n) != 1 { return 0 }
+  if wcall("ReadFile",r,byte,1,n,0) == 0 or rt_peek32(n) != 1 { return 0 }
+  let size = peekb(byte)
+  let result = rt_text_new(size)
+  if size > 0 {
+    if wcall("ReadFile",r,result+16,size,n,0) == 0 or rt_peek32(n) != size { return 0 }
+  }
+  return result
+}
+
+skill chat_checkpoint_commit(pipes) -> Any {
+  if pipes == null { return chat_checkpoint_call("commit") }
+  let error = rt_chat_commit(pipes[0],pipes[1])
+  if error == null or read_file(".pi-checkpoints/RESTORE") != null {
+    do fail("Pi could not confirm the checkpoint. Restart ./pi to recover before continuing.")
+  }
+  return [error == "",error]
+}
+
 skill chat_session_turn(st,line) -> Any {
   let text = lower(trim(line))
   if not checkpoint_managed() {
     if contains(["checkpoint pi","rollback pi","checkpoint status"],text) { return ["Start Pi through ./pi to use coordinated checkpoints.",st,false] }
     return chat_respond(st,line)
   }
+  let pipes = chat_checkpoint_pipes()
   let polled = chat_poll(st)
   let st = polled[1]
   if contains(["checkpoint pi","rollback pi","checkpoint status"],text) {
@@ -60,7 +109,7 @@ skill chat_session_turn(st,line) -> Any {
   if polled[0] != "" { let reply = polled[0] ++ "\n" ++ reply }
   if not chat_checkpoint_save(st) { return [reply ++ "\nCould not save Pi's conversation checkpoint.",st,false] }
   if not chat_checkpoint_busy(st) {
-    let saved = chat_checkpoint_call("commit")
+    let saved = chat_checkpoint_commit(pipes)
     if not saved[0] { let reply = reply ++ "\n" ++ saved[1] }
   }
   return [reply,st,false]
@@ -74,7 +123,7 @@ skill chat_session_finish(st) -> Any {
     if polled[0] != "" { do print(polled[0]) }
   }
   if not chat_checkpoint_save(st) { do fail("chat: final conversation checkpoint failed") }
-  let saved = chat_checkpoint_call("commit")
+  let saved = chat_checkpoint_commit(chat_checkpoint_pipes())
   if not saved[0] { do fail(saved[1]) }
   return st
 }

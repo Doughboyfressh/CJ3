@@ -184,10 +184,25 @@ skill discovery_graph(lib) -> Any {
   return ready
 }
 
+# A polynomial can interpolate both sides of a competing rate. Its last
+# comparison applies only to the same solver, program and ordered evidence
+# (including the two reserved rows). Night and memory cannot run the chat
+# search, so they withhold unchecked programs until chat revisits them.
+skill discovery_rate_stamp(s,tree,rows) -> Any {
+  let rules = s["rules"]
+  let solver = [s["paired"],s["rates"],s["orders"],s["layers"],rules["*:0"],rules["+:0"]]
+  return rt_sw_sha256_hex(json_text([solver,tree,rows]))
+}
+
+skill discovery_operations(state,data,pre) -> Any {
+  return discovery_resolve(state,data,pre,null)
+}
+
 # Verify each node once per pass, including shared ancestors of two
 # branches. A failed check removes only that node and its descendants.
-skill discovery_operations(state,data,pre) -> Any {
+skill discovery_resolve(state,data,pre,compare) -> Any {
   let graph = discovery_graph(state["library"])
+  let s = state["solver"]
   let live = {}
   # Check source coordinates before transfers. Both compile to root
   # programs, so a change to a source output is never a simulated input.
@@ -205,6 +220,16 @@ skill discovery_operations(state,data,pre) -> Any {
       if not ok { continue }
       let rows = discovery_rows(data,name)
       if len(rows) > 128 or not discovery_evidence(e,rows) or not cog_fit(e["tree"],rows) { continue }
+      if e["method"] == "learned polynomial" and s != null and s["rates"] != null {
+        let stamp = discovery_rate_stamp(s,e["tree"],rows)
+        if e["rate_check"] != stamp {
+          if compare == null { continue }
+          let m = mark()
+          let clear = release(m,compare(e["tree"],rows))
+          if not clear { continue }
+          let e = put(e,"rate_check",stamp)
+        }
+      }
       if stage == 1 and cycle_disputed(e,rows,live) { continue }
       # A later lesson may fit the same observations through another
       # sequence. Reopen the question and suspend its descendants.

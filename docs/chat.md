@@ -9,6 +9,7 @@
 [Measurement operators](#learning-a-measurement-operator) ·
 [Transition grammar](#learning-a-transition-grammar) ·
 [Search timing](#tuning-transition-search) ·
+[Search procedures](#evolving-a-transition-search-procedure) ·
 [Reasoning](#reasoning-about-events-in-conversation) ·
 [Commands](#other-capabilities-in-chat) ·
 [Prediction](#evolving-the-prediction-unit)
@@ -598,6 +599,51 @@ fitted prices and saving the result take additional time. A search can
 finish its current operation past the limit. Repeat the study with a
 larger budget or omit the limit to retry. Existing measurements remain
 available. See the [timing comparison](../ARCHITECTURE_PROGRESS.md#choosing-a-search-order-under-a-deadline).
+
+## Evolving a transition search procedure
+
+Try `./pi < examples/evolve-transitions.in` in a fresh profile. The
+[example](../examples/evolve-transitions.in) teaches Pi two short
+experiments. It learns how to cancel one repeated charge, then tries
+a longer problem on the tumbler. Its first procedure runs out of
+options. The second learns another cancellation and `Research costs`
+reopens the stalled problem. Pi predicts **364 minutes** for
+`rinse dry rinse`. After studying the pinwheel it can also cancel a
+reverse transition and predicts **204 minutes** for `wind turn wind`
+on the twisting machine.
+
+| Request | What changes |
+| --- | --- |
+| `Evolve transition search` | Try one new instruction from a verified lesson. Save it only after checking earlier solutions and new probes. |
+| `Transition procedures` | Show the lessons and the instructions learned in each generation. |
+| `Rollback transition search` | Remove the latest search procedure while preserving observations and independently verified cost tables. |
+| `Rollback Pi` | Restore the entire bookmarked profile, including its procedures and measurements. |
+
+Ordinary studies try an exact formula first, then the active procedure,
+then the existing search orders within the remaining budget. The
+procedure takes control sequences as input. It cannot see prices. A
+new table still needs two successful predictions on fresh measurements.
+A changed or missing source disables the procedure. The search can
+learn up to three cancellation instructions for this transition model.
+See [how the generations are tested](../ARCHITECTURE_PROGRESS.md#evolving-a-transition-search-procedure).
+
+## Continuing improvement and pending plans
+
+Each `Improve yourself` job tries a previously untested change to the
+current policy. The profile remembers completed trials across restarts.
+A rejected change leaves the current policy in place. Use `Checkpoint Pi`
+before an experiment if you also want to rewind the trial history.
+
+A pending plan can resume after restart. For example, enter
+`Plan goal 1 using events on`, then give `outcome 0`, `outcome 1` and
+`outcome 1` in response to the three questions. Pi reports `plan on`.
+Use `What do you need?` to recover the pending question.
+
+When a new rate model also fits an older polynomial lesson, Pi can
+ask for a value where the two predictions differ. While the question
+is open, the old prediction and operations that depend on it are
+withheld from simulation, planning and nightly learning. Use
+`Discovery answer: NUMBER` to supply the missing observation.
 
 ## Reasoning about events in conversation
 

@@ -142,6 +142,9 @@ class LearningProcedures(unittest.TestCase):
 
     def rates_generation(self,n=3):
         self.layered_generation(n)
+        return self.promote_rates(n)
+
+    def promote_rates(self,n):
         self.teach(QUOTE,quote,RATE_POINTS)
         journal=self.profile/"demonstrations.txt"
         before=journal.read_bytes()
@@ -257,11 +260,14 @@ class LearningProcedures(unittest.TestCase):
                     actual=self.chat(*(pattern.format(a=a,b=b) for a,b in final))
                     self.assertEqual(actual.splitlines(),[str(law(a,b)) for a,b in final])
 
-    def test_competing_rates_resolve_a_polynomial_rival_only_from_evidence(self):
-        self.rates_generation()
-        pattern="mixed {a} parcels with {b} labels"
+    def mixed_lesson(self,pattern="mixed {a} parcels with {b} labels"):
         points=[(2,1),(1,2),(3,1),(1,3),(3,2),(1,4),(4,1),(1,5)]
         self.teach(pattern,lambda a,b:min(17*a*b-3*b*b,8*a*b+6*b*b),points)
+        return pattern
+
+    def test_competing_rates_resolve_a_polynomial_rival_only_from_evidence(self):
+        self.rates_generation()
+        pattern=self.mixed_lesson()
         journal=self.profile/"demonstrations.txt"
         before=journal.read_bytes()
         goal=pattern.format(a=11,b=2)
@@ -275,6 +281,72 @@ class LearningProcedures(unittest.TestCase):
         self.assertEqual(self.chat("mixed 2 parcels with 11 labels"),"11\n")
         self.assertIn("Observed: 0.",self.chat("Last experiment"))
         self.chat("Example: "+goal+" => 999")
+        self.assertIn("need a verified",self.chat("Imagine: "+goal))
+
+    def test_new_rates_reopen_a_cached_polynomial_before_use(self):
+        self.layered_generation(3)
+        pattern=self.mixed_lesson()
+        goal=pattern.format(a=11,b=2)
+        name=pattern.format(a="@a",b="@b")
+        self.assertEqual(self.chat(goal),"272\n")
+        self.assertEqual(self.state()["library"][name]["method"],"learned polynomial")
+        child="wrapped 11 bins with 2 pins"
+        self.teach("wrapped {a} bins with {b} pins",lambda a,b:3*(9-9*a+17*a*b-3*b*b)+5)
+        self.assertIn("operation composition",self.chat(child,"Why?"))
+        # An independent polynomial should stay usable during the dispute.
+        self.teach("weigh {a} beams with {b} struts",lambda a,b:3*a*a+2*a*b+b+7,
+                   [(0,0),(1,0),(0,1),(1,1),(2,0),(0,2),(4,3),(3,5)])
+        other="weigh 5 beams with 4 struts"
+        self.assertEqual(self.chat(other),"126\n")
+        self.promote_rates(3)
+        self.chat("Example: "+other+" => 126")
+        state=self.state()
+        self.assertIn("Simulated prediction: 126",self.chat("Imagine: "+other))
+        self.assertEqual(self.state(),state)
+        self.assertEqual(self.chat(other),"126\n")
+        checked=self.state()["library"]["weigh @a beams with @b struts"]
+        self.assertIn([[5,4],126],checked["examples"])
+        # Another lesson supports the polynomial, but says nothing about
+        # this question. It must not silently resolve the original dispute.
+        self.mixed_lesson("copy {a} parcels with {b} extras")
+        self.chat("Example: copy 0 parcels with 0 extras => 9")
+        self.assertEqual(self.chat("copy 11 parcels with 2 extras"),"272\n")
+        journal=self.profile/"demonstrations.txt"
+        before=journal.read_bytes()
+        trial=self.profile/"cognition.txt"
+        snapshot=trial.read_bytes()
+        preview=self.chat("Compare models: "+goal)
+        self.assertIn("Prediction 272, test reading 9",preview)
+        self.assertIn("Prediction 200, test reading 0",preview)
+        future="Compare futures: mixed 11 parcels with 2 to 2 labels | 1 step | budget 2 | maximize"
+        self.assertIn("Final 200 to 272.",self.chat(future))
+        for prompt in (goal,child):
+            self.assertIn("need a verified",self.chat("Imagine: "+prompt))
+        self.assertIn("Simulated prediction: 126",self.chat("Imagine: "+other))
+        self.assertEqual(trial.read_bytes(),snapshot)
+        question="mixed 0 parcels with 0 labels?"
+        self.assertIn(question,self.chat(goal))
+        self.assertEqual(journal.read_bytes(),before)
+        self.assertEqual(self.chat("Discovery answer: 9"),"272\n")
+        self.assertIn([[0,0],9],self.state()["library"][name]["examples"])
+        self.assertIn("Simulated prediction: 821",self.chat("Imagine: "+child))
+        journal.write_bytes(before)
+        self.assertIn("need a verified",self.chat("Imagine: "+goal))
+        self.assertIn("need a verified",self.chat("Imagine: "+child))
+        self.assertIn(question,self.chat(goal))
+        # Return to exactly the same evidence and answer via a quantity goal.
+        trial.write_bytes(snapshot)
+        objective="Find the fewest parcels from 4 to 20 for at least 250 tickets"
+        result=self.chat("Use mixed to estimate tickets","Assume 2 labels",objective,"Discovery answer: 0")
+        self.assertIn(question,result)
+        self.assertNotIn("11 parcels, yielding 272",result)
+        self.assertIn("15 parcels, yielding 264",result)
+        self.assertEqual(self.chat(goal),"200\n")
+        self.assertIn("need a verified",self.chat("Imagine: "+child))
+        # Rolling back the procedure cannot erase the deciding observation.
+        evidence=journal.read_bytes()
+        self.assertIn("generation 3",self.chat("Rollback search"))
+        self.assertEqual(journal.read_bytes(),evidence)
         self.assertIn("need a verified",self.chat("Imagine: "+goal))
 
     def test_competing_rates_survive_a_later_layer_and_its_rollback(self):

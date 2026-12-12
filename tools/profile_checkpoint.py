@@ -4,7 +4,7 @@ The Python layer only copies bytes and coordinates processes. Native Pi owns
 the serialized cognition and learning state. RESTORE is a redo journal: no
 managed reader starts until an interrupted restore has been completed.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import hashlib
 import json
 import os
@@ -120,6 +120,24 @@ class ProfileStore:
         self.control.mkdir(exist_ok=True)
         (self.control / "generations").mkdir(exist_ok=True)
         (self.control / "writers").mkdir(exist_ok=True)
+        self._digests = {}
+        self._cached_bytes = 0
+
+    def _file_digest(self, name, data):
+        # A launcher sees the same images in HEAD and the working profile on
+        # every turn. Reuse SHA-256 only after comparing all bytes, never by
+        # timestamp or inode. Limit the extra resident file data to 16 MiB.
+        cached = self._digests.get(name)
+        if cached and cached[0] == data:
+            return cached[1]
+        result = digest(data)
+        if cached:
+            self._cached_bytes -= len(cached[0])
+            del self._digests[name]
+        if self._cached_bytes + len(data) <= 16 * 1024 * 1024:
+            self._digests[name] = data, result
+            self._cached_bytes += len(data)
+        return result
 
     def read(self, name):
         path = self.control / name
@@ -173,8 +191,8 @@ class ProfileStore:
             previous_path, previous_meta = self.verify(previous) if previous else (None, None)
             generation = "g-" + uuid.uuid4().hex
             target = self.control / "generations" / generation
-            target.mkdir()
-            meta = {"version": 1, "parent": self.read("HEAD"), "files": {}, "dirs": dirs}
+            meta = {"version": 1, "parent": previous, "files": {}, "dirs": dirs}
+            unchanged = []
             try:
                 for name, source in files.items():
                     before = source.stat()
@@ -182,24 +200,28 @@ class ProfileStore:
                     after = source.stat()
                     if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
                         raise CheckpointError("Profile changed during checkpoint: " + name)
-                    signature = [digest(data), len(data)]
-                    destination = target / "files" / name
+                    signature = [self._file_digest(name, data), len(data)]
                     if previous_meta and previous_meta["files"].get(name) == signature:
-                        destination.parent.mkdir(parents=True, exist_ok=True)
-                        try:
-                            os.link(previous_path / "files" / name, destination)
-                        except OSError:
-                            atomic(destination, data)
+                        unchanged.append(name)
                     else:
-                        atomic(destination, data)
+                        atomic(target / "files" / name, data)
                     meta["files"][name] = signature
-                if list(files) != list(self.inventory()[0]):
+                if (files, dirs) != self.inventory():
                     raise CheckpointError("Profile changed during checkpoint.")
                 if previous_meta and meta["files"] == previous_meta["files"] and dirs == previous_meta["dirs"]:
-                    shutil.rmtree(target)
                     if anchor:
                         self.write("ANCHOR", previous)
                     return previous
+                # Only materialize links after finding a real change. A no-op
+                # commit still validates both copies, but writes no generation.
+                for name in unchanged:
+                    source = previous_path / "files" / name
+                    destination = target / "files" / name
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    try:
+                        os.link(source, destination)
+                    except OSError:
+                        atomic(destination, source.read_bytes())
                 raw = encoded(meta)
                 for directory in sorted((p for p in target.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
                     sync_dir(directory)
@@ -236,7 +258,7 @@ class ProfileStore:
             if source.is_symlink():
                 raise CheckpointError("Invalid checkpoint file.")
             data = source.read_bytes()
-            if len(data) != size or digest(data) != expected:
+            if len(data) != size or self._file_digest(path, data) != expected:
                 raise CheckpointError("Checkpoint file failed its integrity check: " + path)
         return target, meta
 
@@ -310,17 +332,53 @@ class ProfileStore:
     def run_chat(self, args):
         self.authorized()
         record = self.read("SESSION")
-        record["child_state"] = "starting"
-        self.write("SESSION", record)
-        try:
-            child = subprocess.Popen(args)
-        except OSError:
-            record["child_state"] = "none"
+        # Commit each quiescent turn before chat prints its reply. Only the
+        # native child inherits the request writer and acknowledgement reader.
+        with ExitStack() as parent:
+            with ExitStack() as inherited:
+                requests, send = os.pipe()
+                parent.callback(os.close, requests)
+                inherited.callback(os.close, send)
+                receive, replies = os.pipe()
+                parent.callback(os.close, replies)
+                inherited.callback(os.close, receive)
+                handles = [send, receive]
+                options = {"pass_fds": handles}
+                if os.name == "nt":
+                    import msvcrt
+                    handles = [msvcrt.get_osfhandle(fd) for fd in handles]
+                    for handle in handles:
+                        os.set_handle_inheritable(handle, True)
+                    info = subprocess.STARTUPINFO(lpAttributeList={"handle_list": handles})
+                    options = dict(startupinfo=info, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr)
+                record.update(child_state="starting", commit_pipes=handles)
+                self.write("SESSION", record)
+                try:
+                    child = subprocess.Popen(args, **options)
+                except OSError:
+                    del record["commit_pipes"]
+                    record["child_state"] = "none"
+                    self.write("SESSION", record)
+                    raise
+            record.update(child_state="running", child_pid=child.pid)
             self.write("SESSION", record)
-            raise
-        record.update(child_state="running", child_pid=child.pid)
-        self.write("SESSION", record)
-        result = child.wait()
+            while True:
+                request = os.read(requests, 1)
+                if not request:
+                    break
+                if request != b"C":
+                    raise CheckpointError("Invalid checkpoint request.")
+                error = b""
+                try:
+                    self.authorized()
+                    self.commit()
+                except (CheckpointError, OSError, ValueError, KeyError) as exc:
+                    message = ("Checkpoint unavailable: " + str(exc)).encode("utf-8", "replace")
+                    error = message[:255].decode("utf-8", "ignore").encode("utf-8")
+                if os.write(replies, bytes([len(error)]) + error) != len(error) + 1:
+                    raise CheckpointError("Incomplete checkpoint acknowledgement.")
+            result = child.wait()
+        del record["commit_pipes"]
         record["child_state"] = "done"
         self.write("SESSION", record)
         return result

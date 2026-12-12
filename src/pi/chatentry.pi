@@ -7,7 +7,8 @@ import "chatcheckpoint.pi"
 skill chat_state() -> Any {
   if checkpoint_managed() {
     let saved = checkpoint_parse(read_file(chat_data("pi_chat.state")))
-    if saved != null { return saved }
+    # Never trust a teacher cache from disk, including on rollback.
+    if saved != null { return put(saved,"meter_cache",{}) }
   }
   let st = load_facts(chat_data("chat_facts.txt"))
   return put(st,"lesson_probe",chat_saved_probe())

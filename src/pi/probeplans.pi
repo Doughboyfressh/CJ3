@@ -127,3 +127,136 @@ skill probe_score(p,tree) -> Any {
 skill probe_better(a,b) -> Any {
   return a[0] > b[0] or (a[0] == b[0] and a[1] < b[1])
 }
+
+# Each bit denotes one of the at most 12 possible rows. These helpers
+# return ordinary Pi integers. Only nonempty sets need a first row.
+skill rt_probe_and(a,b) -> Any { return rt_tag(band(rt_untag(a),rt_untag(b))) }
+skill rt_probe_bit(i) -> Any { return rt_tag(shl(1,rt_untag(i))) }
+skill rt_probe_first(ids) -> Any {
+  let bits = rt_untag(ids)
+  let i = 0
+  while bits != 0 and band(bits,1) == 0 { let bits = shr(bits,1) let i = i+1 }
+  return rt_tag(i)
+}
+skill rt_probe_size(ids) -> Any {
+  let bits = rt_untag(ids)
+  let n = 0
+  while bits != 0 { let bits = band(bits,bits-1) let n = n+1 }
+  return rt_tag(n)
+}
+
+# Independent construction used to check the virtual processor's result.
+skill probe_native_masks(p) -> Any {
+  let rows = p["rows"]
+  let cols = range(0,len(rows[0]))
+  let result = []
+  let targets = []
+  let ids = range(0,len(rows))
+  for i in ids {
+    let same = 0
+    let masks = []
+    for k in ids {
+      if p["targets"][i] == p["targets"][k] { same += rt_probe_bit(k) }
+    }
+    for j in cols {
+      let group = 0
+      for k in ids { if rows[i][j] == rows[k][j] { group += rt_probe_bit(k) } }
+      let masks = append(masks,group)
+    }
+    let result = append(result,masks)
+    let targets = append(targets,same)
+  }
+  return [result,targets,0]
+}
+
+# The stop option costs all unresolved worlds or all conflicting pairs.
+# Each pair is counted when the first of its two target classes is removed.
+skill probe_mask_loss(targets,ids,leaf) -> Any {
+  let pairs = 0
+  while ids > 0 {
+    let group = rt_probe_and(ids,targets[rt_probe_first(ids)])
+    if leaf == "worlds" { return if group == ids { 0 } else { rt_probe_size(ids) } }
+    let ids = ids-group
+    pairs += rt_probe_size(group)*rt_probe_size(ids)
+  }
+  return pairs
+}
+
+# Cache only integers and only within one plan. The key is (row set,
+# expression level). Effort is at most 12*3 and column+1 at most 8, so
+# 400*loss + 10*effort + (column+1) orders decisions lexicographically,
+# including the reference planner's preference for stopping on a tie.
+skill probe_mask_forecast(ctx,ids,level) -> Any {
+  if rt_probe_and(ids,ids-1) == 0 { return 0 }
+  let memo = ctx[3]
+  let key = 4*ids+level
+  if memo != null {
+    let hit = aget(memo,key)
+    if hit != 0 { return hit-1 }
+  }
+  let body = ctx[1]
+  let masks = ctx[0]
+  let best = 400*probe_mask_loss(masks[1],ids,body[0])
+  if level > 0 and best > 0 {
+    let rule = body[level]
+    let base = if rule[1] == "count" { rt_probe_size(ids) } else { 0 }
+    let use_sum = rule[0] == "sum"
+    let bounded = ctx[4]
+    let rows = masks[0]
+    let tested = 0
+    for col in ctx[2] {
+      # Future losses and costs are nonnegative. Neither later columns nor
+      # unfinished branches can win once this lower bound reaches best.
+      if bounded and base*10+col+1 >= best { break }
+      tested += 1
+      let remaining = ids
+      let loss = 0
+      let effort = base
+      while remaining > 0 {
+        let i = rt_probe_first(remaining)
+        let group = rt_probe_and(remaining,rows[i][col])
+        if group == ids { break }
+        let child = probe_mask_forecast(ctx,group,level-1)
+        if use_sum { loss += child//400 }
+        else { let loss = max(loss,child//400) }
+        effort += (child//10)%40
+        let remaining = remaining-group
+        if bounded and 400*loss+10*effort+col+1 >= best { break }
+      }
+      if remaining == 0 {
+        let score = 400*loss+10*effort+col+1
+        if score < best { let best = score }
+      }
+    }
+    do aset(ctx[5],0,aget(ctx[5],0)+tested)
+  }
+  if memo != null { do aset(memo,key,best+1) }
+  return best
+}
+
+skill probe_mask_tree(ctx,rows,ids,left) -> Any {
+  if left == 0 { return [] }
+  let level = min(left,len(ctx[1])-1)
+  let col = probe_mask_forecast(ctx,ids,level)%10-1
+  if col < 0 { return [] }
+  let edges = []
+  while ids > 0 {
+    let i = rt_probe_first(ids)
+    let group = rt_probe_and(ids,ctx[0][0][i][col])
+    let edges = append(edges,[rows[i][col],probe_mask_tree(ctx,rows,group,left-1)])
+    let ids = ids-group
+  }
+  return [col,edges]
+}
+
+# Bit 0 reuses completed scores. Bit 1 bounds unfinished alternatives.
+skill probe_mask_plan(p,body,masks,flags) -> Any {
+  if body == [] { let body = ["pairs",["sum","free"]] }
+  let rows = p["rows"]
+  let states = rt_probe_bit(len(rows))
+  let memo = if flags%2 == 1 { arr(4*states) } else { null }
+  let work = arr(1)
+  let ctx = [masks,body,range(0,len(rows[0])),memo,flags >= 2,work]
+  let tree = probe_mask_tree(ctx,rows,states-1,p["budget"])
+  return {"tree":tree,"work":aget(work,0)}
+}

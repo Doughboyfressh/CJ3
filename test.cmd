@@ -132,6 +132,22 @@ if errorlevel 1 (set fail=1) else (
       if errorlevel 1 set fail=1
       python tools\test_probe_trials.py out\checkpoint-chat.exe out\probecheck.exe
       if errorlevel 1 set fail=1
+      out\t_g2.exe examples\native\swprobecheck.pi out\swprobecheck.exe >nul
+      if errorlevel 1 (set fail=1) else (
+        python tools\test_swprobe.py out\swprobecheck.exe
+        if errorlevel 1 set fail=1
+      )
+      out\t_g2.exe examples\native\swimagecheck.pi out\swimagecheck.exe >nul
+      if errorlevel 1 (set fail=1) else (
+        python tools\test_softwell_images.py out\swimagecheck.exe
+        if errorlevel 1 set fail=1
+      )
+      python tools\test_softwell_archive.py
+      if errorlevel 1 set fail=1
+      python tools\test_softwell_tuning.py out\checkpoint-chat.exe out\probecheck.exe
+      if errorlevel 1 set fail=1
+      python tools\test_softwell_batch.py out\checkpoint-chat.exe out\probecheck.exe
+      if errorlevel 1 set fail=1
     )
     python tools\benchmark_calibration.py out\checkpoint-chat.exe --demo >nul
     if errorlevel 1 set fail=1

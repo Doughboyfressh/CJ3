@@ -73,6 +73,15 @@ check the saved program or `Rollback probe search` to remove it. A later
 investigation can learn it again. See the
 [experiment and its limits](../ARCHITECTURE_PROGRESS.md#learning-which-question-to-ask).
 
+### Optimizing investigations
+
+Use `Optimize Softwell` to test a faster execution plan for investigations.
+Pi learns the probe strategy first if needed. `Softwell optimization status`
+shows the verified work counts. `Rollback Softwell optimization` removes
+only the execution choice and ends any pending investigation. Saved evidence
+is rechecked on restart. See [Softwell execution and checkpoints](softwell.md)
+for the tests, measurements and batch runner.
+
 ## Discover and use local instruments
 
 Ask `List instruments` to see the available simulated benches and measurement

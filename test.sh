@@ -154,6 +154,13 @@ fi
   python3 tools/test_probes.py "$profile/chat" "$profile/probecheck"
   python3 tools/test_probe_games.py "$profile/chat"
   python3 tools/test_probe_trials.py "$profile/chat" "$profile/probecheck"
+  out/t_g2 examples/native/swprobecheck.pi "$profile/swprobecheck" >/dev/null
+  out/t_g2 examples/native/swimagecheck.pi "$profile/swimagecheck" >/dev/null
+  python3 tools/test_swprobe.py "$profile/swprobecheck"
+  python3 tools/test_softwell_images.py "$profile/swimagecheck"
+  python3 tools/test_softwell_archive.py
+  python3 tools/test_softwell_tuning.py "$profile/chat" "$profile/probecheck"
+  python3 tools/test_softwell_batch.py "$profile/chat" "$profile/probecheck"
   python3 tools/benchmark_calibration.py "$profile/chat" --demo >/dev/null
   python3 tools/benchmark_calibration.py "$profile/chat" --rounds 2 --seed 1836914662
   python3 tools/test_joint_rotas.py "$profile/chat"

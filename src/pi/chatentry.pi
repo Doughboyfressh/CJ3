@@ -10,7 +10,7 @@ skill chat_state() -> Any {
     # Never trust a teacher cache from disk, including on rollback.
     # Old profiles can contain a result and a correction target from
     # different turns. Only current_answer binds them to the same turn.
-    if saved != null { return chat_clear_output(put(put(saved,"meter_cache",{}),"probe_game",null)) }
+    if saved != null { return chat_clear_output(probe_forget(put(saved,"meter_cache",{}))) }
   }
   let st = load_facts(chat_data("chat_facts.txt"))
   return put(st,"lesson_probe",chat_saved_probe())

@@ -2,14 +2,23 @@
 import "chatentry.pi"
 
 skill main() -> Any {
-  if arg(1) != "plan" { return "Usage: probecheck plan" }
-  let body = probe_policy()
+  let softwell = arg(1) == "softwell"
+  if not softwell and arg(1) != "plan" { return "Usage: probecheck plan|softwell" }
+  let cache = null
+  let body = null
+  if softwell { let cache = probe_load(null) }
+  else { let body = probe_policy() }
   while true {
     let m = mark()
     let line = input()
     if line == null { do exit(0) }
     let problem = probe_parse(line)
-    do print(json_text(probe_plan(problem,body)))
+    let plan = null
+    if not softwell { let plan = probe_plan(problem,body) }
+    else if problem != null and cache != null and cache["execution"] != null and cache["files"] == probe_sources() {
+      let plan = probe_run(problem,cache)
+    }
+    do print(json_text(plan))
     do release(m,null)
   }
 }

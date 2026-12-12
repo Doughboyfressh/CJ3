@@ -1,0 +1,97 @@
+# Test only. The probe kernel must leave any surrounding executor intact,
+# even when the budget expires just before its final HALT.
+import "chatentry.pi"
+import "../../src/pi/swprobe.pi"
+
+skill rt_swprobe_seed() -> Any {
+  do poke(gaddr(10),1234)
+  do poke(gaddr(11),56789)
+  return rt_tag(peek(gaddr(22)))
+}
+
+skill rt_swprobe_intact(previous) -> Any {
+  return rt_tag(peek(gaddr(10)) == 1234 and peek(gaddr(11)) == 56789 and peek(gaddr(22)) == rt_untag(previous))
+}
+
+# Exercise all allowed search expressions, including the ones the training
+# run discarded. Each optimization must preserve the exact reference tree.
+skill check_probe_programs() -> Any {
+  let tasks = probe_exercises(19,3)
+  let frontier = [["pairs"],["worlds"]]
+  let checked = 0
+  for depth in [1,2,3] {
+    let next = []
+    for prefix in frontier {
+      for fold in ["sum","worst"] {
+        for charge in ["count","free"] {
+          let body = append(prefix,[fold,charge])
+          let m = mark()
+          if not release(m,probe_compare(tasks,body,[0,1,2,3]) != null) { do fail("probe program diverged") }
+          let next = append(next,body)
+          checked += 1
+        }
+      }
+    }
+    let frontier = next
+  }
+  return checked
+}
+
+# Train before reading any inputs. Time only planning, including mask
+# preparation. Interleave modes in both orders to reduce order effects.
+skill time_probe_plans() -> Any {
+  let body = probe_research()["body"]
+  let flags = probe_tune(body)["flags"]
+  if flags == null { do fail("no verified optimization") }
+  let tasks = []
+  while true {
+    let line = input()
+    if line == null { break }
+    let m = mark()
+    let p = release(m,probe_parse(line))
+    if p == null or len(tasks) >= 288 { do fail("invalid timing input") }
+    let tasks = append(tasks,p)
+  }
+  let check = probe_compare(tasks,body,[flags])
+  if check == null or len(tasks) != 288 { do fail("unverified timing input") }
+  let samples = []
+  for round in range(0,5) {
+    for mode in [0,1,2,2,1,0] {
+      let work = 0
+      let start = rt_usec()
+      for p in tasks {
+        let m = mark()
+        let work = work+release(m,probe_variant(p,body,mode,flags)["work"])
+      }
+      let elapsed = rt_usec()-start
+      let expected = if mode == 0 { check[0] } else { check[1][flags-1] }
+      if work != expected { do fail("timing work mismatch") }
+      let samples = append(samples,[mode,elapsed])
+    }
+  }
+  return json_text({"flags":flags,"original_steps":check[3],"steps":check[2],"before":check[0],"after":check[1][flags-1],"samples":samples})
+}
+
+skill main() -> Any {
+  if arg(1) == "programs" { return check_probe_programs() }
+  if arg(1) == "timing" { return time_probe_plans() }
+  let previous = rt_swprobe_seed()
+  while true {
+    let m = mark()
+    let line = input()
+    if line == null { do exit(0) }
+    let p = probe_parse(line)
+    let original = swprobe_masks(p)
+    let result = swprobe_candidate(p)
+    if not rt_swprobe_intact(previous) { do fail("probe altered executor state") }
+    if result != null {
+      if original == null or original[0] != result[0] or original[1] != result[1] or original[2] <= result[2] {
+        do fail("candidate mask mismatch")
+      }
+      if swprobe_bounded(p,original[2]) != null or swprobe_launch(p,result[2],1) != null { do fail("probe accepted an incomplete run") }
+      if not rt_swprobe_intact(previous) { do fail("probe timeout altered executor state") }
+    }
+    do print(json_text(result))
+    do release(m,null)
+  }
+}

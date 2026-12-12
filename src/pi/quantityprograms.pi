@@ -153,16 +153,20 @@ skill qty_compute(net,spec,known) -> Any {
   return [y,1]
 }
 
-skill qty_trace(net,spec,known,next,dest) -> Any {
+skill qty_rule_reason(net,spec,xs) -> Any {
   let entry = net["library"][spec[0]]
-  let xs = [known[spec[1]][0],known[spec[2]][0]]
   let rule = feature_formula(cog_mind(entry["tree"]),entry["call"])
   let formula = " = " ++ rule
   if cycle_method(entry["method"]) { let formula = " uses " ++ cycle_explain(entry,xs) }
   let line = spec[0] ++ formula ++ ". Checked " ++ str(len(entry["examples"])) ++ " examples in demonstrations.txt."
   if layer_method_fit(entry["method"]) { let line = line ++ paired_reason(entry["fit"],spec[0],entry["examples"]) }
   if entry["call"] != null { let line = line ++ "\n" ++ feature_explain(net["library"],spec[0],xs) }
-  return line ++ "\n" ++ demo_fill(spec[0],xs) ++ " gives " ++ str(next[0]) ++ " " ++ dest ++ "."
+  return line
+}
+
+skill qty_trace(net,spec,known,next,dest) -> Any {
+  let xs = [known[spec[1]][0],known[spec[2]][0]]
+  return qty_rule_reason(net,spec,xs) ++ "\n" ++ demo_fill(spec[0],xs) ++ " gives " ++ str(next[0]) ++ " " ++ dest ++ "."
 }
 
 # Return a single actionable gap. Wait for both known, unambiguous counts

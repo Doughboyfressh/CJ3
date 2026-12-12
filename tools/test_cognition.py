@@ -1024,6 +1024,150 @@ class Cognition(unittest.TestCase):
         self.assertIn("Observed: 6.",r)
         self.assertIsNone(self.state()["pending"])
 
+    def action_world(self):
+        folder = self.root/"examples/native"
+        source = Path(__file__).resolve().parents[1]/"examples/native"
+        for name in ("measurements/wattmeter.pair","benches/cargo-lift.bench",
+                     "benches/outcomes.txt","benches/vent-fan.bench"):
+            path = folder/name
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_bytes((source/name).read_bytes())
+        self.lift = folder/"benches/cargo-lift.bench"
+        self.meter = folder/"measurements/wattmeter.pair"
+        self.probes = self.profile/"probes_cargo-lift.txt"
+        self.query = ("Please raise the platform | minimize joules | 2 steps | "
+                      "boost = 4 amps for 3 ticks | prime = 2 amps for 2 ticks | lift = 3 amps for 2 ticks")
+        self.chat("Use meter to estimate joules")
+
+    def test_action_cost_transfers_after_restart_and_reprices_without_writes(self):
+        self.action_world()
+        first = self.chat("meter 7 amps for 3 ticks?", "Why?")
+        self.assertIn("147\n",first)
+        self.assertIn("Measured pair/wattmeter",first)
+        self.assertIn("last two reserved",first)
+        self.assertIn("plan boost\n",self.chat("Please raise the platform"))
+        journal = self.profile/"demonstrations.txt"
+        before = journal.read_bytes()
+        self.assertNotIn(b"meter 4 amps for 3 ticks",before)
+        r = self.chat(self.query,"Why?")
+        self.assertIn("plan prime lift\n",r)
+        self.assertIn("8 + 18 = 26 joules.",r)
+        self.assertIn("48 joules.",r)
+        self.assertIn("outcome at reset then prime lift was 1",r)
+        self.assertIn("demonstrations.txt",r)
+        self.assertIn("cargo-lift.bench",r)
+        self.assertEqual(before,journal.read_bytes())
+        self.assertIn("1 prime lift",self.probes.read_text())
+        self.assertNotIn("Measured pair",r)
+        files = [journal,self.probes,self.profile/"cognition.txt"]
+        saved = [p.read_bytes() for p in files]
+        cheap = self.query.replace("4 amps","2 amps")
+        r = self.chat("Imagine: "+cheap,"Why?")
+        self.assertIn("plan boost\n",r)
+        self.assertIn("12 joules.",r)
+        self.assertIn("0 new readings",r)
+        self.assertIn("plan prime lift",self.chat(self.query))
+        self.assertEqual(saved,[p.read_bytes() for p in files])
+        self.assertFalse((self.profile/"chat_neuron.log").exists())
+
+    def test_action_cost_can_learn_on_demand_and_refuse_stale_evidence(self):
+        self.action_world()
+        self.assertIn("need a verified cost rule",self.chat("Imagine: "+self.query))
+        self.assertFalse((self.profile/"demonstrations.txt").exists())
+        self.assertFalse(self.probes.exists())
+        r = self.chat(self.query)
+        self.assertIn("Measured pair/wattmeter",r)
+        self.assertIn("plan prime lift",r)
+        self.assertNotIn("1 boost",self.probes.read_text().splitlines())
+        observations = self.probes.read_bytes()
+        cheap = self.query.replace("4 amps","2 amps")
+        self.assertIn("need a recorded outcome",self.chat("Imagine: "+cheap))
+        self.assertEqual(observations,self.probes.read_bytes())
+        self.lift.write_text(self.lift.read_text().replace("lift top","lift ground"))
+        self.assertIn("need a recorded outcome",self.chat("Imagine: "+self.query))
+        self.assertIn("plan boost",self.chat(self.query))
+        saved = self.probes.read_bytes()
+        self.meter.write_text(self.meter.read_text()+"\n")
+        self.assertIn("need a verified cost rule",self.chat(self.query))
+        self.assertEqual(saved,self.probes.read_bytes())
+
+    def test_action_cost_compares_every_prefix_against_independent_enumeration(self):
+        self.action_world()
+        # From reset the first boost wins, as does any lift immediately
+        # following prime. Compute all possible answers independently.
+        self.chat("meter 7 amps for 3 ticks")
+        labels = ["boost","prime","lift"]
+        traces = [p for n in range(4) for p in product(labels,repeat=n)]
+        winners = [p for p in traces if "boost" in p or "prime lift" in " ".join(p)]
+        for a,b,c in product([0,2,3,9],[0,1,3],[0,1,3]):
+            settings = dict(zip(labels,[(a,1),(b,2),(c,2)]))
+            costs = {name:x*x*y for name,(x,y) in settings.items()}
+            def total(path):
+                return sum(costs[name] for name in path)
+            best = min(winners,key=total)
+            # Reverse the fields so a tie must follow the bench order.
+            fields = [f"{name} = {x} amps for {y} ticks" for name,(x,y) in reversed(settings.items())]
+            q = "Plan goal 1 for cargo lift | minimize joules | 3 steps | "+" | ".join(fields)
+            with self.subTest(settings=settings):
+                r = self.chat(q)
+                self.assertEqual(r.splitlines()[0],"plan "+" ".join(best))
+                self.assertIn(f"steps: {total(best)} joules.",r)
+        self.assertIn("No action needed",self.chat(q.replace("goal 1","goal 0")))
+
+    def test_action_cost_blocks_incomplete_settings_and_unpriced_alternatives(self):
+        self.action_world()
+        for bad in [self.query.replace("prime =","boost ="),self.query.replace("lift =","go ="),
+                    self.query.replace("3 amps for 2 ticks","2 ticks for 3 amps"),self.query.rsplit("|",1)[0],
+                    self.query.replace("4 amps","1000001 amps")]:
+            self.assertIn("one setting for each",self.chat(bad))
+        self.assertIn("512 traces",self.chat(self.query.replace("2 steps","6 steps")))
+        self.assertIn("1 to 6 steps",self.chat(self.query.replace("2 steps","0 steps")))
+        self.assertFalse((self.profile/"demonstrations.txt").exists())
+        self.chat("meter 7 amps for 3 ticks")
+        self.assertIn("unambiguous cost",self.chat(self.query.replace("4 amps","900 amps")))
+        self.assertFalse(self.probes.exists())
+        tied = self.query.replace("4 amps for 3","2 amps for 5").replace("3 amps for 2","2 amps for 3")
+        self.assertIn("plan boost\n",self.chat(tied))
+        self.chat("Forget estimate joules")
+        self.assertIn("Assign a cost rule",self.chat(self.query))
+
+    def test_action_cost_rechecks_composed_sources_and_sourced_conflicts(self):
+        self.action_world()
+        self.chat(*seq.lesson(),"Use invoice to estimate credits")
+        q = ("Plan goal 1 for cargo lift | minimize credits | 2 steps | boost = 5 beams with 4 struts"
+             " | prime = 1 beams with 2 struts | lift = 2 beams with 3 struts")
+        r = self.chat(q,"Why?")
+        self.assertIn("plan prime lift",r)
+        self.assertIn(f"{seq.invoice(1,2)+seq.invoice(2,3)} credits.",r)
+        self.assertIn("weigh",r)
+        before = self.probes.read_bytes()
+        self.chat("Example: weigh 0 beams with 0 struts => 987")
+        self.assertIn("need a verified cost rule",self.chat(q))
+        self.assertEqual(before,self.probes.read_bytes())
+        (self.profile/"research.kb").write_text(
+            "For cargo lift, starting from reset, what is the outcome before any events? ||| 1 ||| manual ||| page 2\n")
+        r = self.chat(self.query)
+        self.assertIn("Sources disagree",r)
+        self.assertNotIn("Minimum estimated",r)
+
+    def test_action_cost_requires_matching_sensor_calibration(self):
+        self.action_world()
+        self.chat("meter 7 amps for 3 ticks")
+        q = ("Please make the ribbon flutter | minimize joules | 2 steps"
+             " | power = 2 amps for 3 ticks | open = 3 amps for 2 ticks")
+        sensor = self.profile/"sensor_vent-fan.txt"
+        self.assertIn("need a saved sensor calibration",self.chat("Imagine: "+q))
+        self.assertFalse(sensor.exists())
+        r = self.chat(q,"Why?")
+        self.assertIn("Matched channel 2",r)
+        self.assertIn("plan power open",r)
+        self.assertIn("30 joules.",r)
+        self.assertIn("plan power open",self.chat("Imagine: "+q))
+        self.assertIn("Reused channel 2",self.chat("Please make the ribbon flutter"))
+        sensor.unlink()
+        self.assertIn("need a saved sensor calibration",self.chat("Imagine: "+q))
+        self.assertFalse(sensor.exists())
+
     def test_future_paths_match_exhaustive_sequences_in_both_directions(self):
         # Use known laws and enumerate complete sequences independently of
         # Pi's prefix search. The first optimum in product order wins ties.

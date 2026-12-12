@@ -22,15 +22,21 @@ skill sensor_reference(bench,trace) -> Any {
   return split(bench_reading(bench,trace),"/")[1]
 }
 
-skill sensor_calibrate(bench) -> Any {
+skill sensor_saved(bench) -> Any {
   let saved = read_file(bench[7])
   if saved != null {
     let rows = split(saved,"\n")
     let ch = hm_number(rows[0])
     if ch != null and ch >= 0 and ch < bench[5] and slice(saved,len(rows[0])+1,len(saved)) == bench[6] {
-      return [ch,["Reused channel " ++ str(ch+1) ++ " for " ++ bench[4] ++ " from the saved calibration."]]
+      return ch
     }
   }
+  return null
+}
+
+skill sensor_calibrate(bench) -> Any {
+  let ch = sensor_saved(bench)
+  if ch != null { return [ch,["Reused channel " ++ str(ch+1) ++ " for " ++ bench[4] ++ " from the saved calibration."]] }
   let trials = sensor_trials(bench)
   let candidates = range(0,bench[5])
   let checked = {}

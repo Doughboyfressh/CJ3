@@ -28,7 +28,7 @@ candidates must pass the new task's evidence and independent verifier.
 | 5. Internal universe | Pi can compare several decisions under a shared budget, adapt later choices to observed results and replan after a real example. Chat also simulates changes to inputs and intermediate results. | A two-input rule, one integer state, up to six steps and 8,192 simulated model steps. Results depend on the available models and the assumed feedback from one step to the next. |
 | 6. Algorithm invention | Pi can synthesize an inverse, a two-row coefficient solver and a decision program that separates two competing rates from unlabeled outcomes. Each new procedure must pass independent checks and preserve earlier successes. | The grammar, search strategy and selection tasks are supplied. The two rates share a pair of features and always return the lower or always the higher value. |
 | 7. Recursive self-improvement | A solver can add a feature to its inputs or learn how to pass part of a problem to its predecessor. A verified three-rate lesson can teach the next solver to recover four competing rates. Each promotion must preserve earlier successes and improve coverage per candidate. | Each family can add two levels. The search grammar, admission rules and evaluator remain fixed. |
-| 8. Unified cognition | Chat, simulated instruments, inventory and quantity planning use the same verified programs. A goal can request an observation, survive restart and resume with its evidence. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
+| 8. Unified cognition | Chat, inventory and action planning share verified programs. Pi can price control sequences with a rule learned on another device, verify the effect and resume after restart. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
 
 These are bounded engineering mechanisms. The eight research goals are not
 marked complete. General or superhuman intelligence is not established.
@@ -815,6 +815,51 @@ answered all seven fresh questions per task correctly, including six
 after restart. Two successive rollbacks restore the earlier programs
 and keep the recorded examples.
 
+## From a learned quantity to an action plan
+
+The [meter and lift exercise](docs/chat.md#choosing-actions-by-estimated-cost)
+connects numeric learning to a separate binary control problem. The
+meter knows nothing about the lift. The lift reports only whether a
+sequence from reset reached the goal. A user supplies the settings
+that each control would use and the unit to minimize.
+
+[The planner](src/pi/actioncosts.pi) resolves a phrase through the existing
+effect catalog or takes an explicit binary goal. It retrieves the named
+quantity through `qty_network`, which rechecks the current observation
+journal and dependencies. Each control must pass `qty_compute`, including
+agreement with the Mind evaluator and any competing interpretations.
+A missing rule can start ordinary numeric discovery. Predictions about
+action costs never become training examples.
+
+Pi orders every sequence within the horizon by summed cost, length
+and control order. It tests them from reset until a sequence reaches
+the goal. It keeps histories with identical readings separate, since
+the same next input can distinguish them. Every earlier sequence must
+have a recorded contrary outcome. A missing observation, conflicting
+source or exhausted probe budget blocks a minimum claim.
+
+The ordinary planner and cost search share bench readings keyed to the
+exact device definition and calibrated channel. The managed checkpoint
+keeps the goal and input settings. On continuation Pi rebuilds the
+ranking from the live rule and readings. Imagined comparisons use
+only saved evidence. They cannot move a paused search forward.
+
+The [native chat tests](tools/test_cognition.py) compare the lift result
+against exhaustive enumeration for 36 settings. They also change the
+bench, invalidate a meter and withdraw an upstream rule from a composed
+price. The [transfer test](tools/test_learning_procedures.py) uses the
+three-rate and four-rate lessons on 48 fresh five-state devices. All
+96 decisions and their read-only replays matched exhaustive search.
+Fourteen decisions cost less than the first shortest solution. Four of
+those used extra actions. A [checkpoint test](tools/test_profile_checkpoint.py)
+requires 40 outcomes, recovers the first 32 after rollback and completes
+the plan with eight more.
+
+The measurements establish the effect of each tested sequence in the
+simulator. Cost optimality is conditional on the assigned rule, fixed
+control settings, additivity and search horizon. Learning a control's
+resource use from observed changes in the device remains open.
+
 ## Verified memory across restart
 
 The host life previously had an episode-loading mechanism, but ordinary
@@ -872,7 +917,7 @@ verified-memory tests and the newly added nightly driver-rebuild check.
    and task families and equal measured instruction or time budgets.
 2. Evaluate further generations on independent domains and extend rollback
    across all affected host and Softwell state.
-3. Extend transfer from numeric inventory and quantity goals to other types of plans and observations.
+3. Learn how control costs vary with state and test transfer to devices with unfamiliar controls.
 4. Test larger circuits and reuse between units. Measure task completion and
    the cost of asking extra questions on independent conversations.
 5. Extend coordinated profile recovery to future architecture changes whose

@@ -93,6 +93,12 @@ restore the previous generation. The [architecture notes](../ARCHITECTURE_PROGRE
 cover eight successive generations, comparisons on new tasks and the
 limits of this result.
 
+A [cross-domain planning experiment](../ARCHITECTURE_PROGRESS.md#from-a-learned-quantity-to-an-action-plan)
+uses a learned numeric rule to choose a sequence on a different
+simulator after restart. Pi checks the effect against device readings
+and can compare hypothetical costs using saved evidence. The user
+still supplies the mapping from controls to numeric inputs.
+
 `Sleep` now reloads verified episodes from the active profile. The Softwell
 driver uses the same restoration checks, retaining programs, attempt/success
 counts, age and retrieval history. Current tasks and observations can reject

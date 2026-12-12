@@ -731,7 +731,7 @@ skill chat_plan_start(st,line,subject) -> Any {
     let simulated = subject != null and chat_bench(subject) != null
     let st = put(st,"plan_simulated",simulated)
   }
-  return chat_plan_advance(st,raw,goal,prefix,null,false)
+  return chat_plan_advance(put(st,"cost_request",null),raw,goal,prefix,null,false)
 }
 
 skill chat_plan_observed(st,request,bit) -> Any {

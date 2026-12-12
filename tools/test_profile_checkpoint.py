@@ -533,6 +533,45 @@ class Checkpoints(unittest.TestCase):
         return r.stdout
 
     @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_action_cost_search_resumes_and_rolls_back_with_both_sources(self):
+        link_or_copy(ROOT/"tools",self.root/"tools")
+        native = self.root/"examples/native"
+        (native/"benches").mkdir(parents=True)
+        (native/"measurements").mkdir()
+        shutil.copy2(ROOT/"examples/native/measurements/wattmeter.pair",native/"measurements")
+        # Equal prices put the only successful three-step trace last.
+        (native/"benches/line.bench").write_text(
+            "reset a\na 0 red a blue a green b\nb 0 red a blue a green c\n"
+            "c 0 red a blue a green d\nd 1 red a blue a green d\n")
+        query = ("Plan goal 1 for line | minimize joules | 3 steps"
+                 " | red=2 amps for 2 ticks | blue=2 amps for 2 ticks | green=2 amps for 2 ticks")
+        probes = self.profile/"probes_line.txt"
+        journal = self.profile/"demonstrations.txt"
+        with self.store.session():
+            first = self.dialogue("Use meter to estimate joules",query,"Checkpoint Pi")
+            self.assertIn("32 new readings",first)
+            self.assertNotIn("Minimum estimated",first)
+            partial = probes.read_bytes()
+            before = journal.read_bytes()
+            self.assertNotIn(b"1 green green green",partial)
+            r = self.dialogue("Continue plan","Why?")
+            self.assertIn("plan green green green",r)
+            self.assertIn("8 + 8 + 8 = 24 joules.",r)
+            self.assertIn("40 outcomes, including 8 new readings",r)
+            self.assertIn(b"1 green green green",probes.read_bytes())
+            self.assertEqual(before,journal.read_bytes())
+            self.dialogue("Example: meter 2 amps for 3 ticks => 999")
+            self.assertIn("need a verified cost rule",self.dialogue("Continue plan"))
+            self.dialogue("Rollback Pi")
+            self.assertEqual(partial,probes.read_bytes())
+            self.assertEqual(before,journal.read_bytes())
+            self.assertIn("need a recorded outcome",self.dialogue("Imagine: "+query))
+            self.assertEqual(partial,probes.read_bytes())
+            self.assertIn("plan green green green",self.dialogue("Continue plan"))
+            self.assertIn("Plan cleared",self.dialogue("Cancel plan"))
+            self.assertIn("no pending planning observation",self.dialogue("Continue plan"))
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
     def test_future_resumes_from_real_observations_and_rolls_back(self):
         link_or_copy(ROOT/"tools",self.root/"tools")
         lessons = [f"Example: grow {a} buds with {b} drops => {(a+b)*b}"

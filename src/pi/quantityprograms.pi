@@ -103,19 +103,22 @@ skill qty_network(st,target) -> Any {
   for key in keys(rates) { let links = append(links,rates[key]) }
   let state = cog_load()
   let bindings = qty_bindings(state)
+  # Keep every forward conversion for partial answers. Even if a target
+  # loses its last valid rate, the reachable intermediate units still help.
+  let edges = {}
   let incoming = {}
-  for edge in links { let incoming = put(incoming,edge[1],append(get(incoming,edge[1],[]),edge)) }
+  for edge in links {
+    let edges = put(edges,edge[0],append(get(edges,edge[0],[]),edge))
+    let incoming = put(incoming,edge[1],append(get(incoming,edge[1],[]),edge[0]))
+  }
   let rules = {}
   let lib = {}
-  let edges = {}
   let need = [target]
   let i = 0
   while i < len(need) {
     let dest = need[i]
     let i = i+1
-    for edge in get(incoming,dest,[]) {
-      let src = edge[0]
-      let edges = put(edges,src,append(get(edges,src,[]),edge))
+    for src in get(incoming,dest,[]) {
       if not contains(need,src) { let need = append(need,src) }
     }
     let spec = bindings[dest]

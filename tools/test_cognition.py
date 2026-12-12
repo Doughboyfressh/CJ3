@@ -623,6 +623,18 @@ class Cognition(unittest.TestCase):
         self.assertIn("11 crates, yielding 378 tickets",result)
         self.assertNotIn("scan 126 parcels",journal.read_text())
 
+    def test_lost_rate_keeps_reachable_units_without_probing_unrelated_programs(self):
+        self.instrument(lambda a,b:(a+b)*b)
+        self.chat("Use pack to estimate parcels",
+                  "I counted 12 seats in 3 vans","I counted 20 seats in 5 vans",
+                  "I counted 36 seats in 9 vans")
+        result = self.chat("About how many seats?", "Assume 2 teams",
+                           "Assume 3 vans per 1 teams","Why?",
+                           "I counted 30 seats in 6 vans")
+        self.assertIn("Estimated 24 seats",result)
+        self.assertIn("I can derive teams, vans.",result)
+        self.assertFalse((self.profile/"demonstrations.txt").exists())
+
     def test_new_examples_resume_only_the_matching_goal(self):
         points = [(2,3),(3,4),(4,2),(5,3),(6,4)]
         lessons = [f"Example: pack {a} crates with {b} extras => {(a+b)*b}" for a,b in points]

@@ -2,7 +2,7 @@
 # The Linux suite: what test.cmd checks on Windows, with the Linux compiler (seed/pic).
 #   1. The self-compile fixpoint: the seed builds the compiler, which builds itself, which builds itself again;
 #      the last two must be the same file, byte for byte.
-#   2. The two systems agree: the Linux compiler cross-compiles the Windows compiler, and it must be seed/pic.exe.
+#   2. Cross-compile the Windows compiler and report whether both checked-in seeds are current.
 #   3. Every program with a golden file is compiled, run, and its output compared byte for byte -- the same golden
 #      files Windows is held to. gpu for runs on the software chip, so it is not skipped. Programs that still
 #      need a Windows-only facility are listed in WINDOWS_ONLY and skipped. Step 3 runs 4 programs at a time
@@ -51,15 +51,21 @@ fi
 WINDOWS_ONLY=""
 fail=0
 n=0
-rm -f out/t_g0 out/t_g1 out/t_g2
-seed/pic examples/pic.pi out/t_g0 > /dev/null
-[ -x out/t_g0 ] || { echo "FAIL the seed could not compile the compiler"; exit 1; }
-out/t_g0 examples/pic.pi out/t_g1 > /dev/null
-out/t_g1 examples/pic.pi out/t_g2 > /dev/null
+bootstrap() {
+  if ! rm -f "$2" || ! "$1" examples/pic.pi "$2" ${3:+"$3"} > /dev/null ||
+     [ ! -s "$2" ] || { [ "$3" != windows ] && [ ! -x "$2" ]; }; then
+    echo "FAIL $1 could not build $2"
+    exit 1
+  fi
+}
+bootstrap seed/pic out/t_g0
+bootstrap out/t_g0 out/t_g1
+bootstrap out/t_g1 out/t_g2
 if cmp -s out/t_g1 out/t_g2; then echo "ok   fixpoint"; else echo "FAIL fixpoint: the compiler does not reproduce itself"; fail=1; fi
 if cmp -s out/t_g2 seed/pic; then echo "ok   seed is current"; else echo "note seed is stale: run ./build.sh reseed once this passes"; fi
-out/t_g2 examples/pic.pi out/t_gw.exe windows > /dev/null
+bootstrap out/t_g2 out/t_gw.exe windows
 if cmp -s out/t_gw.exe seed/pic.exe; then echo "ok   the Windows compiler built here is seed/pic.exe"; else echo "note seed/pic.exe is not what this source builds: run ./build.sh reseed"; fi
+python3 tools/test_bootstrap.py || exit 1
 # The golden loop, 4 at a time. mind runs first: it is the long pole (a full
 # life, ~13 min) and starting it first hides its latency under the rest of
 # the programs. Results are reported below in golden-file order, exactly as

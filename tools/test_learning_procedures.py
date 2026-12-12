@@ -114,6 +114,21 @@ class LearningProcedures(unittest.TestCase):
                 self.assertIsNone(result[key])
             self.chat("Rollback search")
 
+    def test_planner_uses_the_live_four_row_program_across_rollback(self):
+        self.layered_generation()
+        self.chat("Use grade to estimate points")
+        before = (self.profile/"demonstrations.txt").read_bytes()
+        goal = "Find the fewest beams from 1 to 20 for at least 160 points"
+        result = self.chat("Assume 4 struts",goal,"Why?")
+        self.assertIn("5 beams, yielding 161 points",result)
+        self.assertIn("recovered the coefficients",result)
+        self.assertIn("generation 4",self.chat("Rollback search"))
+        result = self.chat("Learned quantities","Assume 4 struts",goal)
+        self.assertIn("needs verification",result)
+        self.assertIn("cannot establish a minimum",result)
+        self.assertNotIn("161 points",result)
+        self.assertEqual(before,(self.profile/"demonstrations.txt").read_bytes())
+
     def test_frozen_layers_transfer_and_restore_each_parent(self):
         s=self.layered_generation()
         tasks=[("fee",3,lambda a,b:31*a-7*b*b+9),

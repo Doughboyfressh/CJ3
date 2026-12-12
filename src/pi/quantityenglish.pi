@@ -10,6 +10,10 @@ skill qty_inventory(st) -> Any {
   let links = []
   if rates != null { for key in keys(rates) { let links = append(links,rates[key]) } }
   for d in measure_inventory() { let links = append(links,[d["from"],d["to"]]) }
+  let bindings = qty_bindings(cog_load())
+  for output in keys(bindings) {
+    for unit in slice(bindings[output],1,3) { let links = append(links,[unit,output]) }
+  }
   let models = qty_models()
   for key in keys(models) {
     let m = models[key]
@@ -103,7 +107,18 @@ skill qty_question(st,text) -> Any {
     let anchors = append(anchors,[n,unit])
     let positions = append(positions,[i,j+len(split(unit))])
   }
-  if len(anchors) > 1 { return null }
+  if len(anchors) > 2 { return null }
+  if len(anchors) == 2 {
+    let a = positions[0]
+    let b = positions[1]
+    let start = at+len(split(target))
+    if at != 2 and not (at == 3 and words[0] == "about") { return null }
+    if a[0] != start+1 or not contains(["from","in","for"],words[start]) { return null }
+    if b[0] != a[1]+1 or not contains(["and","with"],words[a[1]]) or b[1] != len(words) { return null }
+    if anchors[0][1] == anchors[1][1] { return null }
+    let counts = put(put({},anchors[0][1],anchors[0][0]),anchors[1][1],anchors[1][0])
+    return qty_answer(put(st,"qty_counts",counts),target)
+  }
   if len(anchors) == 1 {
     let pos = positions[0]
     let end_target = at+len(split(target))
@@ -117,7 +132,7 @@ skill qty_question(st,text) -> Any {
       if pos[1] != len(words) or not contains(["in","for","from","would i get from","should i expect from","would i get in","should i expect in"],between) { return null }
       if at != 2 and not (at == 3 and words[0] == "about") { return null }
     }
-    let st = put(st,"qty_counts",put({},anchors[0][1],anchors[0][0]))
+    return qty_anchor(st,target,anchors[0])
   } else {
     let tail = join(slice(words,at+len(split(target)),len(words))," ")
     if not contains(["","should i expect","would i get","will i get","would that make"],tail) { return null }

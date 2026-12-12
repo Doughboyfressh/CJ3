@@ -328,12 +328,14 @@ skill cog_turn(st,text) -> Any {
   let pending = state["pending"]
   if pending == null { return null }
   if explicit { let text = trim(slice(text,18,len(text))) }
-  let another = st["demo_probe"] != null or st["lesson_probe"] != null or st["goal_request"] != null or st["prob_pending"] != null or st["stock_await_number"]
+  let another = st["demo_probe"] != null or st["lesson_probe"] != null or st["goal_request"] != null or st["prob_pending"] != null or st["qty_pending_unit"] != null or st["stock_await_number"]
   # Do not steal a bare numeric reply owned by another existing chat organ.
   if another and not explicit { return null }
   if text == "what do you need" { return ["What is the answer to: " ++ pending[0] ++ "?",st,false] }
   if text == "cancel" {
-    return [if cog_save(put(state,"pending",null)) { "Question cancelled." } else { "Could not save cancellation." },st,false]
+    if not cog_save(put(state,"pending",null)) { return ["Could not save cancellation.",st,false] }
+    if st["qty_wait"] == pending[1] { let st = put(put(st,"qty_objective",null),"qty_target",null) }
+    return ["Question cancelled.",put(st,"qty_wait",null),false]
   }
   if hm_number(text) == null { return null }
   if not rt_append_file(chat_data("demonstrations.txt"),"\nanswer|" ++ pending[0] ++ "||" ++ text ++ "|end\n") { return ["Could not save the observation.",st,false] }
@@ -344,6 +346,12 @@ skill cog_resume(st,state,y) -> Any {
   let pending = state["pending"]
   if len(pending) > 2 { let state = world_observed(state,pending[2],y) }
   if not cog_save(put(state,"pending",null)) { return ["Observation saved, but could not clear the question.",st,false] }
+  # Resume the request that needed the observation. Run discovery once,
+  # inside that request, so a numeric answer cannot become a stock update.
+  if qty_wait_prompt(st) == pending[1] {
+    let resumed = qty_resume(st)
+    if resumed != null { return resumed }
+  }
   let reply = cog_answer(st,pending[1],demo_frame(pending[1]))
   if reply == null { return ["Observation saved. More examples are needed.",st,false] }
   return reply

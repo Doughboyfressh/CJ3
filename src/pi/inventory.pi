@@ -145,19 +145,12 @@ skill stock_turn(st,text) -> Any {
     if owner != selected { let focus = null }
     let owner = selected
   }
-  for prefix in ["using my inventory, how many ","using our inventory, how many "] {
+  for prefix in ["using my inventory, ","using our inventory, "] {
     if slice(text,0,len(prefix)) != prefix { continue }
-    let target = qty_unit(split(slice(text,len(prefix),len(text))))
-    if target == null { return null }
-    let name = if prefix == "using my inventory, how many " { "personal_stock" } else { "group_stock" }
-    let inventory = st[name]
-    if inventory == null { return ["Give a starting inventory count first.",st,false] }
-    let counts = {}
-    for item in keys(inventory) {
-      if inventory[item][0] != null { let counts = put(counts,item,inventory[item][0]) }
-    }
-    let estimate = qty_estimate(put(st,"qty_counts",counts),target)
-    return [estimate[0],put(st,"number_reason",estimate[1]),false]
+    let request = slice(text,len(prefix),len(text))
+    if slice(request,0,9) != "how many " and slice(request,0,16) != "find the fewest " { continue }
+    let name = if prefix == "using my inventory, " { "personal_stock" } else { "group_stock" }
+    return qty_stock_answer(st,name,request)
   }
   if owner == null { return null }
   let st = put(st,"stock_owner",owner)

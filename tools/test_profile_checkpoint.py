@@ -401,6 +401,35 @@ class Checkpoints(unittest.TestCase):
             self.assertNotIn("ship", (self.profile / "demonstrations.txt").read_text())
 
     @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_inventory_plan_resumes_an_experiment_and_rolls_back_together(self):
+        link_or_copy(ROOT / "tools", self.root / "tools")
+
+        def chat(*turns):
+            r = subprocess.run([CHAT], cwd=self.root, input="\n".join(turns)+"\n",
+                               text=True, capture_output=True, timeout=60, check=True)
+            self.assertNotIn("Checkpoint unavailable", r.stdout)
+            return r.stdout
+
+        lessons = [f"Example: mix {i} bags with {i} bins => {2*i*i}" for i in range(1,7)]
+        goal = "Using our inventory, find the fewest bags from 1 to 12 for at least 50 batches"
+        with self.store.session():
+            blocked = chat(*lessons,"Use mix to estimate batches",
+                           "We have 10 bags","We have 4 bins",goal,"Checkpoint Pi")
+            self.assertIn("candidate programs disagree",blocked)
+            self.assertIn("Pi checkpoint saved",blocked)
+            self.assertIn("mix 1 bags with 2 bins",chat("What do you need?"))
+            done = chat("6","Why?","Remember that result")
+            self.assertIn("9 bags, yielding 52 batches",done)
+            self.assertIn("You reported 4 bins on hand",done)
+            self.assertIn("52 batches",chat("Recall batches"))
+            chat("Forget estimate batches","We have 1 bags")
+            restored = chat("Rollback Pi","Learned quantities","What do you need?")
+            self.assertIn("needs verification",restored)
+            self.assertIn("mix 1 bags with 2 bins",restored)
+            self.assertIn("9 bags, yielding 52 batches",chat("Discovery answer: 6"))
+            self.assertEqual((self.profile/"demonstrations.txt").read_text().count("answer|"),7)
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
     def test_neuron_rule_and_pending_feedback_restore_together(self):
         link_or_copy(ROOT / "tools", self.root / "tools")
         log = self.profile / "chat_neuron.log"

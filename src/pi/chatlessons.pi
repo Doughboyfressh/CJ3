@@ -8,6 +8,7 @@ import "inventory.pi"
 import "sharing.pi"
 import "demonstrations.pi"
 import "quantitygoals.pi"
+import "quantityprograms.pi"
 import "polynomials.pi"
 import "arguments.pi"
 import "probability.pi"
@@ -110,6 +111,8 @@ skill chat_handle(st,line) -> Any {
     let questions = []
     let discovery = cog_load()["pending"]
     if discovery != null { let questions = append(questions,"Discovery: " ++ discovery[0] ++ "? Reply discovery answer: NUMBER.") }
+    let wait = qty_wait_prompt(st)
+    if discovery == null and wait != null { let questions = append(questions,"I need observed examples for " ++ demo_frame(wait)[0] ++ ".") }
     let share = st["sharing_question"]
     if share != null { let questions = append(questions,"What calculation does '" ++ share[0] ++ "' describe?") }
     let pending = stock_history()[1]
@@ -125,7 +128,7 @@ skill chat_handle(st,line) -> Any {
     let goal = st["goal_request"]
     if goal != null { let questions = append(questions,goal["question"]) }
     if st["prob_pending"] != null { let questions = append(questions,st["prob_pending"][3]) }
-    if st["qty_objective"] != null { let questions = append(questions,"I need a relationship from " ++ st["qty_objective"][0] ++ " to " ++ st["qty_objective"][5] ++ ".") }
+    if st["qty_objective"] != null and st["qty_pending_unit"] == null and st["qty_wait"] == null { let questions = append(questions,"I need a relationship from " ++ st["qty_objective"][0] ++ " to " ++ st["qty_objective"][5] ++ ".") }
     if st["qty_pending_unit"] != null { let questions = append(questions,"How many " ++ st["qty_pending_unit"] ++ " should I use?") }
     if len(questions) == 0 { return ["There is no pending goal observation.",st,false] }
     return [join(questions,"\n"),put(st,"stock_await_number",id != null and len(questions) == 1),false]
@@ -168,6 +171,8 @@ skill chat_handle(st,line) -> Any {
     let note = if st["neuron_unsaved"] { " Some feedback is session-only." } else { "" }
     return ["Shared surprise estimate: " ++ str(value) ++ "/1024." ++ note,st,false]
   }
+  let binding = chat_qty_binding(st,text)
+  if binding != null { return binding }
   let demo = chat_demonstration(st,text)
   if demo != null { return demo }
   let probability = chat_probability(st,text)
@@ -187,7 +192,7 @@ skill chat_handle(st,line) -> Any {
   let curve = chat_curve(st,text)
   if curve != null { return curve }
   if text == "what can you do" {
-    return ["Teach me facts, list or grid operations, language examples, or numeric curves. Numeric examples can also teach compound and conditional programs; I ask when candidates disagree and reuse verified discoveries after restart. Say 'cognition status', 'imagine: QUESTION | set @a = 2', 'compare models: QUESTION', 'last experiment' or 'rollback cognition' to inspect that learning. 'Search procedures' shows generated inverse routines; 'rollback search' restores their earlier discovery and replay checkpoint while retaining observations. When started through ./pi, 'checkpoint Pi' saves a rollback point for the whole profile, 'rollback Pi' restores it, and 'checkpoint status' reports the saved state. Ask me to remember or recall a note, research a question, read the screen, plan a goal from observations, or compare repairs with repair task NAME. Ask 'list programs' for native programs. Say 'sleep' to run a night, 'live a day' for one day, 'improve yourself' for a genome round, 'run the frontier check', 'grow the language', 'run a population', 'check yourself', or 'check the world NAME' to probe a generated-instrument world. Ask 'what did you learn?' or 'what's running?' for the report.",st,false]
+    return ["Teach me facts, list or grid operations, language examples, or numeric curves. Numeric examples can also teach compound and conditional programs; I ask when candidates disagree and reuse verified discoveries after restart. Assign output units with 'use pack to estimate parcels' and inspect 'learned quantities'. Say 'cognition status', 'imagine: QUESTION | set @a = 2', 'compare models: QUESTION', 'last experiment' or 'rollback cognition' to inspect that learning. 'Search procedures' shows generated inverse routines; 'rollback search' restores their earlier discovery and replay checkpoint while retaining observations. When started through ./pi, 'checkpoint Pi' saves a rollback point for the whole profile, 'rollback Pi' restores it, and 'checkpoint status' reports the saved state. Ask me to remember or recall a note, research a question, read the screen, plan a goal from observations, or compare repairs with repair task NAME. Ask 'list programs' for native programs. Say 'sleep' to run a night, 'live a day' for one day, 'improve yourself' for a genome round, 'run the frontier check', 'grow the language', 'run a population', 'check yourself', or 'check the world NAME' to probe a generated-instrument world. Ask 'what did you learn?' or 'what's running?' for the report.",st,false]
   }
   if text == "remember that result" {
     if st["program_result"] == null { return ["Run a program or ask for a result first.",st,false] }

@@ -28,7 +28,7 @@ candidates must pass the new task's evidence and independent verifier.
 | 5. Internal universe | Chat simulates input and intermediate changes through verified operations. Competing models forecast test readings before Pi asks or measures. A counterexample can replace a rule and appear in its explanation. | Simulations cover two integer inputs and learned dependencies. Causality beyond the supplied calculation remains untested. |
 | 6. Algorithm invention | Pi uses a generated arithmetic inverse to synthesize a two-row procedure for learning both coefficients of a new rule. Its promotion requires more correct tasks per candidate, no loss of solved tasks, and independent checks. | The expression grammar, feature set and selection tasks are supplied. The new procedure handles two integer coefficients on two features. |
 | 7. Recursive self-improvement | A verified solver can connect an extra feature to its own inputs. The next generation can repeat the process on a lesson it solved. Each change must preserve prior successes, improve coverage per candidate and pass separate arithmetic checks. | This changes solver connections in two bounded steps. The search grammar, admission rules and evaluator remain fixed. |
-| 8. Unified cognition | Discovery, instruments, clarification, verification, nightly word learning, prediction feedback and simulation share the runtime/profile. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
+| 8. Unified cognition | Chat, simulated instruments, inventory and quantity planning use the same verified programs. A goal can request an observation, survive restart and resume with its evidence. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
 
 These are bounded engineering mechanisms. The eight research goals are not
 marked complete. General or superhuman intelligence is not established.
@@ -100,6 +100,59 @@ its existing registry. These are two existing persistence paths sharing the
 same night implementation, not a claim that they are one storage backend.
 Both now restore saved episodes through `mindmemory.pi`, and the ordinary
 `Sleep` entry point enables episode input as well as output.
+
+## Planning with discoveries
+
+In a fresh profile, `Use pack to estimate parcels` assigns a unit to the
+result of the bundled packing simulator. Pi saves the pattern in the same
+cognition snapshot as its learned programs. The assignment supplies no
+formula or examples. You can also name a pattern taught with `Example`.
+If a name matches several patterns, specify it in full, as in
+`Use pack @a crates with @b extras to estimate parcels`.
+
+```
+How many parcels from 11 crates and 7 extras?
+Why?
+Assume 2 labels per 1 parcels
+Find the fewest crates from 1 to 20 for at least 240 labels
+Why?
+Remember that result
+```
+
+The first question triggers discovery if needed. In this example the model
+gives 126 parcels. The goal holds extras fixed at seven and checks integer
+settings in order. Ten crates yield 238 labels. Eleven yield 252, so Pi
+returns eleven. Restart and try the following turns.
+
+```
+Recall labels
+We have 10 crates
+We have 7 extras
+We expect 3 crates
+Using our inventory, find the fewest crates from 1 to 20 for at least 120 parcels
+They just arrived
+Using our inventory, find the fewest crates from 1 to 20 for at least 120 parcels
+Why?
+```
+
+The first search stops at ten crates. The second can use eleven of the
+thirteen on hand. Neither search spends inventory. Personal and group
+counts stay separate. A saved note describes a past result. A new estimate
+rechecks the observations, source versions and dependencies of the program.
+
+- The planner accepts two distinct named inputs with whole nonnegative
+  counts and a distinct output unit. Outputs may feed another program or
+  an ordinary conversion. The user supplies the units and their meanings.
+- Each turn shares up to eight simulated pair readings across missing
+  programs. A matching answer or example can resume a pending plan.
+  The managed launcher saves the request and its experiment together.
+- Pi checks up to 512 integer settings against one verified snapshot.
+  The discovery evaluator and Mind must agree. An unresolved smaller
+  setting blocks a minimum. Predictions never enter the example journal.
+- `Learned quantities` shows assignments and verification status.
+  `Forget estimate parcels` removes just that assignment. A solver rollback
+  can leave a name awaiting verification. A profile rollback restores the
+  assignments, evidence, plans and inventory together.
 
 ## Evidence and bounds
 
@@ -448,7 +501,7 @@ verified-memory tests and the newly added nightly driver-rebuild check.
    and task families and equal measured instruction or time budgets.
 2. Evaluate further generations on independent domains and extend rollback
    across all affected host and Softwell state.
-3. Demonstrate cross-domain conversation using those same discoveries.
+3. Extend transfer from numeric inventory and quantity goals to other types of plans and observations.
 4. Extend neuron function and connection evolution beyond the existing
    specialization/merge mechanism, with held-out retention checks.
 5. Extend coordinated profile recovery to future architecture changes whose

@@ -8,22 +8,32 @@ skill qty_goal(st,goal) -> Any {
   let cmp = goal[3]
   let threshold = goal[4]
   let to = goal[5]
-  let base = put(st,"qty_counts",put({},from,lo))
-  let investigation = qty_answer(base,to)
-  let models = qty_models()
-  let prefix = []
-  for line in split(investigation[0],"\n") {
-    if slice(line,0,9) == "Measured " or slice(line,0,11) == "Model from " { let prefix = append(prefix,line) }
+  let stock = st["qty_stock"]
+  if stock != null {
+    let limit = st["qty_counts"][from]
+    if limit == null { return ["I need a count of " ++ from ++ " on hand.",st,false] }
+    if limit < lo { return ["There are only " ++ str(limit) ++ " " ++ from ++ " on hand, below the requested range.",st,false] }
+    if limit < hi { let hi = limit }
   }
+  let net = qty_network(st,to)
+  let fixed = qty_fixed(st,net,from)
+  let base = put(put(st,"qty_variable",from),"qty_counts",put(fixed,from,lo))
+  let trial = qty_investigate(base,to,net)
+  let net = trial[2]
+  let prefix = trial[1]
   let steps = 0
   let answer = null
   let why = null
   let blocked = false
   for x in range(lo,hi+1) {
-    let scenario = put(st,"qty_counts",put({},from,x))
-    let estimate = qty_estimate_with(scenario,to,models)
+    let estimate = trial[0]
+    if x != lo {
+      let scenario = put(base,"qty_counts",put(fixed,from,x))
+      let estimate = qty_estimate_with(scenario,to,net)
+    }
     if len(estimate) != 3 {
       let answer = "I cannot establish a minimum. " ++ estimate[0]
+      let why = estimate[0]
       let blocked = true
       break
     }
@@ -39,10 +49,12 @@ skill qty_goal(st,goal) -> Any {
   }
   if answer == null {
     let answer = "No modeled setting in the requested range meets the goal."
+    if stock != null { let answer = "No modeled setting up to " ++ str(hi) ++ " " ++ from ++ " within the available inventory meets the goal." }
     let why = "I checked all " ++ str(steps) ++ " integer settings from " ++ str(lo) ++ " through " ++ str(hi) ++ "."
   }
   let pending = if blocked { goal } else { null }
-  let updated = put(put(put(st,"qty_objective",pending),"qty_pending_unit",null),"number_reason",why)
+  let updated = put(put(put(st,"qty_objective",pending),"qty_pending_unit",trial[3]),"number_reason",why)
+  let updated = put(updated,"qty_wait",trial[4])
   let reply = join(append(prefix,answer),"\n")
   return [reply,put(updated,"program_result",reply),false]
 }

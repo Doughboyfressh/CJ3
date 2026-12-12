@@ -22,8 +22,8 @@ candidates must pass the new task's evidence and independent verifier.
 | Stage | Integrated mechanism | Remaining requirement |
 | --- | --- | --- |
 | 1. Evolving neurons | Curve, planning, math and stock checks can learn connections to recent errors or a one-bit memory updated by a verified binary function. | General neuron function/rule/connection invention is unproven. Adaptive routing retains its session trial. |
-| 2. Expandable mathematics | Pi can transfer a verified threshold between tasks while learning fresh response functions on each side. | Finite predicate search is not arbitrary concept or mathematics invention. |
-| 3. Executable knowledge | Discoveries compile to Mind trees, pass verification, persist, and enter nightly word learning through its actual effort gate. Supported nightly words return to chat as compositional candidates. | Transfer is restricted to the supported two-input integer grammar; broad skill composition remains open. |
+| 2. Expandable mathematics | Pi can fit a polynomial and use its output as a new numeric variable or learn a threshold on it. It can also transfer a verified threshold between tasks. | Two integer inputs, integer coefficients and total degree at most three for new polynomials. |
+| 3. Executable knowledge | Pi can name and combine two verified polynomial operations. Their dependencies are checked in chat, nightly learning and memory restore. Supported nightly words return to chat as candidates. | Named calls have one level of dependencies. Broader skill composition remains open. |
 | 4. Autonomous curiosity | Ordinary unresolved questions select and read compatible local simulated instruments, journal observations, and resume the request automatically. Without a unique tool, Pi can ask for a distinguishing observation. | Instrument schemas are exact, local, and bounded; open-ended experiment design remains open. |
 | 5. Internal universe | Competing programs simulate outputs to select observations; Imagine executes a verified program without creating evidence. | This is a bounded numeric world, not general causal simulation. |
 | 6. Algorithm invention | Pi synthesizes executable arithmetic inverse routines from verified-program traces. Those routines derive unknown parameters in new tasks, pass independent checks, and improve coverage under equal candidate caps. | The inverse-search scaffold, operator grammar, and promotion curriculum are supplied by us. This is bounded procedure synthesis, not general invention of learning algorithms. |
@@ -94,9 +94,8 @@ Limits: 128 distinct examples per task, 32 retained programs, eight replay
 guards, and 16 candidate explanations. Failed search abstains.
 The inverse extension can derive a new integer constant instead of requiring
 it to occur in the original small constant set. A discovery request has a
-shared cap of 8192 candidates across forward search, inverse search and
-numeric fitting. Incomplete
-tiers abstain instead of treating a truncated set of explanations as complete.
+shared cap of 8192 candidates across forward search, inverse search,
+numeric fitting and operation composition. An incomplete tier abstains.
 Nightly reuse admits at most 32 supported bodies to the candidate pool, with
 bounded depth and size; cyclic and unsupported words are ignored.
 
@@ -109,6 +108,16 @@ suffix to cover both sides. A verified boundary from another task lowers
 the training requirement to two distinct inputs per side. A correction that
 invalidates the source also withdraws dependent interpretations in chat,
 nightly import and memory restore.
+
+The [operation learner](src/pi/learnedfeatures.pi) tries verified polynomial
+outputs singly, in sums, differences or products, and as inputs to threshold
+tests. Each composition needs new observations for its own parameters and
+validation. If reuse fails, Pi generates polynomial terms and solves for
+integer coefficients with exact elimination. A quadratic needs six
+independent training rows and a cubic needs ten. Both reserve two more
+rows. Each operation fit and each generated polynomial term uses one unit
+of the search budget. `Learned operations` shows the current formulas.
+
 Validation participates in selection: it is not an untouched final benchmark.
 Mind's existing independent `verify` checks the compiled trees. The external
 integration tests supply new final inputs only after training.

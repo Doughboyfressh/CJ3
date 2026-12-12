@@ -190,6 +190,36 @@ Use two or three separate nonnegative integer inputs. A worked formula must
 use distinct input values so Pi can bind each value to its position. Future
 questions keep the demonstrated wording and may change the numbers.
 
+### Reusing a learned operation
+
+Pi can infer an integer polynomial from two-input examples and use the
+result as a new variable in another lesson. Try this in a fresh profile.
+
+```text
+Example: weigh 0 beams with 0 struts => 7
+Example: weigh 1 beams with 0 struts => 10
+Example: weigh 0 beams with 1 struts => 8
+Example: weigh 1 beams with 1 struts => 13
+Example: weigh 2 beams with 0 struts => 19
+Example: weigh 0 beams with 2 struts => 9
+Example: weigh 4 beams with 3 struts => 82
+Example: weigh 3 beams with 5 struts => 69
+weigh 5 beams with 4 struts
+Example: ship 1 beams with 2 struts => 91
+Example: ship 2 beams with 3 struts => 181
+Example: ship 3 beams with 1 struts => 216
+Example: ship 4 beams with 3 struts => 421
+Example: ship 1 beams with 5 struts => 136
+ship 5 beams with 4 struts
+Why?
+Learned operations
+```
+
+Pi predicts a weight of 126 and a shipping cost of 641. The shipping
+rule multiplies the learned weight by five and adds eleven. The operation
+names use `@a` and `@b` for the first and second inputs. If a correction
+invalidates the weight rule, Pi also withdraws its dependent shipping rule.
+
 ## Reasoning about events in conversation
 
 Tell Pi `We have 18 screws. Seven more were promised. How many can we use now?`

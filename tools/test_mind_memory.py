@@ -143,6 +143,34 @@ class MindMemory(unittest.TestCase):
         for mode,path in [("host",self.records),("softwell",image)]:
             self.assertEqual(self.run_check(mode,path)["memory_restored"],0)
 
+    def test_missing_source_invalidates_a_saved_operation_even_if_its_results_fit(self):
+        profile=self.root/".pi-profile"
+        profile.mkdir()
+        (profile/"active").write_text("1\n")
+        points=[(0,0),(1,0),(0,1),(1,1),(2,0),(0,2),(4,3),(3,5)]
+        def fn(a,b): return 3*a*a+2*a*b+b+7
+        turns=[f"Example: weigh {a} beams with {b} struts => {fn(a,b)}" for a,b in points]
+        turns.append("weigh 5 beams with 4 struts")
+        few=[(1,2),(2,3),(3,1),(4,3),(1,5)]
+        turns += [f"Example: ship {a} beams with {b} struts => {5*fn(a,b)+11}" for a,b in few]
+        turns.append("ship 5 beams with 4 struts")
+        subprocess.run([CHAT],input="\n".join(turns)+"\n",cwd=self.root,text=True,capture_output=True,check=True,timeout=45)
+        path=profile/"cognition.txt"
+        state=json.loads(path.read_text().strip().splitlines()[-1][:-4])
+        name="ship @a beams with @b struts"
+        source="weigh @a beams with @b struts"
+        entry=state["library"][name]
+        self.assertEqual(entry["call"],["use",[source],5,11])
+        self.store([["chat:"+name,entry["mind"],"lists",1,1,0,0]])
+        image=self.root/"memory.swssd"
+        self.assertGreater(self.run_check("seed",self.records,image)["saved"],0)
+        for mode,storage in [("host",self.records),("softwell",image)]:
+            self.assertEqual(self.run_check(mode,storage)["memory_restored"],1)
+        del state["library"][source]
+        with path.open("a") as f: f.write("\n"+json.dumps(state)+"|end\n")
+        for mode,storage in [("host",self.records),("softwell",image)]:
+            self.assertEqual(self.run_check(mode,storage)["memory_restored"],0)
+
     def test_checkpoint_replace_and_failed_commit_preserve_target(self):
         target=self.root/"checkpoint.txt";target.write_text("old checkpoint\n")
         (self.root/"checkpoint.txt.next-interrupted").write_text("partial")

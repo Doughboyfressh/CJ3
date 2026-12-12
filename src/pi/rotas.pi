@@ -1,0 +1,128 @@
+import "gridresearch.pi"
+
+# Each bit represents a requested job. After visiting one more worker,
+# either keep the cheapest plan for a subset or assign that worker one job.
+# Descending masks prevent a new assignment from reusing the same worker.
+skill rota_minimum(prices) -> Any {
+  let n = len(prices)
+  let jobs = range(0,len(prices[0]))
+  let states = 1
+  let bits = []
+  let places = []
+  let place = 1
+  for j in jobs {
+    let bits = append(bits,states)
+    let states = states*2
+    let places = [place] ++ places
+    let place = place*n
+  }
+  # A base-n digit per job holds the worker's rank in sorted order.
+  # Smaller codes break ties alphabetically in the user's job order.
+  # At most 32^6 codes and 64 subsets, with positive durations throughout.
+  let cost = arr(states)
+  let code = arr(states)
+  let masks = reverse(range(0,states-1))
+  for w in range(0,n) {
+    for mask in masks {
+      let subtotal = aget(cost,mask)
+      if mask != 0 and subtotal == 0 { continue }
+      for j in jobs {
+        if (mask//bits[j]) % 2 == 1 { continue }
+        let next = mask+bits[j]
+        let total = subtotal+prices[w][j]
+        let rank = aget(code,mask)+w*places[j]
+        let best = aget(cost,next)
+        if best == 0 or total < best or (total == best and rank < aget(code,next)) {
+          do aset(cost,next,total)
+          do aset(code,next,rank)
+        }
+      }
+    }
+  }
+  let chosen = []
+  for j in jobs { let chosen = append(chosen,(aget(code,states-1)//places[j]) % n) }
+  return [aget(cost,states-1),chosen]
+}
+
+skill rota_schedule(text,history) -> Any {
+  let parts = split(text,"|")
+  if len(parts) != 2 or not grid_token(trim(parts[0]),48) {
+    return ["I cannot read that request. Use 'Schedule rota NAME | JOBS'.",null]
+  }
+  let name = trim(parts[0])
+  let jobs = split(parts[1])
+  if len(jobs) < 1 or len(jobs) > 6 { return ["I cannot make a schedule without one to six distinct jobs.",null] }
+  let tool = grid_open("rota/" ++ name)
+  if tool == null or tool["unit"] != "minutes" { return ["I cannot find a valid rota in minutes.",null] }
+  let workers = []
+  let known = {}
+  for key in tool["settings"] {
+    let pair = split(key)
+    if not contains(workers,pair[0]) { let workers = append(workers,pair[0]) }
+    let known = put(known,pair[1],true)
+  }
+  let requested = []
+  for job in jobs {
+    if known[job] == null { return ["I cannot schedule an unknown job.",null] }
+    if contains(requested,job) { return ["I cannot schedule the same job twice.",null] }
+    let requested = append(requested,job)
+  }
+  if len(workers) < len(jobs) { return ["I cannot assign a different worker to each job.",null] }
+  if len(workers) > 32 { return ["I cannot compare more than 32 workers.",null] }
+  let workers = sort(workers)
+
+  # Replay the study once, including for a fully measured request. Every
+  # missing pair needs its own proof before any assignment can compete.
+  let record = grid_study_record(tool,history)[0]
+  if record == null { return ["I cannot schedule without a current verified study. Try 'Study rota " ++ name ++ "'.",null] }
+  let prices = []
+  let proofs = {}
+  for worker in workers {
+    let row = []
+    for job in jobs {
+      let key = worker ++ " " ++ job
+      let value = record["observed"][key]
+      if value == null {
+        let m = mark()
+        let result = release(m,grid_estimate(tool,record,key))
+        if result[1] == null { return ["I cannot verify " ++ key ++ ". " ++ result[0],null] }
+        let value = result[2]
+        let proofs = put(proofs,key,result[1])
+      }
+      if not grid_math_count(value) { return ["I cannot verify a positive duration for " ++ key ++ ".",null] }
+      let row = append(row,value)
+    }
+    let prices = append(prices,row)
+  }
+  let plan = rota_minimum(prices)
+  if not grid_unchanged(tool) { return ["I cannot confirm this rota. The source changed.",null] }
+  let assignments = []
+  let terms = []
+  let checks = grid_check_report(record)
+  let lines = ["I compared all " ++ str(len(workers)) ++ " workers for each job in " ++ tool["source"]
+    ++ " and minimized total minutes with at most one job per worker."]
+  if len(proofs) > 0 {
+    let lines = append(lines,"I verified estimates for " ++ str(len(proofs)) ++ " of the "
+      ++ str(len(workers)*len(jobs)) ++ " worker and job combinations.")
+  }
+  for j in range(0,len(jobs)) {
+    let w = plan[1][j]
+    let label = jobs[j] ++ "=" ++ workers[w]
+    let key = workers[w] ++ " " ++ jobs[j]
+    let price = str(prices[w][j])
+    let assignments = append(assignments,label)
+    let terms = append(terms,price)
+    let kind = if proofs[key] == null { "Measured" } else { "Estimated" }
+    let lines = append(lines,label ++ ". " ++ kind ++ " " ++ price ++ " minutes.")
+    if proofs[key] != null {
+      # Every estimate cites the same study. Report those checks once.
+      for line in split(proofs[key],"\n") {
+        if line != checks { let lines = append(lines,line) }
+      }
+    }
+  }
+  if len(proofs) > 0 { let lines = append(lines,checks) }
+  let total = str(plan[0]) ++ " minutes."
+  let lines = append(lines,join(terms," + ") ++ " = " ++ total)
+  return ["Scheduled " ++ total ++ " " ++ join(assignments," ") ++ ".",join(lines,"\n")]
+}

@@ -666,11 +666,66 @@ digits or hyphens. File stems allow 48 characters, units and labels 24.
 Use `List instruments` or `Read instrument grid/studio | bay monday`
 to inspect the available readings. Direct reads are logged separately.
 
-Use one rule family per profile. A new study tests the existing rule
-against its own readings. Two independent checks in the relevant part
-of the table are required. Arbitrary price changes at an unlisted
+A profile can retain two rule families, each with an optional recursive
+step. Pi tests the active rules against the same readings. If both pass,
+it declines to select one. An estimate also requires two checks in the
+relevant part of the table. Arbitrary price changes at an unlisted
 setting cannot be inferred. See [the search and evaluation](../ARCHITECTURE_PROGRESS.md#learning-to-complete-sparse-tables)
 for the limits.
+
+## Learning across tables and schedules
+
+In a fresh profile, try these turns to let Pi choose its own lessons
+and tests from the local instruments.
+
+```text
+Research methods
+Method status
+Study rota dispatch
+Schedule rota dispatch | wrap stack load
+Why?
+Study grid boards
+Predict grid boards | slim ecru
+Why?
+```
+
+Pi learns two different arithmetic rules. One helps predict room prices.
+The other starts with [panel areas](../examples/native/measurements/panels.grid).
+A [workshop](../examples/native/measurements/workshop.rota) has too few
+readings for the three-cell calculation. Pi searches for a way to repeat
+the calculation, checks it on reserved timings and tests it on separate
+tables. That learned step lets Pi estimate **44 cm2** for an unlisted
+board and schedule three jobs in **58 total worker-minutes**. Ask
+`Why?` immediately after either answer to see the arithmetic.
+
+For a controlled run, start with a fresh profile and run
+`./pi < examples/methods.in`. Its key command is
+`Research methods from rota/workshop | grid/boards`. List one to four
+space-separated instrument IDs on each side. The left side teaches and
+the right side tests. Automatic mode picks teaching instruments with at
+least four independent examples of one supported length. It uses the
+remaining eligible instruments with at least two checks as tests.
+If there are too many, choose a smaller set explicitly.
+
+Research publishes the batch only if every test passes, each new active
+rule adds coverage and earlier experimental results survive. It does
+not save a study for future queries. Use `Study grid NAME` or
+`Study rota NAME` first. `Method status` replays the comparisons.
+A changed teaching file disables dependent rules. A changed test file
+prevents rechecking that experiment and blocks further promotions.
+`Rollback grid search` removes the latest method and any experiment
+that depended on the removed history. Use `Checkpoint Pi` before a
+batch and `Rollback Pi` to restore the whole profile in one step.
+
+Add a schedule like [dispatch.rota](../examples/native/measurements/dispatch.rota)
+beside the grid files. Put `minutes` on line one and a worker, a job
+and a positive integer duration on each subsequent line. The same size
+and naming limits apply as for grids. Each listed worker is eligible
+for every job. Missing pairs mean unknown durations. Pi requires a
+measured or verified duration for every candidate before it compares
+assignments. It minimizes the sum of minutes across one to six distinct
+jobs and at most 32 workers, with at most one job per worker. Ties go
+to the alphabetically first worker sequence in the requested job order.
 
 ## Continuing improvement and pending plans
 

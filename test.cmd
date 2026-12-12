@@ -103,6 +103,16 @@ if errorlevel 1 (set fail=1) else (
     if errorlevel 1 set fail=1
     python tools\test_grids.py out\checkpoint-chat.exe out\procedurecheck.exe
     if errorlevel 1 set fail=1
+    python tools\test_grid_plans.py out\checkpoint-chat.exe out\procedurecheck.exe
+    if errorlevel 1 set fail=1
+    python tools\test_grid_memory.py out\checkpoint-chat.exe
+    if errorlevel 1 set fail=1
+    python tools\test_rotas.py out\checkpoint-chat.exe
+    if errorlevel 1 set fail=1
+    python tools\test_methods.py out\checkpoint-chat.exe out\procedurecheck.exe
+    if errorlevel 1 set fail=1
+    python tools\benchmark_methods.py out\checkpoint-chat.exe --rounds 1 --seed 1836914662
+    if errorlevel 1 set fail=1
   )
   out\t_g2.exe examples\native\checkpointcheck.pi out\checkpointcheck.exe >nul
   if errorlevel 1 (set fail=1) else (

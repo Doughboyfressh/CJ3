@@ -140,6 +140,11 @@ fi
   python3 tools/test_cost_research.py "$profile/chat" "$profile/procedurecheck"
   python3 tools/test_generations.py "$profile/chat" "$profile/procedurecheck"
   python3 tools/test_grids.py "$profile/chat" "$profile/procedurecheck"
+  python3 tools/test_grid_plans.py "$profile/chat" "$profile/procedurecheck"
+  python3 tools/test_grid_memory.py "$profile/chat"
+  python3 tools/test_rotas.py "$profile/chat"
+  python3 tools/test_methods.py "$profile/chat" "$profile/procedurecheck"
+  python3 tools/benchmark_methods.py "$profile/chat" --rounds 1 --seed 1836914662
   out/t_g2 examples/native/discoverynight.pi "$profile/discoverynight" >/dev/null
   python3 tools/test_discovery_night.py "$profile/chat" "$profile/discoverynight"
   out/t_g2 examples/native/memorycheck.pi "$profile/memorycheck" >/dev/null

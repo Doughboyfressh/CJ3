@@ -206,6 +206,8 @@ skill method_research(text,history,experiments,exclude) -> Any {
     if previous == null { return "I cannot verify earlier test sources. Search unchanged." }
     for tool in previous { let seen = append(seen,tool["id"]) }
   }
+  let reserved = cal_holdout()
+  if reserved != null { let seen = append(seen,reserved["id"]) }
   let lessons = []
   let targets = []
   if text == null {
@@ -222,7 +224,9 @@ skill method_research(text,history,experiments,exclude) -> Any {
     return "Use 'Research methods from LESSONS | TESTS' with one to six instrument IDs on each side."
   }
   for id in lessons ++ targets {
-    if contains(seen,id) { return "I need separate new lessons and tests. Search unchanged." }
+    if contains(seen,id) or (reserved != null and not cal_separate(method_open(id),reserved)) {
+      return "I need separate new lessons and tests. Search unchanged."
+    }
     let seen = append(seen,id)
   }
   let result = method_propose(lessons,history,text == null)

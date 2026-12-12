@@ -161,7 +161,29 @@ skill check_grid() -> Any {
                     "policy":design[4],"record":trial[0],"error":trial[1]})
 }
 
+# Use only the tree and one supplied observation. No subsequent chord
+# exists in the planner's input. An incomplete search has no policy.
+skill check_calibration() -> Any {
+  let tool = method_open(arg(2))
+  let cap = hm_number(arg(3))
+  let value = hm_number(arg(4))
+  let teacher = cal_teacher(grid_checked(grid_records()))
+  if teacher == null or tool == null or cap == null or cap > 8192 or not grid_math_count(value) { return "null" }
+  let proposal = cal_induce(teacher,cap)
+  if proposal == null { return "null" }
+  let design = grid_study_design(tool["settings"])
+  if design == null or grid_calibration(design[2]) == null { return "null" }
+  let tree = {}
+  for key in design[0] { let tree = put(tree,key,grid_sample(tool,key)) }
+  let first = cal_next(proposal["body"],design[2],tree,null)
+  if first == null { return "null" }
+  let memory = append(grid_inputs(first[1],tree),value)
+  let second = cal_next(proposal["body"],design[2],put(tree,first[0],value),memory)
+  return json_text({"proposal":proposal,"first":first[0],"second":second[0]})
+}
+
 skill main() -> Any {
+  if arg(1) == "calibration" { return check_calibration() }
   if arg(1) == "grid" { return check_grid() }
   if arg(1) == "strategy-gate" { return check_strategy_gate() }
   if arg(1) == "costs" or arg(1) == "strategy" { return check_costs() }

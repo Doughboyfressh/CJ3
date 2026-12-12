@@ -62,6 +62,11 @@ skill rota_attempt(task,request,history) -> Any {
   let tool = request["tool"]
   let steps = []
   let studied = grid_study_record(tool,history)[0]
+  let had_teacher = cal_teacher(history) != null
+  if studied == null and had_teacher {
+    let calibration = cal_for_goal(history,tool)
+    if calibration != null { let steps = append(steps,calibration) }
+  }
   if len(history) > 0 and (studied == null or rota_needs_step(request,studied)) {
     let trial = grid_study(tool,history)
     let studied = grid_study_record(tool,history)[0]
@@ -77,6 +82,10 @@ skill rota_attempt(task,request,history) -> Any {
     }
     let history = saved
     let steps = append(steps,"I kept " ++ tool["id"] ++ " out of the research lessons and tests. " ++ result)
+    if not had_teacher {
+      let calibration = cal_for_goal(history,tool)
+      if calibration != null { let steps = append(steps,calibration) }
+    }
     let report = grid_study(tool,history)
     let studied = grid_study_record(tool,history)[0]
     if studied == null { return [report,null] }

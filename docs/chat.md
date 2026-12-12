@@ -675,6 +675,38 @@ relevant part of the table. Arbitrary price changes at an unlisted
 setting cannot be inferred. See [the search and evaluation](../ARCHITECTURE_PROGRESS.md#learning-to-complete-sparse-tables)
 for the limits.
 
+## Learning which measurements to take
+
+Pi normally uses the first two available rectangles to estimate a table's
+fixed fee. If the second tells it only what the first already did, the
+study can fail. Pi can learn a procedure that uses the first result to
+choose the next measurement. To see this on three tables with identical
+initial readings, run the [demo](../examples/calibration.in) in an
+isolated profile.
+
+```sh
+./build.sh examples/native/chat.pi
+python3 tools/benchmark_calibration.py out/chat --demo
+```
+
+The first study of `alpha` fails. Pi then uses its verified lesson to
+create practice trials and tests the resulting procedure on a separate
+table. On all three targets it starts with `b1 n1`. After reading 14
+it picks `b3 n3`. After reading 26 or 34 it picks `b2 n2`. It predicts
+the hidden prices of **17, 32 and 42 credits** and shows the two other
+cells it checked on each table.
+
+After learning a fixed-fee rule, use `Evolve calibration` to let Pi pick
+one unused local test, or `Evolve calibration from grid/NAME` to name it.
+A rota can also serve as a test using `rota/NAME`. The new procedure
+must verify a table that the original pair could not. A `Solve rota`
+request can trigger this experiment while keeping the requested worker
+and job pairs out of the test. `Calibration status` replays the evidence.
+`Rollback calibration` removes the procedure. Studies that used it need
+the procedure again or a fresh study. Earlier fixed studies still work.
+See [the controlled comparison](../ARCHITECTURE_PROGRESS.md#learning-a-two-reading-calibration-procedure)
+for the measurement budget and limitations.
+
 ## Learning across tables and schedules
 
 In a fresh profile, run `./pi < examples/autonomy.in` or enter these turns.

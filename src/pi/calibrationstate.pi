@@ -1,0 +1,173 @@
+# The calibration experiment is separate from formula search. Existing
+# studies and history comparisons retain their original measurement plan.
+skill cal_path() -> Any { return chat_data("grid_calibration.state") }
+
+skill cal_teacher(history) -> Any {
+  if typeof(history) != "list" { return null }
+  for entry in history {
+    if entry["program"][1] == null and grid_centered(entry["program"][0]) { return entry }
+  }
+  return null
+}
+
+# Exclude both the source name and the same settings in either file format.
+skill cal_separate(tool,other) -> Any {
+  return tool != null and other != null and tool["id"] != other["id"] and tool["settings"] != other["settings"]
+}
+
+# A successful validation table keeps that role until rollback. Neither
+# later research nor a renamed copy may turn it into teaching evidence.
+skill cal_holdout() -> Any {
+  if read_at(cal_path(),0,1) == null { return null }
+  let id = grid_read_state(cal_path())["identity"]
+  if typeof(id) != "list" or len(id) != 4 { return null }
+  return method_open(id[2])
+}
+
+skill cal_reserved(tool,history,experiments) -> Any {
+  if tool == null or experiments == null { return true }
+  for lesson in history {
+    if tool["name"] == lesson["name"] or tool["settings"] == sort(keys(lesson["observed"])) { return true }
+  }
+  for entry in experiments {
+    let prior = method_targets(entry)
+    if prior == null { return true }
+    for test in prior { if not cal_separate(tool,test) { return true } }
+  }
+  return false
+}
+
+# The complete program is frozen before opening the validation device.
+# Run the candidate first. Evaluate the old policy only by replaying the
+# exact same readings, after the candidate has committed to all predictions.
+skill cal_validate(proposal,teacher,check,history) -> Any {
+  let identity = [teacher["name"],teacher["stamp"],check["id"],check["stamp"]]
+  let candidate = put(put(proposal,"version",1),"identity",identity)
+  let tool = put(check,"cal_policy",candidate)
+  let study = grid_select(tool,history)[0]
+  if study == null or study["calibration"] == null { return null }
+  let previous = grid_select(put(check,"replay",study["observed"]),history)
+  if previous[0] != null { return null }
+  return put(put(candidate,"calibration",study["calibration"]),"checks",study["checks"])
+}
+
+# Regenerate from a verified teacher and independently repeat admission.
+# Never dispatch a guard from the stored syntax, even with a valid digest.
+skill cal_restore(history,exclude) -> Any {
+  let saved = grid_read_state(cal_path())
+  if saved == null { return null }
+  let identity = saved["identity"]
+  let teacher = cal_teacher(history)
+  if teacher == null or typeof(identity) != "list" or len(identity) != 4 { return null }
+  if teacher["name"] != identity[0] or teacher["stamp"] != identity[1] { return null }
+  let check = method_open(identity[2])
+  if check == null or check["stamp"] != identity[3] { return null }
+  if exclude != null and not cal_separate(check,exclude) { return null }
+  if cal_reserved(check,history,grid_experiments()) { return null }
+  let proposal = cal_induce(teacher,8192)
+  if proposal == null { return null }
+  let rebuilt = cal_validate(proposal,teacher,check,history)
+  return if rebuilt == saved { rebuilt } else { null }
+}
+
+skill cal_tool(tool,history) -> Any {
+  if cal_teacher(history) == null or read_at(cal_path(),0,1) == null { return tool }
+  let m = mark()
+  let policy = release(m,cal_restore(history,tool))
+  return if policy == null { tool } else { put(tool,"cal_policy",policy) }
+}
+
+skill cal_summary(policy) -> Any {
+  let identity = policy["identity"]
+  return "Learned calibration from " ++ identity[0] ++ ". Tested " ++ str(policy["tried"])
+    ++ " comparisons. I skipped " ++ str(policy["avoided"]) ++ " failed trials and retained "
+    ++ str(policy["retained"]) ++ " useful ones in practice. " ++ cal_describe(policy["body"]) ++ "\nThe fixed pair failed on " ++ identity[2]
+    ++ ". I selected " ++ join(policy["calibration"]," then ") ++ " and verified " ++ str(len(policy["checks"])) ++ " other cells."
+}
+
+# Renaming or reordering an already studied table does not make it a
+# fresh test. Compare against the saved settings even if its file moved.
+skill cal_studied(tool) -> Any {
+  if read_at(grid_table_path(tool["name"]),0,1) != null { return true }
+  for file in listdir(chat_data("")) {
+    if slice(file,0,11) != "grid_table_" or not ends(file,".state") { continue }
+    let m = mark()
+    let prior = grid_read_state(chat_data(file))["record"]["observed"]
+    let same = typeof(prior) == "map" and sort(keys(prior)) == tool["settings"]
+    if release(m,same) { return true }
+  }
+  return false
+}
+
+# Use one independent test selected from settings alone, with no retries
+# after seeing a result. Never promote on the request that prompted a search.
+skill cal_choose(history,experiments,exclude) -> Any {
+  let scanned = 0
+  for tool in grid_inventory() {
+    if scanned >= 32 { break }
+    scanned += 1
+    if exclude != null and not cal_separate(tool,exclude) { continue }
+    if cal_reserved(tool,history,experiments) or cal_studied(tool) { continue }
+    let design = grid_study_design(tool["settings"])
+    if design != null and grid_calibration(design[2]) != null { return tool }
+  }
+  return null
+}
+
+skill cal_evolve(history,id,exclude) -> Any {
+  let teacher = cal_teacher(history)
+  if teacher == null { return "I need a verified fixed-fee lesson first." }
+  if read_at(cal_path(),0,1) != null { return "A calibration record already exists. Use 'Calibration status' or 'Rollback calibration'." }
+  let experiments = grid_experiments()
+  if experiments == null or grid_records() != history { return "I cannot verify the earlier lessons." }
+  let proposal = cal_induce(teacher,8192)
+  if proposal == null { return "I need two different fitting rectangles with four distinct values each." }
+  let check = if id == null { cal_choose(history,experiments,exclude) } else { method_open(id) }
+  if cal_reserved(check,history,experiments) or cal_studied(check) {
+    return "I need a separate, unstudied calibration test."
+  }
+  let policy = cal_validate(proposal,teacher,check,history)
+  if policy == null { return "I cannot show a verified gain over the fixed pair. Calibration unchanged." }
+  if read_at(cal_path(),0,1) != null or not grid_unchanged(check) or grid_checked(grid_records()) != history
+      or grid_experiments() != experiments or (exclude != null and not grid_unchanged(exclude)) {
+    return "Calibration evidence changed. No promotion."
+  }
+  if not checkpoint_write(cal_path(),policy) { return "I cannot save the calibration policy." }
+  let report = "Promoted calibration. " ++ cal_summary(policy)
+  do pi_report_append(report ++ "\n")
+  return report
+}
+
+# An explicit Solve or Resume can request this experiment. No readings
+# from the job at hand participate in either synthesis or admission.
+skill cal_for_goal(history,tool) -> Any {
+  if cal_teacher(history) == null or read_at(cal_path(),0,1) != null { return null }
+  let design = grid_study_design(tool["settings"])
+  if design == null or grid_calibration(design[2]) == null { return null }
+  let report = cal_evolve(history,null,tool)
+  return if read_at(cal_path(),0,1) == null { null } else { report }
+}
+
+skill cal_turn(st,text) -> Any {
+  let prefix = "evolve calibration from "
+  let named = slice(text,0,len(prefix)) == prefix
+  if not named and not contains(["evolve calibration","calibration status","rollback calibration"],text) { return null }
+  if text == "calibration status" {
+    if read_at(cal_path(),0,1) == null { return ["No learned calibration. I use the first two rectangles.",st,false] }
+    let saved = cal_restore(grid_checked(grid_records()),null)
+    if saved == null { return ["I cannot verify the learned calibration. Restore its sources or use 'Rollback calibration'.",st,false] }
+    return [cal_summary(saved),st,false]
+  }
+  if chat_checkpoint_busy(st) { return ["I cannot change calibration during a background job.",st,false] }
+  if text == "rollback calibration" {
+    if read_at(cal_path(),0,1) == null { return ["No learned calibration.",st,false] }
+    do rt_chat_unlink(cal_path())
+    if read_at(cal_path(),0,1) != null { return ["I cannot remove the calibration policy.",st,false] }
+    return ["Removed the learned calibration. I use the first two rectangles.",st,false]
+  }
+  let id = if named { trim(slice(text,len(prefix),len(text))) } else { null }
+  let saved = grid_records()
+  let history = grid_checked(saved)
+  if saved == null or saved != history { return ["I cannot verify the earlier lessons.",st,false] }
+  return [cal_evolve(history,id,null),st,false]
+}

@@ -1,0 +1,138 @@
+# Learn which measurements to skip from the failures of the existing
+# two-observation estimator. A two-slot instruction tests local equality.
+# A three-slot instruction matches the current path to an ordered subset
+# of the previous rectangle, including its measured fourth value.
+import "gridmath.pi"
+
+skill cal_match(test,xs,memory) -> Any {
+  if len(test) == 2 { return xs[test[0]] == xs[test[1]] }
+  if memory == null { return false }
+  return xs[0] == memory[test[0]] and xs[1] == memory[test[1]] and xs[2] == memory[test[2]]
+}
+
+skill cal_skip(body,xs,memory) -> Any {
+  for test in body {
+    if cal_match(test,xs,memory) { return true }
+  }
+  return false
+}
+
+# Never use an instrument or a reserved prediction to generate practice
+# data. Recombine the four numbers in a fitting rectangle, asking the
+# verified parent for a result. A fraction is outside the task domain.
+skill cal_exercises(parent,anchor) -> Any {
+  let memory = append(anchor[0],anchor[1])
+  let runs = []
+  for a in memory { for b in memory { for c in memory {
+    let xs = [a,b,c]
+    let y = grid_calc(parent,xs)
+    if y == null { continue }
+    let result = grid_center_fit([anchor,[xs,y]])
+    if result != null and result != parent[1] { return null }
+    let runs = append(runs,[xs,result == null])
+  } } }
+  # Perturb a single slot to create near misses. Re-evaluate each with
+  # the parent instead of assuming that the perturbed path is useful.
+  for slot in range(0,3) {
+    for scale in [2,3] {
+      let xs = anchor[0]
+      xs[slot] = parent[1]+scale*(xs[slot]-parent[1])
+      let y = grid_calc(parent,xs)
+      if y == null { continue }
+      let result = grid_center_fit([anchor,[xs,y]])
+      if result != null and result != parent[1] { return null }
+      let runs = append(runs,[xs,result == null])
+    }
+  }
+  return [memory,runs]
+}
+
+# Consider every equality of two local slots and every injection of three
+# local slots into four memory slots. A guard needs a failure it explains
+# on its own and cannot reject a single successful calibration.
+skill cal_induce(lesson,limit) -> Any {
+  let parent = lesson["program"][0]
+  if not grid_centered(parent) or lesson["program"][1] != null { return null }
+  let plan = grid_training_design(keys(lesson["observed"]))
+  if plan == null or plan[3] != 3 { return null }
+  let examples = []
+  for task in plan[1] {
+    let xs = []
+    for key in task[1] { let xs = append(xs,lesson["observed"][key]) }
+    let row = [xs,lesson["observed"][task[0]]]
+    let cells = sort(append(xs,row[1]))
+    if cells[0] == cells[1] or cells[1] == cells[2] or cells[2] == cells[3] { continue }
+    if len(examples) == 1 and grid_center_fit([examples[0],row]) != parent[1] { continue }
+    let examples = append(examples,row)
+    if len(examples) == 2 { break }
+  }
+  if len(examples) < 2 { return null }
+  let fit = cal_exercises(parent,examples[0])
+  if fit == null { return null }
+  let tests = []
+  for a in range(0,3) { for b in range(a+1,3) { let tests = append(tests,[a,b]) } }
+  for a in range(0,4) { for b in range(0,4) { for c in range(0,4) {
+    if a != b and b != c and a != c { let tests = append(tests,[a,b,c]) }
+  } } }
+  let body = []
+  let tried = 0
+  for test in tests {
+    if tried >= limit { return null }
+    tried += 1
+    let safe = true
+    let needed = false
+    for run in fit[1] {
+      let xs = run[0]
+      if not cal_match(test,xs,fit[0]) { continue }
+      if not run[1] { let safe = false break }
+      # A constant triple matches several local tests at once.
+      if xs[0] != xs[1] or xs[1] != xs[2] { let needed = true }
+    }
+    if safe and needed { let body = append(body,test) }
+  }
+  # No edits after opening the second exercise set. Check every valid
+  # recombination, including inputs that should still be accepted.
+  let exam = cal_exercises(parent,examples[1])
+  if exam == null { return null }
+  let avoided = 0
+  let retained = 0
+  for i in [0,1] {
+    let set = [fit,exam][i]
+    # The actual fitting rectangles also form a successful pair either way.
+    if cal_skip(body,examples[1-i][0],set[0]) { return null }
+    retained += 1
+    for run in set[1] {
+      if cal_skip(body,run[0],set[0]) != run[1] { return null }
+      if run[1] { avoided += 1 } else { retained += 1 }
+    }
+  }
+  if retained < 2 or avoided < 2 { return null }
+  return {"body":body,"tried":tried,"retained":retained,"avoided":avoided}
+}
+
+# Choose only from visible tree values and at most one prior measurement.
+# The caller alone can open a chosen cell. Never backtrack after a read.
+skill cal_next(body,tasks,observed,memory) -> Any {
+  for task in tasks {
+    if len(task[1]) != 3 or observed[task[0]] != null { continue }
+    let xs = []
+    for key in task[1] { let xs = append(xs,observed[key]) }
+    if not cal_skip(body,xs,memory) { return task }
+  }
+  return null
+}
+
+skill cal_describe(body) -> Any {
+  let guards = []
+  let slots = ["x","y","z"]
+  let previous = ["a","b","c","d"]
+  for test in body {
+    if len(test) == 2 { let guards = append(guards,slots[test[0]] ++ "=" ++ slots[test[1]]) }
+    else {
+      let names = []
+      for i in test { let names = append(names,previous[i]) }
+      let guards = append(guards,"xyz=" ++ join(names,""))
+    }
+  }
+  return "For each path x,y,z skip if " ++ join(guards," or ") ++ ". Use a,b,c for the first path and d for its measured result."
+}

@@ -2,6 +2,35 @@ import "demoframe.pi"
 import "chatprofile.pi"
 import "json.pi"
 
+# A distinction has a higher evidence requirement than an ordinary
+# five-row discovery. Withdrawing training or validation rows must force
+# a refit, even if the surviving rows all happen to fit.
+skill discovery_evidence(entry,rows) -> Any {
+  if not contains(["learned distinction","transferred distinction","affine response"],entry["method"]) { return true }
+  let minimum = if entry["method"] == "learned distinction" { 8 } else if entry["method"] == "transferred distinction" { 6 } else { 5 }
+  if typeof(entry["examples"]) != "list" or len(entry["examples"]) < minimum { return false }
+  for example in entry["examples"] { if not contains(rows,example) { return false } }
+  return true
+}
+
+# A shorter transfer lesson borrows a predicate from a named source.
+# Recheck that source in chat, nightly import and memory restoration.
+# Only original discoveries can be sources, so references cannot cycle.
+skill discovery_supported(entry,rows,state,data,pre) -> Any {
+  if not discovery_evidence(entry,rows) { return false }
+  if entry["method"] != "transferred distinction" { return true }
+  let name = entry["basis"]
+  if typeof(name) != "text" { return false }
+  let source = state["library"][name]
+  if source == null or source["method"] != "learned distinction" { return false }
+  let a = source["mind"]
+  let b = entry["mind"]
+  if not discovery_tree_ok(a,0) or not discovery_tree_ok(b,0) { return false }
+  if a[1] != "ite" or b[1] != "ite" or a[2][0] != b[2][0] { return false }
+  let evidence = discovery_rows(data,name)
+  return len(evidence) <= 128 and discovery_evidence(source,evidence) and verify(a,evidence,[],pre)
+}
+
 # These records are proposals to episodic memory, never library admissions.
 # Import happens before live_night constructs its real-memory consolidation
 # inputs. Only learn_g and the existing effort gate can create library words.
@@ -33,6 +62,7 @@ skill discovery_ingest(st) -> Any {
     if tree == null or not discovery_tree_ok(tree,0) { continue }
     let examples = discovery_rows(data,pattern)
     if len(examples) < 5 or len(examples) > 128 { continue }
+    if not discovery_supported(entry,examples,state,data,st["pre"]) { continue }
     if not verify(tree,examples,[],st["pre"]) { continue }
     # Aliases of the same program do not manufacture two independent uses.
     let identity = ser(tree)

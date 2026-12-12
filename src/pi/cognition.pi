@@ -6,6 +6,7 @@ import "chatprofile.pi"
 import "mindcore.pi"
 import "pairinstruments.pi"
 import "learningprocedures.pi"
+import "dimensions.pi"
 
 # Compile discoveries into Mind's existing instruction trees. The independent
 # Pi-in-Pi verifier checks these before admission; ordinary execution uses sev.
@@ -17,8 +18,12 @@ skill cog_mind(t) -> Any {
 }
 
 skill cog_verified(t,rows) -> Any {
+  return cog_verified_with(t,rows,prelude())
+}
+
+skill cog_verified_with(t,rows,pre) -> Any {
   if not cog_fit(t,rows) { return false }
-  return verify(cog_mind(t),rows,[],prelude())
+  return verify(cog_mind(t),rows,[],pre)
 }
 
 skill cog_eval(t,x,depth) -> Any {
@@ -63,10 +68,14 @@ skill cog_save(state) -> Any {
 # observation journal remains authoritative after correction or rollback.
 skill cog_library(state,data) -> Any {
   let lib = {}
+  let pre = null
   for name in keys(state["library"]) {
     let entry = state["library"][name]
     let rows = cog_rows(data,name)
-    if len(rows) >= 5 and cog_verified(entry["tree"],rows) {
+    if len(rows) < 5 or len(rows) > 128 { continue }
+    if pre == null { let pre = prelude() }
+    if not discovery_supported(entry,rows,state,data,pre) { continue }
+    if cog_verified_with(entry["tree"],rows,pre) {
       let lib = put(lib,name,put(entry,"examples",rows))
     }
   }
@@ -238,6 +247,7 @@ skill cog_outputs(trees,x) -> Any {
 
 # Imagined predictions only select a question. They never enter cog_rows.
 skill cog_question(trees,rows) -> Any {
+  if len(trees) < 2 { return null }
   let best = null
   let count = 1
   for a in [0,1,2,3,5,8,13] { for b in [0,1,2,3,5,8] {
@@ -310,7 +320,7 @@ skill cog_turn(st,text) -> Any {
     let data = read_file(chat_data("demonstrations.txt"))
     let lib = cog_library(state,data)
     let solver = solver_state(state)
-    return ["Verified demonstration programs: " ++ str(len(keys(lib))) ++ ". Search procedure generation: " ++ str(state["generation"]) ++ ". Solver generation: " ++ str(solver["generation"]) ++ ", generated inverse routines: " ++ str(len(keys(solver["rules"]))) ++ ". Pending observation: " ++ str(state["pending"] != null) ++ ".",st,false]
+    return ["Verified demonstration programs: " ++ str(len(keys(lib))) ++ ". Search procedure generation: " ++ str(state["generation"]) ++ ". Solver generation: " ++ str(solver["generation"]) ++ ", generated inverse routines: " ++ str(len(keys(solver["rules"]))) ++ ". Reusable distinctions: " ++ str(len(dim_retained(lib))) ++ ". Pending observation: " ++ str(state["pending"] != null) ++ ".",st,false]
   }
   let state = cog_load()
   let pending = state["pending"]
@@ -363,6 +373,9 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
     # Replay shortcuts are valid for previously verified tasks only. New
     # tasks must retain competing explanations and ask when they disagree.
     let search = solver_run(rows,cog_pool(lib),solver_state(state)["rules"],8192)
+    if len(search[0]) == 0 and search[1] < 8192 {
+      let search = dim_search(rows,lib,search[1],8192)
+    }
     let trees = search[0]
     let effort = search[1]
     let method = search[2]
@@ -377,7 +390,17 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
     }
     return ["No verified program fits these observations within my current search limits.",st,false]
   }
+  let fitting = contains(["learned distinction","transferred distinction","affine response"],method)
   let question = cog_question(trees,rows)
+  # The compact question grid can miss disagreement across a large
+  # threshold. Never silently select one answer on the requested input.
+  if question == null and len(cog_outputs(trees,frame[1])) > 1 { let question = frame[1] }
+  if fitting and question == null and len(trees) > 1 {
+    let question = dim_question(trees,rows)
+    if question == null {
+      return ["Multiple numeric rules still fit. I need another example before I can save one.",st,false]
+    }
+  }
   if question != null {
     if budget > 0 {
       let measured = pair_probe(frame[0],trees,rows)
@@ -399,6 +422,15 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   if cached == null {
     if len(keys(lib)) >= 32 { return ["The current discovery library has reached its 32-program limit.",st,false] }
     let entry = {"tree":tree,"mind":cog_mind(tree),"examples":rows,"effort":effort,"source":"demonstrations.txt","validation":2,"method":method,"solver_generation":solver_state(state)["generation"]}
+    if method == "transferred distinction" {
+      for name in sort(keys(lib)) {
+        let source = lib[name]
+        if source["method"] == "learned distinction" and source["tree"][1] == tree[1] {
+          let entry = put(entry,"basis",name)
+          break
+        }
+      }
+    }
     let lib = put(lib,frame[0],entry)
     let state = put(state,"library",lib)
     let state = cog_evolve(state,frame[0],tree,rows,lib)
@@ -412,6 +444,12 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   }
   let reason = "Learned " ++ show(cog_mind(tree)) ++ ", where head(x) and last(x) are your first and second numbers; checked against " ++ str(len(rows)) ++ " recorded examples (last two reserved during selection). Source: demonstrations.txt. Search method: " ++ method ++ ". Predictions beyond these observations remain conditional."
   let st = put(st,"number_reason",reason)
-  let st = put(st,"cog_prediction",[frame[0],frame[1],value])
-  return [str(value),st,false]
+  # A known answer is a retrieval, not a new test of the program.
+  if contains(rows,[frame[1],value]) { return [str(value),put(st,"cog_prediction",null),false] }
+  let st = put(st,"cog_prediction",[frame[0],frame[1],value,st["neuron_stats"]["events"]])
+  let reply = str(value)
+  if neuron_domain_gate(st,"math") {
+    let reply = reply ++ "\nCan you check the result? Reply Example: " ++ prompt ++ " => observed number."
+  }
+  return [reply,st,false]
 }

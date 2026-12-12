@@ -43,7 +43,7 @@ class Cognition(unittest.TestCase):
         self.assertEqual(self.chat(p.format(a=13,b=8)),"168\n")
         self.assertIn("Verified demonstration programs: 1",self.chat("Cognition status"))
         self.assertIn("cognition: verified pack",self.chat("What did you learn?"))
-        self.assertEqual((self.profile / "chat_neuron.log").read_text(),"0\n")
+        self.assertEqual((self.profile / "chat_neuron.log").read_text(),"@math\n0\n")
         observations = (self.profile / "demonstrations.txt").read_text()
         self.assertNotIn(p.format(a=9,b=6),observations)
 
@@ -59,6 +59,74 @@ class Cognition(unittest.TestCase):
         self.chat("Example: "+p.format(a=9,b=4)+" => 99")
         self.assertIn("Verified demonstration programs: 0",self.chat("Cognition status"))
         self.assertNotEqual(self.chat(p.format(a=9,b=4)),"36\n")
+
+    def test_distinction_transfer_relearns_both_responses_and_loses_support(self):
+        source = "charge {a} crates with {b} extras"
+        target = "cool {a} units for {b} minutes"
+        training = [(1,4),(2,7),(5,3),(1,9),(2,10),(5,6),(3,1),(3,8)]
+        few = [(1,4),(6,3),(1,11),(6,8),(3,2),(3,10)]
+        self.teach(target, few, lambda a,b: 5*a+13 if a+b < 10 else 7*a+2)
+        self.assertIn("No verified program", self.chat("cool 7 units for 9 minutes"))
+        self.teach(source, training, lambda a,b: 3*a+7 if a+b < 10 else 2*a+11)
+        self.assertEqual(self.chat("charge 7 crates with 9 extras"), "25\n")
+        self.assertEqual(self.chat("charge 9 crates with 0 extras"), "34\n")
+        result = self.chat("cool 7 units for 9 minutes", "Why?")
+        self.assertTrue(result.startswith("51\n"))
+        self.assertIn("transferred distinction", result)
+        self.assertEqual(self.chat("cool 7 units for 2 minutes"), "48\n")
+        entries = self.state()["library"]
+        origin = entries["charge @a crates with @b extras"]
+        copy = entries["cool @a units for @b minutes"]
+        self.assertEqual(origin["tree"][1], ["<",["+",["v",0],["v",1]],["k",10]])
+        self.assertEqual(copy["tree"][1], origin["tree"][1])
+        self.assertNotEqual(copy["tree"][2:], origin["tree"][2:])
+        self.assertLessEqual(max(copy["effort"],origin["effort"]),8192)
+        journal = self.profile / "demonstrations.txt"
+        before = journal.read_bytes()
+        self.assertIn("Simulated prediction: 23.",self.chat("Imagine: cool 2 units for 3 minutes"))
+        self.assertEqual(before,journal.read_bytes())
+        self.chat("Example: charge 1 crates with 4 extras => 777")
+        self.assertIn("Reusable distinctions: 0",self.chat("Cognition status"))
+        self.assertIn("need a verified",self.chat("Imagine: cool 2 units for 3 minutes"))
+        self.assertIn("No verified program",self.chat("cool 7 units for 9 minutes"))
+
+    def test_no_arbitrary_threshold_or_validation_leak(self):
+        # The validation examples touch the boundary. The training examples
+        # do not. All five candidate axes have even values in training,
+        # so none admits a threshold between adjacent integers.
+        self.teach("charge {a} crates with {b} extras",
+                   [(2,4),(4,4),(6,2),(2,12),(4,10),(6,6),(3,6),(3,7)],
+                   lambda a,b: 3*a+7 if a+b < 10 else 2*a+11)
+        self.assertIn("No verified program",self.chat("charge 7 crates with 9 extras"))
+        self.assertIn("Reusable distinctions: 0",self.chat("Cognition status"))
+
+    def test_large_ambiguous_boundaries_require_a_real_observation(self):
+        # Both b < 97 and a+b < 100 fit the rows and the small probe grid.
+        self.teach("charge {a} crates with {b} extras",
+                   [(1,94),(2,96),(5,94),(1,99),(2,98),(5,97),(3,91),(3,98)],
+                   lambda a,b: 3*a+7 if a+b < 100 else 2*a+11)
+        before = (self.profile / "demonstrations.txt").read_bytes()
+        reply = self.chat("charge 7 crates with 9 extras")
+        self.assertIn("disagree", reply)
+        self.assertIn("charge 2 crates with 97 extras?",reply)
+        self.assertFalse(self.state()["library"])
+        self.assertEqual(before,(self.profile / "demonstrations.txt").read_bytes())
+        # Both most recent observations now come from the same branch.
+        # Pi still needs a reserved observation on each side.
+        self.assertEqual(self.chat("15"),"28\n")
+        self.assertEqual(self.chat("charge 7 crates with 94 extras"),"28\n")
+        self.assertEqual(self.chat("charge 7 crates with 97 extras"),"25\n")
+
+    def test_simple_response_preferred_and_bad_partition_rejected(self):
+        points = [(1,4),(2,7),(5,3),(1,9),(2,10),(5,6),(3,1),(3,8)]
+        self.teach("charge {a} crates with {b} extras",points,lambda a,b: 31*a+17)
+        self.assertEqual(self.chat("charge 7 crates with 9 extras"), "234\n")
+        self.assertIn("Reusable distinctions: 0",self.chat("Cognition status"))
+        # Shuffle the branch assignments without changing the inputs.
+        sides = dict(zip(points,[1,0,1,0,1,0,0,1]))
+        self.teach("paint {a} panels with {b} stripes",points,
+                   lambda a,b: 3*a+7 if sides[a,b] else 2*a+11)
+        self.assertIn("No verified program",self.chat("paint 7 panels with 9 stripes"))
 
     def test_retained_program_composition(self):
         p = "pack {a} crates with {b} extras"

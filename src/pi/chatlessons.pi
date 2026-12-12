@@ -95,6 +95,7 @@ skill chat_saved_probe() -> Any {
 skill chat_handle(st,line) -> Any {
   let text = lower(trim(line))
   if ends(text,".") or ends(text,"?") { let text = trim(slice(text,0,len(text)-1)) }
+  let st = neuron_start(st)
   let cognition = cog_turn(st,text)
   if cognition != null { return cognition }
   if st["demo_probe"] != null {
@@ -153,12 +154,11 @@ skill chat_handle(st,line) -> Any {
     break
   }
   if text != "" { let st = put(st,"last_prediction",null) }
-  let st = neuron_start(st)
   if text == "neuron evolution" { return [neuron_report(st),st,false] }
   if text == "neuron trial on" or text == "neuron trial off" {
     if st["neuron_slot"] < 0 { return ["Shared unit unavailable: Softwell SSD is full.",st,false] }
     let enabled = text == "neuron trial on"
-    let reply = if enabled { "Adaptive trial on for this session. Use specialist estimates and verified rules for curve and plan checks." } else { "Adaptive trial off. Using the shared unit." }
+    let reply = if enabled { "Adaptive trial on for this session. Use specialist estimates and verified rules for prediction checks." } else { "Adaptive trial off. Using the shared unit." }
     return [reply,put(st,"neuron_trial",enabled),false]
   }
   if text == "neuron status" {

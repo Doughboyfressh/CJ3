@@ -231,7 +231,7 @@ skill stock_apply(st,book,unit,action,n,verb,text) -> Any {
         [probe[4],"check",unit,str(probe[3]),str(probe[2]),prediction,str(n)]
       } else { [probe[4],str(probe[3]),str(stock_sign(probe[2],probe[3],n))] }
       if not stock_record(fields) { return ["Could not save that event observation.",st,false] }
-      if probe[5] != null { let st = neuron_observe(st,if mismatch { 1 } else { 0 }) }
+      if probe[5] != null { let st = neuron_feedback(st,"stock",if mismatch { 1 } else { 0 }) }
       if check_start {
         let pending = stock_history()[1]
         let selected = null
@@ -271,7 +271,7 @@ skill stock_apply(st,book,unit,action,n,verb,text) -> Any {
     let effect = stock_effect(verb)
     if n == 0 { return null }
     let predicted = if effect == null { null } else { before+effect*n }
-    let st = put(st,"stock_probe",[owner,unit,before,n,verb,predicted,inferred])
+    let st = put(st,"stock_probe",[owner,unit,before,n,verb,predicted,inferred,st["neuron_stats"]["events"]])
     if effect == null {
       let book = put(book,unit,[null,pending,""])
       return ["How many " ++ unit ++ " are on hand after that event?",put(put(st,owner,book),"stock_focus",unit),false]
@@ -299,7 +299,11 @@ skill stock_apply(st,book,unit,action,n,verb,text) -> Any {
     let book = put(book,unit,[null,pending,""])
     return ["That event would imply a negative count. What is the observed count?",put(st,owner,book),false]
   }
-  return stock_reply(st,book,unit,[after,pending,reason,inferred])
+  let result = stock_reply(st,book,unit,[after,pending,reason,inferred])
+  if action == "observe" and neuron_domain_gate(st,"stock") {
+    result[0] = result[0] ++ " Can you check the actual count of " ++ unit ++ " on hand?"
+  }
+  return result
 }
 
 skill chat_inventory(st,text) -> Any {

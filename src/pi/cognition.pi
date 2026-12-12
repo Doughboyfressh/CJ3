@@ -14,6 +14,7 @@ import "futures.pi"
 import "pairedsolver.pi"
 import "solverlayers.pi"
 import "competingrates.pi"
+import "recursiverates.pi"
 
 # Compile discoveries into Mind's existing instruction trees. The independent
 # Pi-in-Pi verifier checks these before admission; ordinary execution uses sev.
@@ -242,7 +243,7 @@ skill cog_pipeline(rows,pool,lib,s) -> Any {
         let base = paired_active(s)
         let search = paired_search(rows,lib,base,search[1],8192)
         if search[2] == "no operation" and len(rows) >= 8 and s["rates"] != null and rates_check(s["rates"]) {
-          let search = rates_search(rates_context(base),s["rates"],rows,search[1],8192)
+          let search = tier_run(s,base,rows,search[1],8192)
         }
         if search[2] == "no operation" and s["layers"] != null {
           let search = layer_run(s,rows,search[1],8192)
@@ -519,7 +520,8 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
         let upgrade = null
       }
       if upgrade == null and search[2] == "no operation" and search[1] < 8192 {
-        let upgrade = rates_evolve(state,lib,rows,search[1],8192)
+        if solver_state(state)["rates"] == null { let upgrade = rates_evolve(state,lib,rows,search[1],8192) }
+        else { let upgrade = tier_evolve(state,lib,rows,search[1],8192) }
       }
       if upgrade != null {
         let state = upgrade[0]
@@ -577,6 +579,9 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   }
   if cycle_method(method) { let description = cycle_explain(lib[frame[0]],frame[1]) }
   if method == rates_method() { let description = rates_description(tree,frame[1]) ++ ", where @a and @b are your first and second numbers" }
+  if contains([tier_method(3),tier_method(4)],method) {
+    let description = tier_description(tree,frame[1]) ++ ", where @a and @b are your first and second numbers"
+  }
   let reason = "Learned " ++ description ++ ". I checked " ++ str(len(rows)) ++ " recorded examples (last two reserved during selection). Source: demonstrations.txt. Search method: " ++ method ++ ". Predictions beyond these observations remain conditional."
   if layer_method_fit(method) {
     let reason = reason ++ paired_reason(lib[frame[0]]["fit"],frame[0],rows)

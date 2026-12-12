@@ -1,0 +1,404 @@
+# A new rate solver chooses two rows for the generated coefficient solver
+# and sends a subset of the evidence to its parent. Each link stores the
+# input order of a prior arithmetic expression and the decision codes to
+# pass on. The parent of the first link is the verified two-rate procedure.
+skill tier_method(n) -> Any {
+  if n == 2 { return rates_method() }
+  return "generated " ++ str(n) ++ "-rate procedure"
+}
+
+skill tier_links(s) -> Any {
+  return if s["orders"] == null { [] } else { s["orders"] }
+}
+
+skill tier_extend(ctx,pins,codes) -> Any {
+  let steps = ctx["orders"]
+  let seed = ctx["base"][2]
+  if len(steps) > 0 { let seed = steps[len(steps)-1][0] }
+  let args = []
+  for pin in pins { let args = append(args,["v",pin]) }
+  return put(ctx,"orders",append(steps,[paired_bind(seed,args),codes]))
+}
+
+# The ordering expression must compare feature ratios exactly, in either
+# direction. Exercise equal ratios, zero coordinates and large products
+# through the independent interpreter as well as native arithmetic.
+skill tier_check(step) -> Any {
+  # Both signs of a disagreement must reach the parent. Matches stay
+  # with the solver that already explained them.
+  let codes = step[1]
+  if typeof(codes) != "list" or len(codes) != 2 or not contains(codes,1) or not contains(codes,-1) { return false }
+  let t = step[0]
+  let sign = layer_projection(t,[1,0,0,1])
+  if sign != 1 and sign != -1 { return false }
+  let checks = []
+  for x in [[1,0,0,1],[0,1,1,0],[3,6,2,4],[7,2,5,9],[2,8,7,3],[1000000,2,7,900000]] {
+    let y = sign*(x[0]*x[3]-x[1]*x[2])
+    if layer_projection(t,x) != y { return false }
+    let checks = append(checks,[x,y])
+  }
+  return verify(paired_mind(t),checks,[],prelude())
+}
+
+skill tier_context(s) -> Any {
+  let links = tier_links(s)
+  if typeof(links) != "list" or len(links) > 2 or not rates_check(s["rates"]) { return null }
+  let ctx = layer_context(s)
+  if ctx == null { return null }
+  let ctx = put(put(ctx,"orders",[]),"decision",s["rates"])
+  for link in links {
+    if typeof(link) != "list" or len(link) != 2 or not contains(layer_permutations(),link[0]) { return null }
+    let ctx = tier_extend(ctx,link[0],link[1])
+    if not tier_check(ctx["orders"][len(ctx["orders"])-1]) { return null }
+  }
+  return ctx
+}
+
+# The min or max of linear rates changes winner in contiguous intervals
+# of u/v. With three decisive ratios per rate the first two distinct
+# directions at either end belong to a single rate, even at a tie.
+skill tier_pair(order,matrix) -> Any {
+  let pair = []
+  for row in matrix {
+    let x = row[0]
+    if x == [0,0] { continue }
+    let i = 0
+    for other in pair {
+      let y = other[0]
+      let c = layer_projection(order,[x[0],y[0],x[1],y[1]])
+      if c == null { return null }
+      if c == 0 { let i = 2 break }
+      if c < 0 { break }
+      i += 1
+    }
+    if i == 0 { let pair = if len(pair) == 0 { [row] } else { [row,pair[0]] } }
+    if i == 1 { let pair = [pair[0],row] }
+  }
+  return if len(pair) == 2 { pair } else { null }
+}
+
+# Count strict victories against ALL the rates. A row that tied a removed
+# rate cannot become evidence for its former opponent farther down the stack.
+skill tier_support(body,matrix,weights,tag) -> Any {
+  let wins = []
+  for w in weights { let wins = append(wins,[]) }
+  for row in matrix {
+    let winner = null
+    let x = row[0]
+    for i in range(0,len(weights)) {
+      let w = weights[i]
+      let code = cog_eval(body,[w[0]*x[0]+w[1]*x[1],row[1]],0)
+      if code == 0 { let winner = if winner == null { i } else { -1 } }
+      else if code != tag { return false }
+    }
+    if winner == null { return false }
+    if winner >= 0 and len(wins[winner]) < 3 {
+      let d = rates_direction(row)
+      if d != null and not contains(wins[winner],d) { wins[winner] = append(wins[winner],d) }
+    }
+  }
+  for group in wins { if len(group) < 3 { return false } }
+  return true
+}
+
+# Return coefficients, original training indices, the decision code for a
+# losing offer and the total number of rows forwarded to parent solvers.
+skill tier_solve(ctx,depth,matrix) -> Any {
+  if len(matrix) < 3*(depth+2) { return null }
+  let body = ctx["decision"]
+  if depth == 0 {
+    let seeds = rates_seeds(matrix)
+    if len(seeds) < 3 { return null }
+    for k in range(0,3) {
+      let r = rates_two(ctx,body,matrix,[seeds[k],seeds[(k+1)%3]])
+      if r != null { return append(r,0) }
+    }
+    return null
+  }
+  let step = ctx["orders"][depth-1]
+  let pair = tier_pair(step[0],matrix)
+  if pair == null { return null }
+  let first = layer_leaf(ctx,pair)
+  if first == null { return null }
+  let w = first[0]
+  let rest = []
+  for row in matrix {
+    let code = cog_eval(body,[w[0]*row[0][0]+w[1]*row[0][1],row[1]],0)
+    if code == null { return null }
+    if contains(step[1],code) { let rest = append(rest,row) }
+  }
+  let prior = tier_solve(ctx,depth-1,rest)
+  if prior == null { return null }
+  let weights = append(prior[0],w)
+  if not tier_support(body,matrix,weights,prior[2]) { return null }
+  return [weights,prior[1] ++ first[1],prior[2],prior[3]+len(rest)]
+}
+
+# Compile a balanced tree of ordinary Mind comparisons. Specialize the
+# checked three-way decision on unequal values. Tied values are identical.
+skill tier_program(terms,solution,body) -> Any {
+  let larger = cog_eval(body,[0,1],0) == solution[2]
+  let parts = []
+  for w in solution[0] {
+    let t = paired_program(terms[0],terms[1],w[0],w[1])
+    let parts = append(parts,if t == null { ["k",0] } else { t })
+  }
+  while len(parts) > 1 {
+    let next = []
+    let i = 0
+    while i < len(parts) {
+      let a = parts[i]
+      if i+1 < len(parts) {
+        let b = parts[i+1]
+        let test = ["<",a,b]
+        let a = if larger { ["if",test,b,a] } else { ["if",test,a,b] }
+      }
+      let next = append(next,a)
+      i += 2
+    }
+    let parts = next
+  }
+  return parts[0]
+}
+
+skill tier_branches(t) -> Any {
+  if t[0] != "if" { return [t] }
+  return tier_branches(t[2]) ++ tier_branches(t[3])
+}
+
+skill tier_description(t,x) -> Any {
+  let values = []
+  let terms = []
+  for rate in tier_branches(t) {
+    let values = append(values,cog_eval(rate,x,0))
+    let terms = append(terms,feature_formula(cog_mind(rate),null))
+  }
+  let kind = if t[1][1] == t[2] { "smallest" } else { "largest" }
+  return "the " ++ kind ++ " of " ++ join(terms,", ") ++ " (values " ++ str(values) ++ ")"
+}
+
+skill tier_fit(ctx,depth,basis,train,valid) -> Any {
+  let matrix = layer_matrix(basis,train)
+  if matrix == null { return null }
+  let r = tier_solve(ctx,depth,matrix)
+  if r == null { return null }
+  let t = tier_program(basis,r,ctx["decision"])
+  if not cog_fit(t,train) or not cog_fit(t,valid) { return null }
+  let fit = []
+  for i in r[1] { let fit = append(fit,train[i]) }
+  return [t,fit]
+}
+
+# Reserve one attempt per link and all three possible two-rate seeds for
+# each feature pair, even if a particular fit can exit early.
+skill tier_search(ctx,depth,rows,used,cap) -> Any {
+  if len(rows) < 3*(depth+2)+2 or len(rows) > 128 { return [[],used,"no operation"] }
+  let train = slice(rows,0,len(rows)-2)
+  let valid = slice(rows,len(train),len(rows))
+  let terms = feature_terms(2)
+  let found = []
+  let fits = []
+  for i in range(0,len(terms)) { for j in range(i+1,len(terms)) {
+    if used+depth+3 > cap { return [[],cap,"budget exhausted"] }
+    used += depth+3
+    let m = mark()
+    let r = release(m,tier_fit(ctx,depth,[terms[i],terms[j]],train,valid))
+    if r == null or contains(found,r[0]) { continue }
+    let found = append(found,r[0])
+    let fits = append(fits,r[1])
+  } }
+  if len(found) == 0 { return [[],used,"no operation"] }
+  return [found,used,tier_method(depth+2),fits]
+}
+
+skill tier_run(s,base,rows,used,cap) -> Any {
+  let r = rates_search(rates_context(base),s["rates"],rows,used,cap)
+  if r[2] != "no operation" or s["orders"] == null or len(rows) < 11 { return r }
+  let ctx = tier_context(s)
+  # A damaged child cannot authorize another promotion. Its verified
+  # parent can still answer a new question within its own smaller scope.
+  let links = tier_links(s)
+  if ctx == null and typeof(links) == "list" and len(links) == 2 {
+    let ctx = tier_context(put(s,"orders",[links[0]]))
+  }
+  if ctx == null { return r }
+  for depth in range(1,len(ctx["orders"])+1) {
+    let r = tier_search(ctx,depth,rows,r[1],cap)
+    if r[2] != "no operation" { break }
+  }
+  return r
+}
+
+# Compress the parent's directions into [1/3,3]. Sending (u,v) to
+# (3u+v,u+3v) and (p,q) to (3p-q,3q-p) multiplies every answer by eight.
+# The new rate crosses the outermost one at 1/4, leaving every existing
+# winner intact. Reverse order and sign to teach both selection directions.
+skill tier_exercises(ctx,matrix,solution) -> Any {
+  let lower = cog_eval(ctx["decision"],[1,0],0) == solution[2]
+  let anchor = null
+  for w in solution[0] {
+    let p = 3*w[0]-w[1]
+    let q = 3*w[1]-w[0]
+    if abs(p) > 1000000 or abs(q) > 1000000 { return null }
+    if anchor == null or (lower and p > anchor[0]) or (not lower and p < anchor[0]) { let anchor = [p,q] }
+  }
+  let d = if lower { 1 } else { -1 }
+  let extra = [anchor[0]+4*d,anchor[1]-d]
+  let rows = []
+  for row in matrix {
+    let u = row[0][0]
+    let v = row[0][1]
+    let x = [3*u+v,u+3*v]
+    if max(x[0],x[1]) > 1000000 or abs(8*row[1]) > 1000000 { return null }
+    let rows = append(rows,[x,8*row[1],len(rows)])
+  }
+  for x in [[1,5],[1,7],[2,11],[1,9]] {
+    let y = extra[0]*x[0]+extra[1]*x[1]
+    if abs(y) > 1000000 { return null }
+    let rows = append(rows,[x,y,len(rows)])
+  }
+  let flipped = []
+  for row in reverse(rows) { let flipped = append(flipped,[row[0],0-row[1],row[2]]) }
+  return [rows,flipped]
+}
+
+# Require a currently supported lesson solved by this exact parent. Replay
+# only its training prefix. Derive its basis from the verified program,
+# never from the new question or either set of reserved answers.
+skill tier_teacher(ctx,lib) -> Any {
+  let depth = len(ctx["orders"])
+  let n = depth+2
+  for name in sort(keys(lib)) {
+    let entry = lib[name]
+    if entry["method"] != tier_method(n) { continue }
+    let train = slice(entry["examples"],0,len(entry["examples"])-2)
+    let fit = entry["fit"]
+    if typeof(fit) != "list" or len(fit) != 2*n { continue }
+    let checked = []
+    for row in fit {
+      if contains(train,row) and not contains(checked,row) { let checked = append(checked,row) }
+    }
+    if len(checked) != 2*n { continue }
+    let branches = tier_branches(entry["tree"])
+    if len(branches) != n { continue }
+    let terms = []
+    for branch in branches {
+      if branch != ["k",0] { let terms = terms ++ layer_terms(branch) }
+    }
+    let basis = []
+    for t in feature_terms(2) { if contains(terms,t) { let basis = append(basis,t) } }
+    if len(basis) != 2 { continue }
+    let matrix = layer_matrix(basis,train)
+    if matrix == null { continue }
+    let r = tier_solve(ctx,depth,matrix)
+    if r == null { continue }
+    let replay = tier_program(basis,r,ctx["decision"])
+    let same = true
+    for branch in tier_branches(replay) { if not contains(branches,branch) { let same = false } }
+    if not same or not cog_fit(replay,train) { continue }
+    let exercises = tier_exercises(ctx,matrix,r)
+    if exercises != null { return [name,exercises] }
+  }
+  return null
+}
+
+# Search input permutations of the parent's projection and all nonempty
+# proper subsets of the three decision codes. Prefer forwarding fewer rows.
+# A truncated sweep cannot install a new link.
+skill tier_propose(ctx,exercises,cap) -> Any {
+  if len(exercises) != 2 { return [null,0] }
+  let depth = len(ctx["orders"])+1
+  let best = null
+  let cost = null
+  let used = 0
+  for pins in layer_permutations() {
+    for codes in [[0],[1],[-1],[-1,0],[0,1],[-1,1]] {
+      if used >= cap { return [null,used] }
+      used += 1
+      let m = mark()
+      let child = tier_extend(ctx,pins,codes)
+      let work = 0
+      for matrix in exercises {
+        let r = tier_solve(child,depth,matrix)
+        if r == null { let work = null break }
+        let work = work+r[3]
+      }
+      # Fitting the exercises alone can reward an ordering by absolute
+      # magnitude. Only a verified ratio comparator can replace the best.
+      let better = work != null and (best == null or work < cost)
+      let work = release(m,if better and tier_check(child["orders"][depth-1]) { work } else { null })
+      if work != null {
+        let best = [pins,codes]
+        let cost = work
+      }
+    }
+  }
+  return [best,used,cost]
+}
+
+skill tier_evolve(state,lib,rows,used,cap) -> Any {
+  let s = solver_state(state)
+  let links = tier_links(s)
+  if typeof(links) != "list" or len(links) >= 2 { return null }
+  let depth = len(links)+1
+  let n = depth+2
+  let id = str(s["generation"]) ++ ":rates:" ++ str(n)
+  if s["tried"][id] != null or len(rows) < 3*n+2 or len(rows) > 128 { return null }
+  let ctx = tier_context(s)
+  if ctx == null { return null }
+  let teacher = tier_teacher(ctx,lib)
+  if teacher == null { return null }
+  let proposal = tier_propose(ctx,teacher[1],cap-used)
+  let link = proposal[0]
+  if link == null { return null }
+  let child = tier_extend(ctx,link[0],link[1])
+  if not tier_check(child["orders"][depth-1]) { return null }
+  let run = tier_search(child,depth,rows,used+proposal[1],cap)
+  if len(run[0]) == 0 { return null }
+  let pre = prelude()
+  for t in run[0] { if not cog_verified_with(t,rows,pre) { return null } }
+  let trial = s["trial"]+1
+  let s = put(put(s,"trial",trial),"tried",put(s["tried"],id,true))
+  let next = put(s,"orders",append(links,link))
+  let width = len(layer_links(s))+2
+  let before = solver_selection(s,trial,width,true,depth)
+  let after = solver_selection(next,trial,width,true,depth)
+  let rejected = [put(state,"solver",s),[[],run[1],"no operation"]]
+  if not paired_beats(after,before) { return rejected }
+  for name in keys(lib) {
+    if not cog_verified_with(lib[name]["tree"],lib[name]["examples"],pre) { return rejected }
+  }
+  let after = put(put(after,"synthesis",proposal[1]),"teacher",teacher[0])
+  let after = put(put(after,"rates",n),"forwarded",proposal[2])
+  return [solver_promote(state,lib,s,next,before,after,"rate link",link),run]
+}
+
+skill tier_report(n,link) -> Any {
+  return str(n) ++ "-rate solver calls the " ++ str(n-1) ++ "-rate solver. I fit one rate and pass on the examples it cannot explain. Input order " ++ str(link[0]) ++ "."
+}
+
+# Promotion exercises use direct reference formulas with different
+# coefficients and inputs. They are unavailable during link synthesis.
+skill tier_exam(tasks,trial,depth) -> Any {
+  let a = ["v",0]
+  let b = ["v",1]
+  for side in [1,-1] {
+    let tree = null
+    for w in slice([[19,2],[12,5],[8,12],[5,23]],0,depth+2) {
+      let x = ["*",["k",trial+side*w[0]],a]
+      let y = ["*",["k",trial+side*w[1]],b]
+      let t = ["+",x,y]
+      if tree == null { let tree = t }
+      else if side == 1 { let tree = ["if",["<",tree,t],tree,t] }
+      else { let tree = ["if",["<",tree,t],t,tree] }
+    }
+    let tasks = append(tasks,tree)
+  }
+  return tasks
+}
+
+skill tier_points(depth) -> Any {
+  let points = [[1,5],[2,7],[2,6],[4,5],[5,4],[3,2],[5,2],[7,3],[3,1]]
+  if depth == 2 { let points = points ++ [[6,1],[7,1],[9,2]] }
+  return points ++ [[3,8],[11,2]]
+}

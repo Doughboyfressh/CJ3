@@ -27,7 +27,7 @@ candidates must pass the new task's evidence and independent verifier.
 | 4. Autonomous curiosity | Pi can complete a lesson before a question arrives. Before sleep it chooses a topic, separates competing rules or challenges a saved prediction. | One local simulated pair table per experiment, at most eight readings. No experiments run while Pi is closed. |
 | 5. Internal universe | Pi can compare several decisions under a shared budget, adapt later choices to observed results and replan after a real example. Chat also simulates changes to inputs and intermediate results. | A two-input rule, one integer state, up to six steps and 8,192 simulated model steps. Results depend on the available models and the assumed feedback from one step to the next. |
 | 6. Algorithm invention | Pi can synthesize an inverse, a two-row coefficient solver and a decision program that separates two competing rates from unlabeled outcomes. Each new procedure must pass independent checks and preserve earlier successes. | The grammar, search strategy and selection tasks are supplied. The two rates share a pair of features and always return the lower or always the higher value. |
-| 7. Recursive self-improvement | A verified solver can connect an extra feature to its own inputs. The next generation can repeat the process on a lesson it solved. Each change must preserve prior successes, improve coverage per candidate and pass separate arithmetic checks. | This changes solver connections in two bounded steps. The search grammar, admission rules and evaluator remain fixed. |
+| 7. Recursive self-improvement | A solver can add a feature to its inputs or learn how to pass part of a problem to its predecessor. A verified three-rate lesson can teach the next solver to recover four competing rates. Each promotion must preserve earlier successes and improve coverage per candidate. | Each family can add two levels. The search grammar, admission rules and evaluator remain fixed. |
 | 8. Unified cognition | Chat, simulated instruments, inventory and quantity planning use the same verified programs. A goal can request an observation, survive restart and resume with its evidence. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
 
 These are bounded engineering mechanisms. The eight research goals are not
@@ -592,7 +592,7 @@ out/pic examples/native/procedurecheck.pi out/procedurecheck
 python3 tools/test_learning_procedures.py out/chat out/procedurecheck
 ```
 
-The tests cover six successive generations, fixed budgets, incorrect inverse
+The tests cover eight successive generations, fixed budgets, incorrect inverse
 rejection, independent final families, retained conditional composition,
 singular initial examples, contradictory evidence, restart, rollback, and
 separation of mathematical experiments from observations.
@@ -760,6 +760,60 @@ examples and can request one distinguishing observation. All 210 final
 predictions on seven fresh input pairs per task matched the reference
 calculations. The earlier two-row solver and the fixed search strategy
 remain essential to this result.
+
+### Learning from a previous solver
+
+The [recursive rate solvers](src/pi/recursiverates.pi) use the same
+two features as the two-rate procedure. Pi can learn a third rate by
+fitting one rate and giving the remaining observations to the two-rate
+solver. Once Pi has verified a three-rate lesson, it can repeat the
+process to learn a fourth. The [chat guide](docs/chat.md#learning-from-a-previous-solver)
+has a runnable example.
+
+For nonnegative features `u` and `v`, each winning rate occupies an
+interval of `u/v`. Pi orders two rows by comparing cross products so
+that a zero denominator is safe. The two extreme distinct ratios on
+one end identify a rate. All rates must win outright at three distinct
+ratios each. Pi rechecks that condition against every competitor before
+accepting the fit. Ties and scaled copies cannot supply missing support.
+The last two answers stay reserved for validation, giving minimum lesson
+sizes of 11 and 14 observations respectively.
+
+An unsolved question can trigger one proposed upgrade. Pi replays a
+verified lesson from the current solver using only its training rows.
+In private exercises it moves those ratios inside a narrower interval
+and adds a rate that wins outside it. It also reverses the row order
+and negates the outcomes to switch the winning direction. These exercises
+never enter the journal.
+
+Pi tries 24 input orders for the previous arithmetic expression and six
+ways of routing the decision codes. It favors verified connections that
+pass fewer rows to the earlier solvers. A separate interpreter checks the
+ordering on proportional rows, zero coordinates and large products.
+Synthesis costs 144 candidates. Fitting reserves up to 60 candidates for
+the three-rate solver and 75 for the four-rate solver within the same
+8,192-candidate request limit. An incomplete search cannot promote a link.
+
+With the four-coefficient and two-rate procedures already installed,
+the [integration test](tools/test_learning_procedures.py) reaches these
+two further generations.
+
+| Generation | Earlier lesson | Selection tasks solved | Total candidate budget used |
+| --- | --- | ---: | ---: |
+| 7 | Two competing quotes | 15 to 17 of 17 | 54,803 to 54,263 |
+| 8 | Three freight rates | 17 to 19 of 19 | 62,612 to 62,102 |
+
+Each comparison uses the same tasks on both sides. Previously solved
+tasks keep their candidate counts. These counts measure search budgets,
+and exclude the work of running the selection trials themselves.
+
+The transfer test gives both frozen generations the same examples and
+questions in separate profiles. It covers six feature pairs, both
+selection directions and two rate counts. On all 24 new tasks, the
+immediate predecessor declined the first question. The upgraded solver
+answered all seven fresh questions per task correctly, including six
+after restart. Two successive rollbacks restore the earlier programs
+and keep the recorded examples.
 
 ## Verified memory across restart
 

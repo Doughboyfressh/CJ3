@@ -7,6 +7,7 @@ from fractions import Fraction
 from itertools import combinations, product
 from pathlib import Path
 import json
+import random
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,18 @@ QUOTE = "quote {a} boxes with {b} extras"
 
 def quote(a,b):
     return min(17*a+4*b,5*a+13*b)
+
+
+def rate_lesson(n):
+    groups=[[(1,6),(1,4),(2,5)],[(3,4),(1,1),(4,3)],[(7,3),(5,2),(3,1)],[(5,1),(7,1),(11,2)]]
+    points=[x for group in zip(*groups[:n]) for x in group]
+    if n==3:
+        points.extend([(7,2),(10,3)])
+    def price(a,b):
+        rates=[23*a+3*b,13*a+8*b,9*a+16*b,7*a+24*b]
+        return min(rates[:3]) if n==3 else max(36*(a+b)-r for r in rates)
+    name="freight" if n==3 else "capacity"
+    return name+" {a} cases with {b} labels",price,points+[(1,8),(8,1)]
 
 
 class LearningProcedures(unittest.TestCase):
@@ -312,6 +325,183 @@ class LearningProcedures(unittest.TestCase):
                 f.write("\n"+json.dumps(state)+"|end\n")
             self.assertIn("rates procedure failed verification",self.chat("Search procedures"))
             self.assertIn("No verified program",self.chat("size 9 pallets with 4 extras"))
+
+    def recursive_rates(self,prior_generation=3):
+        self.rates_generation(prior_generation)
+        journal=self.profile/"demonstrations.txt"
+        for n in (3,4):
+            pattern,fn,points=rate_lesson(n)
+            self.teach(pattern,fn,points)
+            goal=pattern.format(a=13,b=2)
+            state=self.state()
+            before=journal.read_bytes()
+            self.assertIn("No verified program",self.chat("Compare models: "+goal))
+            self.assertEqual(state,self.state())
+            self.assertEqual(self.chat(goal),str(fn(13,2))+"\n")
+            self.assertEqual(before,journal.read_bytes())
+            self.assertEqual(self.state()["solver"]["generation"],prior_generation+n-1)
+        return self.state()["solver"]
+
+    def test_recursive_rates_reproduce_from_each_parent_and_restore_both(self):
+        s=self.recursive_rates(prior_generation=5)
+        self.assertEqual(s["generation"],8)
+        self.assertEqual(len(s["orders"]),2)
+        self.assertNotEqual(*s["orders"])
+        self.assertIn("4-rate solver calls the 3-rate solver",self.chat("Search procedures"))
+        self.assertIn("Learned from freight",self.chat("What did you learn?"))
+        journal=self.profile/"demonstrations.txt"
+        evidence=journal.read_bytes()
+        query="Compare futures: capacity 2 cases with 1 to 3 labels | 2 steps | budget 4 | maximize"
+        self.assertIn("Inputs [3, 1] give states [2, 130, 3782].",self.chat(query,"Why?"))
+        for n in (4,3):
+            pattern,fn,_=rate_lesson(n)
+            name=pattern.format(a="@a",b="@b")
+            parent=(rate_lesson(3)[0] if n==4 else QUOTE).format(a="@a",b="@b")
+            state=self.state()
+            h=state["solver"]["history"][-1]
+            self.assertEqual(h["added"],"rate link")
+            self.assertEqual(h["body"],s["orders"][n-3])
+            self.assertEqual(h["orders"] or [],s["orders"][:n-3])
+            self.assertNotIn(name,h["library"])
+            self.assertIn(parent,h["library"])
+            before,after=h["before"],h["after"]
+            self.assertEqual(after["teacher"],parent)
+            self.assertEqual(after["synthesis"],24*6)
+            self.assertEqual(before["trial"],after["trial"])
+            old=2*n+9
+            self.assertEqual(before["solved"],[1]*old+[0,0])
+            self.assertEqual(after["solved"],[1]*(old+2))
+            self.assertEqual(before["costs"][:old],after["costs"][:old])
+            self.assertGreater((old+2)*before["effort"],old*after["effort"])
+            self.assertLessEqual(max(after["costs"]),8192)
+            entry=state["library"][name]
+            self.assertLessEqual(entry["effort"],8192)
+            self.assertEqual(len(entry["fit"]),2*n)
+            for row in entry["fit"]:
+                self.assertIn(row,entry["examples"][:-2])
+            result=subprocess.run([CHECK,"rate-link",name],cwd=self.root,capture_output=True,
+                                  text=True,check=True,timeout=45)
+            checks=json.loads(result.stdout)
+            self.assertTrue(checks["reproduced"])
+            self.assertEqual(checks["teacher"],parent)
+            self.assertEqual(checks["cost"],after["forwarded"])
+            self.assertEqual(checks["short"],[None,143])
+            self.assertEqual(checks["fits"],1)
+            self.assertEqual(checks["spent"],15*(n+1))
+            self.assertEqual(checks["limited"],[[],8192,"budget exhausted"])
+            self.assertFalse(checks["wrong"])
+            prompt=pattern.format(a=13,b=2)
+            r=self.chat(prompt,"Why?")
+            self.assertTrue(r.startswith(str(fn(13,2))+"\n"))
+            self.assertIn(f"generated {n}-rate procedure",r)
+            self.assertIn("generation "+str(n+3),self.chat("Rollback search"))
+            self.assertEqual(self.state()["library"],h["library"])
+            self.assertEqual(self.state()["solver"].get("orders") or [],s["orders"][:n-3])
+            self.assertIn("No verified program",self.chat(prompt))
+            self.assertEqual(journal.read_bytes(),evidence)
+        self.assertEqual(self.chat("quote 9 boxes with 4 extras"),"97\n")
+        self.assertEqual(self.chat("grade 11 beams with 7 struts"),"677\n")
+
+    def test_recursive_rates_outperform_frozen_parents_on_new_tasks(self):
+        # Restore the same profile one generation at a time. Each trial
+        # starts in a private copy, with no answer from any other trial.
+        self.recursive_rates()
+        profiles={}
+        for n in (4,3,2):
+            snapshot=self.root/str(n)
+            shutil.copytree(self.profile,snapshot)
+            profiles[n]=snapshot
+            if n>2:
+                self.chat("Rollback search")
+        pattern="rate {a} cases with {b} labels"
+        holds=[(24,1),(23,23),(0,0),(1,25),(21,3),(7,27),(27,7)]
+        bases=[lambda a,b:(a,b),lambda a,b:(a,b*b),lambda a,b:(b,a*a),
+               lambda a,b:(a*a,b*b),lambda a,b:(a*b,b*b),lambda a,b:(a,1)]
+        for index,features in enumerate(bases):
+            # Generate integer coefficients with successive crossings at
+            # independent fractions. Supply only the winning values to chat.
+            breaks=[(2,3),(3,2),(7,2)] if index<5 else [(4,1),(9,1),(13,1)]
+            for n,sign in product((3,4),(1,-1)):
+                terms=[(31+3*index+sign*9,-7-index-sign*4)]
+                for j,(num,den) in enumerate(breaks[:n-1]):
+                    p,q=terms[-1]
+                    step=sign*(j+index+2)
+                    terms.append((p-step*den,q+step*num))
+                def offers(a,b):
+                    u,v=features(a,b)
+                    return [p*u+q*v for p,q in terms]
+                def predict(a,b):
+                    return (min if sign==1 else max)(offers(a,b))
+                groups=[{} for _ in range(n)]
+                for a,b in product(range(1,19),repeat=2):
+                    values=offers(a,b)
+                    y=predict(a,b)
+                    if values.count(y)==1:
+                        groups[values.index(y)].setdefault(Fraction(*features(a,b)),(a,b))
+                points=[x for g in groups for x in list(g.values())[:3]]
+                self.assertEqual(len(points),3*n)
+                random.Random(100*n+10*index+sign).shuffle(points)
+                points.extend([(3,19),(19,4)])
+                for version in (n-1,n):
+                    with self.subTest(basis=index,n=n,sign=sign,version=version):
+                        self.root=Path(self.temp.name)/f"trial-{index}-{n}-{sign}-{version}"
+                        self.profile=self.root/".pi-profile"
+                        shutil.copytree(profiles[version],self.profile)
+                        self.teach(pattern,predict,points)
+                        before=self.state()["solver"]
+                        if version<n:
+                            r=self.chat(pattern.format(a=24,b=1))
+                            self.assertIn("No verified program",r)
+                        else:
+                            prompts=[pattern.format(a=a,b=b) for a,b in holds]
+                            expected=[str(predict(*x)) for x in holds]
+                            self.assertEqual(self.chat(prompts[0]),expected[0]+"\n")
+                            self.assertEqual(self.chat(*prompts[1:]).splitlines(),expected[1:])
+                            entry=self.state()["library"][pattern.format(a="@a",b="@b")]
+                            self.assertEqual(entry["method"],f"generated {n}-rate procedure")
+                            self.assertLessEqual(entry["effort"],8192)
+                        self.assertEqual(before,self.state()["solver"])
+
+    def test_recursive_rates_require_a_live_parent_and_never_skip_a_generation(self):
+        s=self.rates_generation()
+        pattern,fn,points=rate_lesson(4)
+        self.teach(pattern,fn,points)
+        self.assertIn("No verified program",self.chat(pattern.format(a=13,b=2)))
+        self.chat("Example: quote 1 boxes with 5 extras => 999")
+        pattern,fn,points=rate_lesson(3)
+        self.teach(pattern,fn,points)
+        self.assertIn("No verified program",self.chat(pattern.format(a=13,b=2)))
+        self.assertEqual(self.state()["solver"],s)
+
+    def test_recursive_rates_need_strict_support_and_exact_integers(self):
+        self.recursive_rates()
+        _,fn,points=rate_lesson(3)
+        _,four,extra=rate_lesson(4)
+        # The repeated direction and the tie cannot take the place of
+        # a third outright victory. The final two answers stay reserved.
+        weak=points[:6]+[(2,12),(1,2),(7,3)]+points[-2:]
+        for name,law,pts in [("weak",fn,weak),("short",four,extra[1:]),
+            ("fraction",lambda a,b:fn(a//2,b),[(2*a,b) for a,b in points]),
+            ("wrong",lambda a,b:fn(a,b)+int((a,b)==(8,1)),points)]:
+            self.teach(name+" {a} cases with {b} labels",law,pts)
+            self.assertIn("No verified program",self.chat(name+" 13 cases with 2 labels"))
+        self.teach("tie {a} cases with {b} labels",fn,[(0,0),(1,2),(2,1),(6,12)]+points)
+        self.assertEqual(self.chat("tie 13 cases with 2 labels"),"149\n")
+
+    def test_recursive_rates_disable_a_broken_child_without_losing_its_parent(self):
+        s=self.recursive_rates()
+        # New task names prevent a cached solution from answering the test.
+        for n,verb in [(3,"small"),(4,"large")]:
+            _,fn,points=rate_lesson(n)
+            self.teach(verb+" {a} cases with {b} labels",fn,points)
+        state=self.state()
+        for broken in [None,[[0,1,1,3],[-1,1]],[[1,0,2,3],[-1,1]],[[0,1,2,3],[0,1]]]:
+            state["solver"]["orders"]=[s["orders"][0],broken]
+            with (self.profile/"cognition.txt").open("a",newline="\n") as f:
+                f.write("\n"+json.dumps(state)+"|end\n")
+            self.assertIn("failed verification",self.chat("Search procedures"))
+            self.assertIn("No verified program",self.chat("large 13 cases with 2 labels"))
+            self.assertEqual(self.chat("small 13 cases with 2 labels"),"149\n")
 
     def test_recursive_promotions_reproduce_from_prior_lessons(self):
         s=self.layered_generation()

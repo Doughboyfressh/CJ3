@@ -8,7 +8,8 @@ import "sequences.pi"
 # Even five or more surviving rows can leave several programs tied.
 skill discovery_evidence(entry,rows) -> Any {
   let limits = {"learned distinction":8,"transferred distinction":6,"affine response":5,
-                "learned polynomial":8,"operation composition":5,"operation threshold":8,"generated competing rates":8}
+                "learned polynomial":8,"operation composition":5,"operation threshold":8,"generated competing rates":8,
+                "generated 3-rate procedure":11,"generated 4-rate procedure":14}
   let minimum = get(limits,entry["method"],5)
   if entry["method"] == "learned polynomial" {
     if not contains([2,3],entry["degree"]) { return false }

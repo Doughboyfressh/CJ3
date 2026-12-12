@@ -86,10 +86,12 @@ a procedure for fitting two unknown integer coefficients. For example,
 it can learn `17*a - 11*b` from six observations and explain which two
 it used to recover the coefficients. If a later problem needs three or four
 coefficients, Pi can try new solver connections using a verified lesson
-from the previous generation. Say `Search procedures` to inspect the solver or
-`Rollback search` to restore their prior discovery/replay checkpoint. The
-[checkpoint](../ARCHITECTURE_PROGRESS.md#generated-learning-procedures) records
-five tested generations, fresh-family checks, and the limits of this result.
+from the previous generation. Pi can also learn to fit one of several
+competing rates and pass the remaining observations to an earlier solver.
+Say `Search procedures` to inspect the solver or `Rollback search` to
+restore the previous generation. The [architecture notes](../ARCHITECTURE_PROGRESS.md#learning-from-a-previous-solver)
+cover eight successive generations, comparisons on new tasks and the
+limits of this result.
 
 `Sleep` now reloads verified episodes from the active profile. The Softwell
 driver uses the same restoration checks, retaining programs, attempt/success

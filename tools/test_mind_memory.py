@@ -117,6 +117,29 @@ class MindMemory(unittest.TestCase):
         with (profile/"demonstrations.txt").open("a") as f:f.write("\nanswer|pack 2 crates with 3 extras||999|end\n")
         self.assertEqual(self.run_check("host",self.records)["memory_restored"],0)
 
+    def test_deciding_observation_is_required_on_both_backends(self):
+        profile=self.root/".pi-profile"
+        profile.mkdir()
+        (profile/"active").write_text("1\n")
+        turns=[f"Example: mix {i} bags with {i} bins => {2*i*i}" for i in range(1,7)]
+        turns+=["mix 9 bags with 4 bins","Discovery answer: 6"]
+        r=subprocess.run([CHAT],cwd=self.root,input="\n".join(turns)+"\n",text=True,
+                         capture_output=True,check=True,timeout=45)
+        self.assertIn("52\n",r.stdout)
+        state=json.loads((profile/"cognition.txt").read_text().strip().splitlines()[-1][:-4])
+        name="mix @a bags with @b bins"
+        self.store([["chat:"+name,state["library"][name]["mind"],"lists",1,1,0,0]])
+        image=self.root/"memory.swssd"
+        self.assertGreater(self.run_check("seed",self.records,image)["saved"],0)
+        for mode,path in [("host",self.records),("softwell",image)]:
+            self.assertEqual(self.run_check(mode,path)["memory_restored"],1)
+        journal=profile/"demonstrations.txt"
+        journal.write_text(journal.read_text().replace("answer|mix 1 bags with 2 bins||6|end",""))
+        # Six fitting rows and the experiment summary remain. Neither can
+        # replace the single missing observation that picked this program.
+        for mode,path in [("host",self.records),("softwell",image)]:
+            self.assertEqual(self.run_check(mode,path)["memory_restored"],0)
+
     def test_transfer_requires_original_distinction_on_restore(self):
         profile=self.root/".pi-profile"
         profile.mkdir()

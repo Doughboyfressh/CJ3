@@ -134,9 +134,11 @@ skill feature_formula(body,call) -> Any {
 # Intermediate values explain this prediction. They never enter the journal.
 skill feature_explain(lib,goal,xs) -> Any {
   let lines = []
-  for name in discovery_ancestry(lib,goal) {
-    let e = lib[name]
-    let y = sev(e["mind"],null,xs,null,[])
+  let order = discovery_ancestry(lib,goal)
+  let values = world_trace(lib,order,xs,{})
+  if values == null { return "I could not verify the intermediate results." }
+  for name in order {
+    let y = values[name]
     let lines = append(lines,demo_fill(name,xs) ++ " = " ++ str(y))
   }
   return join(lines,"\n")

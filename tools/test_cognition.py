@@ -212,6 +212,12 @@ class Cognition(unittest.TestCase):
         name = "price @a beams with @b struts"
         entry = state["library"][name]
         self.assertEqual(entry["call"],["<",["weigh @a beams with @b struts"],55,0])
+        # Recompute the predicate with the forced value. Keep both branch
+        # formulas bound to the scenario inputs, including simultaneous edits.
+        ask = "Imagine: price 7 beams with 4 struts | set weigh = "
+        self.assertIn("Simulated prediction: 28.",self.chat(ask+"54"))
+        self.assertIn("Simulated prediction: 25.",self.chat(ask+"55"))
+        self.assertIn("Simulated prediction: 13.",self.chat(ask+"54 | set @a = 2"))
         # Formula still fits every row. A wrong threshold or cyclic call
         # must nevertheless disable the saved executable interpretation.
         for call in [["<",entry["call"][1],56,0],["<",[name],55,0],None]:
@@ -219,6 +225,130 @@ class Cognition(unittest.TestCase):
             with (self.profile/"cognition.txt").open("a") as f:
                 f.write("\n"+json.dumps(state)+"|end\n")
             self.assertIn("need a verified",self.chat("Imagine: price 1 beams with 5 struts"))
+
+    def test_interventions_follow_shared_dependencies_without_profile_writes(self):
+        table = self.learn_chain()
+        files = [self.profile/name for name in ("demonstrations.txt","cognition.txt")]
+        before = [p.read_bytes() for p in files]
+        goal = "bill 5 beams with 4 struts"
+        ask = "Imagine: "+goal+" | set "
+        r = self.chat(ask+"weigh = 10")
+        self.assertEqual(r.count("weigh @a beams with @b struts: 126 -> 10 (set)"),1)
+        self.assertIn("wrap @a beams with @b struts: 15884 -> 108",r)
+        self.assertIn("Simulated prediction: 159. Change: -16124.",r)
+        for changes,expected in [("wrap = 10",409),("wrap = 10 | set weigh = 10",61),
+                                 ("weigh = 10 | set wrap = 10",61),("@a = 3",4059),
+                                 ("weigh @a beams with @b struts = 0",29)]:
+            self.assertIn(f"Simulated prediction: {expected}.",self.chat(ask+changes))
+        for bad in ["bill = 1","other = 7","@a = -2","weigh = 1000001",
+                    "wrap = 7 | set wrap = 8","weigh = 9 = 2","weigh = 1000000"]:
+            self.assertNotIn("Simulated prediction",self.chat(ask+bad))
+        preview = self.chat("Compare models: weigh 5 beams with 4 struts")
+        self.assertIn("Prediction 126",preview)
+        self.assertNotIn("from [weigh",preview)
+        self.assertEqual(self.chat(goal),"16283\n")
+        self.assertEqual(before,[p.read_bytes() for p in files])
+        table.write_text(table.read_text()+"\n")
+        # Even clamping the stale node cannot revive a dependent rule.
+        self.assertIn("need a verified",self.chat(ask+"weigh = 10"))
+        self.assertEqual(before,[p.read_bytes() for p in files])
+
+    def ambiguous_mix(self):
+        self.teach("mix {a} beams with {b} struts",[(i,i) for i in range(1,7)],
+                   lambda a,b:(a+b)*b)
+        return "mix 9 beams with 4 struts"
+
+    def test_competing_predictions_survive_restart_and_resume_from_example(self):
+        goal = self.ambiguous_mix()
+        journal = self.profile/"demonstrations.txt"
+        before = journal.read_bytes()
+        preview = self.chat("Compare models: "+goal)
+        self.assertIn("Prediction 52, test reading 6",preview)
+        self.assertIn("Prediction 117, test reading 3",preview)
+        self.assertFalse((self.profile/"cognition.txt").exists())
+        self.assertIn("candidate programs disagree",self.chat(goal))
+        state = self.state()
+        ask,prompt,trial = state["pending"]
+        self.assertEqual(prompt,goal)
+        self.assertIn("Proposed test: "+ask,preview)
+        self.assertIn([6,52],trial["pairs"])
+        self.assertIn([3,117],trial["pairs"])
+        self.assertFalse(state["library"])
+        self.assertIn("No completed",self.chat("Last experiment"))
+        self.chat("Compare models: mix 2 beams with 5 struts","Imagine: "+goal)
+        self.assertEqual(state,self.state())
+        self.assertEqual(before,journal.read_bytes())
+        self.assertEqual(self.chat(f"Example: {ask} => 6"),"52\n")
+        self.assertIsNone(self.state()["pending"])
+        self.assertEqual(self.state()["last_test"],dict(trial,observed=6))
+        report = self.chat("Last experiment")
+        self.assertIn("Observed: 6.",report)
+        self.assertIn("Remaining predictions for "+goal+": 52.",report)
+        self.assertEqual(self.chat("mix 17 beams with 6 struts"),"138\n")
+        self.assertNotIn(goal,journal.read_text())
+
+    def test_old_pending_questions_and_damaged_forecasts_cannot_supply_answers(self):
+        goal = self.ambiguous_mix()
+        path = self.profile/"cognition.txt"
+        journal = self.profile/"demonstrations.txt"
+        rows = journal.read_bytes()
+        self.chat(goal)
+        initial = self.state()
+        for extra in [[],[{"pairs":"damaged"}]]:
+            journal.write_bytes(rows)
+            state = dict(initial,pending=initial["pending"][:2]+extra)
+            with path.open("a") as f:
+                f.write("\n"+json.dumps(state)+"|end\n")
+            self.assertEqual(self.chat("6"),"52\n")
+            self.assertIn("No completed",self.chat("Last experiment"))
+
+    def test_refuting_every_forecast_does_not_promote_a_model(self):
+        goal = self.ambiguous_mix()
+        self.chat(goal)
+        self.assertIn("No verified program",self.chat("Discovery answer: 99"))
+        self.assertIn("All tested predictions were ruled out",self.chat("Last experiment"))
+        self.assertFalse(self.state()["library"])
+        self.assertIn("need a verified",self.chat("Imagine: "+goal))
+
+    def test_instrument_uses_one_real_reading_and_rechecks_its_source(self):
+        goal = self.ambiguous_mix()
+        table = self.chain_table("mix",[(0,0),(1,2),(9,9)],lambda a,b:(a+b)*b)
+        journal = self.profile/"demonstrations.txt"
+        before = journal.read_bytes()
+        self.assertIn("Prediction 52",self.chat("Compare models: "+goal))
+        self.assertEqual(before,journal.read_bytes())
+        self.assertEqual(self.chat(goal),"Measured pair/mix at 1 2: 6.\n52\n")
+        self.assertEqual(journal.read_text().count("instrument|"),1)
+        self.assertIn("Remaining predictions for "+goal+": 52.",self.chat("Last experiment"))
+        self.assertEqual(self.chat("mix 17 beams with 6 struts"),"138\n")
+        table.write_text(table.read_text().replace("1 2 6","1 2 3"))
+        self.assertIn("no longer supported",self.chat("Last experiment"))
+        self.assertIn("need a verified",self.chat("Imagine: "+goal))
+
+    def test_counterexample_replaces_a_rule_and_explains_why(self):
+        grid = [(0,0),(1,0),(0,1),(1,1),(2,0),(0,2),(4,3),(3,5)]
+        def weight(a,b): return 3*a*a+2*a*b+b+7
+        def score(a,b): return weight(a,b)+7*(a-b)
+        self.teach("weigh {a} beams with {b} struts",grid,weight)
+        self.assertEqual(self.chat("weigh 5 beams with 4 struts"),"126\n")
+        # Both sources agree on the diagonal. Initially only weight is known.
+        self.teach("charge {a} beams with {b} struts",[(i,i) for i in range(1,6)],
+                   lambda a,b:5*score(a,b)+11)
+        goal = "charge 5 beams with 4 struts"
+        self.assertEqual(self.chat(goal),"641\n")
+        self.teach("score {a} beams with {b} struts",grid,score)
+        self.assertEqual(self.chat("score 5 beams with 4 struts"),"133\n")
+        preview = self.chat("Compare models: "+goal)
+        self.assertIn("Prediction 641, test reading 51",preview)
+        self.assertIn("Prediction 676, test reading 16",preview)
+        self.assertIn("charge 0 beams with 1 struts?",self.chat(goal))
+        self.assertEqual(self.chat("Discovery answer: 16"),"676\n")
+        self.assertIn("Remaining predictions for "+goal+": 676.",self.chat("Last experiment"))
+        self.assertNotIn(goal,(self.profile/"demonstrations.txt").read_text())
+        self.assertEqual(self.chat("charge 3 beams with 5 struts"),"286\n")
+        r = self.chat("charge 7 beams with 2 struts","Why?")
+        self.assertIn("5 * [score",r)
+        self.assertIn("predicted 51 for charge 0 beams with 1 struts. The recorded answer was 16.",r)
 
     def test_retained_program_composition(self):
         p = "pack {a} crates with {b} extras"

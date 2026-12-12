@@ -8,6 +8,7 @@ import "pairinstruments.pi"
 import "learningprocedures.pi"
 import "dimensions.pi"
 import "learnedfeatures.pi"
+import "simulation.pi"
 
 # Compile discoveries into Mind's existing instruction trees. The independent
 # Pi-in-Pi verifier checks these before admission; ordinary execution uses sev.
@@ -217,21 +218,42 @@ skill cog_outputs(trees,x) -> Any {
   return answers
 }
 
+# Only cached tasks can use replay shortcuts. Comparison and admission
+# use the same search budget, retained operations and validation split.
+skill cog_candidates(state,lib,rows) -> Any {
+  let search = solver_run(rows,cog_pool(lib),solver_state(state)["rules"],8192)
+  if len(search[0]) == 0 and search[1] < 8192 {
+    let search = dim_search(rows,lib,search[1],8192)
+    if search[2] == "no distinction" and search[1] < 8192 {
+      let search = feature_search(rows,lib,search[1],8192)
+    }
+  }
+  return search
+}
+
+skill cog_fitting(method) -> Any {
+  return contains(["operation composition","operation threshold","learned distinction","transferred distinction","affine response"],method)
+}
+
 # Imagined predictions only select a question. They never enter cog_rows.
-skill cog_question(trees,rows) -> Any {
+skill cog_question(trees,rows,target,fitting) -> Any {
   if len(trees) < 2 { return null }
   let best = null
-  let count = 1
+  let targets = world_predictions(trees,target)
+  let score = 0
   for a in [0,1,2,3,5,8,13] { for b in [0,1,2,3,5,8] {
     let known = false
     for r in rows { if r[0] == [a,b] { let known = true } }
     if known { continue }
-    let outcomes = cog_outputs(trees,[a,b])
-    if not contains(outcomes,null) and len(outcomes) > count {
+    let gain = world_gain(trees,[a,b],targets)
+    if gain > score {
       let best = [a,b]
-      let count = len(outcomes)
+      let score = gain
     }
   } }
+  # Boundaries outside the compact grid can still disagree.
+  if best == null and len(cog_outputs(trees,target)) > 1 { return target }
+  if best == null and fitting { return dim_question(trees,rows) }
   return best
 }
 
@@ -268,19 +290,9 @@ skill cog_evolve(state,pattern,tree,rows,lib) -> Any {
 skill cog_turn(st,text) -> Any {
   let procedure = solver_turn(st,text)
   if procedure != null { return procedure }
-  if slice(text,0,9) == "imagine: " {
-    let prompt = slice(text,9,len(text))
-    let frame = demo_frame(prompt)
-    if frame == null { return ["Give a previously learned question after Imagine:.",st,false] }
-    let lib = cog_library(cog_load(),read_file(chat_data("demonstrations.txt")))
-    let entry = lib[frame[0]]
-    if entry == null { return ["I need a verified program for that question before simulating it.",st,false] }
-    let y = cog_eval(entry["tree"],frame[1],0)
-    if y == null or sev(cog_mind(entry["tree"]),null,frame[1],null,[]) != y {
-      return ["I cannot simulate these inputs within the program's limits.",st,false]
-    }
-    return ["Simulated prediction: " ++ str(y) ++ ". This is not an observation.",st,false]
-  }
+  if slice(text,0,9) == "imagine: " { return [world_imagine(slice(text,9,len(text))),st,false] }
+  if slice(text,0,16) == "compare models: " { return [world_compare(slice(text,16,len(text))),st,false] }
+  if text == "last experiment" { return [world_result(cog_load()),st,false] }
   if text == "cognition status" or text == "rollback cognition" or text == "learned operations" {
     let state = cog_load()
     if text == "rollback cognition" {
@@ -298,10 +310,11 @@ skill cog_turn(st,text) -> Any {
     let solver = solver_state(state)
     return ["Verified demonstration programs: " ++ str(len(keys(lib))) ++ ". Search procedure generation: " ++ str(state["generation"]) ++ ". Solver generation: " ++ str(solver["generation"]) ++ ", generated inverse routines: " ++ str(len(keys(solver["rules"]))) ++ ". Reusable distinctions: " ++ str(len(dim_retained(lib))) ++ ". Named operations: " ++ str(len(feature_names(lib))) ++ ". Pending observation: " ++ str(state["pending"] != null) ++ ".",st,false]
   }
+  let explicit = slice(text,0,18) == "discovery answer: "
+  if not explicit and text != "cancel" and text != "what do you need" and hm_number(text) == null { return null }
   let state = cog_load()
   let pending = state["pending"]
   if pending == null { return null }
-  let explicit = slice(text,0,18) == "discovery answer: "
   if explicit { let text = trim(slice(text,18,len(text))) }
   let another = st["demo_probe"] != null or st["lesson_probe"] != null or st["goal_request"] != null or st["prob_pending"] != null or st["stock_await_number"]
   # Do not steal a bare numeric reply owned by another existing chat organ.
@@ -312,8 +325,16 @@ skill cog_turn(st,text) -> Any {
   }
   if hm_number(text) == null { return null }
   if not rt_append_file(chat_data("demonstrations.txt"),"\nanswer|" ++ pending[0] ++ "||" ++ text ++ "|end\n") { return ["Could not save the observation.",st,false] }
+  return cog_resume(st,state,hm_number(text))
+}
+
+skill cog_resume(st,state,y) -> Any {
+  let pending = state["pending"]
+  if len(pending) > 2 { let state = world_observed(state,pending[2],y) }
   if not cog_save(put(state,"pending",null)) { return ["Observation saved, but could not clear the question.",st,false] }
-  return cog_answer(st,pending[1],demo_frame(pending[1]))
+  let reply = cog_answer(st,pending[1],demo_frame(pending[1]))
+  if reply == null { return ["Observation saved. More examples are needed.",st,false] }
+  return reply
 }
 
 skill cog_answer(st,prompt,frame) -> Any {
@@ -348,7 +369,7 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   }
   if len(rows) < 5 {
     if budget > 0 {
-      let measured = pair_probe(frame[0],[],rows)
+      let measured = pair_probe(frame,[],rows)
       if measured != null {
         let r = cog_answer_budget(st,prompt,frame,budget-1)
         if r == null { return [measured ++ "\nMore observations are needed.",st,false] }
@@ -367,21 +388,16 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   if cached != null {
     let trees = [cached["tree"]]
     let call = cached["call"]
+    if call != null and call[0] == "use" and len(keys(lib)) > 2 {
+      let trees = world_rivals(lib,frame[0],rows,frame[1])
+    }
     if cached["method"] != null { let method = cached["method"] }
   }
   else {
-    # Replay shortcuts are valid for previously verified tasks only. New
-    # tasks must retain competing explanations and ask when they disagree.
-    let search = solver_run(rows,cog_pool(lib),solver_state(state)["rules"],8192)
-    if len(search[0]) == 0 and search[1] < 8192 {
-      let search = dim_search(rows,lib,search[1],8192)
-      if search[2] == "no distinction" and search[1] < 8192 {
-        let search = feature_search(rows,lib,search[1],8192)
-        if len(search[0]) > 0 {
-          if search[2] == "learned polynomial" { let degree = search[3][0] }
-          else { let call = search[3][0] }
-        }
-      }
+    let search = cog_candidates(state,lib,rows)
+    if len(search[0]) > 0 and len(search) > 3 {
+      if search[2] == "learned polynomial" { let degree = search[3][0] }
+      else { let call = search[3][0] }
     }
     let trees = search[0]
     let effort = search[1]
@@ -389,7 +405,7 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   }
   if len(trees) == 0 {
     if budget > 0 {
-      let measured = pair_probe(frame[0],[],rows)
+      let measured = pair_probe(frame,[],rows)
       if measured != null {
         let r = cog_answer_budget(st,prompt,frame,budget-1)
         return [measured ++ "\n" ++ r[0],r[1],false]
@@ -397,17 +413,11 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
     }
     return ["No verified program fits these observations within my current search limits.",st,false]
   }
-  let fitting = call != null or contains(["learned distinction","transferred distinction","affine response"],method)
-  let question = cog_question(trees,rows)
-  # The compact question grid can miss disagreement across a large
-  # threshold. Never silently select one answer on the requested input.
-  if question == null and len(cog_outputs(trees,frame[1])) > 1 { let question = frame[1] }
-  if fitting and question == null and len(trees) > 1 {
-    let question = dim_question(trees,rows)
-  }
+  let fitting = cog_fitting(method)
+  let question = cog_question(trees,rows,frame[1],fitting)
   if question != null or (fitting and len(trees) > 1) {
     if budget > 0 {
-      let measured = pair_probe(frame[0],trees,rows)
+      let measured = pair_probe(frame,trees,rows)
       if measured != null {
         let r = cog_answer_budget(st,prompt,frame,budget-1)
         return [measured ++ "\n" ++ r[0],r[1],false]
@@ -417,7 +427,8 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
       return ["Multiple numeric rules still fit. I need another example before I can save one.",st,false]
     }
     let ask = demo_fill(frame[0],question)
-    let state = put(state,"pending",[ask,prompt])
+    let trial = world_trial(trees,frame,question,rows)
+    let state = put(state,"pending",[ask,prompt,trial])
     if not cog_save(state) { return ["Could not save the pending observation.",st,false] }
     return ["My candidate programs disagree. What is the answer to: " ++ ask ++ "?",st,false]
   }
@@ -446,6 +457,8 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
         }
       }
     }
+    let revision = world_revision(prior,rows)
+    if revision != null { let entry = put(entry,"revision",revision) }
     let lib = put(lib,frame[0],entry)
     let state = put(state,"library",cog_snapshot(state,lib,data))
     let state = cog_evolve(state,frame[0],tree,rows,lib)
@@ -462,6 +475,10 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
     let description = feature_formula(cog_mind(tree),call) ++ ", where @a and @b are your first and second numbers"
   }
   let reason = "Learned " ++ description ++ ". I checked " ++ str(len(rows)) ++ " recorded examples (last two reserved during selection). Source: demonstrations.txt. Search method: " ++ method ++ ". Predictions beyond these observations remain conditional."
+  let revision = lib[frame[0]]["revision"]
+  if typeof(revision) == "list" and len(revision) == 3 and world_point(revision[0]) and typeof(revision[1]) == "int" and contains(rows,[revision[0],revision[2]]) {
+    let reason = reason ++ "\nI replaced a rule that predicted " ++ str(revision[1]) ++ " for " ++ demo_fill(frame[0],revision[0]) ++ ". The recorded answer was " ++ str(revision[2]) ++ "."
+  }
   if call != null and lib[frame[0]]["depth"] > 1 {
     let reason = reason ++ "\n" ++ feature_explain(lib,frame[0],frame[1])
   }

@@ -44,24 +44,6 @@ skill pair_remember(tool,key,value) -> Any {
   return rt_append_file(chat_data("demonstrations.txt"),"\ninstrument|" ++ prompt ++ "|" ++ tool["stamp"] ++ "|" ++ str(value) ++ "|end\n")
 }
 
-# Count pairs of candidate programs that a reading would distinguish.
-# Ties favor settings covering new input values. A unanimous prediction
-# cannot resolve a disagreement, even if the setting happens to be new.
-skill pair_separation(trees,xs) -> Any {
-  let counts = {}
-  let score = 0
-  let n = 0
-  for tree in trees {
-    let y = cog_eval(tree,xs,0)
-    if y == null { return 0 }
-    let same = get(counts,y,0)
-    let score = score+n-same
-    let counts = put(counts,y,same+1)
-    n += 1
-  }
-  return score
-}
-
 # With no candidate yet, prefer settings that add an independent
 # constraint to the smallest incomplete polynomial basis. This is design
 # of the next observation only. The actual fit still reserves two rows.
@@ -79,7 +61,7 @@ skill pair_basis(inputs) -> Any {
   return null
 }
 
-skill pair_select(settings,trees,inputs) -> Any {
+skill pair_select(settings,trees,inputs,targets) -> Any {
   let design = if len(trees) == 0 { pair_basis(inputs) } else { null }
   let chosen = null
   let best = -1
@@ -89,7 +71,7 @@ skill pair_select(settings,trees,inputs) -> Any {
     if contains(inputs,xs) { continue }
     let gain = 0
     if len(trees) > 0 {
-      let gain = pair_separation(trees,xs)
+      let gain = world_gain(trees,xs,targets)
       if gain == 0 { continue }
     } else if design != null {
       let extra = feature_extend(design[1],design[0],xs,0)
@@ -123,17 +105,25 @@ skill pair_read(tool,key,reason) -> Any {
   return [report,value]
 }
 
-skill pair_probe(pattern,trees,rows) -> Any {
+skill pair_probe(frame,trees,rows) -> Any {
+  let pattern = frame[0]
   if len(rows) >= 128 { return null }
   let tool = pair_unique(pair_inventory(),pattern)
   if tool == null { return null }
   let inputs = []
   for row in rows { let inputs = append(inputs,row[0]) }
-  let key = pair_select(tool["settings"],trees,inputs)
+  let key = pair_select(tool["settings"],trees,inputs,world_predictions(trees,frame[1]))
   if key == null { return null }
   let why = if len(trees) == 0 { "Seeking a new constraint." } else { "Separating candidate programs." }
+  let point = []
+  for n in split(key) { let point = append(point,hm_number(n)) }
+  let trial = world_trial(trees,frame,point,rows)
   let result = pair_read(tool,key,why)
-  return if result == null { null } else { result[0] }
+  if result == null { return null }
+  if trial != null and not cog_save(world_observed(cog_load(),trial,result[1])) {
+    return result[0] ++ " Could not save the comparison."
+  }
+  return result[0]
 }
 
 # Revisit only settings previously observed through the same instrument.

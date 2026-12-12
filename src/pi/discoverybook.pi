@@ -2,14 +2,12 @@ import "demoframe.pi"
 import "chatprofile.pi"
 import "json.pi"
 
-# A distinction has a higher evidence requirement than an ordinary
-# five-row discovery. Withdrawing training or validation rows must force
-# a refit, even if the surviving rows all happen to fit.
+# Losing a training, validation or deciding observation forces a refit.
+# Even five or more surviving rows can leave several programs tied.
 skill discovery_evidence(entry,rows) -> Any {
   let limits = {"learned distinction":8,"transferred distinction":6,"affine response":5,
                 "learned polynomial":8,"operation composition":5,"operation threshold":8}
-  let minimum = limits[entry["method"]]
-  if minimum == null { return true }
+  let minimum = get(limits,entry["method"],5)
   if entry["method"] == "learned polynomial" {
     if not contains([2,3],entry["degree"]) { return false }
     if entry["degree"] == 3 { let minimum = 12 }

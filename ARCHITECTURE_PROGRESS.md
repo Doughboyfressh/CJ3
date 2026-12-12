@@ -25,7 +25,7 @@ candidates must pass the new task's evidence and independent verifier.
 | 2. Expandable mathematics | Pi can fit a polynomial and use its output as a new numeric variable or learn a threshold on it. It can also transfer a verified threshold between tasks. | Two integer inputs, integer coefficients and total degree at most three for new polynomials. |
 | 3. Executable knowledge | Pi can reuse verified compositions and threshold rules. Chat, nightly learning and memory restore check every dependency. Supported nightly words return to chat as candidates. | Named operations can have up to four levels of calls. Broader skill composition remains open. |
 | 4. Autonomous curiosity | Pi selects independent measurements, tests competing explanations and traces missing evidence back to earlier operations. | Automatic measurements require an unambiguous local simulated instrument and share eight reads per request. |
-| 5. Internal universe | Competing programs simulate outputs to select observations; Imagine executes a verified program without creating evidence. | This is a bounded numeric world, not general causal simulation. |
+| 5. Internal universe | Chat simulates input and intermediate changes through verified operations. Competing models forecast test readings before Pi asks or measures. A counterexample can replace a rule and appear in its explanation. | Simulations cover two integer inputs and learned dependencies. Causality beyond the supplied calculation remains untested. |
 | 6. Algorithm invention | Pi synthesizes executable arithmetic inverse routines from verified-program traces. Those routines derive unknown parameters in new tasks, pass independent checks, and improve coverage under equal candidate caps. | The inverse-search scaffold, operator grammar, and promotion curriculum are supplied by us. This is bounded procedure synthesis, not general invention of learning algorithms. |
 | 7. Recursive self-improvement | Successive inverse-search generations inherit earlier routines and must solve additional selection tasks without losing previous successes. Tests freeze two generations, check new families, and restore the discovery/replay checkpoint on rollback. | The generator does not redesign itself or neuron connections. The checked changes concern a small solver, not general recursive architectural improvement. |
 | 8. Unified cognition | Discovery, instruments, clarification, verification, nightly word learning, prediction feedback and simulation share the runtime/profile. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
@@ -69,9 +69,18 @@ A `.pair` file's first line is the exact two-slot wording, for example
 records. Place files in `examples/native/measurements/`; use lowercase letters,
 digits, or hyphens for the basename. Before measuring an output, Pi ranks
 settings using only the inputs and candidate predictions. When competing
-programs exist it counts how many pairs of programs each reading could
-distinguish. Otherwise it favors independent constraints for the quadratic
-and cubic fits, breaking ties with previously unseen input values.
+programs exist, Pi groups them by predicted reading. It prefers the setting
+with the fewest possible answers to the original question in the worst
+case, then the one separating the most pairs of programs. Without a model
+it favors independent constraints for the quadratic and cubic fits, breaking
+ties with previously unseen input values.
+
+A pending question can carry predictions across a restart. Only an answer
+or an instrument reading enters the observation journal. Removing the
+deciding row forces a fresh fit in chat and withdraws the old interpretation
+from nightly learning and memory restore. When a new operation offers a
+second explanation for an earlier scaled operation, ordinary chat can reopen
+the question before returning a disputed result.
 
 When a table changes, an ordinary request can trace a suspended operation
 back to the original instrument. Pi rechecks missing settings in dependency

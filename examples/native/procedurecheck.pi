@@ -53,7 +53,27 @@ skill check_layers() -> Any {
     "singular":layer_coefficient(ctx,[1,2,2,4,3,6]),"fraction":layer_coefficient(ctx,[2,0,0,1,1,5])})
 }
 
+# Regenerate the classifier without the task that triggered promotion.
+# Restrict both synthesis and fitting to one fewer attempt than required.
+skill check_rates() -> Any {
+  let state = cog_load()
+  let s = solver_state(state)
+  let h = s["history"][len(s["history"])-1]
+  if h["added"] != "rates" { return "null" }
+  let ctx = rates_context(paired_active(s))
+  let teacher = rates_teacher(ctx,h["library"])
+  let proposal = rates_propose(ctx,teacher,8192)
+  let short = rates_propose(ctx,teacher,proposal[1]-1)
+  let data = read_file(chat_data("demonstrations.txt"))
+  let rows = discovery_rows(data,arg(2))
+  let run = rates_search(ctx,s["rates"],rows,0,8192)
+  let limited = rates_search(ctx,s["rates"],rows,8193-run[1],8192)
+  return json_text({"reproduced":proposal[0] == s["rates"],"attempts":proposal[1],
+    "short":short,"fits":len(run[0]),"spent":run[1],"limited":limited})
+}
+
 skill main() -> Any {
+  if arg(1) == "rates" { return check_rates() }
   if arg(1) == "sequence" {
     let data = read_file(chat_data("demonstrations.txt"))
     let lib = cog_library(cog_load(),data)

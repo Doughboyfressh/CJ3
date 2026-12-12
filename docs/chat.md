@@ -137,6 +137,41 @@ The [invoice example](../ARCHITECTURE_PROGRESS.md#learning-a-sequence-of-operati
 shows how Pi can learn to pass a calculated weight into a price rule.
 Ask `Why?` to see which inputs each step received.
 
+### Learning two competing rates
+
+Suppose each quote is the cheaper of two offers and the examples leave
+out the supplier names. To try the [complete lesson](../examples/competing-rates.in)
+in a fresh profile, run `./pi < examples/competing-rates.in` from the
+checkout. The lesson teaches the prerequisite arithmetic and then asks
+Pi to recover both rates. It saves the examples in the active profile.
+
+If you have already completed the [tally lesson](../ARCHITECTURE_PROGRESS.md#learning-two-coefficients-from-two-rows),
+you can enter just the quote examples.
+
+```text
+Example: quote 1 boxes with 5 extras => 37
+Example: quote 6 boxes with 1 extras => 43
+Example: quote 2 boxes with 7 extras => 62
+Example: quote 5 boxes with 2 extras => 51
+Example: quote 3 boxes with 8 extras => 83
+Example: quote 7 boxes with 3 extras => 74
+Example: quote 1 boxes with 6 extras => 41
+Example: quote 8 boxes with 1 extras => 53
+quote 9 boxes with 4 extras
+Why?
+Search procedures
+```
+
+Pi returns **97**. The two offers are `17 × 9 + 4 × 4 = 169` and
+`5 × 9 + 13 × 4 = 97`. At three boxes and four extras they tie at 67.
+Pi can also learn examples where the higher offer always wins.
+
+`Why?` shows the two calculations and the rows used to recover their
+coefficients. `Search procedures` shows the generated decision program.
+If several explanations fit, answer Pi's test question with
+`Discovery answer: NUMBER` using the observed value. `Rollback search`
+restores the previous solver and keeps the examples.
+
 ## Simulating changes and testing explanations
 
 Continue the shipping example in the same profile.

@@ -3,8 +3,11 @@
 The Python side supplies final task families only after the procedures are
 frozen. It neither supplies inverse routines nor changes promotion scores.
 """
+from fractions import Fraction
+from itertools import combinations, product
 from pathlib import Path
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,6 +17,12 @@ import unittest
 CHAT = Path(sys.argv.pop(1) if len(sys.argv)>1 else "out/chat").resolve()
 CHECK = Path(sys.argv.pop(1) if len(sys.argv)>1 else "out/procedurecheck").resolve()
 POINTS = [(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)]
+RATE_POINTS = [(1,5),(6,1),(2,7),(5,2),(3,8),(7,3),(1,6),(8,1)]
+QUOTE = "quote {a} boxes with {b} extras"
+
+
+def quote(a,b):
+    return min(17*a+4*b,5*a+13*b)
 
 
 class LearningProcedures(unittest.TestCase):
@@ -117,6 +126,192 @@ class LearningProcedures(unittest.TestCase):
             self.assertEqual(before,journal.read_bytes())
             self.assertEqual(self.state()["solver"]["generation"],generation)
         return self.state()["solver"]
+
+    def rates_generation(self,n=3):
+        self.layered_generation(n)
+        self.teach(QUOTE,quote,RATE_POINTS)
+        journal=self.profile/"demonstrations.txt"
+        before=journal.read_bytes()
+        state=self.state()
+        goal=QUOTE.format(a=9,b=4)
+        self.assertIn("No verified program",self.chat("Compare models: "+goal))
+        self.assertIn("No verified program",self.chat(
+            "Compare futures: quote 2 boxes with 1 to 3 extras | 2 steps | budget 4 | minimize"))
+        self.assertEqual(self.state(),state)
+        self.assertEqual(self.chat(goal),"97\n")
+        self.assertEqual(before,journal.read_bytes())
+        s=self.state()["solver"]
+        self.assertEqual(s["generation"],n+1)
+        return s
+
+    def test_competing_rates_synthesis_selection_and_search_rollback(self):
+        s=self.rates_generation(5)
+        h=s["history"][-1]
+        self.assertEqual(h["added"],"rates")
+        self.assertIsNone(h["rates"])
+        self.assertEqual(s["rates"],h["body"])
+        before,after=h["before"],h["after"]
+        self.assertEqual(after["teacher"],"tally @a beams with @b struts")
+        self.assertNotIn(QUOTE.format(a="@a",b="@b"),h["library"])
+        self.assertEqual(before["trial"],after["trial"])
+        self.assertEqual(before["solved"],[1]*13+[0,0])
+        self.assertEqual(after["solved"],[1]*15)
+        self.assertEqual(before["costs"][:13],after["costs"][:13])
+        self.assertGreater(15*before["effort"],13*after["effort"])
+        self.assertLessEqual(max(after["costs"]),8192)
+        self.assertIn("Competing rates use the two-row procedure twice",self.chat("Search procedures"))
+        self.assertIn("Selection tasks 13 -> 15/15",self.chat("What did you learn?"))
+        r=self.chat("quote 9 boxes with 4 extras","Why?")
+        self.assertIn("the smaller of",r)
+        self.assertIn("values 169 and 97",r)
+        self.assertIn("generated competing rates",r)
+        self.assertEqual(self.chat("quote 3 boxes with 4 extras"),"67\n")
+        entry=self.state()["library"][QUOTE.format(a="@a",b="@b")]
+        self.assertEqual(len(entry["fit"]),4)
+        for row in entry["fit"]:
+            self.assertIn(row,entry["examples"][:-2])
+        self.assertLessEqual(entry["effort"],8192)
+        result=subprocess.run([CHECK,"rates",QUOTE.format(a="@a",b="@b")],
+                              cwd=self.root,capture_output=True,text=True,check=True,timeout=45)
+        checks=json.loads(result.stdout)
+        self.assertTrue(checks["reproduced"])
+        self.assertEqual(after["synthesis"],checks["attempts"])
+        self.assertEqual(checks["short"],[None,checks["attempts"]-1])
+        self.assertEqual(checks["fits"],1)
+        self.assertEqual(checks["spent"],45)
+        self.assertEqual(checks["limited"],[[],8192,"budget exhausted"])
+        journal=self.profile/"demonstrations.txt"
+        evidence=journal.read_bytes()
+        query="Compare futures: quote 2 boxes with 1 to 3 extras | 2 steps | budget 4 | minimize"
+        self.assertIn("Inputs [1, 1] give states [2, 23, 128].",self.chat(query,"Why?"))
+        self.assertIn("generation 5",self.chat("Rollback search"))
+        self.assertIsNone(self.state()["solver"].get("rates"))
+        self.assertEqual(self.state()["solver"]["layers"],s["layers"])
+        self.assertEqual(self.state()["library"],h["library"])
+        self.assertIn("No verified program",self.chat("quote 9 boxes with 4 extras"))
+        self.assertEqual(self.chat("grade 11 beams with 7 struts"),"677\n")
+        self.assertEqual(journal.read_bytes(),evidence)
+
+    def test_competing_rates_frozen_transfer_across_all_feature_pairs(self):
+        # Generate new tasks only after promotion. Each task gets its own
+        # copy of the same unmodified profile. The final questions use
+        # coordinates outside both the lesson grid and the probe grid.
+        frozen=self.rates_generation()
+        source=self.profile
+        pattern="bill {a} parcels with {b} labels"
+        final=[(11,17),(2,19),(19,2),(13,13),(12,14),(14,1),(1,23)]
+        def features(a,b):
+            return 1,a,b,a*a,a*b,b*b
+        for i,j in combinations(range(6),2):
+            # Choose a crossover with enough distinct directions on both sides.
+            gap=9
+            if i==0 or (i,j) in [(1,3),(1,4),(2,4),(2,5)]:
+                gap=45
+            if i==0 and j in (3,5):
+                gap=189
+            def sides(a,b):
+                values=features(a,b)
+                u,v=values[i],values[j]
+                return (4+i+gap)*u+(2-j)*v,(4+i)*u+(11-j)*v
+            groups=[{},{}]
+            for a,b in product(range(1,11),repeat=2):
+                values=features(a,b)
+                direction=Fraction(values[i],values[j])
+                x,y=sides(a,b)
+                if x!=y:
+                    groups[x<y].setdefault(direction,(a,b))
+            points=[pt for pair in zip(*(list(g.values())[:4] for g in groups)) for pt in pair]
+            self.assertEqual(len(points),8)
+            for op in (min,max):
+                with self.subTest(features=(i,j),op=op.__name__):
+                    self.root=Path(self.temp.name)/f"{i}-{j}-{op.__name__}"
+                    self.profile=self.root/".pi-profile"
+                    shutil.copytree(source,self.profile)
+                    def law(a,b): return op(*sides(a,b))
+                    self.teach(pattern,law,points if op is min else points[::-1])
+                    reply=self.chat(pattern.format(a=9,b=7))
+                    if "candidate programs disagree" in reply:
+                        ask=self.state()["pending"][0]
+                        a,b=[int(word) for word in ask.split() if word.isdigit()]
+                        self.assertNotIn((a,b),final)
+                        reply=self.chat("Discovery answer: "+str(law(a,b)))
+                    self.assertEqual(reply,str(law(9,7))+"\n")
+                    state=self.state()
+                    self.assertEqual(state["solver"],frozen)
+                    entry=state["library"][pattern.format(a="@a",b="@b")]
+                    self.assertEqual(entry["method"],"generated competing rates")
+                    self.assertLessEqual(entry["effort"],8192)
+                    actual=self.chat(*(pattern.format(a=a,b=b) for a,b in final))
+                    self.assertEqual(actual.splitlines(),[str(law(a,b)) for a,b in final])
+
+    def test_competing_rates_resolve_a_polynomial_rival_only_from_evidence(self):
+        self.rates_generation()
+        pattern="mixed {a} parcels with {b} labels"
+        points=[(2,1),(1,2),(3,1),(1,3),(3,2),(1,4),(4,1),(1,5)]
+        self.teach(pattern,lambda a,b:min(17*a*b-3*b*b,8*a*b+6*b*b),points)
+        journal=self.profile/"demonstrations.txt"
+        before=journal.read_bytes()
+        goal=pattern.format(a=11,b=2)
+        preview=self.chat("Compare models: "+goal)
+        self.assertIn("Prediction 272, test reading 9",preview)
+        self.assertIn("Prediction 200, test reading 0",preview)
+        self.assertIn("mixed 0 parcels with 0 labels?",self.chat(goal))
+        self.assertEqual(before,journal.read_bytes())
+        self.assertNotIn(pattern.format(a="@a",b="@b"),self.state()["library"])
+        self.assertEqual(self.chat("Discovery answer: 0"),"200\n")
+        self.assertEqual(self.chat("mixed 2 parcels with 11 labels"),"11\n")
+        self.assertIn("Observed: 0.",self.chat("Last experiment"))
+        self.chat("Example: "+goal+" => 999")
+        self.assertIn("need a verified",self.chat("Imagine: "+goal))
+
+    def test_competing_rates_survive_a_later_layer_and_its_rollback(self):
+        s=self.rates_generation()
+        self.teach("charge {a} beams with {b} struts",lambda a,b:7*a-13*b+29)
+        self.assertEqual(self.chat("charge 11 beams with 7 struts"),"15\n")
+        h=self.state()["solver"]["history"][-1]
+        self.assertEqual(h["added"],"layer")
+        self.assertEqual(h["after"]["solved"],[1]*13)
+        self.assertEqual(h["rates"],s["rates"])
+        self.assertIn("generation 4",self.chat("Rollback search"))
+        self.assertEqual(self.state()["solver"]["rates"],s["rates"])
+        self.assertEqual(self.chat("quote 9 boxes with 4 extras"),"97\n")
+
+    def test_competing_rates_need_independent_support_and_exact_answers(self):
+        self.rates_generation()
+        # Repeating a direction at twice the scale supplies no new
+        # constraint. Neither reserved row may complete the second branch.
+        weak=RATE_POINTS[:5]+[(10,4)]+RATE_POINTS[-2:]
+        for name,points,law in [
+            ("weak",weak,quote),("short",RATE_POINTS[:5]+RATE_POINTS[-2:],quote),
+            ("bad",RATE_POINTS,lambda a,b:quote(a,b)+int((a,b)==(8,1))),
+            ("fraction",[(2*a,b) for a,b in RATE_POINTS],lambda a,b:quote(a//2,b))]:
+            self.teach(name+" {a} parcels with {b} labels",law,points)
+            self.assertIn("No verified program",self.chat(name+" 11 parcels with 2 labels"))
+        # Ties and a zero row may appear before the first decisive cases.
+        self.teach("tie {a} parcels with {b} labels",quote,[(3,4),(6,8),(0,0)]+RATE_POINTS)
+        self.assertEqual(self.chat("tie 11 parcels with 2 labels"),"81\n")
+
+    def test_competing_rates_reject_a_missing_teacher_and_damaged_decisions(self):
+        self.paired_generation()
+        self.teach(QUOTE,quote,RATE_POINTS)
+        goal=QUOTE.format(a=9,b=4)
+        self.assertIn("No verified program",self.chat(goal))
+        self.teach("tally {a} beams with {b} struts",lambda a,b:17*a-11*b)
+        self.assertEqual(self.chat("tally 5 beams with 4 struts"),"41\n")
+        self.chat("Example: tally 2 beams with 3 struts => 999")
+        self.assertIn("No verified program",self.chat(goal))
+        self.assertEqual(self.state()["solver"]["generation"],3)
+        self.teach("count {a} cells with {b} bits",lambda a,b:12*a-7*b)
+        self.assertEqual(self.chat("count 5 cells with 4 bits"),"32\n")
+        self.assertEqual(self.chat(goal),"97\n")
+        state=self.state()
+        self.teach("size {a} pallets with {b} extras",lambda a,b:max(3*a+19*b,11*a+2*b),RATE_POINTS)
+        for body in ["invalid",["if",["v",0]],["if",["<",["v",0],["v",1]],["k",1],["k",0]]]:
+            state["solver"]["rates"]=body
+            with (self.profile/"cognition.txt").open("a",newline="\n") as f:
+                f.write("\n"+json.dumps(state)+"|end\n")
+            self.assertIn("rates procedure failed verification",self.chat("Search procedures"))
+            self.assertIn("No verified program",self.chat("size 9 pallets with 4 extras"))
 
     def test_recursive_promotions_reproduce_from_prior_lessons(self):
         s=self.layered_generation()

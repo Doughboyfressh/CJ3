@@ -26,7 +26,7 @@ candidates must pass the new task's evidence and independent verifier.
 | 3. Executable knowledge | Pi can combine results or pass one learned result into either input of another skill. Chat, nightly learning and memory restore check both sources. Supported nightly words return to chat as candidates. | Up to four levels of named calls on two integer inputs. Sequences require examples of the combined task. |
 | 4. Autonomous curiosity | Pi can complete a lesson before a question arrives. Before sleep it chooses a topic, separates competing rules or challenges a saved prediction. | One local simulated pair table per experiment, at most eight readings. No experiments run while Pi is closed. |
 | 5. Internal universe | Pi can compare several decisions under a shared budget, adapt later choices to observed results and replan after a real example. Chat also simulates changes to inputs and intermediate results. | A two-input rule, one integer state, up to six steps and 8,192 simulated model steps. Results depend on the available models and the assumed feedback from one step to the next. |
-| 6. Algorithm invention | Pi uses a generated arithmetic inverse to synthesize a two-row procedure for learning both coefficients of a new rule. Its promotion requires more correct tasks per candidate, no loss of solved tasks, and independent checks. | The expression grammar, feature set and selection tasks are supplied. The new procedure handles two integer coefficients on two features. |
+| 6. Algorithm invention | Pi can synthesize an inverse, a two-row coefficient solver and a decision program that separates two competing rates from unlabeled outcomes. Each new procedure must pass independent checks and preserve earlier successes. | The grammar, search strategy and selection tasks are supplied. The two rates share a pair of features and always return the lower or always the higher value. |
 | 7. Recursive self-improvement | A verified solver can connect an extra feature to its own inputs. The next generation can repeat the process on a lesson it solved. Each change must preserve prior successes, improve coverage per candidate and pass separate arithmetic checks. | This changes solver connections in two bounded steps. The search grammar, admission rules and evaluator remain fixed. |
 | 8. Unified cognition | Chat, simulated instruments, inventory and quantity planning use the same verified programs. A goal can request an observation, survive restart and resume with its evidence. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
 
@@ -592,7 +592,7 @@ out/pic examples/native/procedurecheck.pi out/procedurecheck
 python3 tools/test_learning_procedures.py out/chat out/procedurecheck
 ```
 
-The tests cover five successive generations, fixed budgets, incorrect inverse
+The tests cover six successive generations, fixed budgets, incorrect inverse
 rejection, independent final families, retained conditional composition,
 singular initial examples, contradictory evidence, restart, rollback, and
 separation of mathematical experiments from observations.
@@ -717,6 +717,49 @@ reserved examples. A preview with `Compare models` cannot promote a
 layer. Each `Rollback search` restores the previous connections and
 discovery library while retaining observations. `Rollback Pi` restores
 the whole managed checkpoint, including observations.
+
+### Learning two competing rates
+
+Suppose you always see the cheaper of two quotes without knowing which
+supplier won. The [chat example](docs/chat.md#learning-two-competing-rates)
+shows how Pi recovers both formulas. An earlier verified two-row lesson
+supplies the teaching material. Either before or after adding the extra
+solver connections, an unsolved question can trigger this search.
+
+1. Pi recovers the coefficients of the earlier lesson from its training
+   rows. It privately perturbs those coefficients to create a second
+   rate and mixes their answers into lower and upper quote exercises.
+2. The [native generator](src/pi/competingrates.pi) tries small decision
+   trees. A successful tree groups the outcomes that one rate fails to
+   explain, allowing the two-row solver to recover the other rate. It
+   must also choose the right result on both exercises. The example takes
+   19 attempts. Separate checks cover signed inputs, zero and ties.
+3. Pi tries pairs from `1, a, b, a², ab, b²`. For each pair it takes
+   three training rows with distinct feature ratios. At least two come
+   from the same rate. A tie can belong to either. Pi tries all three
+   possible pairs of rows as starting points. That costs at most 45
+   candidate fits. Synthesis and fitting share the remaining 8,192
+   candidate budget with earlier searches.
+4. Each rate needs three distinct ratios where it wins outright. Ties
+   and repetitions at a different scale cannot supply that support.
+   The last two observations stay out of fitting. Pi embeds the generated
+   decision tree in the answer program and verifies it against all rows.
+   If a polynomial also fits during a new comparison, Pi can request a
+   reading that distinguishes the programs.
+
+In the six-generation test, the previous solver solved 13 of 15 selection
+tasks in 47,527 candidate checks. The proposed solver solved all 15 in
+46,957 checks and used the same number of checks on each earlier success.
+These figures count candidates and exclude the cost of the promotion
+tests. They do not establish a wall-clock speedup.
+
+The [transfer test](tools/test_learning_procedures.py) freezes the
+procedure and gives each task a separate copy of the profile. It tests
+all 15 feature pairs with both selection directions. Each task gets eight
+examples and can request one distinguishing observation. All 210 final
+predictions on seven fresh input pairs per task matched the reference
+calculations. The earlier two-row solver and the fixed search strategy
+remain essential to this result.
 
 ## Verified memory across restart
 

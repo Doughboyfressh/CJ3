@@ -1,4 +1,5 @@
 import "edgegrammar.pi"
+import "edgestrategy.pi"
 
 # The learned and enumerated searches share the same safety envelope.
 skill edge_depth() -> Any { return 9 }
@@ -48,9 +49,10 @@ skill edge_vector(pattern) -> Any {
 # Group unordered sums by nuisance coefficients. Repeated leaves give
 # integer weights. Only pairs inside one group can isolate a parameter.
 # Charge one proposal per sum and per comparison. Refuse a partial tier.
-skill edge_search(tool,seen,limit) -> Any {
+skill edge_search(tool,seen,teachers,limit,tried) -> Any {
   # A universal pattern must occur under the first two labels. Recover
   # candidates from those settings instead of expanding the full alphabet.
+  let until = tool["until"]
   let words = []
   for key in tool["keys"] {
     let word = ""
@@ -71,7 +73,9 @@ skill edge_search(tool,seen,limit) -> Any {
     }
   }
   let level = [[0,[],[0,0,0,0,0,0]]]
-  let tried = 0
+  # The early strategy interrupts enumeration once between sums. Keep the
+  # live frontier and all partial groups so a failed transfer loses no work.
+  let pause = if tool["early"] == true { tried+4096 } else { limit }
   for width in range(1,edge_width()+1) {
     let groups = {}
     let next = []
@@ -79,7 +83,15 @@ skill edge_search(tool,seen,limit) -> Any {
     let price = null
     for node in level {
       for i in range(node[0],len(terms)) {
-        if tried >= limit { return [null,tried] }
+        if tried >= limit or (until != null and tried % 32 == 0 and rt_usec() >= until) { return edge_miss(tried) }
+        if tried >= pause {
+          let pause = limit
+          let m = mark()
+          let warm = release(m,edge_transfer(tool,seen,teachers,limit,tried))
+          if warm[0] != null { return warm }
+          let tried = warm[3]
+          if tried >= limit or edge_expired(tool) { return edge_miss(tried) }
+        }
         tried += 1
         let row = []
         for j in range(0,6) { let row = append(row,node[2][j]+terms[i][1][j]) }
@@ -87,7 +99,7 @@ skill edge_search(tool,seen,limit) -> Any {
         let key = str(slice(row,0,5))
         let group = get(groups,key,[])
         for other in group {
-          if tried >= limit { return [null,tried] }
+          if tried >= limit or (until != null and tried % 32 == 0 and rt_usec() >= until) { return edge_miss(tried) }
           tried += 1
           let delta = row[5]-other[1]
           if delta == 0 { continue }
@@ -103,10 +115,10 @@ skill edge_search(tool,seen,limit) -> Any {
         if width < edge_width() { let next = append(next,[i,words,row]) }
       }
     }
-    if best != null { return [best,tried] }
+    if best != null { return [best,[],false,tried,null,false] }
     let level = next
   }
-  return [null,tried]
+  return edge_miss(tried)
 }
 
 # Transfer edits operate on the previous program, including its signs and
@@ -163,6 +175,7 @@ skill edge_room(tool,seen,needs) -> Any {
 
 skill edge_adapt(tool,seen,parent,limit) -> Any {
   let tried = 0
+  let until = tool["until"]
   let sizes = []
   for word in parent[0] ++ parent[1] {
     if not contains(sizes,len(word)) { let sizes = append(sizes,len(word)) }
@@ -173,7 +186,7 @@ skill edge_adapt(tool,seen,parent,limit) -> Any {
     for i in range(0,n+1) { for c in ["","a","b"] {
       if c == "" and (i == n or n == 1) { continue }
       if c != "" and n == edge_depth() { continue }
-      if tried >= limit { return [null,tried] }
+      if tried >= limit or (until != null and rt_usec() >= until) { return [null,tried] }
       tried += 1
       let a = edge_edit(parent[0],n,i,c)
       let b = edge_edit(parent[1],n,i,c)
@@ -181,7 +194,7 @@ skill edge_adapt(tool,seen,parent,limit) -> Any {
       if not edge_room(tool,seen,needs) { continue }
       for pos in edge_sums(a) { for neg in edge_sums(b) {
         if len(pos) != len(neg) { continue }
-        if tried >= limit { return [null,tried] }
+        if tried >= limit or (until != null and rt_usec() >= until) { return [null,tried] }
         tried += 1
         let d = edge_divisor(pos,neg)
         if d > 0 and (price == null or len(needs) < price) {
@@ -348,64 +361,63 @@ skill edge_verified(tool,record) -> Any {
   return table != null and table == t[2] and edge_matches(table,seen)
 }
 
-# Planning has no meter callback or numeric measurements.
-skill edge_propose(tool,seen,teachers,limit) -> Any {
-  let plan = null
-  let sources = []
-  let adapted = false
-  let grammar = null
-  let derivedSource = false
-  let tried = 0
-  for teacher in teachers {
-    if tried >= limit { break }
-    tried += 1
-    let op = teacher[1]
-    let needs = edge_support(tool,op[0] ++ op[1])
-    if not edge_room(tool,seen,needs) { continue }
-    let plan = op
-    let derivedSource = len(teacher) > 2
-    let sources = [teacher[0]]
-    break
-  }
-  if plan == null and tool["fixed"] != true {
+# A proposal carries the plan, its sources, whether an edit was used,
+# the cumulative work, the rewrite evidence and the inherited origin.
+skill edge_miss(tried) -> Any { return [null,[],false,tried,null,false] }
+
+skill edge_transfer(tool,seen,teachers,limit,tried) -> Any {
+  if tool["fixed"] != true and not edge_expired(tool) {
     let m = mark()
     let derived = release(m,edge_derive(tool,seen,teachers,limit-tried))
     tried += derived[1]
     if derived[0] != null {
-      let plan = derived[0]
-      let grammar = derived[2]
-      let sources = grammar["sources"]
+      return [derived[0],derived[2]["sources"],false,tried,derived[2],true]
     }
   }
-  if plan == null {
-    for teacher in teachers {
-      if tried >= limit { break }
-      let m = mark()
-      let child = release(m,edge_adapt(tool,seen,teacher[1],min(256,limit-tried)))
-      tried += child[1]
-      if child[0] != null {
-        let adapted = true
-        let derivedSource = len(teacher) > 2
-        let plan = child[0]
-        let sources = [teacher[0]]
-        break
-      }
-    }
-  }
-  if plan == null {
+  for teacher in teachers {
+    if tried >= limit or edge_expired(tool) { break }
     let m = mark()
-    let found = release(m,edge_search(tool,seen,limit-tried))
-    let plan = found[0]
-    tried += found[1]
+    let child = release(m,edge_adapt(tool,seen,teacher[1],min(256,limit-tried)))
+    tried += child[1]
+    if child[0] != null {
+      return [child[0],[teacher[0]],true,tried,null,len(teacher) > 2]
+    }
   }
-  return [plan,sources,adapted,tried,grammar,derivedSource or grammar != null]
+  return edge_miss(tried)
+}
+
+# Planning has no meter callback or numeric measurements. Exact reuse
+# precedes both strategies, including after a profile has been tuned.
+skill edge_propose(tool,seen,teachers,limit) -> Any {
+  let tried = 0
+  for teacher in teachers {
+    if tried >= limit or edge_expired(tool) { return edge_miss(tried) }
+    tried += 1
+    let op = teacher[1]
+    let needs = edge_support(tool,op[0] ++ op[1])
+    if edge_room(tool,seen,needs) {
+      return [op,[teacher[0]],false,tried,null,len(teacher) > 2]
+    }
+  }
+  if tool["early"] != true {
+    let m = mark()
+    let warm = release(m,edge_transfer(tool,seen,teachers,limit,tried))
+    if warm[0] != null { return warm }
+    let tried = warm[3]
+  }
+  if tried >= limit or edge_expired(tool) { return edge_miss(tried) }
+  let m = mark()
+  return release(m,edge_search(tool,seen,teachers,limit,tried))
 }
 
 skill edge_trial(tool,record,budget,limit,teachers,seen,samples,log) -> Any {
   let available = {"events":tool["events"],"keys":tool["keys"],"fixed":tool["fixed"]}
   let used = {}
   for key in keys(seen) { let used = put(used,key,true) }
-  let proposal = edge_propose(available,used,teachers,limit)
+  let mode = get(tool,"route","adaptive")
+  let run = edge_plan(available,used,teachers,limit,mode,tool["verified"],tool["time_us"])
+  let proposal = run[0]
+  if run[3] { let log = append(log,"Tuned search chose " ++ edge_order(run[1]) ++ " first.") }
   let plan = proposal[0]
   let sources = proposal[1]
   let adapted = proposal[2]
@@ -423,7 +435,12 @@ skill edge_trial(tool,record,budget,limit,teachers,seen,samples,log) -> Any {
   let tree = null
   let checks = []
   let status = "No complete measurement operator fits the settings and search budget."
-  if plan != null and edge_valid(plan) {
+  if run[1] == "closed" { let status = "I need an open probe available for every ordered pair." }
+  if tool["time_us"] != null {
+    let log = append(log,"Formula search took " ++ str(run[2]) ++ " microseconds with a " ++ str(tool["time_us"]//1000) ++ " ms limit.")
+  }
+  if run[4] { let status = "The search time budget expired." }
+  if plan != null {
     let log = append(log,"Charge for b after a = " ++ edge_formula(plan) ++ ".")
     let ready = true
     for key in edge_needs(tool["events"],plan[0] ++ plan[1]) {
@@ -465,6 +482,10 @@ skill edge_trial(tool,record,budget,limit,teachers,seen,samples,log) -> Any {
   let result = {"grammar":grammar,"derived":proposal[5],"adapted":adapted,"stamp":tool["stamp"],"observed":seen,"checks":checks,"tree":tree,
                 "sources":sources,"considered":teachers,
                 "round":record["round"]+1,"tried":tried,"transition":true,"status":status}
+  if run[3] { let result = put(result,"strategy",run[1]) }
+  if tool["time_us"] != null {
+    let result = put(result,"timing",{"route":run[1],"us":run[2],"tuned":run[3],"expired":run[4]})
+  }
   if tree != null and not meter_verified(tool,result) {
     let result = put(put(result,"tree",null),"status","The independent interpreter rejected this program.")
   }

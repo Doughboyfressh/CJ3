@@ -108,24 +108,30 @@ skill edge_derive(tool,seen,teachers,limit) -> Any {
   for rule in induction[0] {
     let depth = rule["depth"]
     let values = rule["start"]
-    let steps = 0
+    let chain = []
     while depth < edge_depth() {
-      if tried >= limit { return [null,tried,null] }
+      if tried >= limit or edge_expired(tool) { return [null,tried,null] }
       tried += 1
-      steps += 1
       let values = edge_advance(values,rule["delta"])
       let plan = edge_expand(rule["shape"],values)
       if plan == null { break }
       let next = edge_signature(plan)[2]
       if next <= depth { break }
-      let m = mark()
-      let ok = release(m,edge_valid(plan))
-      if not ok { break }
       let depth = next
       let needs = edge_support(tool,plan[0] ++ plan[1])
+      # Delay proof until an experiment in this chain can actually run.
+      # The common planner verifies its final step before releasing it.
       if edge_room(tool,seen,needs) {
-        return [plan,tried,{"sources":rule["sources"],"steps":steps}]
+        let ok = true
+        for earlier in chain {
+          let m = mark()
+          let valid = release(m,edge_valid(earlier))
+          if not valid or edge_expired(tool) { let ok = false break }
+        }
+        if not ok { break }
+        return [plan,tried,{"sources":rule["sources"],"steps":len(chain)+1}]
       }
+      let chain = append(chain,plan)
     }
   }
   return [null,tried,null]

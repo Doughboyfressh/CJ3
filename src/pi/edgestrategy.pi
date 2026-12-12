@@ -1,0 +1,244 @@
+# Compare two orders of the same search. A timed trial starts with the
+# available settings and verified teachers, and ends after the arithmetic
+# proof. No readings or price predictions are available to either planner.
+skill edge_time_limit() -> Any { return 100000 }
+
+skill edge_expired(tool) -> Any {
+  return tool["until"] != null and rt_usec() >= tool["until"]
+}
+
+# A long run of equal controls repeats the same nuisance charge in
+# the numerator. Use the smallest maximum run among open probes as a
+# measure of how much cancellation a short enumeration might need.
+skill edge_span(tool) -> Any {
+  let span = edge_depth()+1
+  for key in tool["keys"] {
+    let path = split(key)
+    # A usable template must instantiate on every pair, including the
+    # first two labels. Ignore isolated open challenges with no such support.
+    if path[0] != tool["events"][0] or path[len(path)-1] != tool["events"][1] { continue }
+    let word = ""
+    let prev = ""
+    let longest = 0
+    let count = 0
+    for event in path {
+      if event == tool["events"][0] { let word = word ++ "a" }
+      else if event == tool["events"][1] { let word = word ++ "b" }
+      else { let word = "" break }
+      if event != prev { let prev = event let count = 0 }
+      count += 1
+      let longest = max(longest,count)
+    }
+    if word != "" and longest < span and edge_support(tool,[word]) != null { let span = longest }
+    if span == 1 { break }
+  }
+  return span
+}
+
+skill edge_order(route) -> Any {
+  if route == "early" { return "enumeration" }
+  return "transfer"
+}
+
+skill edge_route(cut,span) -> Any {
+  if (span <= cut[0]) == cut[1] { return "early" }
+  return "transfer"
+}
+
+skill edge_plan(settings,used,teachers,limit,mode,verified,budget) -> Any {
+  let start = rt_usec()
+  let span = edge_span(settings)
+  # Every closed walk has zero net flow at every control. Its total
+  # cannot distinguish a price table from one shifted by a potential.
+  if span > edge_depth() {
+    let elapsed = rt_usec()-start
+    return [edge_miss(0),"closed",elapsed,false,budget != null and elapsed >= budget]
+  }
+  let tuned = false
+  let route = mode
+  if mode == "adaptive" {
+    let route = "transfer"
+    let policy = edge_policy(verified)
+    if policy != null {
+      let route = edge_route(policy[0],span)
+      let tuned = true
+    }
+  }
+  let settings = put(settings,"early",route == "early")
+  if budget != null { let settings = put(settings,"until",start+budget) }
+  let proposal = edge_propose(settings,used,teachers,limit)
+  let plan = proposal[0]
+  let ok = plan != null and not edge_expired(settings) and edge_valid(plan)
+  let elapsed = rt_usec()-start
+  let late = budget != null and elapsed >= budget
+  # A verifier can finish past the deadline. Drop the entire proposal
+  # before requesting any experiment, even if its proof passed.
+  if not ok or late { let proposal = edge_miss(proposal[3]) }
+  return [proposal,route,elapsed,tuned,late]
+}
+
+# A row contains the source name, span and two median proof times.
+# A failed or late proof costs the full budget and loses on coverage.
+skill edge_score(rows,cut) -> Any {
+  let misses = 0
+  let cost = 0
+  for row in rows {
+    let t = if edge_route(cut,row[1]) == "early" { row[3] } else { row[2] }
+    if t == edge_time_limit() { misses += 1 }
+    cost += t
+  }
+  return misses*(len(rows)+1)*edge_time_limit()+cost
+}
+
+# Fit a one-split classifier. Try both assignments of strategies and the
+# midpoint of each gap in observed run lengths. Include constant policies.
+skill edge_cut(rows) -> Any {
+  let spans = []
+  for row in rows {
+    if not contains(spans,row[1]) { let spans = append(spans,row[1]) }
+  }
+  let spans = sort(spans)
+  let cuts = [[0,true],[0,false]]
+  for i in range(1,len(spans)) {
+    let bound = (spans[i-1]+spans[i])//2
+    let cuts = cuts ++ [[bound,true],[bound,false]]
+  }
+  let best = null
+  let score = null
+  for cut in cuts {
+    let value = edge_score(rows,cut)
+    if score == null or value < score {
+      let best = cut
+      let score = value
+    }
+  }
+  return best
+}
+
+# Each lesson must also succeed when excluded from fitting. Require the
+# deployed split to agree with every held-out choice and beat both constant
+# orders on aggregate charged time, with two examples on either side.
+skill edge_promote(rows) -> Any {
+  if typeof(rows) != "list" or len(rows) < 4 or len(rows) > 8 { return null }
+  let names = []
+  for row in rows {
+    if typeof(row) != "list" or len(row) != 4 or typeof(row[0]) != "text" or contains(names,row[0]) { return null }
+    let names = append(names,row[0])
+    if typeof(row[1]) != "int" or row[1] < 1 or row[1] > edge_depth() { return null }
+    for t in [row[2],row[3]] {
+      if typeof(t) != "int" or t < 0 or t > edge_time_limit() { return null }
+    }
+  }
+  let cut = edge_cut(rows)
+  let early = 0
+  let total = 0
+  let base = 0
+  let alternate = 0
+  for row in rows {
+    let train = []
+    for other in rows { if other[0] != row[0] { let train = append(train,other) } }
+    let route = edge_route(edge_cut(train),row[1])
+    if route != edge_route(cut,row[1]) { return null }
+    let cost = row[2]
+    if route == "early" { early += 1 let cost = row[3] }
+    if cost >= edge_time_limit() { return null }
+    total += cost
+    base += row[2]
+    alternate += row[3]
+  }
+  if early < 2 or len(rows)-early < 2 or total >= min(base,alternate) or total*10 > min(base,alternate)*9 { return null }
+  return [cut,total,base,alternate,len(rows)]
+}
+
+# Bind each replay to its original ordered teacher list and to current
+# evidence. Exclude short histories that could not yet induce a rewrite.
+skill edge_context(verified,name) -> Any {
+  let entry = verified[name]
+  if entry == null { return null }
+  let teachers = entry[2]
+  if typeof(teachers) != "list" or len(teachers) < 3 or len(teachers) > 8 { return null }
+  let stamps = [entry[1]]
+  for teacher in teachers {
+    if typeof(teacher) != "list" or len(teacher) < 2 or typeof(teacher[0]) != "text" { return null }
+    let other = verified[teacher[0]]
+    if teacher[0] == name or other == null or other[0] != teacher { return null }
+    let stamps = append(stamps,other[1])
+  }
+  return rt_sw_sha256_hex(json_text([stamps,teachers]))
+}
+
+skill edge_policy(verified) -> Any {
+  if verified == null { return null }
+  let text = read_file(chat_data("transition_search.state"))
+  if text == null or len(text) > 32768 { return null }
+  let lines = split(text,"\n")
+  if len(lines) != 3 or lines[0] != "pi-state-1" or str(rt_sw_sha256_words(lines[2])) != lines[1] { return null }
+  let saved = checkpoint_parse(text)
+  if typeof(saved) != "map" or saved["version"] != 1 or typeof(saved["contexts"]) != "map" { return null }
+  let policy = edge_promote(saved["rows"])
+  if policy == null { return null }
+  for row in saved["rows"] {
+    let stamp = edge_context(verified,row[0])
+    if stamp == null or stamp != saved["contexts"][row[0]] { return null }
+  }
+  return policy
+}
+
+skill edge_strategy_summary(policy) -> Any {
+  let cut = policy[0]
+  return "If an open probe repeats no control more than " ++ str(cut[0]) ++ " times in a row, try "
+    ++ edge_order(edge_route(cut,1)) ++ " first. Otherwise try " ++ edge_order(edge_route(cut,edge_depth())) ++ " first.\n"
+    ++ "Across " ++ str(policy[4]) ++ " held-out searches, the selected strategies cost " ++ str(policy[1])
+    ++ " microseconds, compared with " ++ str(policy[2]) ++ " for transfer and " ++ str(policy[3]) ++ " for early enumeration."
+}
+
+skill edge_strategy_report(verified) -> Any {
+  let policy = edge_policy(verified)
+  if policy == null { return "Default transition search. Try 'Tune transition search' after more verified lessons." }
+  return edge_strategy_summary(policy)
+}
+
+skill edge_replay(settings,teachers,reverse) -> Any {
+  let seen = {}
+  for event in settings["events"] { let seen = put(seen,event,true) }
+  let times = {"transfer":[],"early":[]}
+  for i in range(0,3) {
+    let order = if reverse { ["early","transfer"] } else { ["transfer","early"] }
+    let reverse = not reverse
+    for mode in order {
+      let m = mark()
+      let run = edge_plan(settings,seen,teachers,8192,mode,null,edge_time_limit())
+      let cost = if run[0][0] == null { edge_time_limit() } else { run[2] }
+      let cost = release(m,cost)
+      let times = put(times,mode,append(times[mode],cost))
+    }
+  }
+  return [sort(times["transfer"])[1],sort(times["early"])[1]]
+}
+
+skill edge_tune(verified) -> Any {
+  let rows = []
+  let contexts = {}
+  for name in sort(keys(verified)) {
+    let stamp = edge_context(verified,name)
+    if stamp == null { continue }
+    let tool = meter_open(name)
+    if tool == null or tool["stamp"] != verified[name][1] { continue }
+    let settings = {"events":tool["events"],"keys":tool["keys"]}
+    let times = edge_replay(settings,verified[name][2],len(rows) % 2 == 1)
+    let rows = append(rows,[name,edge_span(settings)] ++ times)
+    let contexts = put(contexts,name,stamp)
+    if len(rows) == 8 { break }
+  }
+  let policy = edge_promote(rows)
+  let details = []
+  for row in rows {
+    let details = append(details,row[0] ++ " used " ++ str(row[2]) ++ " microseconds for transfer and " ++ str(row[3]) ++ " for early enumeration.")
+  }
+  let report = join(details,"\n") ++ "\n"
+  if len(rows) < 4 { return "I need four verified transition lessons studied with at least three prior procedures each." }
+  if policy == null { return report ++ "No stable improvement across held-out lessons. Search settings unchanged." }
+  let saved = {"version":1,"rows":rows,"contexts":contexts}
+  if not checkpoint_write(chat_data("transition_search.state"),saved) { return "Could not save the transition search." }
+  return report ++ "Tuned transition search. " ++ edge_strategy_summary(policy)
+}

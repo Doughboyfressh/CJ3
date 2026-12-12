@@ -27,7 +27,7 @@ candidates must pass the new task's evidence and independent verifier.
 | 4. Autonomous curiosity | Pi can complete a lesson before a question arrives. Before sleep it chooses a topic, separates competing rules or challenges a saved prediction. | One local simulated pair table per experiment, at most eight readings. No experiments run while Pi is closed. |
 | 5. Internal universe | Pi can compare several decisions under a shared budget, adapt later choices to observed results and replan after a real example. Chat also simulates changes to inputs and intermediate results. | A two-input rule, one integer state, up to six steps and 8,192 simulated model steps. Results depend on the available models and the assumed feedback from one step to the next. |
 | 6. Algorithm invention | Pi can synthesize inverses, a two-row solver, a decision program for competing rates and measurement procedures for directed transitions. It can [learn a rewrite](#learning-a-transition-grammar) that generates new measurement procedures. | The transition model, representation and tests are supplied. The two rates share a pair of features and always return the lower or always the higher value. |
-| 7. Recursive self-improvement | A solver can add a feature to its inputs or learn how to pass part of a problem to its predecessor. A verified three-rate lesson can teach the next solver to recover four competing rates. Each promotion must preserve earlier successes and improve coverage per candidate. | Each rate family can add two levels. For transitions, Pi learns changes to runs and coefficients within a fixed rule family. Admission rules and evaluators remain fixed. |
+| 7. Recursive self-improvement | A solver can add a feature to its inputs or learn how to pass part of a problem to its predecessor. A verified three-rate lesson can teach the next solver to recover four competing rates. Pi can also [choose a transition search order](#choosing-a-search-order-under-a-deadline) by timing its earlier tasks. | Each rate family can add two levels. The transition learner uses a fixed rule family and two supplied search orders. Admission rules and evaluators remain fixed. |
 | 8. Unified cognition | Chat, inventory and action planning share verified programs. Pi can learn history-dependent charges, transfer a program to another device, check the effect and resume after restart. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
 
 These are bounded engineering mechanisms. The eight research goals are not
@@ -1180,8 +1180,87 @@ The gain is in coverage at equal proposal counts. Median diagnostic
 process time at 8,192 was about 68 ms with induction and 44 ms with the
 fixed search on one Linux host. This includes rechecking teachers and
 excludes training them. The synthetic families use adjacent charges
-and regular edits. Performance under equal time budgets and transfer to
-other kinds of mathematics remain open questions.
+and regular edits. The next experiment compares search orders under a
+shared time limit.
+
+### Choosing a search order under a deadline
+
+The [native selector](src/pi/edgestrategy.pi) learns when to build a
+formula from scratch before trying learned rewrites. Try the
+[chat example](docs/chat.md#tuning-transition-search) to train it on
+the current machine. Tuning is optional. The default remains transfer
+first.
+
+Both searches reuse a matching formula immediately. Transfer then
+tries rewrites and local edits before enumerating sums. Early enumeration
+starts with sums. After at least 4,096 enumeration proposals it can pause
+between sums to try transfer once, preserving the frontier and partial
+groups. If transfer fails, enumeration resumes. All work shares the same
+8,192 proposals. Both orders check that a rewrite chain leads to usable
+settings before paying for each intermediate arithmetic proof.
+
+An open probe must start and end on different controls and work for
+every ordered pair. Closed walks balance arrivals and departures at
+each control, so they cannot isolate a single directed charge. When
+there is no usable open probe, both planners decline immediately.
+Otherwise Pi finds the longest run of identical controls in each
+eligible probe and takes the minimum. Long repetitions increase the
+coefficient of a charge that the formula may need to cancel.
+
+**Replay and admission.** Pi rechecks each saved lesson and the ordered
+list of teachers available for its original study. It takes up to eight
+eligible lessons in name order, requiring at least four with three or
+more prior procedures each. Both search orders start from the same
+settings and isolated control names. They receive no prices, meter
+callback or target formula. The exercise is to return a verified
+arithmetic identity with room for two independent checks.
+
+Pi alternates execution order and takes each median over three runs.
+A failed or late proof costs the full 100 ms. It compares constant
+orders and both assignments at each midpoint between observed run
+lengths, minimizing failures first and total charged time second.
+It refits with each task omitted. Every held-out choice must agree
+with the final rule and succeed. Each branch needs two examples.
+The selections together must save at least 10% against each constant
+order on replay. Saved timing evidence is bound to the lesson and
+teacher tables and teacher programs. A missing or invalid source
+restores the default. Checkpoints include the timing record.
+
+**Evaluation.** The [independent driver](tools/benchmark_strategy.py)
+creates new targets after tuning, varies prices and extra closed walks,
+randomizes method order and checks the frozen training profile. The
+sweep covers all 36 one-switch patterns of lengths two to nine, three
+alternating patterns and four closed controls, twice each. Every method
+gets the same target, teachers, twelve readings and formula deadline.
+Success requires all four directed charges and both fresh checks.
+
+```sh
+python3 tools/benchmark_strategy.py out/chat out/procedurecheck --sweep --rounds 2 --seed 1836914662
+```
+
+| Limit | Order | Exact tables / 86 | Late | Other declines | Mean search | Mean process |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 50 ms | Transfer | 64 | 3 | 19 | 18.20 ms | 109.03 ms |
+| 50 ms | Early enumeration | 63 | 3 | 20 | 16.01 ms | 105.29 ms |
+| 50 ms | Tuned | 66 | 1 | 19 | 17.20 ms | 107.90 ms |
+| 100 ms | Transfer | 66 | 0 | 20 | 18.81 ms | 113.49 ms |
+| 100 ms | Early enumeration | 66 | 0 | 20 | 15.09 ms | 103.72 ms |
+| 100 ms | Tuned | 66 | 0 | 20 | 16.75 ms | 105.13 ms |
+
+In this Linux run, seven initial studies and tuning took 866 ms.
+The four replay choices cost 46.3 ms in total versus 59.2 and 67.8 ms
+for the fixed orders. Replay costs exclude fitting and loading the
+selector. The new target timer includes loading and checking the
+selector, search and arithmetic proof. It uses the native performance
+counter and discards late results even when a check runs past the
+deadline. Process time also includes startup, rechecking teachers,
+acquiring readings and verifying the fitted table.
+
+No method returned an incorrect table. The tuned order recovered two
+more tables than transfer at 50 ms. Early enumeration had the lowest
+mean time at both limits. The margin in coverage is small, timings
+vary with host load, and the cases share the adjacent-charge model.
+The replay threshold provides no guarantee of a speedup on new tasks.
 
 ## Verified memory across restart
 
@@ -1236,8 +1315,8 @@ verified-memory tests and the newly added nightly driver-rebuild check.
 
 ## Next research gates
 
-1. Generate changes to the learning scaffold itself, with broader operator
-   and task families and equal measured instruction or time budgets.
+1. Learn when the cost of selecting a search order pays off. Compare
+   across machines, independent task families and full study deadlines.
 2. Evaluate further generations on independent domains and extend rollback
    across all affected host and Softwell state.
 3. Test measurement operators beyond adjacent controls and transfer to non-sequential problems.

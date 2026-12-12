@@ -345,6 +345,114 @@ class CostResearch(unittest.TestCase):
         # Alpha, gamma and the copy would otherwise form a new 3,5,7 progression.
         self.assertIn("No active transition rewrite", self.chat("Transition grammar"))
 
+    def timed(self, device, mode, us):
+        result = subprocess.run([CHECK, "strategy", device, mode, str(us)], text=True,
+                                cwd=self.root, capture_output=True, timeout=60, check=True)
+        return json.loads(result.stdout)
+
+    def test_search_preference_must_generalize_and_protect_coverage(self):
+        gate = json.loads(subprocess.check_output([CHECK, "strategy-gate"], text=True, cwd=self.root))
+        self.assertEqual(gate["forward"], [[4, True], 40, 220, 220, 4])
+        self.assertEqual(gate["reverse"], [[4, False], 40, 220, 220, 4])
+        for reason in ("tie", "small", "timeout", "unstable", "duplicate"):
+            self.assertIsNone(gate[reason], reason)
+        self.assertIn("four verified transition lessons", self.chat("Tune transition search"))
+        self.assertFalse((self.profile/"transition_search.state").exists())
+
+    def test_deadlines_reject_late_proofs_before_using_the_meter(self):
+        self.lessons()
+        for mode in ("early", "transfer", "adaptive"):
+            short = self.timed("weaver", mode, 1)
+            record = short["record"]
+            self.assertTrue(record["timing"]["expired"])
+            self.assertGreaterEqual(record["timing"]["us"], 1)
+            self.assertIsNone(record["tree"])
+            self.assertEqual(record["checks"], [])
+            self.assertEqual([s[0] for s in short["samples"]], ["warp", "weft"])
+            result = self.timed("weaver", mode, 1000000)
+            record = result["record"]
+            self.assertFalse(record["timing"]["expired"])
+            self.assertLess(record["timing"]["us"], 1000000)
+            self.assertLessEqual(record["tried"], 8192)
+            self.assertEqual(record["tree"][2]["warp weft"], 11)
+            self.assertEqual(record["checks"], [s[0] for s in result["samples"][-2:]])
+        self.assertFalse((self.profile/"cost_weaver.state").exists())
+        for value in ("0 ms", "1001 ms", "5", "five ms", "5 s"):
+            self.assertIn("1 to 1000 ms", self.chat("Study transitions for weaver | "+value))
+        self.assertFalse((self.profile/"cost_weaver.state").exists())
+        r = self.chat("Study transitions for weaver | 1000 ms")
+        self.assertIn("Formula search took", r)
+        self.assertIn("two fresh challenges", r)
+
+    def test_tuning_replays_only_prior_teachers_and_changes_no_measurements(self):
+        self.lessons()
+        self.chat(*["Study transitions for "+name for name in ("spinner", "weaver", "roller", "polisher")])
+        def readings():
+            return {p.name: p.read_bytes() for p in self.profile.glob("cost_*.state")}
+        before = readings()
+        self.assertEqual(len(before), 7)
+        policy = self.profile/"transition_search.state"
+        self.chat("Imagine: Tune transition search")
+        self.assertFalse(policy.exists())
+        r = self.chat("Tune transition search")
+        self.assertEqual(readings(), before)
+        for name in ("spinner", "weaver", "roller", "polisher"):
+            self.assertIn(name+" used ", r)
+        self.assertNotIn("loom used ", r)
+        self.assertNotIn("lathe used ", r)
+        # A slow or busy runner can legitimately reject a timing trial.
+        # The deterministic test above exercises both promotion directions.
+        if "Tuned transition search." in r:
+            saved = policy.read_bytes()
+            self.assertIn("4 held-out searches", self.chat("Transition search"))
+            run = self.timed("lathe", "adaptive", 1000000)
+            self.assertTrue(run["record"]["timing"]["tuned"])
+            self.assertEqual(run["record"]["tree"][2]["cut face"], 8)
+            self.assertEqual(policy.read_bytes(), saved)
+            policy.write_bytes(saved[:-1])
+            self.assertIn("Default transition search", self.chat("Transition search"))
+            policy.write_bytes(saved)
+        else:
+            self.assertIn("No stable improvement", r)
+            self.assertFalse(policy.exists())
+        self.assertEqual(readings(), before)
+        r = self.chat("Study transitions for lathe", "Imagine: Predict cost for lathe | face cut face")
+        self.assertEqual("Tuned search chose" in r, policy.exists())
+        self.assertIn("Estimated cost 36 minutes", r)
+        (self.profile/"cost_loom.state").unlink()
+        self.assertIn("Default transition search", self.chat("Transition search"))
+        self.assertIn("Estimated cost 36 minutes", self.chat("Imagine: Predict cost for lathe | face cut face"))
+
+    def test_open_probe_must_work_for_all_pairs(self):
+        device = self.tables/"roller.jobs"
+        # Keep one open setting, removing its reverse.
+        rows = [r for r in device.read_text().splitlines() if not r.endswith(" trim roll") or len(r.split()) != 3]
+        device.write_text("\n".join(rows)+"\n")
+        r = self.timed("roller", "adaptive", 1000000)
+        self.assertEqual(r["record"]["tried"], 0)
+        self.assertIsNone(r["record"]["tree"])
+        self.assertEqual(len(r["samples"]), 2)
+        self.assertIn("open probe", r["record"]["status"])
+
+    def test_early_enumeration_resumes_the_same_tier_if_transfer_fails(self):
+        self.lessons()
+        # Change the lathe's four-step masks to aaabbbb. Its first complete
+        # tier falls after the transfer interruption, within the full cap.
+        rows = (self.tables/"lathe.jobs").read_text().splitlines()
+        rows[3:7] = ["51 cut cut cut cut cut cut cut", "65 cut cut cut face face face face",
+                     "66 face face face cut cut cut cut", "83 face face face face face face face"]
+        (self.tables/"mill.jobs").write_text("\n".join(rows)+"\n")
+        early = self.timed("mill", "early", 1000000)
+        transfer = self.timed("mill", "transfer", 1000000)
+        record = early["record"]
+        self.assertGreater(record["tried"], 4096)
+        self.assertLessEqual(record["tried"], 8192)
+        self.assertEqual(record["sources"], [])
+        self.assertEqual(record["tree"][2], {"cut cut": 6, "cut face": 8, "face cut": 5, "face face": 10})
+        self.assertEqual(record["tried"], transfer["record"]["tried"])
+        self.assertEqual(record["tree"], transfer["record"]["tree"])
+        self.assertEqual(early["samples"], transfer["samples"])
+
     def test_dense_settings_need_the_prior_operator_at_the_full_budget(self):
         rows = ["minutes warm bake", "7 warm", "13 bake"]
         for path in product((0, 1), repeat=5):

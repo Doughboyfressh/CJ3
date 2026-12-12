@@ -28,6 +28,48 @@ skill grid_math_width(rows) -> Any {
   return width
 }
 
+# A translation is applied once around the entire path. The body inside
+# it still has exactly one leaf per measured input and no free constants.
+skill grid_centered(t) -> Any {
+  return typeof(t) == "list" and len(t) == 3 and t[0] == "center"
+}
+
+skill grid_center_valid(k) -> Any {
+  return typeof(k) == "int" and k != 0 and k >= 0-1000000 and k <= 1000000
+}
+
+# A rectangle with a common origin k has equal opposite products after
+# translation. Expanding cancels k*k and leaves a linear equation for k.
+# Raw values are at most 10^6 so each product here is at most 10^12.
+# Use only the fitting rectangles. Reversing or relabelling one cannot
+# supply independent evidence, and a backtrack supplies no constraint.
+skill grid_center_fit(rows) -> Any {
+  if grid_math_width(rows) != 3 { return null }
+  let k = null
+  let first = null
+  let distinct = false
+  let smallest = 1000000
+  for row in rows {
+    let xs = row[0]
+    let y = row[1]
+    let cells = sort(append(xs,y))
+    let smallest = min(smallest,cells[0])
+    let delta = xs[0]+xs[2]-xs[1]-y
+    let cross = xs[0]*xs[2]-xs[1]*y
+    if delta == 0 {
+      if cross != 0 { return null }
+      continue
+    }
+    if cross % delta != 0 { return null }
+    let candidate = cross // delta
+    if not grid_center_valid(candidate) or (k != null and k != candidate) { return null }
+    let k = candidate
+    if first == null { let first = cells }
+    else if cells != first { let distinct = true }
+  }
+  return if distinct and k < smallest { k } else { null }
+}
+
 # Check saved trees before either evaluator indexes an input. A path with
 # n leaves can have at most n-1 operators above any one of those leaves.
 skill grid_math_slots(t,n,depth) -> Any {
@@ -46,6 +88,10 @@ skill grid_math_slots(t,n,depth) -> Any {
 
 skill grid_math_shape(body,n) -> Any {
   if n == null or n < 1 or n > 9 { return false }
+  if grid_centered(body) {
+    if not grid_center_valid(body[1]) { return false }
+    let body = body[2]
+  }
   let slots = grid_math_slots(body,n,0)
   return slots != null and len(slots) == n and sort(slots) == range(0,n)
 }
@@ -55,6 +101,17 @@ skill grid_math_shape(body,n) -> Any {
 skill grid_math_eval(t,xs) -> Any {
   let op = t[0]
   if op == "v" { return xs[t[1]] }
+  if op == "center" {
+    let k = t[1]
+    let shifted = []
+    for x in xs {
+      if x <= k { return null }
+      let shifted = append(shifted,x-k)
+    }
+    let y = grid_math_eval(t[2],shifted)
+    if y == null or y <= 0 or big(y+k) { return null }
+    return y+k
+  }
   let a = grid_math_eval(t[1],xs)
   if a == null { return null }
   let b = grid_math_eval(t[2],xs)
@@ -77,9 +134,19 @@ skill grid_calc(body,xs) -> Any {
   return if grid_math_count(y) { y } else { null }
 }
 
+skill grid_math_code(t,k) -> Any {
+  if t[0] == "v" {
+    let x = O("nth",[V("x"),Q(t[1])])
+    return if k == null { x } else { O("-",[x,Q(k)]) }
+  }
+  return O(t[0],[grid_math_code(t[1],k),grid_math_code(t[2],k)])
+}
+
+# The interpreted proof takes raw measurements. Compile the translations
+# into the program so it checks the origin independently of native shifts.
 skill grid_math_mind(t) -> Any {
-  if t[0] == "v" { return O("nth",[V("x"),Q(t[1])]) }
-  return O(t[0],[grid_math_mind(t[1]),grid_math_mind(t[2])])
+  if grid_centered(t) { return O("+",[grid_math_code(t[2],t[1]),Q(t[1])]) }
+  return grid_math_code(t,null)
 }
 
 # Mind's integer division can discard a remainder. Demand the exact
@@ -101,6 +168,14 @@ skill grid_prove(body,rows) -> Any {
 
 skill grid_math_render(t,names) -> Any {
   if t[0] == "v" { return names[t[1]] }
+  if grid_centered(t) {
+    let shift = if t[1] > 0 { " - " } else { " + " }
+    let undo = if t[1] > 0 { " + " } else { " - " }
+    let k = str(abs(t[1]))
+    let shifted = []
+    for name in names { let shifted = append(shifted,"(" ++ name ++ shift ++ k ++ ")") }
+    return "(" ++ grid_math_render(t[2],shifted) ++ undo ++ k ++ ")"
+  }
   return "(" ++ grid_math_render(t[1],names) ++ " " ++ t[0] ++ " " ++ grid_math_render(t[2],names) ++ ")"
 }
 
@@ -124,6 +199,8 @@ skill grid_math_fraction(t,xs) -> Any {
 }
 
 skill grid_math_reduced(body,xs) -> Any {
+  # Identity probes operate on the untranslated grammar only.
+  if grid_centered(body) { return null }
   let q = grid_math_fraction(body,xs)
   if q == null { return null }
   let g = gcd_of(q[0],q[1])
@@ -151,7 +228,7 @@ skill grid_math_fit(body,rows) -> Any {
 # Exhaust both binary tree shapes for every permutation and operator pair.
 # Try inner division last so a broader exact expression such as (a*b)//c
 # wins over (a//c)*b when both explain all the observations.
-skill grid_induce(rows,limit) -> Any {
+skill grid_math_search(rows,limit,k) -> Any {
   if typeof(limit) != "int" or limit <= 0 or grid_math_width(rows) != 3 { return [[],0] }
   let tried = 0
   let bodies = []
@@ -160,12 +237,15 @@ skill grid_induce(rows,limit) -> Any {
   for inner in ops { for outer in ops { for p in grid_permutations() {
     let pair = [inner,["v",p[0]],["v",p[1]]]
     let single = ["v",p[2]]
-    for body in [[outer,pair,single],[outer,single,pair]] {
+    for inner_body in [[outer,pair,single],[outer,single,pair]] {
       if tried >= limit { return [[],tried] }
       tried += 1
+      let body = if k == null { inner_body } else { ["center",k,inner_body] }
       if not grid_math_fit(body,rows) { continue }
       let m = mark()
-      let key = release(m,grid_math_key(body))
+      # A shared translation is invertible. Test identity on the original
+      # inner grammar, avoiding large products or singular shifted probes.
+      let key = release(m,grid_math_key(inner_body))
       if contains(keys_seen,key) { continue }
       let keys_seen = append(keys_seen,key)
       let bodies = append(bodies,body)
@@ -179,4 +259,14 @@ skill grid_induce(rows,limit) -> Any {
     }
   }
   return [bodies,tried]
+}
+
+skill grid_induce(rows,limit) -> Any {
+  return grid_math_search(rows,limit,null)
+}
+
+skill grid_center_induce(rows,limit) -> Any {
+  let k = grid_center_fit(rows)
+  if k == null { return [[],0] }
+  return grid_math_search(rows,limit,k)
 }

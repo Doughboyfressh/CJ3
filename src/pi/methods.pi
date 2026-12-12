@@ -1,4 +1,5 @@
 import "rotas.pi"
+import "rotagoal.pi"
 
 # The two adapters assign roles and units. Only the observed bipartite
 # structure and readings enter synthesis and selection.
@@ -33,7 +34,7 @@ skill method_describe(record,history) -> Any {
 # Choose a curriculum by prerequisites. A long exercise that the current
 # program cannot express is a reason to synthesize a reduction. No query
 # names, target prices or expected answers are passed to this loop.
-skill method_propose(ids,history) -> Any {
+skill method_propose(ids,history,automatic) -> Any {
   let roots = []
   let steps = []
   for id in ids {
@@ -47,6 +48,7 @@ skill method_propose(ids,history) -> Any {
   for tool in roots ++ steps {
     let m = mark()
     let result = release(m,grid_propose(tool,history,8192))
+    if automatic and len(result) == 3 and result[2] == "duplicate" { continue }
     if result[0] == null { return [null,tool["id"] ++ " failed. " ++ result[1]] }
     let history = append(history,result[0])
   }
@@ -102,7 +104,7 @@ skill method_compare(history,start,tests) -> Any {
 # cannot silently become evidence for the previous result.
 skill method_targets(experiment) -> Any {
   let refs = experiment["tests"]
-  if typeof(refs) != "list" or len(refs) < 1 or len(refs) > 4 { return null }
+  if typeof(refs) != "list" or len(refs) < 1 or len(refs) > 6 { return null }
   let tests = []
   for ref in refs {
     if typeof(ref) != "list" or len(ref) != 2 { return null }
@@ -141,7 +143,62 @@ skill method_recheck(history,experiments,latest) -> Any {
   return notes
 }
 
-skill method_research(text,history,experiments) -> Any {
+# Rank by independent cycles, with the sorted file name breaking ties.
+# The target cannot teach its own solution. Even a renamed copy with the
+# same settings is excluded without inspecting any values.
+skill method_rank(group,id,count) -> Any {
+  let i = 0
+  while i < len(group) and group[i][1] >= count { i += 1 }
+  return slice(group,0,i) ++ [[id,count]] ++ slice(group,i,len(group))
+}
+
+skill method_pool(seen,exclude) -> Any {
+  let roots = []
+  let steps = []
+  let tests = []
+  let shapes = []
+  for id in seen {
+    let prior = method_open(id)
+    if prior != null { let shapes = append(shapes,prior["settings"]) }
+  }
+  let scanned = 0
+  for tool in grid_inventory() {
+    let id = tool["id"]
+    let settings = tool["settings"]
+    if contains(seen,id) or (exclude != null and (exclude["id"] == id or exclude["settings"] == settings)) { continue }
+    if contains(shapes,settings) { continue }
+    if scanned >= 32 { break }
+    let scanned = scanned+1
+    let shapes = append(shapes,settings)
+    let m = mark()
+    let plan = grid_training_design(settings)
+    let study = grid_study_design(settings)
+    let shape = release(m,[if plan == null { 0 } else { plan[3] },
+        if plan != null { len(plan[1])+len(plan[2]) } else if study != null { len(study[2]) } else { 0 }])
+    if shape[0] == 3 { let roots = method_rank(roots,id,shape[1]) }
+    else if shape[0] > 3 { let steps = method_rank(steps,id,shape[1]) }
+    else if shape[1] > 0 { let tests = method_rank(tests,id,shape[1]) }
+  }
+  # Sparse check-only tables supply natural holdouts. When every table
+  # could teach, reserve the smaller tables before fitting anything.
+  let lessons = []
+  for group in [roots,steps] {
+    let keep = min(3,len(group))
+    if len(tests) == 0 and len(group) > 1 { let keep = min(3,(len(group)+1)//2) }
+    for i in range(0,len(group)) {
+      if i < keep { let lessons = append(lessons,group[i][0]) }
+      else { let tests = append(tests,group[i]) }
+    }
+  }
+  let targets = []
+  for item in tests {
+    if len(targets) >= 6 { break }
+    let targets = append(targets,item[0])
+  }
+  return [lessons,targets]
+}
+
+skill method_research(text,history,experiments,exclude) -> Any {
   let seen = []
   for entry in history { let seen = append(seen,method_id(entry)) }
   for entry in experiments {
@@ -152,31 +209,26 @@ skill method_research(text,history,experiments) -> Any {
   let lessons = []
   let targets = []
   if text == null {
-    # Automatic mode partitions the local pool by structure, before
-    # requesting any reading. Never repurpose an existing check as a lesson.
-    for tool in grid_inventory() {
-      let id = tool["id"]
-      if contains(seen,id) { continue }
-      let settings = tool["settings"]
-      if grid_training_design(settings) != null { let lessons = append(lessons,id) }
-      else if grid_study_design(settings) != null { let targets = append(targets,id) }
-      if len(lessons) > 4 or len(targets) > 4 { break }
-    }
+    let pool = method_pool(seen,exclude)
+    let lessons = pool[0]
+    let targets = pool[1]
     if len(lessons) == 0 { return "No new teaching problems. Search unchanged." }
+    if len(targets) == 0 { return "I need an independent test table. Search unchanged." }
   } else {
     let parts = split(text,"|")
     if len(parts) == 2 { let lessons = split(parts[0]) let targets = split(parts[1]) }
   }
-  if len(lessons) < 1 or len(lessons) > 4 or len(targets) < 1 or len(targets) > 4 {
-    return "Use 'Research methods from LESSONS | TESTS' with one to four instrument IDs on each side."
+  if len(lessons) < 1 or len(lessons) > 6 or len(targets) < 1 or len(targets) > 6 {
+    return "Use 'Research methods from LESSONS | TESTS' with one to six instrument IDs on each side."
   }
   for id in lessons ++ targets {
     if contains(seen,id) { return "I need separate new lessons and tests. Search unchanged." }
     let seen = append(seen,id)
   }
-  let result = method_propose(lessons,history)
+  let result = method_propose(lessons,history,text == null)
   if result[0] == null { return "I cannot promote this experiment. " ++ result[1] ++ " Search unchanged." }
   let next = result[0]
+  if next == history { return "No new method. Search unchanged." }
   let tests = []
   let refs = []
   for id in targets {
@@ -207,7 +259,8 @@ skill method_status(history,experiments) -> Any {
   if len(history) == 0 { return "No learned table methods." }
   let rules = len(grid_available(history))
   let count = if len(history) == 1 { "one method." } else { str(len(history)) ++ " methods." }
-  let lines = ["I retained " ++ count ++ if rules == 1 { " One rule is active." } else { " Two rules are active." }]
+  let summary = if rules == 1 { " One rule is active." } else if rules == 2 { " Two rules are active." } else { " Three rules are active." }
+  let lines = ["I retained " ++ count ++ summary]
   for entry in history { let lines = append(lines,method_describe(entry,history)) }
   let tests = method_recheck(history,experiments,history)
   if tests == null { return join(lines,"\n") ++ "\nI cannot verify earlier transfer tests against their current sources." }
@@ -218,16 +271,29 @@ skill method_turn(st,text) -> Any {
   let research = "research methods from "
   let study = "study rota "
   let ask = "schedule rota "
+  let solve = "solve rota "
+  let active = slice(text,0,len(solve)) == solve or text == "resume rota" or text == "cancel rota"
   let testing = slice(text,0,len(study)) == study
   let query = slice(text,0,len(ask)) == ask
   let training = text == "research methods" or slice(text,0,len(research)) == research
-  if not query and not testing and not training and text != "method status" { return null }
+  if not active and not query and not testing and not training and text != "method status" { return null }
   let st = put(put(put(st,"number_reason",null),"argument_reason",null),"evidence_reason",null)
   let saved = grid_records()
   if saved == null { return ["I cannot verify the saved methods.",st,false] }
   let history = grid_checked(saved)
-  if query {
-    let result = rota_schedule(slice(text,len(ask),len(text)),history)
+  if active or query {
+    let task = slice(text,if query { len(ask) } else { len(solve) },len(text))
+    if query {
+      let result = rota_schedule(task,history)
+      # A fresh request can trigger curiosity. Existing studies stay
+      # read-only, in particular after an explicit rollback or refusal.
+      if result[1] != null or read_at(grid_search_path(),0,1) != null or cog_load()["curiosity"] == false {
+        return [result[0],put(st,"number_reason",result[1]),false]
+      }
+    }
+    if saved != history { return ["I cannot verify the saved methods. Restore the source or roll back.",st,false] }
+    if chat_checkpoint_busy(st) { return ["I cannot start rota research while a background job is running.",st,false] }
+    let result = method_goal(text,task,history)
     return [result[0],put(st,"number_reason",result[1]),false]
   }
   if testing {
@@ -240,7 +306,7 @@ skill method_turn(st,text) -> Any {
   if experiments == null { return ["I cannot verify the saved experiments.",st,false] }
   if training {
     let request = if text == "research methods" { null } else { slice(text,len(research),len(text)) }
-    return [method_research(request,history,experiments),st,false]
+    return [method_research(request,history,experiments,null),st,false]
   }
   return [method_status(history,experiments),st,false]
 }

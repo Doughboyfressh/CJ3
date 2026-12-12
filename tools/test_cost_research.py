@@ -556,6 +556,25 @@ class CostResearch(unittest.TestCase):
         self.assertIn("withdrew", r)
         self.assertIsNone(self.search("dryer", "transfer", 128)["formula"])
 
+    def test_consistent_rescaled_model_must_still_match_the_source(self):
+        self.chat("Study costs for loom")
+        query = "Imagine: Predict cost for loom | spin weave"
+        self.assertIn("29", self.chat(query))
+        state = self.profile/"cost_loom.state"
+        header, _, payload = state.read_text().splitlines()
+        data = json.loads(payload)
+        fields = {bytes(k[1]): v for k, v in data[1]}
+        # Double both the observations and transition prices. The formula,
+        # all internal checks and the checksum still agree with each other.
+        for table in (fields[b"observed"], fields[b"tree"][1][2]):
+            for _, value in table[1]:
+                value[1] *= 2
+        payload = json.dumps(data, separators=(",", ":"))
+        digest = list(struct.unpack(">8I", hashlib.sha256(payload.encode()).digest()))
+        state.write_bytes(f"{header}\n{digest}\n{payload}".encode())
+        self.assertIn("could not verify", self.chat(query))
+        self.assertIsNone(self.search("dryer", "transfer", 128)["formula"])
+
     def test_replay_checks_the_operator_even_when_an_altered_leaf_has_the_same_price(self):
         self.chat("Study costs for loom")
         state = self.profile/"cost_loom.state"

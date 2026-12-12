@@ -1,0 +1,36 @@
+# Test the ordinary improvement gates without constructing the final set.
+import "../../src/pi/judge.pi"
+
+skill main() -> Any {
+  let baseline = {"score": [1,100,1], "tasks": {"A":true}, "practice": {"P":true}}
+  let trade = {"score": [2,80,1], "tasks": {"B":true,"C":true}, "practice": {"P":true}}
+  if not judge_beats(trade["score"],baseline["score"]) { do fail("control must beat the aggregate score") }
+  if judge_improves(trade,baseline) or judge_retains(trade,baseline) { do fail("lost task A") }
+  let more = put(trade,"tasks",{"A":true,"B":true})
+  if not judge_improves(more,baseline) or not judge_retains(more,baseline) { do fail("rejected retained gain") }
+  let forgot = put(more,"practice",{"Q":true})
+  if judge_improves(forgot,baseline) or judge_retains(forgot,baseline) { do fail("lost practice P") }
+  if judge_improves(baseline,baseline) or not judge_retains(baseline,baseline) { do fail("unchanged final score") }
+  if not judge_improves(put(baseline,"score",[1,90,1]),baseline) { do fail("missed effort gain") }
+  if judge_improves(put(baseline,"score",[1,91,1]),baseline) { do fail("accepted small effort gain") }
+
+  # This cube passes ordinary inputs, but clips values above seven and
+  # therefore fails the additional practice checks used at restoration.
+  let square = ["op","*",[["v","n"],["v","n"]]]
+  let clipped = ["op","*",[square,["op","min",[["v","n"],["q",7]]]]]
+  let life = {"lib":[], "pre":prelude(),
+    "episodes":{"x^2":square,"x^3":clipped,"dream:x":square,"unknown":square},
+    "taskdom":{"x^2":"numbers","x^3":"numbers","dream:x":"numbers","unknown":"numbers"}}
+  let examples = examples_of(fn(x) => x*x*x,train_inputs("numbers") ++ held_inputs("numbers"))
+  if not verify(clipped,examples,[],life["pre"]) { do fail("invalid practice control") }
+  if judge_practice(life,default_genome()) != {"numbers:x^2":true} { do fail("unverified practice credit") }
+
+  # Use the same label twice. These are distinct evaluation slots.
+  let g = genome_of("days 1\nattempts 1\ncap 40\nmaxsize 4\ndreams 0\nnightwords 0")
+  let tasks = [["numbers",["repeat",fn(x) => x]],["numbers",["repeat",fn(x) => x*x]]]
+  let aggregate = evaluate(g,tasks)
+  let detailed = judge_evidence(g,tasks)
+  if len(aggregate) != 4 or detailed["score"] != aggregate { do fail("aggregate interface changed") }
+  if len(keys(detailed["tasks"])) != 2 or len(keys(detailed["practice"])) != 1 { do fail("incomplete task identities") }
+  return "improvecheck PASS"
+}

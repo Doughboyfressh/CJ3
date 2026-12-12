@@ -21,6 +21,7 @@
 # judge_verdict gate (replay_compare, R2), never a scalar.
 import "mindcore.pi"
 import "judge.pi"
+import "deployment.pi"
 
 # ---- trace reading -----------------------------------------------------------
 # A trace file is one JSON record per line. A bad line is skipped, never
@@ -269,7 +270,7 @@ skill replay_evaluate(fin, g, memo) -> Any {
     let cost = val["effort"]
   }
   let score = [val["solved"], fin["work"] + val["effort"], learned_count(fin)]
-  return {"score": score, "tasks": val["tasks"], "memo": memo, "hit": hit, "valcost": cost}
+  return {"score": score, "tasks": val["tasks"], "practice": judge_practice(fin,g), "memo": memo, "hit": hit, "valcost": cost}
 }
 
 # ---- policy key (R2) ------------------------------------------------------------
@@ -421,14 +422,19 @@ skill replay_compare(rep, base) -> Any {
   return judge_verdict(rep, base)
 }
 
-# A higher total can hide a lost task. Every baseline validation solve must
-# survive in addition to passing the aggregate selection rule.
+# The replay diagnostic counts raw episodes so it can be checked against
+# the recorded diary. For deployment, count only verified practice solves.
+skill replay_selection_score(result) -> Any {
+  let raw = result["score"]
+  if result["practice"] == null { return raw }
+  return [raw[0],raw[1],len(keys(result["practice"]))]
+}
+
+# A higher total can hide a lost practice or validation task.
 skill replay_eligible(candidate, baseline) -> Any {
-  if replay_compare(candidate["score"], baseline["score"]) == "no" { return false }
-  for name in keys(baseline["tasks"]) {
-    if candidate["tasks"][name] != true { return false }
-  }
-  return true
+  if baseline["practice"] != null and not judge_covers(candidate["practice"],baseline["practice"]) { return false }
+  if replay_compare(replay_selection_score(candidate), replay_selection_score(baseline)) == "no" { return false }
+  return judge_covers(candidate["tasks"],baseline["tasks"])
 }
 
 # ---- candidate generation (R2) -------------------------------------------------
@@ -710,6 +716,10 @@ skill replay_ordered(deployed) -> Any {
 # trace only (see the header note). Returns the log; the log's "replay:" and
 # "deployed:" lines are the ones job_summary keeps for pi_report.txt.
 skill replay_dream(pool, deployed) -> Any {
+  let ticket = deployment_snapshot()
+  let blocked = deployment_blocked(ticket)
+  if blocked != null { return "replay: " ++ blocked }
+  if genome_text(ticket["base"]) != genome_text(deployed) { return "replay: the proposed baseline differs from the active genome. Search cancelled." }
   let t0 = ticks()
   if pool == null or len(pool) == 0 { return "replay: no traces in the pool; nothing to dream on\nreplay: no winner; deployed policy stands\n" }
   let trace = pool[0]
@@ -718,7 +728,7 @@ skill replay_dream(pool, deployed) -> Any {
   let rb = replay_life(trace, deployed)
   if rb[0] == null { return "replay: baseline walk failed at " ++ str(rb[5]) ++ "\nreplay: no winner; deployed policy stands\n" }
   let baseline = replay_evaluate(rb[1], deployed, {})
-  let base_sc = baseline["score"]
+  let base_sc = replay_selection_score(baseline)
   let hits = rb[3]
   let misses = rb[4]
   let cost = base_sc[1]
@@ -744,7 +754,7 @@ skill replay_dream(pool, deployed) -> Any {
     let evaluated = evaluated + 1
     let candidate = replay_evaluate(r[1], c[0], valmemo)
     let valmemo = candidate["memo"]
-    let sc = candidate["score"]
+    let sc = replay_selection_score(candidate)
     let cost = cost + r[1]["work"] + candidate["valcost"]
     if replay_eligible(candidate, baseline) {
       # a winner: keep the best by (solved, learned, -effort); ties keep the
@@ -766,25 +776,10 @@ skill replay_dream(pool, deployed) -> Any {
     let log = log ++ "replay: no winner; deployed policy stands (validation " ++ str(base_sc[0]) ++ "/28, learned " ++ str(base_sc[2]) ++ ")\n"
     return log
   }
-  # deploy: the previous champion is kept as pi.genome.prev (one backup;
-  # an automatic deployment without a revert path is a risk the design
-  # will not take). The winner's genome is written byte-identical to its
-  # genome_text. A deploy record (pi_deploy.txt) names the winner and the
-  # previous champion (canonical JSON) so the next frontier single run can
-  # judge the deployment on locked and revert it if it regressed (the
-  # frontier rule, acceptance condition 7).
-  let prev = genome_text(deployed)
-  let wintext = genome_text(best)
-  let ok = true
-  if write_file(chat_data("pi.genome.prev"), prev) == null { let ok = false }
-  if write_file(chat_data("pi.genome"), wintext) == null { let ok = false }
-  if write_file(chat_data("pi_deploy.txt"), json_text({"winner": json_canon(best), "prev": json_canon(deployed)})) == null { let ok = false }
-  if ok {
-    let eff = 0
-    if base_sc[1] > 0 { let eff = (base_sc[1] - best_sc[1]) * 100 // base_sc[1] }
-    let log = log ++ "replay: winner " ++ best_desc ++ " (validation " ++ str(best_sc[0]) ++ "/28 vs " ++ str(base_sc[0]) ++ "/28, learned " ++ str(best_sc[2]) ++ " vs " ++ str(base_sc[2]) ++ ", effort " ++ str(eff) ++ "%)\n"
-    let log = log ++ "deployed: pi.genome (prev saved as pi.genome.prev)\n"
-    return log
-  }
-  return log ++ "replay: winner " ++ best_desc ++ " found but deployment failed (could not write pi.genome); deployed policy stands\n"
+  let issue = deployment_publish(ticket,best)
+  if issue != null { return log ++ "replay: " ++ issue ++ "\n" }
+  let eff = 0
+  if base_sc[1] > 0 { let eff = (base_sc[1] - best_sc[1]) * 100 // base_sc[1] }
+  let log = log ++ "replay: winner " ++ best_desc ++ " (validation " ++ str(best_sc[0]) ++ "/28 vs " ++ str(base_sc[0]) ++ "/28, learned " ++ str(best_sc[2]) ++ " vs " ++ str(base_sc[2]) ++ ", effort " ++ str(eff) ++ "%)\n"
+  return log ++ "deployed: pi.genome (prev saved as pi.genome.prev). Awaiting frontier verdict.\n"
 }

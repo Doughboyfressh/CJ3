@@ -1,0 +1,131 @@
+# A request serves as a goal, never as a lesson or a promotion test.
+# All work is synchronous and bounded. Resume from the saved request
+# and its source identity after adding new evidence.
+skill rota_pending_path() -> Any { return chat_data("rota_request.state") }
+
+skill rota_pending() -> Any {
+  let path = rota_pending_path()
+  if read_at(path,0,1) == null { return {} }
+  let saved = grid_read_state(path)
+  if saved == null or typeof(saved["task"]) != "text" or len(saved["task"]) > 512 or typeof(saved["stamp"]) != "text" {
+    return null
+  }
+  return saved
+}
+
+# Reuse verified cost programs. Otherwise try up to three directed
+# experiments per worker, reading at most 12 settings per round.
+skill rota_prepare_setup(request) -> Any {
+  if request["setup"] == null { return null }
+  let meters = []
+  for worker in request["workers"] {
+    let opened = rota_setup(request,worker)
+    if opened[0] == null { return opened[1] }
+    let meter = opened[0]
+    let record = meter_load(meter)
+    if record == null { return "I cannot verify the saved readings for " ++ meter["name"] ++ "." }
+    let meters = append(meters,[meter,record])
+  }
+  for pair in meters {
+    let tool = pair[0]
+    let record = pair[1]
+    for i in range(0,3) {
+      if meter_verified(tool,record) { break }
+      let count = len(record["observed"])
+      let m = mark()
+      let record = release(m,meter_study(tool,put(record,"transition",true))[0])
+      if record == null or len(record["observed"]) <= count { break }
+    }
+    if not meter_verified(tool,record) { return "I cannot verify the setup costs for " ++ tool["name"] ++ "." }
+  }
+  return null
+}
+
+# A study may have passed on short rectangles even though the requested
+# jobs need longer paths. Detect the missing capability from labels alone.
+skill rota_needs_step(request,record) -> Any {
+  if record == null or record["program"][1] != null { return false }
+  let tool = request["tool"]
+  for worker in request["workers"] {
+    for job in request["jobs"] {
+      let key = worker ++ " " ++ job
+      if record["observed"][key] != null { continue }
+      let m = mark()
+      let paths = grid_paths(tool["settings"],key)
+      if release(m,paths != null and len(paths) > 0 and len(paths[0]) > 3) { return true }
+    }
+  }
+  return false
+}
+
+skill rota_attempt(task,request,history) -> Any {
+  let tool = request["tool"]
+  let steps = []
+  let studied = grid_study_record(tool,history)[0]
+  if len(history) > 0 and (studied == null or rota_needs_step(request,studied)) {
+    let trial = grid_study(tool,history)
+    let studied = grid_study_record(tool,history)[0]
+    if studied == null { let steps = append(steps,trial) }
+  }
+  if studied == null or rota_needs_step(request,studied) {
+    let experiments = grid_experiments()
+    if experiments == null { return ["I cannot verify the saved experiments.",null] }
+    let result = method_research(null,history,experiments,tool)
+    let saved = grid_records()
+    if saved == null or saved == history or grid_checked(saved) != saved {
+      return ["I cannot verify an independent method for this rota. " ++ result,null]
+    }
+    let history = saved
+    let steps = append(steps,"I kept " ++ tool["id"] ++ " out of the research lessons and tests. " ++ result)
+    let report = grid_study(tool,history)
+    let studied = grid_study_record(tool,history)[0]
+    if studied == null { return [report,null] }
+    if rota_needs_step(request,studied) { return ["I cannot verify the longer paths needed for this rota.",null] }
+  }
+  let setup = rota_prepare_setup(request)
+  if setup != null { return [setup,null] }
+  if not grid_unchanged(tool) or grid_checked(grid_records()) != history {
+    return ["I cannot confirm the evidence after the experiment.",null]
+  }
+  let answer = rota_schedule(task,history)
+  if answer[1] == null { return answer }
+  for entry in history {
+    if entry["program"] == studied["program"] {
+      let steps = append(steps,"I used the rule from " ++ method_id(entry) ++ " after checking " ++ tool["id"] ++ ".")
+    }
+  }
+  return [answer[0],join(append(steps,answer[1]),"\n")]
+}
+
+skill method_goal(text,task,history) -> Any {
+  let path = rota_pending_path()
+  if text == "cancel rota" {
+    if read_at(path,0,1) != null { do rt_chat_unlink(path) }
+    if read_at(path,0,1) != null { return ["I cannot clear the pending rota.",null] }
+    return ["Cleared the pending rota.",null]
+  }
+  let saved = rota_pending()
+  if saved == null { return ["I cannot verify the pending request. Use 'Cancel rota' before trying again.",null] }
+  if text == "resume rota" {
+    if saved["task"] == null { return ["I cannot find a pending rota.",null] }
+    let task = saved["task"]
+  }
+  if len(task) > 512 { return ["I cannot read a rota request longer than 512 characters.",null] }
+  let parsed = rota_request(task)
+  if parsed[0] == null { return [parsed[1],null] }
+  let request = parsed[0]
+  let stamp = request["tool"]["stamp"]
+  if text == "resume rota" and saved["stamp"] != stamp {
+    return ["I cannot resume a changed rota. Use 'Solve rota' with the current jobs.",null]
+  }
+  let result = rota_attempt(task,request,history)
+  if result[1] != null {
+    if saved["task"] == task { do rt_chat_unlink(path) }
+    return result
+  }
+  if saved["task"] != null and saved["task"] != task { return [result[0] ++ " I kept the previous pending request.",null] }
+  if not checkpoint_write(path,{"version":1,"task":task,"stamp":stamp}) {
+    return [result[0] ++ " I could not save the pending request.",null]
+  }
+  return [result[0] ++ " Use 'Resume rota' after adding evidence.",null]
+}

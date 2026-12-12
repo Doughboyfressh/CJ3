@@ -666,17 +666,44 @@ digits or hyphens. File stems allow 48 characters, units and labels 24.
 Use `List instruments` or `Read instrument grid/studio | bay monday`
 to inspect the available readings. Direct reads are logged separately.
 
-A profile can retain two rule families, each with an optional recursive
-step. Pi tests the active rules against the same readings. If both pass,
-it declines to select one. An estimate also requires two checks in the
+A profile can retain three rule families, each with an optional recursive
+step. These include sums, products and products with a fixed fee. The
+fee can differ across tables. Pi needs two informative rectangles to
+calibrate it, then at least two fresh predictions to verify it. If
+several active rules pass, Pi declines to choose one. An estimate also requires two checks in the
 relevant part of the table. Arbitrary price changes at an unlisted
 setting cannot be inferred. See [the search and evaluation](../ARCHITECTURE_PROGRESS.md#learning-to-complete-sparse-tables)
 for the limits.
 
 ## Learning across tables and schedules
 
-In a fresh profile, try these turns to let Pi choose its own lessons
-and tests from the local instruments.
+In a fresh profile, run `./pi < examples/autonomy.in` or enter these turns.
+
+```text
+Solve rota dispatch | wrap stack load | setup prep
+Why?
+Method status
+```
+
+Pi chooses independent lessons and checks, studies the requested rota
+and learns each worker’s setup times. It then retries the original jobs.
+The [demo](../examples/autonomy.in) returns **87 minutes** with Ben
+stacking, Cal loading and Dee wrapping. Picking the fastest workers
+for the jobs first costs 114 minutes even in their best order. `Why?`
+shows which estimates depend on a shared rule and how each setup charge
+was calculated. A worker-specific exception on an unmeasured pair could
+change the optimum.
+
+With curiosity on and no saved method history, an unanswered
+`Schedule rota` can start the same investigation. Once a method history
+exists, including after rollback, `Schedule rota` uses verified studies
+only. Use `Solve rota` to request research explicitly, even with
+`Curiosity off`. A failed investigation can save one request across
+restarts. Add the missing evidence and say `Resume rota`. Changing the
+requested rota itself requires a new request. `Cancel rota` clears the
+pending request and keeps completed work.
+
+To see the separate stages, start with a fresh profile and enter these turns.
 
 ```text
 Research methods
@@ -700,12 +727,14 @@ board and schedule three jobs in **58 total worker-minutes**. Ask
 
 For a controlled run, start with a fresh profile and run
 `./pi < examples/methods.in`. Its key command is
-`Research methods from rota/workshop | grid/boards`. List one to four
+`Research methods from rota/workshop | grid/boards`. List one to six
 space-separated instrument IDs on each side. The left side teaches and
-the right side tests. Automatic mode picks teaching instruments with at
-least four independent examples of one supported length. It uses the
-remaining eligible instruments with at least two checks as tests.
-If there are too many, choose a smaller set explicitly.
+the right side tests. Automatic selection considers up to 32 distinct
+sets of labels and settings, ignoring renamed copies. It ranks lessons
+by the number of independent examples and takes up to three short and
+three long lessons. Sparse tables can serve as tests. If every table
+can teach, Pi reserves smaller ones before fitting. Goal-driven research
+excludes the requested rota and copies with the same worker and job pairs.
 
 Research publishes the batch only if every test passes, each new active
 rule adds coverage and earlier experimental results survive. It does
@@ -727,12 +756,41 @@ assignments. It minimizes the sum of minutes across one to six distinct
 jobs and at most 32 workers, with at most one job per worker. Ties go
 to the alphabetically first worker sequence in the requested job order.
 
+For joint planning, append `| setup PREFIX`. Supply one setup-only
+[sequence meter](../examples/native/benches/prep-ben.jobs) per worker
+under `examples/native/benches/PREFIX-WORKER.jobs`. The first line
+gives `minutes` followed by the job names. Each subsequent line gives a
+cumulative setup time and a sequence of jobs. Exclude labor time. Each
+worker’s charge is the increase on their own meter when their job is
+added to the preceding sequence, even if other workers did those jobs.
+Pi can study each meter for up to three rounds of 12 readings. It checks
+all orders of up to four distinct jobs with at most eight workers.
+Ties go first to the alphabetical job order, then to the worker sequence.
+
+## Remembering and correcting answers
+
+`Why?`, `Remember that result` and a correction such as `No, it should be 68`
+refer to the same answer. After a grid estimate or schedule, a bare
+correction asks for the word, inputs and answer. It leaves earlier
+arithmetic lessons unchanged. A refusal clears the previous result.
+The managed launcher saves the result, explanation and correction target
+together across restart and profile rollback. Reissue the last question
+when upgrading an older profile with separate answer fields.
+
 ## Continuing improvement and pending plans
 
 Each `Improve yourself` job tries a previously untested change to the
 current policy. The profile remembers completed trials across restarts.
-A rejected change leaves the current policy in place. Use `Checkpoint Pi`
+A candidate must retain each previous validation success and verified
+practice task. A final comparison can veto the change. Use `Checkpoint Pi`
 before an experiment if you also want to rewind the trial history.
+
+After a replay deployment, `Run the frontier check` compares the winner
+with an earlier score from the same evaluation. A lower total restores
+the previous policy. A different suite or duration leaves the decision
+pending and blocks another promotion. A completed evaluation with no
+prior score leaves the winner active and marks it unverified. The
+frontier check needs its separate evaluation file.
 
 A pending plan can resume after restart. For example, enter
 `Plan goal 1 using events on`, then give `outcome 0`, `outcome 1` and

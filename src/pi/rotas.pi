@@ -1,4 +1,5 @@
 import "gridresearch.pi"
+import "costresearch.pi"
 
 # Each bit represents a requested job. After visiting one more worker,
 # either keep the cheapest plan for a subset or assign that worker one job.
@@ -44,16 +45,33 @@ skill rota_minimum(prices) -> Any {
   return [aget(cost,states-1),chosen]
 }
 
-skill rota_schedule(text,history) -> Any {
+skill rota_setup_name(request,worker) -> Any {
+  if request["setup"] == null or not contains(request["workers"],worker) { return null }
+  let name = request["setup"] ++ "-" ++ worker
+  return if grid_token(name,48) { name } else { null }
+}
+
+# Both the read-only scheduler and the solver validate the whole request
+# before consulting studies. A setup prefix never names a directory.
+skill rota_request(text) -> Any {
   let parts = split(text,"|")
-  if len(parts) != 2 or not grid_token(trim(parts[0]),48) {
-    return ["I cannot read that request. Use 'Schedule rota NAME | JOBS'.",null]
+  if (len(parts) != 2 and len(parts) != 3) or not grid_token(trim(parts[0]),48) {
+    return [null,"I cannot read that request. Use 'Schedule rota NAME | JOBS' with optional '| setup PREFIX'."]
   }
   let name = trim(parts[0])
   let jobs = split(parts[1])
-  if len(jobs) < 1 or len(jobs) > 6 { return ["I cannot make a schedule without one to six distinct jobs.",null] }
+  if len(jobs) < 1 or len(jobs) > 6 { return [null,"I cannot make a schedule without one to six distinct jobs."] }
+  let setup = null
+  if len(parts) == 3 {
+    let fields = split(parts[2])
+    if len(fields) != 2 or fields[0] != "setup" or not grid_token(fields[1],48) {
+      return [null,"I cannot read the setup request. Use '| setup PREFIX'."]
+    }
+    let setup = fields[1]
+    if len(jobs) > 4 { return [null,"I cannot compare setup orders for more than four jobs."] }
+  }
   let tool = grid_open("rota/" ++ name)
-  if tool == null or tool["unit"] != "minutes" { return ["I cannot find a valid rota in minutes.",null] }
+  if tool == null or tool["unit"] != "minutes" { return [null,"I cannot find a valid rota in minutes."] }
   let workers = []
   let known = {}
   for key in tool["settings"] {
@@ -63,13 +81,94 @@ skill rota_schedule(text,history) -> Any {
   }
   let requested = []
   for job in jobs {
-    if known[job] == null { return ["I cannot schedule an unknown job.",null] }
-    if contains(requested,job) { return ["I cannot schedule the same job twice.",null] }
+    if known[job] == null { return [null,"I cannot schedule an unknown job."] }
+    if contains(requested,job) { return [null,"I cannot schedule the same job twice."] }
     let requested = append(requested,job)
   }
-  if len(workers) < len(jobs) { return ["I cannot assign a different worker to each job.",null] }
-  if len(workers) > 32 { return ["I cannot compare more than 32 workers.",null] }
-  let workers = sort(workers)
+  if len(workers) < len(jobs) { return [null,"I cannot assign a different worker to each job."] }
+  if len(workers) > 32 { return [null,"I cannot compare more than 32 workers."] }
+  let request = {"name":name,"tool":tool,"jobs":jobs,"workers":sort(workers),"setup":setup}
+  if setup != null {
+    if len(workers) > 8 { return [null,"I cannot compare setup costs for more than eight workers."] }
+    for worker in workers {
+      if rota_setup_name(request,worker) == null { return [null,"I cannot read that setup meter name."] }
+    }
+  }
+  return [request,null]
+}
+
+skill rota_setup(request,worker) -> Any {
+  let name = rota_setup_name(request,worker)
+  if name == null { return [null,"I cannot read that setup meter name."] }
+  let tool = meter_open(name)
+  if tool == null or not tool["jobs"] or tool["unit"] != "minutes" or tool["name"] != name {
+    return [null,"I cannot find a valid setup meter in minutes for " ++ name ++ ".jobs."]
+  }
+  for job in request["jobs"] {
+    if not contains(tool["events"],job) { return [null,"I cannot verify setup for " ++ job ++ " on " ++ name ++ "."] }
+  }
+  return [tool,null]
+}
+
+# For each possible worker, evaluate the same global job history. Subtract
+# that worker's own preceding prefix, even when somebody else did the
+# preceding job. Only the marginal setup belongs in this position's cost.
+skill rota_order(prices,jobs,records,order) -> Any {
+  let combined = []
+  let totals = []
+  for w in range(0,len(records)) {
+    let row = []
+    let prefix = ""
+    let previous = 0
+    let sums = [0]
+    for j in order {
+      let prefix = trim(prefix ++ " " ++ jobs[j])
+      let current = meter_predict(records[w],prefix)[0]
+      if typeof(current) != "int" or current < previous { return null }
+      let row = append(row,prices[w][j]+(current-previous))
+      let sums = append(sums,current)
+      let previous = current
+    }
+    let combined = append(combined,row)
+    let totals = append(totals,sums)
+  }
+  let plan = rota_minimum(combined)
+  return [plan[0],plan[1],order,totals]
+}
+
+# Jobs are sorted before enumeration. Keep the first order on a tie,
+# then the alphabetically first assignment given by rota_minimum.
+skill rota_joint(prices,jobs,records) -> Any {
+  let indices = range(0,len(jobs))
+  let orders = [[]]
+  for depth in indices {
+    let next = []
+    for order in orders {
+      for j in indices {
+        if not contains(order,j) { let next = append(next,append(order,j)) }
+      }
+    }
+    let orders = next
+  }
+  let best = null
+  for order in orders {
+    let m = mark()
+    let plan = release(m,rota_order(prices,jobs,records,order))
+    if plan == null { return null }
+    if best == null or plan[0] < best[0] { let best = plan }
+  }
+  return append(best,len(orders))
+}
+
+skill rota_schedule(text,history) -> Any {
+  let parsed = rota_request(text)
+  if parsed[0] == null { return [parsed[1],null] }
+  let request = parsed[0]
+  let name = request["name"]
+  let tool = request["tool"]
+  let workers = request["workers"]
+  let joint = request["setup"] != null
+  let jobs = if joint { sort(request["jobs"]) } else { request["jobs"] }
 
   # Replay the study once, including for a fully measured request. Every
   # missing pair needs its own proof before any assignment can compete.
@@ -94,19 +193,47 @@ skill rota_schedule(text,history) -> Any {
     }
     let prices = append(prices,row)
   }
-  let plan = rota_minimum(prices)
+  let records = []
+  let plan = null
+  let order = range(0,len(jobs))
+  if joint {
+    for worker in workers {
+      let opened = rota_setup(request,worker)
+      if opened[0] == null { return [opened[1],null] }
+      let meter = opened[0]
+      let saved = meter_load(meter)
+      if not meter_verified(meter,saved) {
+        return ["I cannot schedule without a verified setup study. Try 'Study transitions for " ++ meter["name"] ++ "'.",null]
+      }
+      let records = append(records,saved)
+    }
+    let plan = rota_joint(prices,jobs,records)
+    if plan == null { return ["I cannot verify nonnegative setup times for every worker and job order.",null] }
+    let order = plan[2]
+    for w in range(0,len(workers)) {
+      let current = rota_setup(request,workers[w])[0]
+      if current == null or meter_load(current) != records[w] { return ["I cannot confirm this schedule. A setup study changed.",null] }
+    }
+  } else { let plan = rota_minimum(prices) }
   if not grid_unchanged(tool) { return ["I cannot confirm this rota. The source changed.",null] }
   let assignments = []
   let terms = []
   let checks = grid_check_report(record)
   let lines = ["I compared all " ++ str(len(workers)) ++ " workers for each job in " ++ tool["source"]
     ++ " and minimized total minutes with at most one job per worker."]
+  if joint {
+    let orders = if plan[4] == 1 { "I evaluated one job order" } else { "I compared " ++ str(plan[4]) ++ " job orders" }
+    let lines = append(lines,orders ++ ", adding only the increase in each assigned worker's setup meter.")
+  }
   if len(proofs) > 0 {
+    let lines = append(lines,"I assume the same rule holds for unmeasured pairs. An exception could change the best plan.")
     let lines = append(lines,"I verified estimates for " ++ str(len(proofs)) ++ " of the "
       ++ str(len(workers)*len(jobs)) ++ " worker and job combinations.")
   }
-  for j in range(0,len(jobs)) {
-    let w = plan[1][j]
+  let prefix = []
+  for i in range(0,len(jobs)) {
+    let j = order[i]
+    let w = plan[1][i]
     let label = jobs[j] ++ "=" ++ workers[w]
     let key = workers[w] ++ " " ++ jobs[j]
     let price = str(prices[w][j])
@@ -114,6 +241,15 @@ skill rota_schedule(text,history) -> Any {
     let terms = append(terms,price)
     let kind = if proofs[key] == null { "Measured" } else { "Estimated" }
     let lines = append(lines,label ++ ". " ++ kind ++ " " ++ price ++ " minutes.")
+    if joint {
+      let prefix = append(prefix,jobs[j])
+      let sums = plan[3][w]
+      let setup = str(sums[i+1]-sums[i])
+      let terms = append(terms,setup)
+      let lines = append(lines,"Setup from " ++ rota_setup_name(request,workers[w]) ++ ".jobs for " ++ join(prefix," ")
+        ++ " costs " ++ str(sums[i+1]) ++ " - " ++ str(sums[i]) ++ " = " ++ setup ++ " minutes. Verified on "
+        ++ join(records[w]["checks"]," and ") ++ ".")
+    }
     if proofs[key] != null {
       # Every estimate cites the same study. Report those checks once.
       for line in split(proofs[key],"\n") {

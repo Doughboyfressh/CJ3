@@ -8,7 +8,7 @@ skill meter_open(subject) -> Any {
   let bench = chat_bench(subject)
   let name = join(split(lower(subject)),"-")
   let jobs = bench == null
-  if jobs and (len(name) > 48 or not hm_word(name)) { return null }
+  if jobs and not grid_token(name,48) { return null }
   let path = "examples/native/benches/" ++ name ++ if jobs { ".jobs" } else { ".meter" }
   let raw = read_file(path)
   if raw == null or len(raw) > 32768 { return null }
@@ -66,7 +66,18 @@ skill meter_decode(tool,text) -> Any {
   let record = checkpoint_unpack(json_parse(lines[2]))
   if typeof(record) != "map" { return null }
   if record["stamp"] != tool["stamp"] { return meter_new(tool) }
+  if not meter_bound(tool,record["observed"]) { return null }
   return record
+}
+
+# Validate only previously measured settings, including partial work.
+# Internal agreement between a formula and its journal is insufficient.
+skill meter_bound(tool,observed) -> Any {
+  if typeof(observed) != "map" { return false }
+  for key in keys(observed) {
+    if observed[key] == null or tool["data"][key] != observed[key] { return false }
+  }
+  return true
 }
 
 # Reconstruct the native and interpreted program from syntax, never saved
@@ -76,7 +87,7 @@ skill meter_verified(tool,record) -> Any {
   let t = record["tree"]
   let observed = record["observed"]
   let checks = record["checks"]
-  if typeof(observed) != "map" or len(keys(observed)) < len(tool["events"])+5 { return false }
+  if not meter_bound(tool,observed) or len(keys(observed)) < len(tool["events"])+5 { return false }
   if typeof(checks) != "list" or len(checks) != 2 or checks[0] == checks[1] { return false }
   for key in checks { if observed[key] == null or contains(tool["events"],key) { return false } }
   for event in tool["events"] { if observed[event] == null { return false } }

@@ -101,12 +101,13 @@ skill check_costs() -> Any {
   let tool = meter_open(arg(2))
   let mode = arg(3)
   let cap = hm_number(arg(4))
-  if tool == null or not contains(["fast","reference","stateless","transitions","transfer"],mode) { return "null" }
+  if tool == null or not contains(["fast","reference","stateless","transitions","transfer","fixed"],mode) { return "null" }
   if cap == null or cap < 1 or cap > 8192 { return "null" }
   let initial = meter_new(tool)
   let imports = [[],[]]
-  if mode == "transfer" { let imports = meter_atoms(tool) }
-  if mode == "transitions" or mode == "transfer" { let initial = put(initial,"transition",true) }
+  if mode == "fixed" { let tool = put(tool,"fixed",true) }
+  if mode == "transfer" or mode == "fixed" { let imports = meter_atoms(tool) }
+  if mode == "transitions" or mode == "transfer" or mode == "fixed" { let initial = put(initial,"transition",true) }
   let r = meter_trial(tool,initial,12,cap,mode != "reference",mode != "stateless",imports)
   let record = r[0]
   let formula = null

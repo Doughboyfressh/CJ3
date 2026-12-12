@@ -258,6 +258,93 @@ class CostResearch(unittest.TestCase):
         self.assertIn("Estimated cost 49 minutes.", self.chat(
             "Imagine: Predict cost for furnace | bake warm bake"))
 
+    def lessons(self):
+        return self.chat("Study transitions for loom", "Study transitions for dryer",
+                         "Study transitions for furnace", "Transition grammar")
+
+    def test_rewrite_requires_replay_and_pays_for_each_application(self):
+        self.assertIn("No active transition rewrite", self.chat("Transition grammar"))
+        self.assertIn("No active transition rewrite", self.chat(
+            "Study transitions for loom", "Study transitions for dryer", "Transition grammar"))
+        self.assertIsNone(self.search("weaver", "transfer")["formula"])
+        self.assertIn("Learned from loom and dryer. Reproduced furnace.", self.chat(
+            "Study transitions for furnace", "Transition grammar"))
+        for mode in ("transitions", "fixed"):
+            record = self.search("weaver", mode)["record"]
+            self.assertEqual(record["tried"], 8192)
+            self.assertIsNone(record["tree"])
+        run = self.search("weaver", "transfer")
+        model = run["record"]
+        self.assertEqual(model["grammar"], {"sources": ["loom", "dryer", "furnace"], "steps": 3})
+        self.assertTrue(model["derived"])
+        self.assertEqual(model["tree"][2], {"warp warp": 3, "warp weft": 11,
+                                          "weft warp": 2, "weft weft": 7})
+        self.assertEqual(model["tried"], 10)
+        self.assertIsNone(self.search("weaver", "transfer", 9)["formula"])
+        self.assertEqual(run, self.search("weaver", "transfer", 10))
+        self.assertEqual([len(p.split()) for p, _, _ in run["samples"]], [1, 1, 8, 8, 8, 8, 6, 6])
+        self.assertEqual(model["observed"], {p: y for p, _, y in run["samples"]})
+        self.assertEqual(model["checks"], [p for p, _, _ in run["samples"][-2:]])
+        for _, forecast, actual in run["samples"][-2:]:
+            self.assertEqual(forecast, [actual])
+        self.assertFalse((self.profile/"cost_weaver.state").exists())
+
+    def test_rewrite_reopens_a_stalled_target_and_survives_loss_of_a_teacher(self):
+        r = self.chat("Study transitions for loom", "Study transitions for dryer", "Study costs for weaver")
+        self.assertIn("No complete measurement operator", r)
+        r = self.chat("Study transitions for furnace", "Research costs")
+        self.assertIn("Cost research on weaver", r)
+        self.assertIn("Applied the learned rewrite 3 times.", r)
+        self.assertNotIn("Measured warp alone", r)
+        state = self.profile/"cost_weaver.state"
+        before = state.read_bytes()
+        changed = self.tables/"dryer.jobs"
+        changed.write_text(changed.read_text().replace("12 hot", "13 hot"))
+        r = self.chat("Transition grammar", "Imagine: Predict cost for weaver | weft warp weft", "Why?",
+                      "Schedule jobs weaver | weft warp weft")
+        self.assertIn("No active transition rewrite", r)
+        self.assertIn("14 + 2 + 11 = 27 minutes.", r)
+        self.assertIn("Schedule weft weft warp. Estimated 23 minutes", r)
+        self.assertEqual(state.read_bytes(), before)
+
+    def test_rewrite_needs_local_evidence_and_respects_probe_limits(self):
+        self.lessons()
+        device = self.tables/"weaver.jobs"
+        original = device.read_text()
+        device.write_text(original.replace("41 warp weft warp weft weft warp", "99 warp weft warp weft weft warp"))
+        r = self.chat("Study transitions for weaver", "Imagine: Predict cost for weaver | warp weft")
+        self.assertIn("Predicted 41, measured 99", r)
+        self.assertIn("contradict", r)
+        self.assertIn("need a verified", r)
+        device.write_text(original + "35" + " warp"*10 + "\n")
+        self.assertIsNone(self.search("weaver", "transfer"))
+
+    def test_rewrite_can_lengthen_the_first_run_and_excludes_its_descendants(self):
+        for n, name in [(3, "alpha"), (4, "beta"), (5, "gamma"), (7, "delta"), (9, "omega")]:
+            rows = ["minutes roll bond", "8 roll", "14 bond"]
+            probes = [(a,)*(n-1) + (b,) for a, b in product((0, 1), repeat=2)]
+            probes += [(0, 1, 0, 1, 1, 0), (1, 0, 1, 1, 0, 1)]
+            for path in probes:
+                price = (8, 14)[path[0]] + sum(((3, 11), (2, 7))[a][b] for a, b in zip(path, path[1:]))
+                rows.append(str(price) + " " + " ".join(("roll", "bond")[i] for i in path))
+            (self.tables/f"{name}.jobs").write_text("\n".join(rows)+"\n")
+        r = self.chat("Study transitions for alpha", "Study transitions for beta",
+                      "Study transitions for furnace", "Transition grammar")
+        self.assertIn("No active transition rewrite", r)
+        self.assertIn("Reproduced gamma", self.chat("Study transitions for gamma", "Transition grammar"))
+        self.assertIn("Applied the learned rewrite 2 times", self.chat("Study transitions for delta"))
+        self.assertIsNone(self.search("omega", "fixed", 128)["formula"])
+        run = self.search("omega", "transfer", 128)
+        self.assertIn("M(aaaaaaaab)", run["formula"])
+        self.assertEqual(run["record"]["grammar"]["steps"], 4)
+        self.assertEqual(run["record"]["tree"][2]["roll bond"], 11)
+        shutil.copyfile(self.tables/"delta.jobs", self.tables/"copy.jobs")
+        self.assertIn("Reusing the measurement operator from delta", self.chat("Study transitions for copy"))
+        (self.profile/"cost_beta.state").unlink()
+        (self.profile/"cost_delta.state").unlink()
+        # Alpha, gamma and the copy would otherwise form a new 3,5,7 progression.
+        self.assertIn("No active transition rewrite", self.chat("Transition grammar"))
+
     def test_dense_settings_need_the_prior_operator_at_the_full_budget(self):
         rows = ["minutes warm bake", "7 warm", "13 bake"]
         for path in product((0, 1), repeat=5):

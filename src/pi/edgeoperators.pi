@@ -1,3 +1,9 @@
+import "edgegrammar.pi"
+
+# The learned and enumerated searches share the same safety envelope.
+skill edge_depth() -> Any { return 9 }
+skill edge_width() -> Any { return 15 }
+
 # Learn a measurement procedure, not the prices of another instrument.
 # For a sequence with additive nearest-neighbor charges, a total is linear
 # in two starting prices and four directed charges. Find two sums of probe
@@ -43,20 +49,30 @@ skill edge_vector(pattern) -> Any {
 # integer weights. Only pairs inside one group can isolate a parameter.
 # Charge one proposal per sum and per comparison. Refuse a partial tier.
 skill edge_search(tool,seen,limit) -> Any {
-  let alphabet = [""]
+  # A universal pattern must occur under the first two labels. Recover
+  # candidates from those settings instead of expanding the full alphabet.
+  let words = []
+  for key in tool["keys"] {
+    let word = ""
+    for event in split(key) {
+      if event == tool["events"][0] { let word = word ++ "a" }
+      else if event == tool["events"][1] { let word = word ++ "b" }
+      else { let word = "" break }
+    }
+    if word != "" and len(word) <= edge_depth() { let words = append(words,word) }
+  }
   let terms = []
-  for i in range(0,5) {
-    let next = []
-    for prefix in alphabet { for c in ["a","b"] {
-      let word = prefix ++ c
-      let next = append(next,word)
-      if edge_support(tool,[word]) != null { let terms = append(terms,[word,edge_vector(word)]) }
-    } }
-    let alphabet = next
+  let ordered = sort(words)
+  for size in range(1,edge_depth()+1) {
+    for word in ordered {
+      if len(word) == size and edge_support(tool,[word]) != null {
+        let terms = append(terms,[word,edge_vector(word)])
+      }
+    }
   }
   let level = [[0,[],[0,0,0,0,0,0]]]
   let tried = 0
-  for width in range(1,8) {
+  for width in range(1,edge_width()+1) {
     let groups = {}
     let next = []
     let best = null
@@ -84,7 +100,7 @@ skill edge_search(tool,seen,limit) -> Any {
           }
         }
         let groups = put(groups,key,append(group,[words,row[5]]))
-        if width < 7 { let next = append(next,[i,words,row]) }
+        if width < edge_width() { let next = append(next,[i,words,row]) }
       }
     }
     if best != null { return [best,tried] }
@@ -116,8 +132,8 @@ skill edge_sums(side) -> Any {
     if not contains(distinct,word) { let distinct = append(distinct,word) }
   }
   for i in range(0,len(distinct)) {
-    if len(side) < 7 { let sums = append(sums,append(side,distinct[i])) }
-    if len(side) < 6 {
+    if len(side) < edge_width() { let sums = append(sums,append(side,distinct[i])) }
+    if len(side)+1 < edge_width() {
       for j in range(i,len(distinct)) { let sums = append(sums,side ++ [distinct[i],distinct[j]]) }
     }
   }
@@ -156,7 +172,7 @@ skill edge_adapt(tool,seen,parent,limit) -> Any {
   for n in sizes {
     for i in range(0,n+1) { for c in ["","a","b"] {
       if c == "" and (i == n or n == 1) { continue }
-      if c != "" and n == 5 { continue }
+      if c != "" and n == edge_depth() { continue }
       if tried >= limit { return [null,tried] }
       tried += 1
       let a = edge_edit(parent[0],n,i,c)
@@ -216,11 +232,11 @@ skill edge_code(plan) -> Any {
 # tests sufficient for the arithmetic identity, not for the model of nature.
 skill edge_valid(plan) -> Any {
   if typeof(plan) != "list" or len(plan) != 3 { return false }
-  if typeof(plan[2]) != "int" or plan[2] < 1 or plan[2] > 28 { return false }
+  if typeof(plan[2]) != "int" or plan[2] < 1 or plan[2] > edge_width()*(edge_depth()-1) { return false }
   for side in [plan[0],plan[1]] {
-    if typeof(side) != "list" or len(side) < 1 or len(side) > 7 { return false }
+    if typeof(side) != "list" or len(side) < 1 or len(side) > edge_width() { return false }
     for word in side {
-      if typeof(word) != "text" or len(word) < 1 or len(word) > 5 { return false }
+      if typeof(word) != "text" or len(word) < 1 or len(word) > edge_depth() { return false }
       for c in chars(word) { if c != "a" and c != "b" { return false } }
     }
   }
@@ -325,7 +341,7 @@ skill edge_verified(tool,record) -> Any {
   if record["transition"] != true or typeof(record["sources"]) != "list" { return false }
   let seen = record["observed"]
   for key in keys(seen) {
-    if not contains(tool["keys"],key) or typeof(seen[key]) != "int" or seen[key] < 0 or seen[key] > 6000000 { return false }
+    if not contains(tool["keys"],key) or typeof(seen[key]) != "int" or seen[key] < 0 or seen[key] > edge_depth()*1000000 { return false }
     if contains(tool["events"],key) and seen[key] > 1000000 { return false }
   }
   let table = edge_fit(t[1],tool["events"],seen,record["checks"])
@@ -337,6 +353,8 @@ skill edge_propose(tool,seen,teachers,limit) -> Any {
   let plan = null
   let sources = []
   let adapted = false
+  let grammar = null
+  let derivedSource = false
   let tried = 0
   for teacher in teachers {
     if tried >= limit { break }
@@ -345,8 +363,19 @@ skill edge_propose(tool,seen,teachers,limit) -> Any {
     let needs = edge_support(tool,op[0] ++ op[1])
     if not edge_room(tool,seen,needs) { continue }
     let plan = op
+    let derivedSource = len(teacher) > 2
     let sources = [teacher[0]]
     break
+  }
+  if plan == null and tool["fixed"] != true {
+    let m = mark()
+    let derived = release(m,edge_derive(tool,seen,teachers,limit-tried))
+    tried += derived[1]
+    if derived[0] != null {
+      let plan = derived[0]
+      let grammar = derived[2]
+      let sources = grammar["sources"]
+    }
   }
   if plan == null {
     for teacher in teachers {
@@ -356,6 +385,7 @@ skill edge_propose(tool,seen,teachers,limit) -> Any {
       tried += child[1]
       if child[0] != null {
         let adapted = true
+        let derivedSource = len(teacher) > 2
         let plan = child[0]
         let sources = [teacher[0]]
         break
@@ -368,19 +398,24 @@ skill edge_propose(tool,seen,teachers,limit) -> Any {
     let plan = found[0]
     tried += found[1]
   }
-  return [plan,sources,adapted,tried]
+  return [plan,sources,adapted,tried,grammar,derivedSource or grammar != null]
 }
 
 skill edge_trial(tool,record,budget,limit,teachers,seen,samples,log) -> Any {
-  let available = {"events":tool["events"],"keys":tool["keys"]}
+  let available = {"events":tool["events"],"keys":tool["keys"],"fixed":tool["fixed"]}
   let used = {}
   for key in keys(seen) { let used = put(used,key,true) }
-  let choice = edge_propose(available,used,teachers,limit)
-  let plan = choice[0]
-  let sources = choice[1]
-  let adapted = choice[2]
-  let tried = choice[3]
-  if adapted {
+  let proposal = edge_propose(available,used,teachers,limit)
+  let plan = proposal[0]
+  let sources = proposal[1]
+  let adapted = proposal[2]
+  let tried = proposal[3]
+  let grammar = proposal[4]
+  if grammar != null {
+    let log = append(log,"Replayed the edit from " ++ sources[0] ++ " and " ++ sources[1] ++ " on " ++ sources[2] ++ ".")
+    let count = if grammar["steps"] == 1 { "once" } else { str(grammar["steps"]) ++ " times" }
+    let log = append(log,"Applied the learned rewrite " ++ count ++ ".")
+  } else if adapted {
     let log = append(log,"Adapted the measurement operator from " ++ sources[0] ++ " to different probes.")
   } else if len(sources) > 0 {
     let log = append(log,"Reusing the measurement operator from " ++ sources[0] ++ ".")
@@ -427,7 +462,7 @@ skill edge_trial(tool,record,budget,limit,teachers,seen,samples,log) -> Any {
       }
     }
   }
-  let result = {"adapted":adapted,"stamp":tool["stamp"],"observed":seen,"checks":checks,"tree":tree,
+  let result = {"grammar":grammar,"derived":proposal[5],"adapted":adapted,"stamp":tool["stamp"],"observed":seen,"checks":checks,"tree":tree,
                 "sources":sources,"considered":teachers,
                 "round":record["round"]+1,"tried":tried,"transition":true,"status":status}
   if tree != null and not meter_verified(tool,result) {

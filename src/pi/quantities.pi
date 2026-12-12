@@ -240,6 +240,7 @@ skill qty_estimate_with(st,target,net) -> Any {
   }
   let edges = net["edges"]
   let computed = {}
+  let prediction = null
   let i = 0
   while i < len(queue) {
     let unit = queue[i]
@@ -268,6 +269,11 @@ skill qty_estimate_with(st,target,net) -> Any {
           let path = steps[a]
           for item in steps[b] { if not contains(path,item) { let path = append(path,item) } }
           let line = qty_trace(net,spec,known,next,dest)
+          # Only a direct estimate from two reported counts can receive
+          # feedback. No hypothetical setting or intermediate becomes a test.
+          if dest == target and st["qty_stock"] != null and st["qty_variable"] == null and facts[a] != null and facts[b] != null {
+            let prediction = [spec[0],[facts[a],facts[b]]]
+          }
         }
       } else if len(e) == 6 {
         let law = e[5]
@@ -304,7 +310,8 @@ skill qty_estimate_with(st,target,net) -> Any {
     return ["I need more information to estimate " ++ target ++ ". " ++ hint,null,units,net["links"],null,null]
   }
   let source = if st["qty_stock"] == null { " from the assumptions." } else { " from inventory." }
-  return ["Estimated " ++ qty_show(known[target]) ++ " " ++ target ++ source,join(steps[target],"\n"),known[target]]
+  let answer = ["Estimated " ++ qty_show(known[target]) ++ " " ++ target ++ source,join(steps[target],"\n"),known[target]]
+  return if prediction == null { answer } else { append(answer,prediction) }
 }
 
 # Discovery runs only before simulation. All settings share one verified
@@ -394,7 +401,13 @@ skill qty_answer_with(st,target,net) -> Any {
   let reply = join(append(trial[1],result[0]),"\n")
   let st = put(put(put(st,"qty_objective",null),"qty_pending_unit",trial[3]),"qty_wait",trial[4])
   let st = put(put(st,"qty_target",target),"number_reason",result[1])
-  return [reply,put(st,"program_result",reply),false]
+  let st = put(st,"program_result",reply)
+  if len(result) == 4 and st["cog_prediction"] == null {
+    let frame = result[3]
+    let rows = trial[2]["library"][frame[0]]["examples"]
+    return cog_prediction_reply(st,demo_fill(frame[0],frame[1]),frame,rows,result[2][0],reply)
+  }
+  return [reply,st,false]
 }
 
 skill chat_quantities(st,text) -> Any {

@@ -535,10 +535,14 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
     let reason = reason ++ "\n" ++ feature_explain(lib,frame[0],frame[1])
   }
   let st = put(st,"number_reason",reason)
-  # A known answer is a retrieval, not a new test of the program.
-  if contains(rows,[frame[1],value]) { return [str(value),put(st,"cog_prediction",null),false] }
+  return cog_prediction_reply(st,prompt,frame,rows,value,str(value))
+}
+
+# A known answer is a retrieval, not a new test of the program. Ordinary
+# questions and direct predictions from inventory share one feedback route.
+skill cog_prediction_reply(st,prompt,frame,rows,value,reply) -> Any {
+  if contains(rows,[frame[1],value]) { return [reply,put(st,"cog_prediction",null),false] }
   let st = put(st,"cog_prediction",[frame[0],frame[1],value,st["neuron_stats"]["events"]])
-  let reply = str(value)
   if neuron_domain_gate(st,"math") {
     let reply = reply ++ "\nCan you check the result? Reply Example: " ++ prompt ++ " => observed number."
   }

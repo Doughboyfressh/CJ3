@@ -1,0 +1,242 @@
+# A challenger can grow a hidden unit between three distinct feedback
+# sources and a check. The original predictor keeps learning independently.
+# Index the fitted function in binary order 000, 001, ..., 111.
+skill circuit_index(x) -> Any { return 4*x[0]+2*x[1]+x[2] }
+
+skill circuit_drop(index,axis) -> Any {
+  let stride = [4,2,1][axis]
+  return (index//(2*stride))*stride + index%stride
+}
+
+# Removing each connection gives a competing two-input predictor. Fit its
+# four probabilities on exactly the same rows and freeze it with the circuit.
+skill circuit_controls(counts,ones) -> Any {
+  let controls = []
+  for axis in range(0,3) {
+    let n = [0,0,0,0]
+    let errors = [0,0,0,0]
+    for i in range(0,8) {
+      let j = circuit_drop(i,axis)
+      n[j] = n[j]+counts[i]
+      errors[j] = errors[j]+ones[i]
+    }
+    let outputs = []
+    for k in range(0,4) { let outputs = append(outputs,1024*(errors[k]+1)//(n[k]+2)) }
+    let controls = append(controls,outputs)
+  }
+  return controls
+}
+
+skill circuit_fit(rows,links) -> Any {
+  let n = [0,0,0,0,0,0,0,0]
+  let ones = [0,0,0,0,0,0,0,0]
+  let missing = 0
+  for row in rows {
+    let bits = row[0]
+    let a = bits[links[0]]
+    let b = bits[links[1]]
+    let c = bits[links[2]]
+    if a < 0 or b < 0 or c < 0 {
+      let missing = missing+1
+      if missing > 2 { return null }
+      continue
+    }
+    let k = 4*a+2*b+c
+    n[k] = n[k]+1
+    ones[k] = ones[k]+row[1]
+  }
+  # Pool calibration within each learned class. Every branch must have
+  # evidence, a strict majority and a real dependence on all three inputs.
+  let table = []
+  let total = [0,0]
+  let errors = [0,0]
+  let mistakes = 0
+  for k in range(0,8) {
+    if n[k] < 2 or 2*ones[k] == n[k] { return null }
+    let label = if 2*ones[k] > n[k] { 1 } else { 0 }
+    let table = append(table,label)
+    total[label] = total[label]+n[k]
+    errors[label] = errors[label]+ones[k]
+    let mistakes = mistakes+min(ones[k],n[k]-ones[k])
+  }
+  if mistakes > 3 { return null }
+  for stride in [4,2,1] {
+    let matters = false
+    for i in range(0,8) {
+      if (i//stride)%2 == 0 and table[i] != table[i+stride] { let matters = true break }
+    }
+    if not matters { return null }
+  }
+  let levels = []
+  let loss = missing*262144
+  for label in [0,1] {
+    let y = 1024*(errors[label]+1)//(total[label]+2)
+    let levels = append(levels,y)
+    let loss = loss + errors[label]*(1024-y)*(1024-y) + (total[label]-errors[label])*y*y
+  }
+  return {"links":links,"table":table,"outputs":levels,"loss":loss,"controls":circuit_controls(n,ones)}
+}
+
+# Compile learned switches into Mind. Collapse constant and identity gates.
+skill circuit_switch(test,low,high) -> Any {
+  if low == high { return low }
+  if low == Q(0) and high == Q(1) { return test }
+  return O("ite",[O("==",[test,Q(1)]),high,low])
+}
+
+skill circuit_gate(a,b,y) -> Any {
+  return circuit_switch(a,circuit_switch(b,Q(y[0]),Q(y[1])),circuit_switch(b,Q(y[2]),Q(y[3])))
+}
+
+skill circuit_cost(tree) -> Any {
+  if tree[0] != "op" { return 0 }
+  let cost = if tree[1] == "ite" { 1 } else { 0 }
+  for child in tree[2] { let cost = cost+circuit_cost(child) }
+  return cost
+}
+
+# Group the four input pairs by how their outputs change with the third
+# input. Two distinct responses factor through one invented binary unit.
+# Otherwise route the two independently learned functions with a selector.
+skill circuit_wire(table,order) -> Any {
+  let inputs = [HD(V("x")),HD(TL(V("x"))),O("last",[V("x")])]
+  let a = inputs[order[0]]
+  let b = inputs[order[1]]
+  let c = inputs[order[2]]
+  let responses = []
+  let hidden = []
+  let low = []
+  let high = []
+  let stride = [4,2,1]
+  for x in [0,1] { for y in [0,1] {
+    let i = x*stride[order[0]]+y*stride[order[1]]
+    let pair = [table[i],table[i+stride[order[2]]]]
+    if not contains(responses,pair) { let responses = append(responses,pair) }
+    let hidden = append(hidden,if pair == responses[0] { 0 } else { 1 })
+    let low = append(low,pair[0])
+    let high = append(high,pair[1])
+  } }
+  if len(responses) == 2 {
+    let gate = circuit_gate(a,b,hidden)
+    let output = responses[0] ++ responses[1]
+    return [circuit_gate(gate,c,output),"hidden",hidden,output]
+  }
+  return [circuit_switch(c,circuit_gate(a,b,low),circuit_gate(a,b,high)),"selector",low,high]
+}
+
+# Verify the composed program against the original eight fitted labels,
+# independently of input ordering, factorization and gate simplification.
+skill circuit_compile(fit) -> Any {
+  let best = null
+  let cost = null
+  for order in [[0,1,2],[1,0,2],[0,2,1],[2,0,1],[1,2,0],[2,1,0]] {
+    let wiring = circuit_wire(fit["table"],order)
+    let size = circuit_cost(wiring[0])
+    if best == null or size < cost {
+      let best = [wiring,order]
+      let cost = size
+    }
+  }
+  let levels = fit["outputs"]
+  let body = circuit_switch(best[0][0],Q(levels[0]),Q(levels[1]))
+  let cases = []
+  for i in range(0,8) {
+    let xs = [i//4,(i//2)%2,i%2]
+    let y = levels[fit["table"][i]]
+    if sev(body,null,xs,null,[]) != y { return null }
+    let cases = append(cases,[xs,y])
+  }
+  if native_only(body) or not verify(body,cases,[],prelude()) { return null }
+  let rule = put(put(fit,"program",body),"order",best[1])
+  return put(rule,"wiring",slice(best[0],1,4))
+}
+
+# At most 4*(1+3*7) connection sets. For each group use the latest
+# feedback, optionally replacing one link with a lag or memory update.
+skill circuit_propose(rows) -> Any {
+  let bits = rows[len(rows)-1][0]
+  let sources = len(neuron_sources())
+  let width = len(neuron_updates())
+  let best = null
+  let score = null
+  for i in range(0,sources) {
+    if bits[2*i] < 0 { continue }
+    for j in range(i+1,sources) {
+      if bits[2*j] < 0 { continue }
+      for k in range(j+1,sources) {
+        if bits[2*k] < 0 { continue }
+        let group = [i,j,k]
+        let direct = [2*i,2*j,2*k]
+        let choices = [direct]
+        for pos in range(0,3) {
+          let start = 2*sources+width*group[pos]
+          for link in [direct[pos]+1] ++ range(start,start+width) {
+            if bits[link] < 0 { continue }
+            let links = slice(direct,0,3)
+            links[pos] = link
+            let choices = append(choices,links)
+          }
+        }
+        for links in choices {
+          let fit = circuit_fit(rows,links)
+          if fit == null { continue }
+          let loss = fit["loss"]
+          if max(links[0],links[1],links[2]) >= 2*sources { let loss = loss+8192*len(rows) }
+          if best == null or loss < score {
+            let best = fit
+            let score = loss
+          }
+        }
+      }
+    }
+  }
+  if best == null { return null }
+  let rule = circuit_compile(best)
+  if rule == null { return null }
+  for link in rule["links"] {
+    if link >= 2*sources { return neuron_attach_memory(rule,link) }
+  }
+  return rule
+}
+
+skill circuit_ready(bits) -> Any {
+  let n = 0
+  for i in range(0,len(neuron_sources())) { if bits[2*i] >= 0 { let n = n+1 } }
+  return n >= 3
+}
+
+skill circuit_compare(scores,rule,bits,error) -> Any {
+  let index = circuit_index(neuron_inputs(bits,rule["links"]))
+  let loss = []
+  for axis in range(0,3) {
+    let y = rule["controls"][axis][circuit_drop(index,axis)]
+    let delta = y-1024*error
+    let loss = append(loss,scores[axis]+delta*delta)
+  }
+  return loss
+}
+
+skill circuit_report(s,domain) -> Any {
+  let rule = s["rule"]
+  let summary = domain ++ " circuit learning " ++ str(len(s["rows"])) ++ "/32"
+  if rule != null {
+    let names = []
+    for name in neuron_sources() { let names = names ++ ["last " ++ name,"previous " ++ name] }
+    let inputs = []
+    for pos in rule["order"] {
+      let link = rule["links"][pos]
+      if link >= len(names) { let inputs = append(inputs,rule["source"] ++ " memory " ++ str(rule["transition"])) }
+      else { let inputs = append(inputs,names[link]) }
+    }
+    let stage = if s["passed"] == 2 { "active" } else { "validating " ++ str(16*s["passed"]+s["block"]["n"]) ++ "/32" }
+    let w = rule["wiring"]
+    let label = if w[0] == "hidden" { "hidden " ++ str(w[1]) ++ " then output " ++ str(w[2]) } else { "selector " ++ str(w[1]) ++ " or " ++ str(w[2]) }
+    let summary = domain ++ " circuit " ++ stage ++ " using " ++ join(inputs,", ") ++ ". " ++ label ++ ", levels " ++ str(rule["outputs"]) ++ "/1024"
+  }
+  let summary = summary ++ ", promoted " ++ str(s["promoted"]) ++ ", retired " ++ str(s["retired"]) ++ ", rejected " ++ str(s["rejected"]) ++ "."
+  if s["scored"] > 0 {
+    let loss = s["pairs"]
+    let summary = summary ++ " After promotion on " ++ str(s["scored"]) ++ " observations, MSE in millionths " ++ str(neuron_mse(s["loss"],s["scored"])) ++ " vs best reduced " ++ str(neuron_mse(min(loss[0],loss[1],loss[2]),s["scored"])) ++ "."
+  }
+  return summary
+}

@@ -218,6 +218,7 @@ skill qty_stock_answer(st,owner,request) -> Any {
     let target = qty_unit(split(slice(request,9,len(request))))
     if target == null { return null }
     let result = qty_answer(local,target)
+    let st = put(st,"cog_prediction",result[1]["cog_prediction"])
   }
   let updated = put(put(st,"number_reason",result[1]["number_reason"]),"program_result",result[0])
   if result[1]["qty_wait"] != null { let updated = put(updated,"qty_wait",[result[1]["qty_wait"],owner,request]) }

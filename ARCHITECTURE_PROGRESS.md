@@ -21,7 +21,7 @@ candidates must pass the new task's evidence and independent verifier.
 
 | Stage | Integrated mechanism | Remaining requirement |
 | --- | --- | --- |
-| 1. Evolving neurons | Curve, planning, math and stock checks can learn connections to recent errors or a one-bit memory updated by a verified binary function. | General neuron function/rule/connection invention is unproven. Adaptive routing retains its session trial. |
+| 1. Evolving neurons | Curve, planning, math and stock checks can learn a hidden function or a selector across three feedback sources, including a recurrent connection. Each input must improve held-out predictions. | General neuron function/rule/connection invention is unproven. Adaptive routing retains its session trial. |
 | 2. Expandable mathematics | Pi can fit a polynomial and use its output as a new numeric variable or learn a threshold on it. It can also transfer a verified threshold between tasks. | Two integer inputs, integer coefficients and total degree at most three for new polynomials. |
 | 3. Executable knowledge | Pi can reuse verified compositions and threshold rules. Chat, nightly learning and memory restore check every dependency. Supported nightly words return to chat as candidates. | Named operations can have up to four levels of calls. Broader skill composition remains open. |
 | 4. Autonomous curiosity | Pi selects independent measurements, tests competing explanations and traces missing evidence back to earlier operations. | Automatic measurements require an unambiguous local simulated instrument and share eight reads per request. |
@@ -100,6 +100,59 @@ its existing registry. These are two existing persistence paths sharing the
 same night implementation, not a claim that they are one storage backend.
 Both now restore saved episodes through `mindmemory.pi`, and the ordinary
 `Sleep` entry point enables episode input as well as output.
+
+## Learning connections between three feedback sources
+
+The original shared and single-source estimates keep training. A second
+learner in the same native prediction unit can add a check when it finds a
+pattern across three sources. For example, a stock prediction might be less
+reliable when an odd number of the last curve, plan and stock predictions
+were wrong. Pi can generate two connected gates to express that dependency.
+
+- Pi fits on 32 timely target observations after three histories exist. It
+  tries up to 88 ways of connecting three sources. One input can use the
+  preceding bit or a verified recurrent update. The histories occupy the
+  existing Softwell page. Training rows and programs live in chat memory.
+- All eight combinations need at least two examples each and a strict
+  majority. Pi allows up to three training errors. It tries six input
+  orders and keeps a program with the fewest conditional operations.
+  Mind and the Pi interpreter must reproduce all eight fitted outputs.
+- The program and three smaller predictors, each missing a different
+  connection, freeze before validation. In each of two fresh blocks of
+  16, the program must predict at least 13 outcomes correctly, beat each
+  smaller predictor by more than 1/64 mean squared error and pass the
+  existing shared, local and adaptive checks. Only additional questions
+  count toward the requirement for more useful checks than false alarms.
+- A weak block or three net false alarms within a block retire the circuit.
+  The feedback journal reconstructs validation progress on restart and
+  rollback. Delayed feedback changes memory but earns no score.
+
+`Neuron evolution` lists the input order and learned tables. Read a
+four-entry gate in order `00, 01, 10, 11`. A hidden gate takes the first two
+inputs. The output gate combines its bit with the third input. For a
+selector, the third input chooses which of the two tables to apply to the
+first pair. The two levels give the estimated error probability in 1024ths.
+
+The native chat tests reconstruct all 218 three-input Boolean functions
+that depend on every input. This checks representation and compilation.
+A separate test trains a stock circuit through ordinary chat, changes a
+curve observation, and checks that only the request for verification
+changes. Simulated quantities and known answers supply no feedback.
+
+The following synthetic tests use independent input bits and 192 math
+outcomes per stream. Each row covers seeds 4500–4549. A retired circuit
+can be replaced during the same stream.
+
+| Target error pattern | Ever promoted | Active at end | Had a retirement |
+| --- | ---: | ---: | ---: |
+| Odd number of errors across three sources | 48/50 | 47/50 | 1/50 |
+| Third bit selects the first or second bit | 45/50 | 40/50 | 6/50 |
+| Only the first two bits matter | 0/50 | 0/50 | 0/50 |
+| Independent noise | 0/50 | 0/50 | 0/50 |
+
+These are controlled prediction tests. They leave open how much extra
+checking helps users complete real tasks. The wiring search is limited
+to three sources and two possible output levels.
 
 ## Planning with discoveries
 
@@ -502,8 +555,8 @@ verified-memory tests and the newly added nightly driver-rebuild check.
 2. Evaluate further generations on independent domains and extend rollback
    across all affected host and Softwell state.
 3. Extend transfer from numeric inventory and quantity goals to other types of plans and observations.
-4. Extend neuron function and connection evolution beyond the existing
-   specialization/merge mechanism, with held-out retention checks.
+4. Test larger circuits and reuse between units. Measure task completion and
+   the cost of asking extra questions on independent conversations.
 5. Extend coordinated profile recovery to future architecture changes whose
    state or code lives outside the managed profile, without reverting unrelated
    user edits or treating external observations as reversible effects.

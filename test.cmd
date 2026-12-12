@@ -124,6 +124,15 @@ if errorlevel 1 (set fail=1) else (
     if errorlevel 1 set fail=1
     python tools\test_calibration.py out\checkpoint-chat.exe out\procedurecheck.exe
     if errorlevel 1 set fail=1
+    out\t_g2.exe examples\native\probecheck.pi out\probecheck.exe >nul
+    if errorlevel 1 (set fail=1) else (
+      python tools\test_probes.py out\checkpoint-chat.exe out\probecheck.exe
+      if errorlevel 1 set fail=1
+      python tools\test_probe_games.py out\checkpoint-chat.exe
+      if errorlevel 1 set fail=1
+      python tools\test_probe_trials.py out\checkpoint-chat.exe out\probecheck.exe
+      if errorlevel 1 set fail=1
+    )
     python tools\benchmark_calibration.py out\checkpoint-chat.exe --demo >nul
     if errorlevel 1 set fail=1
     python tools\benchmark_calibration.py out\checkpoint-chat.exe --rounds 2 --seed 1836914662

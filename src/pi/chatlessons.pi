@@ -153,6 +153,12 @@ skill chat_handle(st,line) -> Any {
 }
 
 skill chat_dispatch(st,line,text) -> Any {
+  # A new request can fall through to another handler, e.g. "Investigate
+  # on your own". Never attach its next reading to an older plan.
+  if st["probe_game"] != null and (text == "investigate" or slice(text,0,12) == "investigate "
+      or (text == "rollback probe search" and not chat_checkpoint_busy(st))) {
+    let st = put(st,"probe_game",null)
+  }
   let probes = probe_turn(st,text)
   if probes != null { return probes }
   let game = probe_game_turn(st,line,text)

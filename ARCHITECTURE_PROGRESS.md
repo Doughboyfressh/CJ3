@@ -26,7 +26,7 @@ candidates must pass the new task's evidence and independent verifier.
 | 3. Executable knowledge | Pi can combine results or pass one learned result into either input of another skill. Chat, nightly learning and memory restore check both sources. Supported nightly words return to chat as candidates. | Up to four levels of named calls on two integer inputs. Sequences require examples of the combined task. |
 | 4. Autonomous curiosity | A [scheduling request](#learning-from-a-scheduling-request) can trigger an experiment and retry. Before sleep it chooses a topic, separates competing rules or challenges a saved prediction. | Before sleep, one local pair table with at most eight new readings. No experiments run while Pi is closed. |
 | 5. Internal universe | Pi can compare several decisions under a shared budget, adapt later choices to observed results and replan after a real example. Chat also simulates changes to inputs and intermediate results. | A two-input rule, one integer state, up to six steps and 8,192 simulated model steps. Results depend on the available models and the assumed feedback from one step to the next. |
-| 6. Algorithm invention | Pi can synthesize inverses, a two-row solver, a decision program for competing rates and measurement procedures for directed transitions. It can [learn a rewrite](#learning-a-transition-grammar) that generates new measurement procedures. Pi also [learns how to choose calibration readings](#learning-a-two-reading-calibration-procedure). | The transition model, representation and tests are supplied. The two rates share a pair of features and always return the lower or always the higher value. |
+| 6. Algorithm invention | Pi can synthesize inverses, a two-row solver, a decision program for competing rates and measurement procedures for directed transitions. It can [learn a rewrite](#learning-a-transition-grammar) that generates new measurement procedures. Pi can [learn which question to ask](#learning-which-question-to-ask) and [learn how to choose calibration readings](#learning-a-two-reading-calibration-procedure). | The transition model, representation and tests are supplied. The two rates share a pair of features and always return the lower or always the higher value. |
 | 7. Recursive self-improvement | A solver can add a feature to its inputs or learn how to pass part of a problem to its predecessor. A verified three-rate lesson can teach the next solver to recover four competing rates. Pi can also [extend a transition search procedure](#evolving-a-transition-search-procedure) from its own unresolved terms. | Each rate family can add two levels. Transition procedures have at most three cancellation instructions. [Sparse tables](#learning-to-complete-sparse-tables) support one recursive extension. Admission rules and evaluators remain fixed. |
 | 8. Unified cognition | Chat, inventory and action planning share verified programs. Pi can jointly optimize worker assignments and job order using learned durations and history-dependent setup charges. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
 
@@ -1764,3 +1764,100 @@ host continuation, managed learning jobs, and saved Softwell image replay.
 `git diff --check` and Python compilation checks also passed. The checkpoint
 driver cross-compiled to a Windows PE32+ executable; Windows execution was not
 performed here. `test.cmd` includes the new suite for Windows CI.
+
+## Learning which question to ask
+
+In chat, try [Investigate orchard](docs/chat.md#choosing-what-to-measure).
+The initial strategy asks which measurement separates the most pairs of
+worlds with different answers. With two questions it can settle four of
+six cultivars. Pi notices the remaining ambiguity, practices on modular
+arithmetic, and learns to ask about fruit color first. After that, the
+useful question depends on the answer. This settles all six cultivars.
+
+[The native planner](src/pi/probeplans.pi) takes a small table of possible
+worlds. Each row predicts every measurement and the target decision. Pi must
+choose which measurements to request before it knows which row is real.
+Every row has equal weight. A disagreement at a terminal branch means
+abstention. The score rewards more resolved rows, then fewer measurements
+summed over **all** rows, including abstentions. A plan can stop immediately.
+
+[The synthesizer](src/pi/probepractice.pi) counts conflicting pairs or
+unresolved rows at a leaf. It builds programs by wrapping each expression
+in another simulated choice. Each level combines branch losses by sum or
+maximum and either counts measurements or ignores their cost. This yields
+8 one-level, 32 two-level and 128 three-level programs. Each competes by
+replaying its decisions on every practice row. Ties favor short programs
+with fewer distinct instructions. The supplied grammar, task generator,
+interpreter, stopping rules and scoring objective bound what Pi can invent.
+
+[The admission check](src/pi/probesearch.pi) requires an increase in
+resolution with no individual problem scoring worse on either practice or
+validation. It generates the eight validation problems only after picking a
+single candidate on 16 practice problems. A live request can trigger this
+search but contributes no training or validation rows. Automatic promotion
+also requires an improvement on that request. Each subsequent load repeats
+the experiment and compares the complete serialized evidence byte for byte.
+
+The initial audit found 59 of 120 practice worlds unresolved. Of those, 36
+had identical measurement vectors with incompatible targets. The best
+coverage rose from 61 to 68 to 69 as search depth increased from one to
+three. Validation improved from 35 to 36 of 60, with 136 measurements
+instead of 143. The resulting program counts unresolved worlds and sums
+both losses and measurement costs at every level. On this bounded problem
+it rediscovers exhaustive finite-horizon planning. Generating and testing
+the 168 candidates cost 276,360 column evaluations in practice alone.
+
+### Frozen transfer trials
+
+[Commit 760fc80](https://github.com/Doughboyfressh/CJ3/commit/760fc804288804b81ee8d2a90c53754fde945c39)
+fixed the learner, evaluator, three seeds and [source hashes](tools/probe_trials/frozen.json)
+before the implementer opened the tasks or competing solvers. A separate
+AI agent designed the [generator](tools/probe_trials/suite.py). Two more
+independently wrote [a memoized solver](tools/probe_trials/competitor1.py)
+and [a bitmask solver](tools/probe_trials/competitor2.py). Each received
+the task specification without access to Pi or the evaluation cases. An
+additional agent then received only the anonymous problems, could use
+computation and submitted [288 decision trees](tools/probe_trials/answers.jsonl).
+All agents used the same underlying AI model.
+
+Each seed started with a fresh profile. Pi trained before the generator
+loaded. The native checker received only rows, targets and the question
+budget, without domain names or feedback. The evaluator checked all
+reachable branches and separately computed the best attainable score by
+dynamic programming. Each domain had 72 cases and 612 possible worlds.
+
+| Simulation | Greedy resolved | Learned resolved | Greedy measurements | Learned measurements | Cases improved |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tram travel after a closure | 293 | 346 | 1,011 | 915 | 43 |
+| Cargo lifting moment | 402 | 422 | 848 | 780 | 33 |
+| Solar storage bill | 344 | 373 | 948 | 892 | 26 |
+| Workshop preferences denied | 462 | 472 | 841 | 788 | 14 |
+| Total | 1,501 | 1,613 | 3,648 | 3,375 | 116 |
+
+Pi matched the exact score and all three AI submissions on **288 of 288**
+cases. It beat the initial greedy planner on 116 cases and tied on 172.
+The improvement included 64 cases with greater coverage and 52 with the
+same coverage at lower cost. Across individual worlds Pi gained 149
+resolutions and lost 37. Optimizing the whole case can change which rows
+remain uncertain. Pi still abstained on 835 of 2,448 worlds. Of these, 374
+had conflicting targets with identical readings. Its plans required 42,977
+internal column evaluations compared with 4,306 for the greedy planner.
+That count excludes training and replay and does not measure elapsed time.
+
+The simulations share a decision format. Pi transfers the measurement
+strategy across them, while the generator supplies all candidate models.
+These comparisons establish neither broad domain learning nor superiority
+over independent AI systems. The cases are now public regression tests.
+A fresh blind claim needs a new independent challenge.
+
+To reproduce the comparison on Linux with Python 3.10 or later, run
+
+```sh
+./build.sh examples/native/chat.pi out/chat
+./build.sh examples/native/probecheck.pi out/probecheck
+python3 tools/test_probe_trials.py out/chat out/probecheck
+```
+
+[The evaluator](tools/benchmark_probes.py) also accepts new trusted Python
+suites and competitors. It executes their code locally. The submitted trees
+are replayed separately by the test, with hashes for both inputs and outputs.

@@ -62,6 +62,13 @@ class ProbeGames(unittest.TestCase):
         self.play(start)
         self.assertIn("Start an investigation", self.play("Probe result 1")[0])
 
+    def test_new_request_or_rollback_discards_old_plan(self):
+        for command in ("Investigate bananas", "Rollback probe search"):
+            with self.subTest(command=command):
+                turns = self.play("Investigate orchard", command, "Probe result 0")
+                self.assertIn("Read fruit color", turns[0])
+                self.assertIn("Start an investigation", turns[-1])
+
     def test_strict_json_subset_before_planning(self):
         good = json.dumps(dict(rows=[[1000000]], targets=[0], budget=3))
         self.assertEqual(self.play("Investigate " + good), ["Target 0."])

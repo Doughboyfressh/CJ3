@@ -198,33 +198,10 @@ skill m4_test_mode() -> Any {
 }
 
 # ---- candidate helpers ----
-skill m4_vkey_lines(lib_lines, g) -> Any {
+# Library probes predict scheduling costs only. replay_evaluate checks the
+# complete validation inputs after the candidate's walk.
+skill m4_probe_key(lib_lines, g) -> Any {
   return json_canon({"lib": lib_lines, "maxsize": g["maxsize"], "cap": g["cap"], "diffconst": g["diffconst"], "analogy": g["analogy"], "fallback": g["fallback"], "prior": g["prior"]})
-}
-skill m4_vkey(lib, g) -> Any {
-  return m4_vkey_lines(trace_text_lines(save_lib(lib)), g)
-}
-skill m4_ordered(deployed) -> Any {
-  let cands = replay_candidates(deployed)
-  let seen = {}
-  let uniq = []
-  for c in cands {
-    let pk = replay_policy_key(c[0])
-    if seen[pk] == null {
-      let seen = put(seen, pk, true)
-      let uniq = append(uniq, c)
-    }
-  }
-  let t1 = []
-  let t2 = []
-  let t3 = []
-  for c in uniq {
-    let tier = replay_tier(c[0], deployed)
-    if tier == 1 { let t1 = append(t1, c) }
-    else if tier == 2 { let t2 = append(t2, c) }
-    else { let t3 = append(t3, c) }
-  }
-  return t1 ++ t2 ++ t3
 }
 skill m4_work_est(trace) -> Any {
   let w = 0
@@ -239,10 +216,8 @@ skill m4_pending_remove(pending, id) -> Any {
   return out
 }
 # Recompute est-costs for the pending ids from the probe predictions and
-# the scored vkey set. A candidate is a certain hit (est = work only)
-# when its probe prediction is exact and its (lib, keys) is already
-# scored; otherwise it pays a fresh validation (work + 28 x cap, the
-# per-task cap bound on a fresh validation).
+# the scored probe keys. An exact library prediction matching a previous
+# search suggests a hit (est = work only). Otherwise estimate work + 28 x cap.
 skill m4_recompute_ests(pending, ordered, probe_lib, scored, work_est) -> Any {
   let ests = {}
   for id in pending {
@@ -253,7 +228,7 @@ skill m4_recompute_ests(pending, ordered, probe_lib, scored, work_est) -> Any {
     let est = work_est + m4_val_tasks() * c[0]["cap"]
     let pl = probe_lib[id]
     if pl != null and pl[1] == true {
-      let vk = m4_vkey_lines(pl[0], c[0])
+      let vk = m4_probe_key(pl[0], c[0])
       if scored[vk] != null { let est = work_est }
     }
     let ests = put(ests, id, est)
@@ -312,23 +287,25 @@ skill m4_dream_mode(tpath, gpath) -> Any {
   if trace["meta"] == null { do fail("swmind4: cannot read trace") }
   let deployed = genome_of(read_file(gpath))
   if deployed == null { do fail("swmind4: cannot read genome") }
-  let ordered = m4_ordered(deployed)
+  let ordered = replay_ordered(deployed)
+  let rb = replay_life(trace, deployed)
+  if rb[0] == null { do fail("swmind4: baseline walk failed") }
+  # Probe inputs come from the recorded nights. A changed baseline can
+  # produce different practice outcomes even before the first night.
+  let recorded = genome_of(join(trace["meta"]["genome"], "\n"))
+  let can_probe = replay_policy_key(recorded) == replay_policy_key(deployed) and rb[5] == null
   let work_est = m4_work_est(trace)
+  if not can_probe { let work_est = rb[2] }
   let log = ""
   let log = log ++ "dream: trace " ++ tpath ++ "\n"
   let log = log ++ "dream: candidates " ++ str(len(ordered)) ++ " budget " ++ str(m4_budget()) ++ " work_est " ++ str(work_est) ++ "\n"
-  let rb = replay_life(trace, deployed)
-  if rb[0] == null { do fail("swmind4: baseline walk failed") }
   do print("dream: baseline walk ok")
-  let base_sc = replay_score(rb[1], deployed)
+  let baseline = replay_evaluate(rb[1], deployed, {})
+  let base_sc = baseline["score"]
   do print("dream: baseline score ok " ++ str(base_sc))
-  let base_vkey = m4_vkey(rb[1]["lib"], deployed)
   let base_lib_lines = trace_text_lines(save_lib(rb[1]["lib"]))
-  # (a map literal {base_vkey: ...} keys on the literal identifier
-  # "base_vkey", not on the variable's value — the memo must be seeded
-  # with put(), as replay_dream does.)
-  let valmemo = put({}, base_vkey, base_sc)
-  let scored = put({}, base_vkey, true)
+  let valmemo = baseline["memo"]
+  let scored = put({}, m4_probe_key(base_lib_lines, deployed), true)
   let spent = base_sc[1]
   let remaining = m4_budget() - spent
   let log = log ++ "dream: baseline solved " ++ str(base_sc[0]) ++ " effort " ++ str(base_sc[1]) ++ " learned " ++ str(base_sc[2]) ++ " work " ++ str(rb[2]) ++ " hits " ++ str(rb[3]) ++ " misses " ++ str(rb[4]) ++ "\n"
@@ -337,7 +314,7 @@ skill m4_dream_mode(tpath, gpath) -> Any {
   let ci = 0
   while ci < len(ordered) {
     let c = ordered[ci]
-    if replay_tier(c[0], deployed) == 1 {
+    if can_probe and replay_tier(c[0], deployed) == 1 {
       let p = replay_probe_lib(trace, c[0])
       let probe_lib = put(probe_lib, ci + 1, [p[0], p[4]])
     }
@@ -367,7 +344,7 @@ skill m4_dream_mode(tpath, gpath) -> Any {
   let spawn_n = 0
   let spawn_steps = 0
   let t0 = ticks()
-  while len(pending) > 0 {
+  while len(pending) > 0 and remaining > 0 {
     let spawn_n = spawn_n + 1
     let rem_before = remaining
     let r = m4_daemon_next(remaining)
@@ -392,15 +369,14 @@ skill m4_dream_mode(tpath, gpath) -> Any {
       do m4_rewrite_queue(pending, ordered, ests, probe_lib, base_lib_lines)
       continue
     }
-    let vk = m4_vkey(w[1]["lib"], c[0])
-    let sc = valmemo[vk]
+    let candidate = replay_evaluate(w[1], c[0], valmemo)
+    let valmemo = candidate["memo"]
+    let sc = candidate["score"]
+    let valcost = candidate["valcost"]
     let memo = "hit"
-    let valcost = 0
-    if sc == null {
-      let sc = replay_score(w[1], c[0])
-      let valmemo = put(valmemo, vk, sc)
+    if not candidate["hit"] {
+      let vk = m4_probe_key(trace_text_lines(save_lib(w[1]["lib"])), c[0])
       let scored = put(scored, vk, true)
-      let valcost = sc[1] - w[2]
       let memo = "miss"
     }
     let actual = w[2] + valcost
@@ -433,8 +409,7 @@ skill m4_dream_mode(tpath, gpath) -> Any {
     if w[5] != null { let divday = w[5][0] }
     let log = log ++ "dream: cand " ++ str(id) ++ " tier " ++ str(tier) ++ " " ++ c[1] ++ " div " ++ str(divday) ++ " work " ++ str(w[2]) ++ " valcost " ++ str(valcost) ++ " valmemo " ++ memo ++ " total " ++ str(actual) ++ " hits " ++ str(w[3]) ++ " misses " ++ str(w[4]) ++ " solved " ++ str(sc[0]) ++ " learned " ++ str(sc[2]) ++ " liblen " ++ str(len(w[1]["lib"])) ++ " " ++ pnote ++ "\n"
     let log = log ++ "dream: cand " ++ str(id) ++ " lib " ++ save_lib(w[1]["lib"]) ++ "\n"
-    let verdict = replay_compare(sc, base_sc)
-    if verdict != "no" {
+    if replay_eligible(candidate, baseline) {
       let better = false
       if best_sc == null { let better = true }
       else if sc[0] > best_sc[0] { let better = true }
@@ -480,7 +455,7 @@ skill m4_cachetest_mode(tpath, gpath) -> Any {
   if trace["meta"] == null { do fail("swmind4: cannot read trace") }
   let deployed = genome_of(read_file(gpath))
   if deployed == null { do fail("swmind4: cannot read genome") }
-  let ordered = m4_ordered(deployed)
+  let ordered = replay_ordered(deployed)
   let c4 = null
   let c7 = null
   for c in ordered {

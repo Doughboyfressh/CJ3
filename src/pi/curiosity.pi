@@ -52,7 +52,7 @@ skill curiosity_topic(state,lib,pattern,settings,rows,assigned) -> Any {
   } else {
     if len(keys(lib)) >= 32 { return null }
     if len(rows) >= 5 {
-      let search = cog_candidates(state,lib,rows)
+      let search = cog_candidates(state,lib,pattern,rows)
       let trees = search[0]
       let method = search[2]
     }
@@ -121,7 +121,7 @@ skill curiosity_experiment(state,topic) -> Any {
       let outcome = "The saved rule still fits."
       break
     }
-    let search = cog_candidates(state,lib,rows)
+    let search = cog_candidates(state,lib,name,rows)
     let trees = search[0]
     let plan = curiosity_plan(tool["settings"],rows,trees,search[2],true)
     if plan == null { break }

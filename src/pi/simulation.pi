@@ -278,7 +278,7 @@ skill world_search(state,data,pattern,rows) -> Any {
   # could otherwise "explain" the task by calling it through another name.
   let others = world_others(state["library"],pattern)
   let lib = cog_library(put(state,"library",others),data)
-  return cog_candidates(state,lib,rows)
+  return cog_candidates(state,lib,pattern,rows)
 }
 
 # Run precisely the same bounded search as a new question, without asking,

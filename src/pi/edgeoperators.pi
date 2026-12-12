@@ -1,4 +1,5 @@
 import "edgegrammar.pi"
+import "edgeprograms.pi"
 import "edgestrategy.pi"
 
 # The learned and enumerated searches share the same safety envelope.
@@ -46,13 +47,9 @@ skill edge_vector(pattern) -> Any {
   return row
 }
 
-# Group unordered sums by nuisance coefficients. Repeated leaves give
-# integer weights. Only pairs inside one group can isolate a parameter.
-# Charge one proposal per sum and per comparison. Refuse a partial tier.
-skill edge_search(tool,seen,teachers,limit,tried) -> Any {
+skill edge_words(tool) -> Any {
   # A universal pattern must occur under the first two labels. Recover
   # candidates from those settings instead of expanding the full alphabet.
-  let until = tool["until"]
   let words = []
   for key in tool["keys"] {
     let word = ""
@@ -63,6 +60,15 @@ skill edge_search(tool,seen,teachers,limit,tried) -> Any {
     }
     if word != "" and len(word) <= edge_depth() { let words = append(words,word) }
   }
+  return words
+}
+
+# Group unordered sums by nuisance coefficients. Repeated leaves give
+# integer weights. Only pairs inside one group can isolate a parameter.
+# Charge one proposal per sum and per comparison. Refuse a partial tier.
+skill edge_search(tool,seen,teachers,limit,tried) -> Any {
+  let until = tool["until"]
+  let words = edge_words(tool)
   let terms = []
   let ordered = sort(words)
   for size in range(1,edge_depth()+1) {
@@ -230,7 +236,9 @@ skill edge_code(plan) -> Any {
   for side in [plan[0],plan[1]] {
     let total = null
     for word in side {
-      let input = HD(O("drop",[Q(i),V("x")]))
+      # Bind each occurrence directly. Recursive drop rebuilt every prefix
+      # during the independent interpreter's replay of long operators.
+      let input = O("nth",[V("x"),Q(i)])
       let total = if total == null { input } else { O("+",[total,input]) }
       i += 1
     }
@@ -399,6 +407,19 @@ skill edge_propose(tool,seen,teachers,limit) -> Any {
       return [op,[teacher[0]],false,tried,null,len(teacher) > 2]
     }
   }
+  if tool["program"] != null {
+    let body = tool["program"]
+    for word in edge_words(tool) {
+      if slice(word,0,1) != "a" or not ends(word,"b") { continue }
+      if tried >= limit or edge_expired(tool) { return edge_miss(tried) }
+      tried += 1
+      let plan = edge_execute(body,word)[0]
+      if plan == null { continue }
+      if edge_room(tool,seen,edge_support(tool,plan[0] ++ plan[1])) {
+        return [plan,[],false,tried,null,true,len(body)]
+      }
+    }
+  }
   if tool["early"] != true {
     let m = mark()
     let warm = release(m,edge_transfer(tool,seen,teachers,limit,tried))
@@ -417,13 +438,15 @@ skill edge_trial(tool,record,budget,limit,teachers,seen,samples,log) -> Any {
   let mode = get(tool,"route","adaptive")
   let run = edge_plan(available,used,teachers,limit,mode,tool["verified"],tool["time_us"])
   let proposal = run[0]
-  if run[3] { let log = append(log,"Tuned search chose " ++ edge_order(run[1]) ++ " first.") }
+  if run[3] and len(proposal) <= 6 { let log = append(log,"Tuned search chose " ++ edge_order(run[1]) ++ " first.") }
   let plan = proposal[0]
   let sources = proposal[1]
   let adapted = proposal[2]
   let tried = proposal[3]
   let grammar = proposal[4]
-  if grammar != null {
+  if len(proposal) > 6 {
+    let log = append(log,"Used transition search generation " ++ str(proposal[6]) ++ ".")
+  } else if grammar != null {
     let log = append(log,"Replayed the edit from " ++ sources[0] ++ " and " ++ sources[1] ++ " on " ++ sources[2] ++ ".")
     let count = if grammar["steps"] == 1 { "once" } else { str(grammar["steps"]) ++ " times" }
     let log = append(log,"Applied the learned rewrite " ++ count ++ ".")
@@ -482,6 +505,8 @@ skill edge_trial(tool,record,budget,limit,teachers,seen,samples,log) -> Any {
   let result = {"grammar":grammar,"derived":proposal[5],"adapted":adapted,"stamp":tool["stamp"],"observed":seen,"checks":checks,"tree":tree,
                 "sources":sources,"considered":teachers,
                 "round":record["round"]+1,"tried":tried,"transition":true,"status":status}
+  if run[5] != null { let result = put(result,"program",run[5]) }
+  if len(proposal) > 6 { let result = put(result,"generation",proposal[6]) }
   if run[3] { let result = put(result,"strategy",run[1]) }
   if tool["time_us"] != null {
     let result = put(result,"timing",{"route":run[1],"us":run[2],"tuned":run[3],"expired":run[4]})

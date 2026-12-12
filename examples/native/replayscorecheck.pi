@@ -1,0 +1,92 @@
+# The short golden covers siblings that used to share a whole score.
+# Run with "all" for the complete policy sweep, still at bounded caps.
+import "../../src/pi/replay.pi"
+
+skill check_validation_key(fin, g, first) -> Any {
+  let key = replay_validation_key(fin, g)
+  for k in ["active", "consts", "counts"] {
+    if replay_validation_key(put(fin, k, null), g) == key { do fail("missing validation input " ++ k) }
+  }
+  let ga = put(g, "analogy", 1)
+  if replay_validation_key(fin, ga) == replay_validation_key(put(fin, "solved", []), ga) {
+    do fail("missing analogy sources")
+  }
+  # These two changes affect the score even on a guaranteed validation hit.
+  let sibling = put(fin, "work", fin["work"] + 7)
+  let sibling = put(sibling, "episodes", put(fin["episodes"], "extra", true))
+  let next = replay_evaluate(sibling, g, first["memo"])
+  let sc = first["score"]
+  if not next["hit"] or next["valcost"] != 0 { do fail("missed validation reuse") }
+  if json_canon(next["score"]) != json_canon([sc[0], sc[1] + 7, sc[2] + 1]) { do fail("copied sibling score") }
+  return true
+}
+
+skill check_walks(trace, ordered) -> Any {
+  let lives = []
+  for i in range(0, len(ordered)) {
+    let g = ordered[i][0]
+    let m = mark()
+    let walk = replay_life(trace, g)
+    if walk[0] == null { do fail("walk failed " ++ ordered[i][1]) }
+    let fin = walk[1]
+    if i == 0 {
+      # The fixture was recorded at cap 100000. A different cap must
+      # produce the same walk as a live run with no cached attempts.
+      let control = live(g, null, all_tasks(trace["meta"]["curriculum"] == "half"))
+      if fin["out"] != control["out"] or fin["work"] != control["work"] { do fail("used stale trace attempts") }
+    }
+    let lives = append(lives, release(m, [fin, replay_score(fin, g)]))
+  }
+  return lives
+}
+
+skill check_order(lives, ordered, backwards) -> Any {
+  let memo = {}
+  let hits = 0
+  let scores = {}
+  for n in range(0, len(ordered)) {
+    let i = n
+    if backwards { let i = len(ordered) - 1 - n }
+    let g = ordered[i][0]
+    let fin = lives[i][0]
+    let fresh = lives[i][1]
+    let result = replay_evaluate(fin, g, memo)
+    if json_canon(result["score"]) != json_canon(fresh) { do fail("stale score " ++ ordered[i][1]) }
+    if len(keys(result["tasks"])) != fresh[0] { do fail("missing validation tasks") }
+    let charge = fresh[1] - fin["work"]
+    if result["hit"] { let hits = hits + 1; let charge = 0 }
+    if result["valcost"] != charge { do fail("wrong validation charge") }
+    if i == 0 and not backwards { do check_validation_key(fin, g, result) }
+    let memo = result["memo"]
+    let scores = put(scores, ordered[i][1], [result["score"], result["tasks"]])
+  }
+  if hits == 0 or hits == len(ordered) { do fail("need both hits and misses") }
+  return [hits, scores]
+}
+
+skill main() -> Any {
+  let trace = trace_read("examples/native/golden/replay-trace.txt")
+  if trace["meta"] == null { do fail("missing replay fixture") }
+  let base = genome_of(join(trace["meta"]["genome"], "\n"))
+  if len(keys(replay_cache_populate(trace, base)["map"])) == 0 { do fail("missing trace hits") }
+  for k in ["maxsize", "cap", "diffconst", "analogy", "prior", "fallback"] {
+    let other = put(base, k, 1 - base[k])
+    if len(keys(replay_cache_populate(trace, other)["map"])) != 0 { do fail("relabelled trace for " ++ k) }
+  }
+  let out = ""
+  for cap in [40, 400] {
+    let g = put(base, "cap", cap)
+    let ordered = [[g, "base"], [put(g, "nightwords", 2), "nightwords"], [put(g, "attempts", 10), "attempts"], [put(g, "rot", 1), "rot1"], [put(g, "rot", 2), "rot2"]]
+    if arg(1) == "all" { let ordered = replay_ordered(g) }
+    let lives = check_walks(trace, ordered)
+    let fwd = check_order(lives, ordered, false)
+    let rev = check_order(lives, ordered, true)
+    if json_canon(fwd) != json_canon(rev) { do fail("order changed scores or validation tasks") }
+    let out = out ++ "cap " ++ str(cap) ++ " fresh = forward = reverse, candidates " ++ str(len(ordered)) ++ ", hits " ++ str(fwd[0]) ++ "\n"
+  }
+  let before = {"score": [1, 100, 2], "tasks": {"a": true}}
+  let after = {"score": [2, 100, 2], "tasks": {"b": true, "c": true}}
+  if replay_eligible(after, before) { do fail("lost baseline validation task") }
+  if not replay_eligible(put(after, "tasks", {"a": true, "b": true}), before) { do fail("rejected retained gain") }
+  return out ++ "replayscorecheck PASS"
+}

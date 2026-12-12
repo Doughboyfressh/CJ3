@@ -1,108 +1,109 @@
-# Pi improves itself. Its "self" here is its genome: the settings its learning runs on (how many words a night,
-# how many dreams, how much real memory outweighs dreams, how strict homeostasis is, how deep and wide it searches,
-# whether it falls back to first principles, how many days it lives). Each round Pi changes ONE setting, lives a
-# whole life (days, nights, dreams) with it, and is scored on VALIDATION tasks it never practised; the change is kept
-# only if Pi solves strictly more of them, or the same with at least 10% less search effort.
-#
-# The checker is locked: this program writes only the genome file. The tasks, the scoring, test.cmd and the golden
-# files are code it cannot touch. And the final judge is a separate LOCKED TEST set (the other half of the
-# never-practised tasks), used exactly once, after selection, to compare the starting genome with the improved one.
-#
-#   out\improve.exe [genome-file] [rounds]          (the file is read if it exists, and the champion written back)
-import "mindcore.pi"
-import "judge.pi"
+# out/improve [genome-file] [rounds]
+# Try one setting at a time on validation. The separate final check runs
+# only when validation found a better policy. An ordinary chat job requests
+# just one round, so adjacent jobs must continue the same search.
+import "../../src/pi/replay.pi"
 
-# the settings and the values each may take
-skill gene_values() -> Any {
-  return {"nightwords": [1, 2, 3, 4, 5, 6], "dreams": [0, 2, 4, 6, 8], "attempts": [4, 6, 8, 10, 12],
-    "realw": [1, 2, 3, 4], "floor": [0, 2, 4, 6, 8], "maxsize": [6, 7, 8, 9],
-    "cap": [30000, 50000, 75000, 100000, 150000], "fallback": [0, 1], "days": [6, 8, 10, 12, 16, 18, 20], "prior": [0, 1, 2],
-    "surprise": [0, 1, 2], "hyperfocus": [0, 2, 4], "monotropic": [0, 1]}
-}
-
-skill index_of(xs, v) -> Any {
-  for i in range(0, len(xs)) {
-    if xs[i] == v { return i }
+# Use replay's active single-setting neighbours. A full life can also vary
+# its duration, which replay cannot change on an already recorded trace.
+skill improve_next(g, cursor, tried) -> Any {
+  let choices = []
+  for c in replay_candidates(g) {
+    let changed = 0
+    for k in keys(g) { if c[0][k] != g[k] { let changed = changed + 1 } }
+    if changed == 1 { let choices = append(choices, c) }
   }
-  return 0
-}
-
-# one change: a setting moves one step up or down; -> [new genome, description, seed]
-skill mutate(g, s) -> Any {
-  let vals = gene_values()
-  let names = sort(keys(vals))
-  let s = rnd(s)
-  let k = names[pick(s, len(names))]
-  let vs = vals[k]
-  let i = index_of(vs, g[k])
-  let s = rnd(s)
-  let j = i + 1
-  if pick(s, 2) == 0 { let j = i - 1 }
-  if j < 0 { let j = 1 }
-  if j >= len(vs) { let j = len(vs) - 2 }
-  return [put(g, k, vs[j]), k ++ " " ++ str(g[k]) ++ " -> " ++ str(vs[j]), s]
+  let days = [6, 8, 10, 12, 16, 18, 20]
+  let at = replay_index_of(days, g["days"])
+  if at >= 0 {
+    for i in [at - 1, at + 1] {
+      if i >= 0 and i < len(days) {
+        let choices = append(choices, [put(g, "days", days[i]), "days " ++ str(g["days"]) ++ " -> " ++ str(days[i])])
+      }
+    }
+  }
+  # The cursor schedules the next proposal. Identity is the whole effective
+  # policy, so moving to a new champion cannot lead straight back to an old one.
+  let current = replay_policy_key(g)
+  for offset in range(0, len(choices)) {
+    let i = (cursor + offset) % len(choices)
+    let c = choices[i]
+    let key = replay_policy_key(c[0])
+    if key != current and tried[key] == null { return [c[0], c[1], i + 1, key] }
+  }
+  return null
 }
 
 skill main() -> Any {
-  # the profile genome is the single genome: improve reads the champion and writes it back there.
-  # An explicit path still overrides; standalone (no profile) uses out/pi.genome.
-  # (The old default was the Windows-style out\pi.genome, a literal backslash filename on Linux.)
   let path = chat_data("pi.genome")
   if arg(1) != null { let path = arg(1) }
   let rounds = 12
   if arg(2) != null { let rounds = num(arg(2)) }
-  let start = genome_of(read_file(path))
-  # validation = half the hand-written never-practised tasks + Pi's own exam (the locked test stays separate)
-  let val = split_unseen(false) ++ own_exam(5)
-  let locked = split_unseen(true)
+  if rounds < 1 { return "No rounds requested. Genome unchanged." }
+  let original = read_file(path)
+  let start = genome_of(original)
+  let history = path ++ ".improve"
+  let prior = read_file(history)
+  let state = checkpoint_parse(prior)
+  if state == null { let state = {"version": 1, "cursor": 0, "tried": {}} }
+  if typeof(state) != "map" or state["version"] != 1 or typeof(state["cursor"]) != "int" or state["cursor"] < 0 or typeof(state["tried"]) != "map" {
+    return "Invalid improvement history. Genome unchanged."
+  }
+  let cursor = state["cursor"]
+  let tried = put(state["tried"], replay_policy_key(start), true)
   let best = start
+  let mu = improve_next(best, cursor, tried)
+  if mu == null { return "All single-setting alternatives tested. Genome unchanged." }
+
+  let val = split_unseen(false) ++ own_exam(5)
   let bs = evaluate(best, val)
-  let out = "Pi starts from:  " ++ join(split(genome_text(start), "\n"), ", ") ++ "\n"
-  let out = out ++ "validation: " ++ str(bs[0]) ++ " of " ++ str(len(val)) ++ " never-practised tasks, effort " ++ str(bs[1]) ++ ", practice learned " ++ str(bs[2]) ++ "\n"
-  let out = out ++ "  triggers: " ++ trigger_text(bs[3]) ++ "\n\n"
-  do print(out)
-  let seed = 4242
+  do print("Pi starts from:  " ++ join(split(genome_text(start), "\n"), ", "))
+  do print("validation: " ++ str(bs[0]) ++ " of " ++ str(len(val)) ++ " never-practised tasks, effort " ++ str(bs[1]) ++ ", practice learned " ++ str(bs[2]))
+  do print("  triggers: " ++ trigger_text(bs[3]))
   let kept = 0
-  let tried = {}
   for round in range(1, rounds + 1) {
-    let mu = mutate(best, seed)
-    let seed = mu[2]
-    # never pay twice for the same genome
-    let key = genome_text(mu[0])
-    if tried[key] == null {
-      let tried = put(tried, key, true)
-      let sc = evaluate(mu[0], val)
-      # never trade away ability for speed: the selection rule (judge_beats in
-      # judge.pi) -- no loss on validation AND no loss in practice learned, then
-      # a strict gain in either, or the same with at least 10% less effort
-      # (measured: maxsize 8 -> 7 kept validation, saved 62% effort -- and lost
-      # a locked-test task).
-      let better = judge_beats(sc, bs)
-      let line = "round " ++ str(round) ++ ": " ++ mu[1] ++ " -> " ++ str(sc[0]) ++ " of " ++ str(len(val)) ++ ", effort " ++ str(sc[1]) ++ ", practice learned " ++ str(sc[2]) ++ "\n  triggers: " ++ trigger_text(sc[3])
-      if better {
-        let best = mu[0]
-        let bs = sc
-        let kept = kept + 1
-        let line = line ++ "   KEPT"
-      } else {
-        let line = line ++ "   rejected"
-      }
-      do print(line)
-      let out = out ++ line ++ "\n"
+    if round > 1 { let mu = improve_next(best, cursor, tried) }
+    if mu == null { break }
+    let sc = evaluate(mu[0], val)
+    let cursor = mu[2]
+    let tried = put(tried, mu[3], true)
+    let line = "validation: round " ++ str(round) ++ ": " ++ mu[1] ++ " -> " ++ str(sc[0]) ++ " of " ++ str(len(val)) ++ ", effort " ++ str(sc[1]) ++ ", practice learned " ++ str(sc[2])
+    if judge_beats(sc, bs) {
+      let best = mu[0]
+      let bs = sc
+      let kept = kept + 1
+      let line = line ++ "   KEPT"
+    } else {
+      let line = line ++ "   rejected"
     }
+    do print(line)
+    do print("  triggers: " ++ trigger_text(sc[3]))
   }
-  # the locked test, once: where Pi started vs what it made of itself
-  let t0 = evaluate(start, locked)
-  let t1 = evaluate(best, locked)
-  let out = out ++ "\nkept " ++ str(kept) ++ " changes. Pi is now:  " ++ join(split(genome_text(best), "\n"), ", ") ++ "\n"
-  let out = out ++ "LOCKED TEST (" ++ str(len(locked)) ++ " never-practised tasks, never used in selection):\n"
-  let out = out ++ "  starting genome: " ++ str(t0[0]) ++ " solved, effort " ++ str(t0[1]) ++ ", practice learned " ++ str(t0[2]) ++ "\n  triggers: " ++ trigger_text(t0[3]) ++ "\n"
-  let out = out ++ "  improved genome: " ++ str(t1[0]) ++ " solved, effort " ++ str(t1[1]) ++ ", practice learned " ++ str(t1[2]) ++ "\n  triggers: " ++ trigger_text(t1[3]) ++ "\n"
-  # the deployment gate (one look, after selection): an improvement that does worse on the locked test is not deployed
-  if t1[0] < t0[0] {
-    do write_file(path, genome_text(start))
-    return out ++ "NOT DEPLOYED: the change did worse on tasks it was never selected on; Pi keeps its starting genome."
+
+  # Only selected changes reach the final check. Its scores never steer
+  # future proposals or enter the checkpoint.
+  let passed = false
+  if kept > 0 {
+    let locked = split_unseen(true)
+    let t0 = evaluate(start, locked)
+    let t1 = evaluate(best, locked)
+    do print("LOCKED TEST (" ++ str(len(locked)) ++ " never-practised tasks, never used in selection):")
+    do print("  starting genome: " ++ str(t0[0]) ++ " solved, effort " ++ str(t0[1]) ++ ", practice learned " ++ str(t0[2]))
+    do print("  proposed genome: " ++ str(t1[0]) ++ " solved, effort " ++ str(t1[1]) ++ ", practice learned " ++ str(t1[2]))
+    let passed = t1[0] >= t0[0]
   }
-  do write_file(path, genome_text(best))
-  return out ++ "deployed: Pi will run on the improved genome (" ++ path ++ ")."
+
+  # A long-running worker must not overwrite a newer search or champion.
+  # Record completed trials first. Each file is staged, verified and renamed.
+  if read_file(path) != original or read_file(history) != prior {
+    return "The genome or improvement history changed during evaluation. Discarded this run."
+  }
+  if not checkpoint_write(history, {"version": 1, "cursor": cursor, "tried": tried}) {
+    return "Could not save improvement history. Genome unchanged."
+  }
+  if kept == 0 { return "Validation kept 0 changes. Genome unchanged." }
+  if not passed { return "NOT DEPLOYED. The proposed genome solved fewer final tasks. Genome unchanged." }
+  if read_file(path) != original { return "The genome changed during evaluation. Discarded this proposal." }
+  if not memory_save(path, genome_text(best)) { return "Could not publish the improved genome. Genome unchanged." }
+  return "deployed: Pi kept " ++ str(kept) ++ " changes in " ++ path ++ "."
 }

@@ -135,21 +135,23 @@ skill replay_prog(ser_text, lib) -> Any {
 # library / active / consts / counts in force on day D are the night-(D-1)
 # checkpoints (lib0 / all-awake / empty for day 1); a retrieval re-solves
 # under the night-D end state (the retrieval does not change the library).
-# The counts in force depend on the candidate's prior (null, fcounts[dd], or
-# ["bysig", sigcounts]). The search keys come from the candidate, so a
-# candidate that changes a search key misses (correct) and one that does not
-# hits. Analogy ON is NOT populated: the __solved transport source at each
+# The counts in force depend on the recorded prior (null, fcounts[dd], or
+# ["bysig", sigcounts]). Only the recorded search settings can reuse these
+# outcomes. Analogy ON is NOT populated: the __solved transport source at each
 # attempt is the solved-prefix list, which the trace does not record
 # directly — populating with solved=[] would be a false key. With analogy
 # on, every attempt re-runs (correct, just no savings). Analogy is off by
-# default, so the gate is unaffected. Retrieval outcomes carry no best /
-# transport (the trace does not record them) and never overwrite an existing
-# entry (a day attempt's full outcome wins).
+# default, so the gate is unaffected. Failed retrievals lack the best program
+# needed by a day attempt, so only successful retrievals are reusable.
 skill replay_cache_populate(trace, cand) -> Any {
   let cache = {"map": {}, "hits": 0, "misses": 0}
   let meta = trace["meta"]
-  if meta == null { return cache }
-  if cand["analogy"] == 1 { return cache }
+  if meta == null or meta["genome"] == null { return cache }
+  let recorded = genome_of(join(meta["genome"], "\n"))
+  if recorded["analogy"] == 1 { return cache }
+  for k in ["maxsize", "cap", "diffconst", "analogy", "fallback", "prior"] {
+    if cand[k] != recorded[k] { return cache }
+  }
   let tasks = all_tasks(meta["curriculum"] == "half")
   let tdom = {}
   for dd in mind_domains() {
@@ -170,7 +172,10 @@ skill replay_cache_populate(trace, cand) -> Any {
       let actd = {}
       for dd in mind_domains() { let actd = put(actd, dd, all_awake(libd)) }
       let consd = {}
-      for dd in mind_domains() { let consd = put(consd, dd, []) }
+      for dd in mind_domains() {
+        let consd = put(consd, dd, [])
+        let fcd = put(fcd, dd, {})
+      }
     } else {
       if nprev == null { continue }
       let libd = load_lib(join(nprev["lib_after"], "\n"))
@@ -184,9 +189,9 @@ skill replay_cache_populate(trace, cand) -> Any {
       for rec in att {
         let dd = rec["domain"]
         let fc = null
-        if cand["prior"] == 1 { let fc = fcd[dd] }
-        if cand["prior"] == 2 { let fc = ["bysig", sgd] }
-        let key = cache_key(cand, dd, [rec["task"], null], libd, actd[dd], consd[dd], fc)
+        if recorded["prior"] == 1 { let fc = fcd[dd] }
+        if recorded["prior"] == 2 { let fc = ["bysig", sgd] }
+        let key = cache_key(recorded, dd, [rec["task"], null], libd, actd[dd], consd[dd], fc)
         if cache["map"][key] == null {
           let prog = replay_prog(rec["prog"], libd)
           let best = replay_prog(rec["best"], libd)
@@ -204,13 +209,13 @@ skill replay_cache_populate(trace, cand) -> Any {
         let dd = tdom[rec["task"]]
         if dd == null { continue }
         let fc = null
-        if cand["prior"] == 1 { let fc = nrec["fcounts"][dd] }
-        if cand["prior"] == 2 { let fc = ["bysig", nrec["sigcounts"]] }
-        let key = cache_key(cand, dd, [rec["task"], null], libn, nrec["active"][dd], nrec["consts"][dd], fc)
+        if recorded["prior"] == 1 { let fc = nrec["fcounts"][dd] }
+        if recorded["prior"] == 2 { let fc = ["bysig", nrec["sigcounts"]] }
+        let key = cache_key(recorded, dd, [rec["task"], null], libn, nrec["active"][dd], nrec["consts"][dd], fc)
         if cache["map"][key] == null {
           let prog = replay_prog(rec["prog"], libn)
-          if rec["prog"] == "" or prog != null {
-            let cache = put(cache, "map", put(cache["map"], key, [prog, rec["effort"], null, null]))
+          if prog != null {
+            let cache = put(cache, "map", put(cache["map"], key, [prog, rec["effort"], null, 0]))
           }
         }
       }
@@ -229,6 +234,42 @@ skill replay_cache_populate(trace, cand) -> Any {
 skill replay_score(fin, g) -> Any {
   let val = score_tasks(fin, g, split_unseen(false))
   return [val[0], fin["work"] + val[1], learned_count(fin)]
+}
+
+# The validation split, pools and prelude are fixed within a dream. Reuse the
+# attempt key over ALL domains' inputs for this split, including the solved
+# shapes score_tasks supplies to analogy. Practice work and episode count do
+# not affect a validation search and must never be copied from a sibling.
+skill replay_validation_key(fin, g) -> Any {
+  if g["analogy"] == 1 and fin["solved"] != null { let g = put(g, "__solved", fin["solved"]) }
+  return cache_key(g, "validation", ["even"], fin["lib"], fin["active"], fin["consts"], fin["counts"])
+}
+
+# Keep just the validation result, including the names of the tasks solved.
+skill replay_validation(fin, g) -> Any {
+  let m = mark()
+  let val = score_tasks(fin, g, split_unseen(false))
+  let tasks = {}
+  for name in keys(val[3]) {
+    if val[3][name][0] != null { let tasks = put(tasks, name, true) }
+  }
+  return release(m, {"solved": val[0], "effort": val[1], "tasks": tasks})
+}
+
+# The score always includes this life's work plus the full validation effort.
+# Only a fresh search charges validation tries to the dream's budget.
+skill replay_evaluate(fin, g, memo) -> Any {
+  let key = replay_validation_key(fin, g)
+  let val = memo[key]
+  let hit = val != null
+  let cost = 0
+  if not hit {
+    let val = replay_validation(fin, g)
+    let memo = put(memo, key, val)
+    let cost = val["effort"]
+  }
+  let score = [val["solved"], fin["work"] + val["effort"], learned_count(fin)]
+  return {"score": score, "tasks": val["tasks"], "memo": memo, "hit": hit, "valcost": cost}
 }
 
 # ---- policy key (R2) ------------------------------------------------------------
@@ -373,13 +414,21 @@ skill replay_life(trace, cand) -> Any {
 
 # ---- comparison (R2: judge_verdict on validation) ------------------------------
 # replay_compare(replayed, baseline) compares a replayed life against the
-# deployed baseline by judge_verdict on validation only (28 even-position
-# tasks, fresh score_tasks — the gold standard; the cached-validation
-# optimisation of §3.5 is not in the first build, see the R0 notes).
+# deployed baseline by judge_verdict on validation only.
 # replayed/baseline are [solved, effort, learned] triples. Returns
-# judge_verdict's string ("gain", "effort", "same", "loss").
+# judge_verdict's string ("gain", "effort", "no").
 skill replay_compare(rep, base) -> Any {
   return judge_verdict(rep, base)
+}
+
+# A higher total can hide a lost task. Every baseline validation solve must
+# survive in addition to passing the aggregate selection rule.
+skill replay_eligible(candidate, baseline) -> Any {
+  if replay_compare(candidate["score"], baseline["score"]) == "no" { return false }
+  for name in keys(baseline["tasks"]) {
+    if candidate["tasks"][name] != true { return false }
+  }
+  return true
 }
 
 # ---- candidate generation (R2) -------------------------------------------------
@@ -455,11 +504,12 @@ skill replay_candidates(deployed) -> Any {
 # The design's est-cost model (divergence day x per-day cost) misses the
 # dominant term on this fixture: the validation, ~2.35M tries when fresh
 # and 0 on a valmemo hit, against ~8.5k tries of replay work. The cost of
-# a candidate is therefore decided by its (final library, search keys),
-# not by where it diverges. The probe predicts the final library by
+# a candidate is therefore dominated by validation cache misses.
+# The probe predicts the final library by
 # re-running the nights' learn_g on the recorded sols, so the driver can
 # group candidates by (predicted library, search keys) and order the
-# predicted memo hits first. Exact only when the candidate's day loop
+# predicted memo hits first. A matching library alone cannot authorize
+# validation reuse. The library prediction is exact only when the day loop
 # matches the recorded life (tier-1 candidates: only learning keys differ,
 # so day-1 sols are the recorded ones and night-1 learning sees the
 # recorded inputs). For other candidates the sols differ from recorded
@@ -628,15 +678,8 @@ skill replay_tier(cand, deployed) -> Any {
   return tier
 }
 
-# replay_dream(pool, deployed) -> the dream's log (a report string).
-# pool is a list of loaded traces (most recent first); deployed is the
-# deployed genome dict. The first build scores on the pool's most recent
-# trace only (see the header note). Returns the log; the log's "replay:" and
-# "deployed:" lines are the ones job_summary keeps for pi_report.txt.
-skill replay_dream(pool, deployed) -> Any {
-  let t0 = ticks()
-  if pool == null or len(pool) == 0 { return "replay: no traces in the pool; nothing to dream on\nreplay: no winner; deployed policy stands\n" }
-  let trace = pool[0]
+# Both dream drivers evaluate the same policies, with late divergence first.
+skill replay_ordered(deployed) -> Any {
   let cands = replay_candidates(deployed)
   # de-duplicate by policy key (a no-op candidate is skipped, never evaluated).
   let seen = {}
@@ -658,11 +701,24 @@ skill replay_dream(pool, deployed) -> Any {
     else if tier == 2 { let t2 = append(t2, c) }
     else { let t3 = append(t3, c) }
   }
-  let ordered = t1 ++ t2 ++ t3
+  return t1 ++ t2 ++ t3
+}
+
+# replay_dream(pool, deployed) -> the dream's log (a report string).
+# pool is a list of loaded traces (most recent first); deployed is the
+# deployed genome dict. The first build scores on the pool's most recent
+# trace only (see the header note). Returns the log; the log's "replay:" and
+# "deployed:" lines are the ones job_summary keeps for pi_report.txt.
+skill replay_dream(pool, deployed) -> Any {
+  let t0 = ticks()
+  if pool == null or len(pool) == 0 { return "replay: no traces in the pool; nothing to dream on\nreplay: no winner; deployed policy stands\n" }
+  let trace = pool[0]
+  let ordered = replay_ordered(deployed)
   # the baseline: the deployed policy on its own trace, scored on validation.
   let rb = replay_life(trace, deployed)
   if rb[0] == null { return "replay: baseline walk failed at " ++ str(rb[5]) ++ "\nreplay: no winner; deployed policy stands\n" }
-  let base_sc = replay_score(rb[1], deployed)
+  let baseline = replay_evaluate(rb[1], deployed, {})
+  let base_sc = baseline["score"]
   let hits = rb[3]
   let misses = rb[4]
   let cost = base_sc[1]
@@ -674,7 +730,7 @@ skill replay_dream(pool, deployed) -> Any {
   # the deployed policy is itself a candidate (it is ordered[0]); its replay
   # above IS its evaluation, so it is not re-run. The rest are evaluated in
   # cheapness order until the budget is exceeded.
-  let valmemo = {}
+  let valmemo = baseline["memo"]
   for ci in range(1, len(ordered)) {
     if ticks() - t0 > replay_budget_ms() {
       let skipped = len(ordered) - ci
@@ -686,20 +742,11 @@ skill replay_dream(pool, deployed) -> Any {
     let hits = hits + r[3]
     let misses = misses + r[4]
     let evaluated = evaluated + 1
-    # the validation score, memoised by (final library + search keys). The
-    # cost counts only the validation effort actually spent (a memo hit
-    # costs no new search).
-    let vkey = json_canon({"lib": trace_text_lines(save_lib(r[1]["lib"])), "maxsize": c[0]["maxsize"], "cap": c[0]["cap"], "diffconst": c[0]["diffconst"], "analogy": c[0]["analogy"], "fallback": c[0]["fallback"], "prior": c[0]["prior"]})
-    let sc = valmemo[vkey]
-    let valcost = 0
-    if sc == null {
-      let sc = replay_score(r[1], c[0])
-      let valmemo = put(valmemo, vkey, sc)
-      let valcost = sc[1] - r[1]["work"]
-    }
-    let cost = cost + r[1]["work"] + valcost
-    let verdict = replay_compare(sc, base_sc)
-    if verdict != "no" {
+    let candidate = replay_evaluate(r[1], c[0], valmemo)
+    let valmemo = candidate["memo"]
+    let sc = candidate["score"]
+    let cost = cost + r[1]["work"] + candidate["valcost"]
+    if replay_eligible(candidate, baseline) {
       # a winner: keep the best by (solved, learned, -effort); ties keep the
       # earlier candidate (the champion is not churned without gain).
       let better = false

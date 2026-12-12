@@ -20,6 +20,7 @@ import "chatprograms.pi"
 import "actioncosts.pi"
 import "costresearch.pi"
 import "methods.pi"
+import "probegames.pi"
 import "notes.pi"
 
 # Read a list-word statement or question, leaving unrelated English to the fact engine.
@@ -152,6 +153,10 @@ skill chat_handle(st,line) -> Any {
 }
 
 skill chat_dispatch(st,line,text) -> Any {
+  let probes = probe_turn(st,text)
+  if probes != null { return probes }
+  let game = probe_game_turn(st,line,text)
+  if game != null { return game }
   let methods = method_turn(st,text)
   if methods != null { return methods }
   let grid = grid_turn(st,text)

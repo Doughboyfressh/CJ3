@@ -12,7 +12,7 @@ skill chat_checkpoint_state(st) -> Any {
   for key in keys(st) {
     # Rebuild Softwell and rule state together from the checkpointed log.
     # Preserve pending predictions, but never persist session-only switches.
-    if not contains(["jobs","meter_cache","neuron_slot","neuron_stats","neuron_trial","neuron_partial","neuron_unsaved"],key) {
+    if not contains(["jobs","probe_game","meter_cache","neuron_slot","neuron_stats","neuron_trial","neuron_partial","neuron_unsaved"],key) {
       let data = put(data,key,st[key])
     }
   }

@@ -1,0 +1,124 @@
+import "probeplans.pi"
+
+# A secret integer x is queried through modular tests. Some different x
+# require the same answer. These are hypothetical worlds, never readings.
+skill probe_exercise(seed) -> Any {
+  let rows = []
+  let targets = []
+  let size = 6+seed%4
+  let modulus = 2+seed%5
+  for x in range(0,size) {
+    let row = []
+    let state = seed
+    for j in range(0,4) {
+      let state = (state*48271)%2147483647
+      let base = 3+state%9
+      let a = 1+(state//11)%(base-1)
+      let b = (state//101)%base
+      let value = (a*x+b)%base
+      let row = append(row,if value*2 < base { 0 } else { 1 })
+    }
+    let rows = append(rows,row)
+    let targets = append(targets,x%modulus)
+  }
+  return {"rows":rows,"targets":targets,"budget":2+seed%2}
+}
+
+# Identical observations with incompatible answers cannot be repaired by
+# changing the order. The rest may still be out of reach within the budget.
+skill probe_distinct(p) -> Any {
+  let n = 0
+  for i in range(0,len(p["rows"])) {
+    let possible = true
+    for j in range(0,len(p["rows"])) {
+      if p["targets"][i] != p["targets"][j] and p["rows"][i] == p["rows"][j] {
+        let possible = false
+        break
+      }
+    }
+    if possible { n += 1 }
+  }
+  return n
+}
+
+skill probe_exercises(first,n) -> Any {
+  let tasks = []
+  for seed in range(first,first+n) { let tasks = append(tasks,probe_exercise(seed)) }
+  return tasks
+}
+
+skill probe_trial(tasks,body) -> Any {
+  let solved = 0
+  let reads = 0
+  let work = 0
+  let scores = []
+  for p in tasks {
+    let m = mark()
+    let plan = probe_plan(p,body)
+    work += plan["work"]
+    let result = release(m,probe_score(p,plan["tree"]))
+    solved += result[0]
+    reads += result[1]
+    let scores = append(scores,result)
+  }
+  return [solved,reads,work,scores]
+}
+
+skill probe_diagnose(tasks,trial) -> Any {
+  let worlds = 0
+  let distinguishable = 0
+  let witness = null
+  for i in range(0,len(tasks)) {
+    let n = probe_distinct(tasks[i])
+    worlds += len(tasks[i]["rows"])
+    distinguishable += n
+    if witness == null and n > trial[3][i][0] { let witness = i }
+  }
+  return {"total":worlds,"unresolved":worlds-trial[0],"conflicts":worlds-distinguishable,"witness":witness}
+}
+
+# Prefer a shorter, repeated rule when all measured scores tie.
+skill probe_size(body) -> Any {
+  let rules = []
+  for rule in body { if not contains(rules,rule) { let rules = append(rules,rule) } }
+  return 4*len(body)+len(rules)
+}
+
+# Extend every surviving syntax prefix, including ones that fail by
+# themselves. A short horizon can be useless until wrapped in another ask.
+skill probe_synthesize(tasks,limit) -> Any {
+  let parent = probe_trial(tasks,[])
+  let gap = probe_diagnose(tasks,parent)
+  if gap["witness"] == null { return null }
+  let frontier = [["pairs"],["worlds"]]
+  let best = parent
+  let winner = []
+  let tried = 0
+  let work = 0
+  let changes = []
+  for depth in [1,2,3] {
+    let next = []
+    for fold in ["worst","sum"] {
+      for charge in ["free","count"] {
+        for prefix in frontier {
+          if tried >= limit { return null }
+          let body = append(prefix,[fold,charge])
+          let next = append(next,body)
+          let m = mark()
+          let trial = release(m,probe_trial(tasks,body))
+          tried += 1
+          work += trial[2]
+          if probe_better(trial,best) or (not probe_better(best,trial) and probe_size(body) < probe_size(winner)) {
+            let winner = body
+            let best = trial
+          }
+        }
+      }
+    }
+    let changes = append(changes,[depth,best[0],best[1]])
+    let frontier = next
+    if best[0]+gap["conflicts"] == gap["total"] { break }
+  }
+  if winner == [] or best[0] <= parent[0] { return null }
+  return {"version":1,"body":winner,"tried":tried,"work":work,"gap":gap,"stages":changes,"before":parent,"after":best}
+}

@@ -1,0 +1,129 @@
+# A row is a possible world. Each column predicts one observable outcome.
+# Only the targets have to agree, so identifying the row may waste questions.
+skill probe_values(xs,n) -> Any {
+  if typeof(xs) != "list" or len(xs) != n { return false }
+  for x in xs { if typeof(x) != "int" or x < 0 or x > 1000000 { return false } }
+  return true
+}
+
+skill probe_valid(p) -> Any {
+  if typeof(p) != "map" or len(p) != 3 { return false }
+  let rows = p["rows"]
+  let k = p["budget"]
+  if typeof(k) != "int" or k < 1 or k > 3 { return false }
+  if typeof(rows) != "list" or len(rows) < 1 or len(rows) > 12 { return false }
+  if typeof(rows[0]) != "list" or len(rows[0]) < 1 or len(rows[0]) > 8 { return false }
+  for row in rows { if not probe_values(row,len(rows[0])) { return false } }
+  return probe_values(p["targets"],len(rows))
+}
+
+skill probe_groups(rows,ids,col) -> Any {
+  let groups = {}
+  for i in ids {
+    let v = rows[i][col]
+    let groups = put(groups,v,append(get(groups,v,[]),i))
+  }
+  return groups
+}
+
+# A leaf measures conflicting pairs or counts worlds without a decision.
+skill probe_loss(targets,ids,leaf) -> Any {
+  let pairs = 0
+  let counts = {}
+  let n = 0
+  for i in ids {
+    let y = targets[i]
+    if leaf == "worlds" {
+      if y != targets[ids[0]] { return len(ids) }
+    } else {
+      let same = get(counts,y,0)
+      let pairs = pairs+n-same
+      let counts = put(counts,y,same+1)
+      n += 1
+    }
+  }
+  return pairs
+}
+
+# Each generated instruction wraps the previous expression in one level
+# of simulated questions. A stop is always legal. Break exact ties by
+# keeping the earlier choice, including stop. Count every column tested.
+skill probe_forecast(p,ids,body,level,work) -> Any {
+  let best = [probe_loss(p["targets"],ids,body[0]),0,null]
+  if level == 0 or best[0] == 0 { return best }
+  let rule = body[level]
+  let rows = p["rows"]
+  do aset(work,0,aget(work,0)+len(rows[0]))
+  for col in range(0,len(rows[0])) {
+    let m = mark()
+    let groups = probe_groups(rows,ids,col)
+    if len(groups) > 1 {
+      let loss = 0
+      let effort = if rule[1] == "count" { len(ids) } else { 0 }
+      for v in keys(groups) {
+        let child = probe_forecast(p,groups[v],body,level-1,work)
+        if rule[0] == "sum" { let loss = loss+child[0] }
+        else { let loss = max(loss,child[0]) }
+        effort += child[1]
+      }
+      if loss < best[0] or (loss == best[0] and effort < best[1]) {
+        let best = [loss,effort,col]
+      }
+    }
+    let best = release(m,best)
+  }
+  return best
+}
+
+skill probe_tree(p,ids,body,left,work) -> Any {
+  if left == 0 { return [] }
+  let col = probe_forecast(p,ids,body,min(left,len(body)-1),work)[2]
+  if col == null { return [] }
+  let groups = probe_groups(p["rows"],ids,col)
+  let edges = []
+  for v in keys(groups) {
+    let edges = append(edges,[v,probe_tree(p,groups[v],body,left-1,work)])
+  }
+  return [col,edges]
+}
+
+skill probe_plan(p,body) -> Any {
+  if body == null or not probe_valid(p) { return null }
+  if body == [] { let body = ["pairs",["sum","free"]] }
+  let work = arr(1)
+  do aset(work,0,0)
+  let tree = probe_tree(p,range(0,len(p["rows"])),body,p["budget"],work)
+  return {"tree":tree,"work":aget(work,0)}
+}
+
+# Evaluate the finished tree by following each row, independently of the
+# expression's estimate. Rows sharing a terminal path need unanimous targets.
+skill probe_score(p,tree) -> Any {
+  let paths = {}
+  let questions = 0
+  for i in range(0,len(p["rows"])) {
+    let node = tree
+    let path = []
+    while node != [] {
+      let v = p["rows"][i][node[0]]
+      let path = append(path,v)
+      questions += 1
+      let child = null
+      for edge in node[1] { if edge[0] == v { let child = edge[1] break } }
+      if child == null { return null }
+      let node = child
+    }
+    let key = str(path)
+    let paths = put(paths,key,append(get(paths,key,[]),i))
+  }
+  let solved = 0
+  for key in keys(paths) {
+    let ids = paths[key]
+    if probe_loss(p["targets"],ids,"worlds") == 0 { solved += len(ids) }
+  }
+  return [solved,questions]
+}
+
+skill probe_better(a,b) -> Any {
+  return a[0] > b[0] or (a[0] == b[0] and a[1] < b[1])
+}

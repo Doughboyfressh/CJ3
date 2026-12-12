@@ -1,0 +1,118 @@
+import "probepractice.pi"
+import "checkpoint.pi"
+
+skill probe_path() -> Any { return chat_data("probe_search.state") }
+
+# Require a strict coverage gain and reject any regression on an individual
+# problem, even one hidden by a larger improvement elsewhere.
+skill probe_gain(before,after) -> Any {
+  if before[0] >= after[0] { return false }
+  for i in range(0,len(before[3])) {
+    if probe_better(before[3][i],after[3][i]) { return false }
+  }
+  return true
+}
+
+skill probe_research() -> Any {
+  let proposal = probe_synthesize(probe_exercises(1,16),168)
+  if proposal == null or not probe_gain(proposal["before"],proposal["after"]) { return null }
+  # Commit to one body before generating the checks. No retry on failure.
+  let tests = probe_exercises(101,8)
+  let after = probe_trial(tests,proposal["body"])
+  let before = probe_trial(tests,[])
+  if not probe_gain(before,after) { return null }
+  return put(proposal,"validation",[before,after])
+}
+
+# Reconstruct evidence, program and score together. Never parse or execute
+# a program supplied by the profile. A missing record means greedy selection.
+skill probe_record() -> Any {
+  let saved = read_at(probe_path(),0,32769)
+  if saved == null { return [] }
+  if len(saved) > 32768 { return null }
+  let rebuilt = probe_research()
+  if rebuilt == null or checkpoint_text(rebuilt) != saved { return null }
+  return rebuilt
+}
+
+skill probe_policy() -> Any {
+  let saved = probe_record()
+  if saved == null or saved == [] { return saved }
+  return saved["body"]
+}
+
+skill probe_admit(record) -> Any {
+  if record == null or read_at(probe_path(),0,1) != null { return false }
+  if len(checkpoint_text(record)) > 32768 { return false }
+  return checkpoint_write(probe_path(),record)
+}
+
+skill probe_summary(record) -> Any {
+  let before = record["before"]
+  let after = record["after"]
+  let check = record["validation"]
+  return "Promoted probe search. Tested " ++ str(record["tried"]) ++ " strategies. Resolved "
+    ++ str(before[0]) ++ " then " ++ str(after[0]) ++ " practice worlds and "
+    ++ str(check[0][0]) ++ " then " ++ str(check[1][0]) ++ " validation worlds. Program " ++ json_text(record["body"]) ++ "."
+}
+
+skill probe_audit(body) -> Any {
+  let tasks = probe_exercises(1,16)
+  let trial = probe_trial(tasks,body)
+  let gap = probe_diagnose(tasks,trial)
+  let report = str(gap["unresolved"]) ++ " of " ++ str(gap["total"]) ++ " practice worlds unresolved. "
+    ++ str(gap["conflicts"]) ++ " have identical readings with conflicting answers."
+  if gap["witness"] != null {
+    let i = gap["witness"]
+    let report = report ++ " On exercise " ++ str(i+1) ++ " I resolved " ++ str(trial[3][i][0])
+      ++ " of " ++ str(probe_distinct(tasks[i])) ++ " distinguishable worlds. The question limit may still prevent a decision."
+  }
+  return report
+}
+
+# A live impasse triggers a separate practice experiment. The current case
+# is used only to decide whether to apply a verified improvement here.
+skill probe_decide(p,auto) -> Any {
+  let body = probe_policy()
+  let plan = probe_plan(p,body)
+  if plan == null { return null }
+  if body != [] { return put(put(plan,"learned",true),"report","Using the verified probe strategy.") }
+  let why = "Using the greedy baseline."
+  let score = probe_score(p,plan["tree"])
+  if auto and score[0] < probe_distinct(p) {
+    let candidate = probe_research()
+    if candidate != null {
+      let retry = probe_plan(p,candidate["body"])
+      let revised = probe_score(p,retry["tree"])
+      if probe_better(revised,score) and probe_admit(candidate) {
+        let why = "The greedy baseline resolved " ++ str(score[0]) ++ " rows. " ++ probe_summary(candidate)
+        return put(put(retry,"learned",true),"report",why)
+      }
+    }
+    let why = why ++ " I could not verify and save a better plan here."
+  }
+  return put(put(plan,"learned",false),"report",why)
+}
+
+skill probe_turn(st,text) -> Any {
+  if not contains(["audit probes","research probes","probe status","rollback probe search"],text) { return null }
+  let writing = text == "research probes" or text == "rollback probe search"
+  if writing and chat_checkpoint_busy(st) { return ["I cannot change probe search during a background job.",st,false] }
+  if text == "rollback probe search" {
+    if read_at(probe_path(),0,1) != null { do rt_chat_unlink(probe_path()) }
+    if read_at(probe_path(),0,1) != null { return ["I cannot remove the probe strategy.",st,false] }
+    return ["Using the greedy baseline.",st,false]
+  }
+  let saved = probe_record()
+  if saved == null { return ["The saved probe strategy is invalid. Use 'Rollback probe search'.",st,false] }
+  if text == "audit probes" {
+    let body = if saved == [] { [] } else { saved["body"] }
+    return [probe_audit(body),st,false]
+  }
+  if saved == [] {
+    if text == "probe status" { return ["Using the greedy baseline.",st,false] }
+    let saved = probe_research()
+    if not probe_admit(saved) { return ["I could not verify and save an improved probe strategy.",st,false] }
+  }
+  return [probe_summary(saved),put(st,"number_reason",probe_audit(saved["body"])),false]
+}

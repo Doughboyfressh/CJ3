@@ -27,7 +27,7 @@ candidates must pass the new task's evidence and independent verifier.
 | 4. Autonomous curiosity | Pi selects independent measurements, tests competing explanations and traces missing evidence back to earlier operations. | Automatic measurements require an unambiguous local simulated instrument and share eight reads per request. |
 | 5. Internal universe | Chat simulates input and intermediate changes through verified operations. Competing models forecast test readings before Pi asks or measures. A counterexample can replace a rule and appear in its explanation. | Simulations cover two integer inputs and learned dependencies. Causality beyond the supplied calculation remains untested. |
 | 6. Algorithm invention | Pi uses a generated arithmetic inverse to synthesize a two-row procedure for learning both coefficients of a new rule. Its promotion requires more correct tasks per candidate, no loss of solved tasks, and independent checks. | The expression grammar, feature set and selection tasks are supplied. The new procedure handles two integer coefficients on two features. |
-| 7. Recursive self-improvement | Successive inverse-search generations inherit earlier routines and must solve additional selection tasks without losing previous successes. Tests freeze two generations, check new families, and restore the discovery/replay checkpoint on rollback. | The generator does not redesign itself or neuron connections. The checked changes concern a small solver, not general recursive architectural improvement. |
+| 7. Recursive self-improvement | A verified solver can connect an extra feature to its own inputs. The next generation can repeat the process on a lesson it solved. Each change must preserve prior successes, improve coverage per candidate and pass separate arithmetic checks. | This changes solver connections in two bounded steps. The search grammar, admission rules and evaluator remain fixed. |
 | 8. Unified cognition | Discovery, instruments, clarification, verification, nightly word learning, prediction feedback and simulation share the runtime/profile. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
 
 These are bounded engineering mechanisms. The eight research goals are not
@@ -265,7 +265,7 @@ out/pic examples/native/procedurecheck.pi out/procedurecheck
 python3 tools/test_learning_procedures.py out/chat out/procedurecheck
 ```
 
-The tests cover three successive generations, fixed budgets, incorrect inverse
+The tests cover five successive generations, fixed budgets, incorrect inverse
 rejection, independent final families, retained conditional composition,
 singular initial examples, contradictory evidence, restart, rollback, and
 separation of mathematical experiments from observations.
@@ -328,6 +328,68 @@ The new search runs after the existing solvers, using the remaining budget.
 It considers pairs of monomials through degree three and up to six verified
 conditional programs. When predictions disagree, ordinary chat asks for a
 distinguishing observation or uses a matching local instrument.
+
+### Learning new solver connections
+
+Continue after the tally lesson. These examples require three coefficients.
+
+```
+Example: charge 2 beams with 3 struts => 4
+Example: charge 3 beams with 4 struts => -2
+Example: charge 4 beams with 2 struts => 31
+Example: charge 5 beams with 3 struts => 25
+Example: charge 6 beams with 4 struts => 19
+Example: charge 7 beams with 2 struts => 52
+charge 11 beams with 7 struts
+Why?
+```
+
+The two-row solver cannot fit this rule. Pi replays the verified tally
+lesson to recover its coefficients, then privately adds a feature with a
+known weight. It tries 24 input permutations for each choice of pivot
+feature. Among successful arrangements it prefers smaller intermediate
+numbers. The selected layer reduces three columns to two, calls the earlier
+solver and recovers the remaining coefficient with the generated inverse
+routines. The charge prediction is 15 from `7*a - 13*b + 29`.
+
+Now the verified charge lesson can teach the next generation.
+
+```
+Example: grade 2 beams with 3 struts => 52
+Example: grade 3 beams with 4 struts => 73
+Example: grade 4 beams with 2 struts => 127
+Example: grade 5 beams with 3 struts => 175
+Example: grade 6 beams with 4 struts => 229
+Example: grade 7 beams with 2 struts => 361
+Example: grade 3 beams with 7 struts => 61
+grade 11 beams with 7 struts
+Why?
+Search procedures
+```
+
+Pi predicts 677 from `8*a*a - 5*a*b + 11*b + 17`. The four-row solver
+calls the three-row solver, which still calls the two-row solver. Each
+layer must solve the triggering task before promotion. Proposals and
+feature subsets share the remaining 8,192-candidate request budget.
+Separate selection runs use an empty library and fresh coefficients.
+
+| Generation | Connections tried | Selection tasks solved | Total candidates across selection tasks |
+| --- | ---: | ---: | ---: |
+| 4 | 72 | 9 to 11 of 11 | 32,836 to 33,076 |
+| 5 | 96 | 11 to 13 of 13 | 39,829 to 40,249 |
+
+Each row compares both versions on the same tasks. The gate requires
+strictly more solved tasks per candidate and no extra candidates on
+previous successes. These counts measure search work. They exclude
+wall time and the cost of running the promotion tests themselves.
+
+The extra layers fit three or four nonzero integer coefficients over
+two inputs and monomials through degree three. They need at least one
+extra training example beyond the number of coefficients and two
+reserved examples. A preview with `Compare models` cannot promote a
+layer. Each `Rollback search` restores the previous connections and
+discovery library while retaining observations. `Rollback Pi` restores
+the whole managed checkpoint, including observations.
 
 ## Verified memory across restart
 

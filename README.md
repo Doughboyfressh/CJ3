@@ -90,10 +90,12 @@ routines. Once promoted, these routines help learn new constants and nested
 rules from observations. Pi can then use two verified lessons to synthesize
 a procedure for fitting two unknown integer coefficients. For example,
 it can learn `17*a - 11*b` from six observations and explain which two
-it used to recover the coefficients. Say `Search procedures` to inspect the solver or
+it used to recover the coefficients. If a later problem needs three or four
+coefficients, Pi can try new solver connections using a verified lesson
+from the previous generation. Say `Search procedures` to inspect the solver or
 `Rollback search` to restore their prior discovery/replay checkpoint. The
 [checkpoint](ARCHITECTURE_PROGRESS.md#generated-learning-procedures) records
-three tested generations, fresh-family checks, and the limits of this result.
+five tested generations, fresh-family checks, and the limits of this result.
 
 `Sleep` now reloads verified episodes from the active profile. The Softwell
 driver uses the same restoration checks, retaining programs, attempt/success

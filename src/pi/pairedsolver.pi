@@ -229,7 +229,9 @@ skill paired_search(rows,lib,body,used,cap) -> Any {
 # chat pipeline, with an empty library and no private answer programs. The
 # six original selection families test retention. Three additional families
 # use independent coefficients and inputs outside the trace generator.
-skill paired_score(s,trial) -> Any {
+skill paired_score(s,trial) -> Any { return solver_selection(s,trial,2) }
+
+skill solver_selection(s,trial,width) -> Any {
   # Spell out the reference programs independently of paired_program
   # and the learner's feature generator.
   let a = ["v",0]
@@ -238,6 +240,7 @@ skill paired_score(s,trial) -> Any {
   let tasks = append(tasks,["+",["*",["k",12+trial],a],["*",["k",-11-trial],["*",a,b]]])
   let tasks = append(tasks,["+",["*",["k",13+trial],b],["*",["k",-10-trial],["*",a,a]]])
   let tasks = append(tasks,["+",["*",["k",16+trial],["*",b,b]],["*",["k",-16-trial],["*",b,["*",b,b]]]])
+  if width > 2 { let tasks = layer_exam(tasks,trial,width) }
   let solved = []
   let costs = []
   let effort = 0
@@ -248,6 +251,9 @@ skill paired_score(s,trial) -> Any {
     let rows = []
     for x in [[1,4],[3,1],[5,2],[4,5],[2,3],[6,1]] {
       let rows = append(rows,[x,sev(target,null,x,null,[])])
+    }
+    if width == 4 and len(solved) >= len(tasks)-2 {
+      let rows = append(rows,[[3,6],sev(target,null,[3,6],null,[])])
     }
     let run = cog_pipeline(rows,pool,{},s)
     let held = []
@@ -312,7 +318,7 @@ skill paired_show(t) -> Any {
 
 # Show only observed rows that still belong to the user's journal.
 skill paired_reason(fit,pattern,rows) -> Any {
-  if typeof(fit) != "list" or len(fit) != 2 { return "" }
+  if typeof(fit) != "list" or len(fit) < 2 or len(fit) > 4 { return "" }
   let examples = []
   for row in fit {
     if not contains(rows,row) { return "" }

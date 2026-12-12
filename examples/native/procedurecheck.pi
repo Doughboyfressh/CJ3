@@ -26,7 +26,35 @@ skill check_paired() -> Any {
     "fraction":cog_eval(body,[2,0,0,1,1,5],0),"singular":cog_eval(body,[1,2,2,4,5,10],0)})
 }
 
+# Recreate the newest layer solely from its parent and the library as
+# it was before the new task was admitted. A partial sweep must abstain.
+skill check_layers() -> Any {
+  let state = cog_load()
+  let s = solver_state(state)
+  let last = s["history"][len(s["history"])-1]
+  let parent = layer_context(put(s,"layers",last["layers"]))
+  let ctx = layer_context(s)
+  if parent == null or ctx == null { return "null" }
+  let teacher = layer_teacher(parent,last["library"])
+  let proposal = layer_propose(parent,teacher[1],8192)
+  let short = layer_propose(parent,teacher[1],proposal[1]-1)
+  let depth = len(ctx["steps"])
+  let rows = []
+  for entry in keys(state["library"]) {
+    let lesson = state["library"][entry]
+    if lesson["method"] == layer_method(depth+2) { let rows = lesson["examples"] break }
+  }
+  let run = layer_search(ctx,depth,rows,0,8192)
+  let limited = layer_search(ctx,depth,rows,8193-run[1],8192)
+  let x = [393,397,-22,-388,10149,2571]
+  return json_text({"reproduced":proposal[0] == last["body"],"truncated":short,
+    "complete":len(run[0]),"limited":limited,"large":layer_coefficient(ctx,x),
+    "over":layer_coefficient(ctx,[1000001,1,0,1,0,1]),
+    "singular":layer_coefficient(ctx,[1,2,2,4,3,6]),"fraction":layer_coefficient(ctx,[2,0,0,1,1,5])})
+}
+
 skill main() -> Any {
+  if arg(1) == "layers" { return check_layers() }
   if arg(1) == "paired" { return check_paired() }
   let rows = []
   for x in [[2,3],[3,4],[4,2],[5,3],[6,4],[7,2]] { let rows = append(rows,[x,x[0]+x[1]+11]) }

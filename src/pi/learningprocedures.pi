@@ -194,7 +194,7 @@ skill solver_retains(rules,lib) -> Any {
 
 # Inverse bodies and multi-row procedures share one rollback history.
 skill solver_promote(state,lib,s,next,before,after,name,body) -> Any {
-  let checkpoint = {"rules":s["rules"],"paired":s["paired"],"generation":s["generation"],"library":lib,
+  let checkpoint = {"rules":s["rules"],"paired":s["paired"],"layers":s["layers"],"generation":s["generation"],"library":lib,
     "policy":state["policy"],"policies":state["policies"],"replay_generation":state["generation"],
     "before":before,"after":after,"added":name,"body":body}
   let next = put(next,"history",append(s["history"],checkpoint))
@@ -238,13 +238,20 @@ skill solver_turn(st,text) -> Any {
         let lines = append(lines,"Two-row procedure for y = p*u + q*v. Rows 0 and 1 give p = " ++ paired_show(body) ++ ". Swap u and v to learn q.")
       }
     }
+    if s["layers"] != null {
+      let ctx = layer_context(s)
+      if ctx == null { let lines = append(lines,"Saved solver connections failed verification and are disabled.") }
+      else {
+        for i in range(0,len(s["layers"])) { let lines = append(lines,layer_report(s["layers"][i],i+3)) }
+      }
+    }
     return [join(lines,"\n"),st,false]
   }
   let history = s["history"]
   if len(history) == 0 { return ["No earlier solver generation is saved.",st,false] }
   let prev = history[len(history)-1]
   let s = put(put(put(s,"rules",prev["rules"]),"generation",prev["generation"]),"history",slice(history,0,len(history)-1))
-  let s = put(s,"paired",prev["paired"])
+  let s = put(put(s,"paired",prev["paired"]),"layers",prev["layers"])
   let state = put(put(state,"solver",s),"library",prev["library"])
   let state = put(put(put(state,"policy",prev["policy"]),"policies",prev["policies"]),"generation",prev["replay_generation"])
   let state = put(state,"pending",null)
@@ -261,6 +268,9 @@ skill solver_report(state) -> Any {
   let after = 0
   for ok in h["before"]["solved"] { if ok { before += 1 } }
   for ok in h["after"]["solved"] { if ok { after += 1 } }
+  if h["added"] == "layer" {
+    return "promoted solver generation " ++ str(s["generation"]) ++ ". " ++ layer_report(h["body"],h["after"]["width"]) ++ " Learned from " ++ h["after"]["teacher"] ++ ". Selection tasks " ++ str(before) ++ " -> " ++ str(after) ++ "/" ++ str(len(h["after"]["solved"])) ++ ". Retained programs checked."
+  }
   let kind = if h["added"] == "two-row" { "two-row" } else { "inverse-search" }
   let formula = if kind == "two-row" { paired_show(h["body"]) } else { show(cog_mind(h["body"])) }
   return "promoted " ++ kind ++ " generation " ++ str(s["generation"]) ++ ". " ++ h["added"] ++ " = " ++ formula ++ ". Selection tasks " ++ str(before) ++ " -> " ++ str(after) ++ "/" ++ str(len(h["after"]["solved"])) ++ " at 8192 candidates per task. Retained programs checked."

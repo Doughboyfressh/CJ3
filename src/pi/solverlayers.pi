@@ -7,7 +7,7 @@ skill layer_method(n) -> Any {
 }
 
 skill layer_method_fit(method) -> Any {
-  return contains([layer_method(2),layer_method(3),layer_method(4)],method)
+  return contains([layer_method(2),layer_method(3),layer_method(4),rates_method()],method)
 }
 
 skill layer_links(s) -> Any {
@@ -385,18 +385,19 @@ skill layer_evolve(state,lib,rows,used,cap) -> Any {
   let teacher = layer_teacher(ctx,lib)
   if teacher == null { return null }
   let proposal = layer_propose(ctx,teacher[1],cap-used)
-  if proposal[0] == null { return null }
+  let spent = used+proposal[1]
+  if proposal[0] == null { return [state,[[],spent,"no operation"]] }
   let child = layer_connect(ctx,proposal[0])
-  if not layer_check(child) { return null }
-  let run = layer_search(child,n-2,rows,used+proposal[1],cap)
-  if len(run[0]) == 0 { return null }
+  if not layer_check(child) { return [state,[[],spent,"no operation"]] }
+  let run = layer_search(child,n-2,rows,spent,cap)
+  if len(run[0]) == 0 { return [state,run] }
   let pre = prelude()
-  for tree in run[0] { if not cog_verified_with(tree,rows,pre) { return null } }
+  for tree in run[0] { if not cog_verified_with(tree,rows,pre) { return [state,[[],run[1],"verification failed"]] } }
   let trial = s["trial"]+1
   let s = put(put(s,"trial",trial),"tried",put(s["tried"],id,true))
   let next = put(s,"layers",append(links,proposal[0]))
-  let before = solver_selection(s,trial,n)
-  let after = solver_selection(next,trial,n)
+  let before = solver_selection(s,trial,n,s["rates"] != null)
+  let after = solver_selection(next,trial,n,s["rates"] != null)
   let rejected = [put(state,"solver",s),[[],run[1],"no operation"]]
   if not paired_beats(after,before) { return rejected }
   for name in keys(lib) {

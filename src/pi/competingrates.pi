@@ -1,0 +1,266 @@
+# A small decision program is used twice. During fitting it groups the
+# observations left unexplained by one rate. At prediction time the same
+# program decides which rate to use. Codes have no prescribed ordering.
+skill rates_method() -> Any { return "generated competing rates" }
+
+skill rates_programs() -> Any {
+  let a = ["v",0]
+  let b = ["v",1]
+  let tests = [["=",a,b],["<",a,b],["<",b,a]]
+  let leaves = [["k",0],["k",1],["k",-1]]
+  let bodies = []
+  for p in tests { for x in leaves { for y in leaves {
+    if x != y { let bodies = append(bodies,["if",p,x,y]) }
+  } } }
+  for p in tests { for q in tests {
+    if p == q { continue }
+    for x in leaves { for y in leaves { for z in leaves {
+      if x != y and x != z and y != z { let bodies = append(bodies,["if",p,x,["if",q,y,z]]) }
+    } } }
+  } }
+  return bodies
+}
+
+# Only execute a bounded, independently checked decision tree from disk.
+# The two nonzero codes can trade places without changing the algorithm.
+skill rates_check(body) -> Any {
+  if not contains(rates_programs(),body) { return false }
+  let tag = cog_eval(body,[-9,5],0)
+  if tag == 0 { return false }
+  let checks = []
+  for x in [-17,-1,0,2,31] { for y in [-13,-1,0,2,11] {
+    let code = if x == y { 0 } else { if x < y { tag } else { 0-tag } }
+    let checks = append(checks,[[x,y],code])
+  } }
+  return cog_verified(body,checks)
+}
+
+skill rates_context(base) -> Any {
+  if base == null { return null }
+  return {"base":base,"code":paired_mind(base)}
+}
+
+# Two proportional inputs carry just one independent constraint. The
+# features here are nonnegative, so reduction by the gcd is canonical.
+skill rates_direction(row) -> Any {
+  let u = row[0][0]
+  let v = row[0][1]
+  let g = gcd_of(u,v)
+  if g == 0 { return null }
+  return [u//g,v//g]
+}
+
+# Given one proposed rate, run the candidate on its predictions and the
+# real training answers. One consistent nonzero group must remain. The
+# generated two-row solver recovers that group's rate without rounding.
+skill rates_complete(ctx,body,matrix,first) -> Any {
+  let tag = null
+  let seed = []
+  let directions = []
+  for row in matrix {
+    let x = row[0]
+    let value = first[0]*x[0]+first[1]*x[1]
+    let code = cog_eval(body,[value,row[1]],0)
+    if code == null { return null }
+    if code == 0 { continue }
+    if tag != null and code != tag { return null }
+    let tag = code
+    let d = rates_direction(row)
+    if len(directions) < 3 and d != null and not contains(directions,d) {
+      let directions = append(directions,d)
+      if len(seed) < 2 { let seed = append(seed,row) }
+    }
+  }
+  if len(directions) < 3 { return null }
+  let second = layer_leaf(ctx,seed)
+  if second == null or second[0] == first { return null }
+  # Require three distinct, decisive training directions on each side.
+  # A tie supports neither side. Validation never supplies missing rank.
+  let support = [[],[]]
+  for row in matrix {
+    let x = row[0]
+    let a = first[0]*x[0]+first[1]*x[1]
+    let b = second[0][0]*x[0]+second[0][1]*x[1]
+    let code = cog_eval(body,[a,b],0)
+    if code == null { return null }
+    let side = if code == tag { 1 } else { 0 }
+    if [a,b][side] != row[1] { return null }
+    if a == b { continue }
+    let d = rates_direction(row)
+    if len(support[side]) < 3 and not contains(support[side],d) { support[side] = append(support[side],d) }
+  }
+  if len(support[0]) < 3 or len(support[1]) < 3 { return null }
+  return [second[0],second[1],tag]
+}
+
+# Replay a verified two-row lesson at its original training inputs. Privately
+# perturb its coefficients and mix the two outcomes. The generator receives
+# only these exercises, never the new task, its holdouts or the promotion set.
+skill rates_teacher(ctx,lib) -> Any {
+  for name in sort(keys(lib)) {
+    let entry = lib[name]
+    if entry["method"] != layer_method(2) { continue }
+    let fit = entry["fit"]
+    if typeof(fit) != "list" or len(fit) != 2 { continue }
+    let train = slice(entry["examples"],0,len(entry["examples"])-2)
+    if not contains(train,fit[0]) or not contains(train,fit[1]) { continue }
+    let terms = layer_terms(entry["tree"])
+    if len(terms) != 2 { continue }
+    let rows = layer_matrix(terms,fit)
+    if rows == null { continue }
+    let solved = layer_leaf(ctx,rows)
+    if solved == null { continue }
+    let w = solved[0]
+    let other = [w[0]+3,w[1]-3]
+    let low = []
+    let high = []
+    for x in [[1,2],[2,1],[2,5],[5,2],[3,4],[4,3],[3,3]] {
+      let a = w[0]*x[0]+w[1]*x[1]
+      let b = other[0]*x[0]+other[1]*x[1]
+      let low = append(low,[x,min(a,b),len(low)])
+      let high = append(high,[x,max(a,b),len(high)])
+    }
+    return [name,w,other,[low,high]]
+  }
+  return null
+}
+
+skill rates_propose(ctx,teacher,cap) -> Any {
+  let used = 0
+  for body in rates_programs() {
+    if used >= cap { return [null,used] }
+    used += 1
+    let ok = true
+    for matrix in teacher[3] {
+      let m = mark()
+      let result = release(m,rates_complete(ctx,body,matrix,teacher[1]))
+      if result == null or result[0] != teacher[2] { let ok = false break }
+    }
+    if ok { return [body,used] }
+  }
+  return [null,used]
+}
+
+# Specialize the generated decision program to two executable rates. Keep
+# a canonical rate order so discovering the other side first is not a rival.
+skill rates_fit(ctx,body,terms,matrix,pair,train,valid) -> Any {
+  let first = layer_leaf(ctx,pair)
+  if first == null { return null }
+  let result = rates_complete(ctx,body,matrix,first[0])
+  if result == null { return null }
+  let a = first[0]
+  let b = result[0]
+  let tag = result[2]
+  if a[0] > b[0] or (a[0] == b[0] and a[1] > b[1]) {
+    # The tag describes the losing value relative to the winner. It is
+    # unchanged when the two rates exchange positions in the expression.
+    let a = result[0]
+    let b = first[0]
+  }
+  let left = paired_program(terms[0],terms[1],a[0],a[1])
+  let right = paired_program(terms[0],terms[1],b[0],b[1])
+  if left == null or right == null { return null }
+  let classifier = cog_unmind(sequence_bind(cog_mind(body),[cog_mind(left),cog_mind(right)]))
+  let tree = ["if",["=",classifier,["k",tag]],right,left]
+  if not cog_fit(tree,train) or not cog_fit(tree,valid) { return null }
+  let fit = []
+  for i in first[1] ++ result[1] { let fit = append(fit,train[i]) }
+  return [tree,fit]
+}
+
+# Among three distinct directions at least two came from the same rate.
+# Try all three pairs, even if an earlier one fits. This covers every
+# supported solution without a quadratic sweep over observation pairs.
+skill rates_search(ctx,body,rows,used,cap) -> Any {
+  if ctx == null or len(rows) < 8 or len(rows) > 128 { return [[],used,"no operation"] }
+  let train = slice(rows,0,len(rows)-2)
+  let valid = slice(rows,len(train),len(rows))
+  let terms = feature_terms(2)
+  let found = []
+  let fits = []
+  for i in range(0,len(terms)) { for j in range(i+1,len(terms)) {
+    let basis = [terms[i],terms[j]]
+    let matrix = layer_matrix(basis,train)
+    if matrix == null { continue }
+    let directions = []
+    let seeds = []
+    for row in matrix {
+      let d = rates_direction(row)
+      if d == null or contains(directions,d) { continue }
+      let directions = append(directions,d)
+      let seeds = append(seeds,row)
+      if len(seeds) == 3 { break }
+    }
+    if len(seeds) < 3 { continue }
+    for k in range(0,3) {
+      if used >= cap { return [[],used,"budget exhausted"] }
+      used += 1
+      let m = mark()
+      let pair = [seeds[k],seeds[(k+1)%3]]
+      let r = release(m,rates_fit(ctx,body,basis,matrix,pair,train,valid))
+      if r == null or contains(found,r[0]) { continue }
+      if len(found) >= 16 { return [[],used,"too many explanations"] }
+      let found = append(found,r[0])
+      let fits = append(fits,r[1])
+    }
+  } }
+  if len(found) == 0 { return [[],used,"no operation"] }
+  return [found,used,rates_method(),fits]
+}
+
+# On sparse samples a polynomial can interpolate both branches. Preserve
+# both explanations until a fresh reading distinguishes them. The mixed
+# result is never eligible for admission while both kinds still fit.
+skill rates_compare(s,rows,search,cap) -> Any {
+  if not rates_check(s["rates"]) { return search }
+  let ctx = rates_context(paired_active(s))
+  let rivals = rates_search(ctx,s["rates"],rows,search[1],cap)
+  if rivals[2] == "no operation" { return [search[0],rivals[1],search[2],search[3]] }
+  if len(rivals[0]) == 0 { return rivals }
+  let trees = search[0] ++ rivals[0]
+  if len(trees) > 16 { return [[],rivals[1],"too many explanations"] }
+  return [trees,rivals[1],"polynomial or competing rates"]
+}
+
+# Probe a real search gap only. The current problem pays for synthesis
+# and for every attempted seed in addition to the preceding search work.
+skill rates_evolve(state,lib,rows,used,cap) -> Any {
+  let s = solver_state(state)
+  let id = str(s["generation"]) ++ ":rates"
+  if s["rates"] != null or s["tried"][id] != null or len(rows) < 8 or len(rows) > 128 { return null }
+  let ctx = layer_context(s)
+  if ctx == null { return null }
+  let teacher = rates_teacher(ctx,lib)
+  if teacher == null { return null }
+  let proposal = rates_propose(ctx,teacher,cap-used)
+  let body = proposal[0]
+  if not rates_check(body) { return null }
+  let run = rates_search(ctx,body,rows,used+proposal[1],cap)
+  if len(run[0]) == 0 { return null }
+  let pre = prelude()
+  for tree in run[0] { if not cog_verified_with(tree,rows,pre) { return null } }
+  let trial = s["trial"]+1
+  let s = put(put(s,"trial",trial),"tried",put(s["tried"],id,true))
+  let next = put(s,"rates",body)
+  let width = len(layer_links(s))+2
+  let before = solver_selection(s,trial,width,true)
+  let after = solver_selection(next,trial,width,true)
+  let rejected = [put(state,"solver",s),[[],run[1],"no operation"]]
+  if not paired_beats(after,before) { return rejected }
+  for name in keys(lib) {
+    if not cog_verified_with(lib[name]["tree"],lib[name]["examples"],pre) { return rejected }
+  }
+  let after = put(put(after,"synthesis",proposal[1]),"teacher",teacher[0])
+  return [solver_promote(state,lib,s,next,before,after,"rates",body),run]
+}
+
+skill rates_description(t,x) -> Any {
+  let a = t[2]
+  let b = t[3]
+  let first = cog_eval(a,x,0)
+  let second = cog_eval(b,x,0)
+  let kind = if first == second { "equal results from" } else {
+    if cog_eval(t,x,0) == max(first,second) { "the larger of" } else { "the smaller of" }
+  }
+  return kind ++ " " ++ feature_formula(cog_mind(a),null) ++ " and " ++ feature_formula(cog_mind(b),null) ++ " (values " ++ str(first) ++ " and " ++ str(second) ++ ")"
+}

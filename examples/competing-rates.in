@@ -1,0 +1,48 @@
+Example: bundle 2 crates with 3 extras => 15
+Example: bundle 3 crates with 4 extras => 28
+Example: bundle 4 crates with 2 extras => 12
+Example: bundle 5 crates with 3 extras => 24
+Example: bundle 6 crates with 4 extras => 40
+Example: bundle 7 crates with 2 extras => 18
+bundle 11 crates with 7 extras
+Example: ship 2 pallets with 3 bundles => 17
+Example: ship 3 pallets with 4 bundles => 31
+Example: ship 4 pallets with 2 bundles => 16
+Example: ship 5 pallets with 3 bundles => 29
+Example: ship 6 pallets with 4 bundles => 46
+Example: ship 7 pallets with 2 bundles => 25
+ship 11 pallets with 7 bundles
+Example: price 2 parts with 3 fees => 41
+Example: price 3 parts with 4 fees => 61
+Example: price 4 parts with 2 fees => 78
+Example: price 5 parts with 3 fees => 98
+Example: price 6 parts with 4 fees => 118
+Example: price 7 parts with 2 fees => 135
+price 11 parts with 7 fees
+Example: fill 2 bins with 3 layers => 75
+Example: fill 3 bins with 4 layers => 104
+Example: fill 4 bins with 2 layers => 54
+Example: fill 5 bins with 3 layers => 84
+Example: fill 6 bins with 4 layers => 116
+Example: fill 7 bins with 2 layers => 60
+fill 11 bins with 7 layers
+Example: tally 2 beams with 3 struts => 1
+Example: tally 3 beams with 4 struts => 7
+Example: tally 4 beams with 2 struts => 46
+Example: tally 5 beams with 3 struts => 52
+Example: tally 6 beams with 4 struts => 58
+Example: tally 7 beams with 2 struts => 97
+tally 11 beams with 7 struts
+Example: quote 1 boxes with 5 extras => 37
+Example: quote 6 boxes with 1 extras => 43
+Example: quote 2 boxes with 7 extras => 62
+Example: quote 5 boxes with 2 extras => 51
+Example: quote 3 boxes with 8 extras => 83
+Example: quote 7 boxes with 3 extras => 74
+Example: quote 1 boxes with 6 extras => 41
+Example: quote 8 boxes with 1 extras => 53
+quote 9 boxes with 4 extras
+Why?
+Search procedures
+Compare futures: quote 2 boxes with 1 to 3 extras | 2 steps | budget 4 | minimize
+Why?

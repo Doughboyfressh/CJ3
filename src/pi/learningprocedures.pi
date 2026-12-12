@@ -194,7 +194,7 @@ skill solver_retains(rules,lib) -> Any {
 
 # Inverse bodies and multi-row procedures share one rollback history.
 skill solver_promote(state,lib,s,next,before,after,name,body) -> Any {
-  let checkpoint = {"rules":s["rules"],"paired":s["paired"],"layers":s["layers"],"generation":s["generation"],"library":lib,
+  let checkpoint = {"rules":s["rules"],"paired":s["paired"],"layers":s["layers"],"rates":s["rates"],"generation":s["generation"],"library":lib,
     "policy":state["policy"],"policies":state["policies"],"replay_generation":state["generation"],
     "before":before,"after":after,"added":name,"body":body}
   let next = put(next,"history",append(s["history"],checkpoint))
@@ -245,6 +245,13 @@ skill solver_turn(st,text) -> Any {
         for i in range(0,len(s["layers"])) { let lines = append(lines,layer_report(s["layers"][i],i+3)) }
       }
     }
+    if s["rates"] != null {
+      if not rates_check(s["rates"]) or paired_active(s) == null {
+        let lines = append(lines,"Saved competing rates procedure failed verification and is disabled.")
+      } else {
+        let lines = append(lines,"Competing rates use the two-row procedure twice. Decision program " ++ show(cog_mind(s["rates"])) ++ ".")
+      }
+    }
     return [join(lines,"\n"),st,false]
   }
   let history = s["history"]
@@ -252,6 +259,7 @@ skill solver_turn(st,text) -> Any {
   let prev = history[len(history)-1]
   let s = put(put(put(s,"rules",prev["rules"]),"generation",prev["generation"]),"history",slice(history,0,len(history)-1))
   let s = put(put(s,"paired",prev["paired"]),"layers",prev["layers"])
+  let s = put(s,"rates",prev["rates"])
   let state = put(put(state,"solver",s),"library",prev["library"])
   let state = put(put(put(state,"policy",prev["policy"]),"policies",prev["policies"]),"generation",prev["replay_generation"])
   let state = put(state,"pending",null)
@@ -268,8 +276,9 @@ skill solver_report(state) -> Any {
   let after = 0
   for ok in h["before"]["solved"] { if ok { before += 1 } }
   for ok in h["after"]["solved"] { if ok { after += 1 } }
-  if h["added"] == "layer" {
-    return "promoted solver generation " ++ str(s["generation"]) ++ ". " ++ layer_report(h["body"],h["after"]["width"]) ++ " Learned from " ++ h["after"]["teacher"] ++ ". Selection tasks " ++ str(before) ++ " -> " ++ str(after) ++ "/" ++ str(len(h["after"]["solved"])) ++ ". Retained programs checked."
+  if h["added"] == "layer" or h["added"] == "rates" {
+    let detail = if h["added"] == "rates" { "Competing rates use " ++ show(cog_mind(h["body"])) ++ "." } else { layer_report(h["body"],h["after"]["width"]) }
+    return "promoted solver generation " ++ str(s["generation"]) ++ ". " ++ detail ++ " Learned from " ++ h["after"]["teacher"] ++ ". Selection tasks " ++ str(before) ++ " -> " ++ str(after) ++ "/" ++ str(len(h["after"]["solved"])) ++ ". Retained programs checked."
   }
   let kind = if h["added"] == "two-row" { "two-row" } else { "inverse-search" }
   let formula = if kind == "two-row" { paired_show(h["body"]) } else { show(cog_mind(h["body"])) }

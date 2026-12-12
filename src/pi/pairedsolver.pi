@@ -229,9 +229,9 @@ skill paired_search(rows,lib,body,used,cap) -> Any {
 # chat pipeline, with an empty library and no private answer programs. The
 # six original selection families test retention. Three additional families
 # use independent coefficients and inputs outside the trace generator.
-skill paired_score(s,trial) -> Any { return solver_selection(s,trial,2) }
+skill paired_score(s,trial) -> Any { return solver_selection(s,trial,2,false) }
 
-skill solver_selection(s,trial,width) -> Any {
+skill solver_selection(s,trial,width,rates) -> Any {
   # Spell out the reference programs independently of paired_program
   # and the learner's feature generator.
   let a = ["v",0]
@@ -241,6 +241,15 @@ skill solver_selection(s,trial,width) -> Any {
   let tasks = append(tasks,["+",["*",["k",13+trial],b],["*",["k",-10-trial],["*",a,a]]])
   let tasks = append(tasks,["+",["*",["k",16+trial],["*",b,b]],["*",["k",-16-trial],["*",b,["*",b,b]]]])
   if width > 2 { let tasks = layer_exam(tasks,trial,width) }
+  let previous = len(tasks)
+  if rates {
+    let x = ["+",["*",["k",trial+13],a],["*",["k",trial+3],b]]
+    let y = ["+",["*",["k",trial+1],a],["*",["k",trial+14],b]]
+    let tasks = append(tasks,["if",["<",x,y],x,y])
+    let u = ["+",["*",["k",trial+9],a],["*",["k",-3],b]]
+    let v = ["+",["*",["k",-5],a],["*",["k",trial+12],b]]
+    let tasks = append(tasks,["if",["<",u,v],v,u])
+  }
   let solved = []
   let costs = []
   let effort = 0
@@ -249,11 +258,14 @@ skill solver_selection(s,trial,width) -> Any {
   for task in tasks {
     let target = cog_mind(task)
     let rows = []
-    for x in [[1,4],[3,1],[5,2],[4,5],[2,3],[6,1]] {
-      let rows = append(rows,[x,sev(target,null,x,null,[])])
+    let points = [[1,4],[3,1],[5,2],[4,5],[2,3],[6,1]]
+    if len(solved) >= previous {
+      let points = [[2,7],[7,2],[2,5],[7,3],[3,8],[8,3],[4,9],[6,1]]
+    } else if width == 4 and len(solved) >= previous-2 {
+      let points = append(points,[3,6])
     }
-    if width == 4 and len(solved) >= len(tasks)-2 {
-      let rows = append(rows,[[3,6],sev(target,null,[3,6],null,[])])
+    for x in points {
+      let rows = append(rows,[x,sev(target,null,x,null,[])])
     }
     let run = cog_pipeline(rows,pool,{},s)
     let held = []

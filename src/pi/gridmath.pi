@@ -1,0 +1,182 @@
+import "mindcore.pi"
+
+# A path supplies one slot per observed cell. The same checked arithmetic
+# also runs longer paths formed by substituting one tree into another.
+skill grid_permutations() -> Any {
+  return [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]]
+}
+
+skill grid_math_count(value) -> Any {
+  return typeof(value) == "int" and value >= 1 and value <= 1000000
+}
+
+skill grid_math_inputs(xs) -> Any {
+  if typeof(xs) != "list" or len(xs) < 1 or len(xs) > 9 { return false }
+  for x in xs { if not grid_math_count(x) { return false } }
+  return true
+}
+
+skill grid_math_width(rows) -> Any {
+  if typeof(rows) != "list" or len(rows) == 0 { return null }
+  let width = null
+  for row in rows {
+    if typeof(row) != "list" or len(row) != 2 { return null }
+    if not grid_math_inputs(row[0]) or not grid_math_count(row[1]) { return null }
+    if width == null { let width = len(row[0]) }
+    if len(row[0]) != width { return null }
+  }
+  return width
+}
+
+# Check saved trees before either evaluator indexes an input. A path with
+# n leaves can have at most n-1 operators above any one of those leaves.
+skill grid_math_slots(t,n,depth) -> Any {
+  if depth >= n or typeof(t) != "list" or len(t) < 2 { return null }
+  if t[0] == "v" {
+    if len(t) != 2 or typeof(t[1]) != "int" or t[1] < 0 or t[1] >= n { return null }
+    return [t[1]]
+  }
+  if len(t) != 3 or not contains(["+","-","*","//"],t[0]) { return null }
+  let left = grid_math_slots(t[1],n,depth+1)
+  if left == null { return null }
+  let right = grid_math_slots(t[2],n,depth+1)
+  if right == null or len(left)+len(right) > n { return null }
+  return left ++ right
+}
+
+skill grid_math_shape(body,n) -> Any {
+  if n == null or n < 1 or n > 9 { return false }
+  let slots = grid_math_slots(body,n,0)
+  return slots != null and len(slots) == n and sort(slots) == range(0,n)
+}
+
+# Intermediate differences may be negative or zero. Apply Mind's signed
+# magnitude bound at every node, guarding multiplication before it runs.
+skill grid_math_eval(t,xs) -> Any {
+  let op = t[0]
+  if op == "v" { return xs[t[1]] }
+  let a = grid_math_eval(t[1],xs)
+  if a == null { return null }
+  let b = grid_math_eval(t[2],xs)
+  if b == null { return null }
+  if op == "//" {
+    if b == 0 or a % b != 0 { return null }
+    return a // b
+  }
+  if op == "*" {
+    if a != 0 and abs(b) > 1000000000000000 // abs(a) { return null }
+    return a*b
+  }
+  let y = if op == "+" { a+b } else { a-b }
+  return if big(y) { null } else { y }
+}
+
+skill grid_calc(body,xs) -> Any {
+  if not grid_math_inputs(xs) or not grid_math_shape(body,len(xs)) { return null }
+  let y = grid_math_eval(body,xs)
+  return if grid_math_count(y) { y } else { null }
+}
+
+skill grid_math_mind(t) -> Any {
+  if t[0] == "v" { return O("nth",[V("x"),Q(t[1])]) }
+  return O(t[0],[grid_math_mind(t[1]),grid_math_mind(t[2])])
+}
+
+# Mind's integer division can discard a remainder. Demand the exact
+# native evaluation as well as both executions of the compiled program.
+skill grid_math_check(body,rows,pre) -> Any {
+  let program = grid_math_mind(body)
+  for row in rows {
+    if grid_math_eval(body,row[0]) != row[1] { return false }
+    if sev(program,null,row[0],null,[]) != row[1] { return false }
+  }
+  return verify(program,rows,[],pre)
+}
+
+skill grid_prove(body,rows) -> Any {
+  if not grid_math_shape(body,grid_math_width(rows)) { return false }
+  let m = mark()
+  return release(m,grid_math_check(body,rows,prelude()))
+}
+
+skill grid_math_render(t,names) -> Any {
+  if t[0] == "v" { return names[t[1]] }
+  return "(" ++ grid_math_render(t[1],names) ++ " " ++ t[0] ++ " " ++ grid_math_render(t[2],names) ++ ")"
+}
+
+skill grid_show(body,names) -> Any {
+  if typeof(names) != "list" or not grid_math_shape(body,len(names)) { return null }
+  for name in names { if typeof(name) != "text" { return null } }
+  return grid_math_render(body,names)
+}
+
+# For equivalence only, evaluate as a rational number. Fractional results
+# on independent probes say nothing about admissible observed cell values.
+skill grid_math_fraction(t,xs) -> Any {
+  if t[0] == "v" { return [xs[t[1]],1] }
+  let a = grid_math_fraction(t[1],xs)
+  let b = grid_math_fraction(t[2],xs)
+  if a == null or b == null or (t[0] == "//" and b[0] == 0) { return null }
+  if t[0] == "*" { return [a[0]*b[0],a[1]*b[1]] }
+  if t[0] == "//" { return [a[0]*b[1],a[1]*b[0]] }
+  let k = if t[0] == "+" { 1 } else { -1 }
+  return [a[0]*b[1]+k*b[0]*a[1],a[1]*b[1]]
+}
+
+skill grid_math_reduced(body,xs) -> Any {
+  let q = grid_math_fraction(body,xs)
+  if q == null { return null }
+  let g = gcd_of(q[0],q[1])
+  if q[1] < 0 { let g = 0-g }
+  return [q[0]//g,q[1]//g]
+}
+
+# Each slot occurs once, so numerator and denominator are multilinear.
+# The cross difference of two candidates has degree at most two per
+# variable. Three distinct values per axis therefore suffice for identity.
+# Disjoint positive axes keep every possible three-leaf divisor nonzero.
+skill grid_math_key(body) -> Any {
+  let key = []
+  for x in [2,3,5] { for y in [7,11,13] { for z in [17,19,23] {
+    let key = append(key,grid_math_reduced(body,[x,y,z]))
+  } } }
+  return key
+}
+
+skill grid_math_fit(body,rows) -> Any {
+  for row in rows { if grid_math_eval(body,row[0]) != row[1] { return false } }
+  return true
+}
+
+# Exhaust both binary tree shapes for every permutation and operator pair.
+# Try inner division last so a broader exact expression such as (a*b)//c
+# wins over (a//c)*b when both explain all the observations.
+skill grid_induce(rows,limit) -> Any {
+  if typeof(limit) != "int" or limit <= 0 or grid_math_width(rows) != 3 { return [[],0] }
+  let tried = 0
+  let bodies = []
+  let keys_seen = []
+  let ops = ["+","-","*","//"]
+  for inner in ops { for outer in ops { for p in grid_permutations() {
+    let pair = [inner,["v",p[0]],["v",p[1]]]
+    let single = ["v",p[2]]
+    for body in [[outer,pair,single],[outer,single,pair]] {
+      if tried >= limit { return [[],tried] }
+      tried += 1
+      if not grid_math_fit(body,rows) { continue }
+      let m = mark()
+      let key = release(m,grid_math_key(body))
+      if contains(keys_seen,key) { continue }
+      let keys_seen = append(keys_seen,key)
+      let bodies = append(bodies,body)
+    }
+  } } }
+  if len(bodies) > 0 {
+    let pre = prelude()
+    for body in bodies {
+      let m = mark()
+      if not release(m,grid_math_check(body,rows,pre)) { return [[],tried] }
+    }
+  }
+  return [bodies,tried]
+}

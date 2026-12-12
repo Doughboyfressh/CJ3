@@ -1,0 +1,198 @@
+import "gridprograms.pi"
+import "gridinstrument.pi"
+
+skill grid_search_path() -> Any { return chat_data("grid_search.state") }
+skill grid_table_path(name) -> Any { return chat_data("grid_table_" ++ name ++ ".state") }
+
+skill grid_read_state(path) -> Any {
+  let text = read_at(path,0,131073)
+  if text == null or len(text) > 131072 { return null }
+  let lines = split(text,"\n")
+  if len(lines) != 3 or lines[0] != "pi-state-1" or str(rt_sw_sha256_words(lines[2])) != lines[1] { return null }
+  let saved = checkpoint_unpack(json_parse(lines[2]))
+  if typeof(saved) != "map" or saved["version"] != 1 { return null }
+  return saved
+}
+
+# Rebuild from recorded observations and the current source identity.
+# Never execute a tree taken straight from a profile, and never call the
+# instrument to acquire an unobserved value during a prediction.
+skill grid_replay(tool,saved,parent,learn) -> Any {
+  if tool == null or typeof(saved) != "map" or tool["name"] != saved["name"] or tool["stamp"] != saved["stamp"] { return null }
+  let observed = saved["observed"]
+  if typeof(observed) != "map" or len(observed) != len(tool["settings"]) { return null }
+  for key in tool["settings"] { if observed[key] != tool["data"][key] { return null } }
+  let m = mark()
+  let trial = grid_trial(put(tool,"replay",observed),parent,learn,8192)
+  let valid = release(m,trial[0] != null and trial[0] == saved)
+  return if valid { saved["program"] } else { null }
+}
+
+skill grid_records() -> Any {
+  let path = grid_search_path()
+  if read_at(path,0,1) == null { return [] }
+  let history = grid_read_state(path)["history"]
+  if typeof(history) != "list" or len(history) > 2 { return null }
+  return history
+}
+
+skill grid_checked(history) -> Any {
+  let parent = null
+  let checked = []
+  for entry in history {
+    if typeof(entry) != "map" or not grid_name(entry["name"]) { break }
+    let parent = grid_replay(grid_open(entry["name"]),entry,parent,true)
+    if parent == null { break }
+    let checked = append(checked,entry)
+  }
+  return checked
+}
+
+skill grid_active(history) -> Any {
+  return if len(history) == 0 { null } else { history[len(history)-1]["program"] }
+}
+
+skill grid_unchanged(tool) -> Any {
+  let current = grid_open(tool["name"])
+  return current != null and current["stamp"] == tool["stamp"]
+}
+
+skill grid_check_report(record) -> Any {
+  let checks = []
+  for check in record["checks"] {
+    let checks = append(checks,check[0] ++ " = " ++ str(check[1]))
+  }
+  return "Predicted and verified " ++ join(checks,", ") ++ "."
+}
+
+skill grid_learn(tool,history) -> Any {
+  if len(history) >= 2 { return "The grid procedure already has a recursive step. Search unchanged." }
+  let parent = grid_active(history)
+  let trial = grid_trial(tool,parent,true,8192)
+  let record = trial[0]
+  if record == null { return "I cannot promote this lesson. " ++ trial[1] ++ " Search unchanged." }
+  # The successor executes the same parent on three inputs. Require its
+  # actual body to match the replayed parent before publishing the chain.
+  if parent != null and grid_unroll(record["program"],3) != parent[0] { return "I cannot retain the parent procedure." }
+  if not grid_unchanged(tool) or grid_records() != history or grid_checked(history) != history { return "A lesson changed during learning. Search unchanged." }
+  let saved = {"version":1,"history":append(history,record)}
+  if not checkpoint_write(grid_search_path(),saved) { return "I cannot save the grid procedure." }
+  let report = "Promoted grid search generation " ++ str(len(history)+1) ++ ". Learned from " ++ tool["name"]
+    ++ " after " ++ str(record["tried"]) ++ " trials.\n" ++ grid_formula(record["program"]) ++ "\n" ++ grid_check_report(record)
+  do pi_report_append(report ++ "\n")
+  return report
+}
+
+skill grid_study(tool,history) -> Any {
+  if len(history) == 0 { return "I cannot study this grid without a learned procedure." }
+  let trial = grid_trial(tool,grid_active(history),false,0)
+  if trial[0] == null { return "I cannot verify this grid. " ++ trial[1] }
+  # Check after the experiment so no price enters the planner. A new
+  # filename, header or row order cannot turn a lesson into a new target.
+  for lesson in history {
+    let copied = true
+    for key in tool["settings"] {
+      if trial[0]["observed"][key] != lesson["observed"][key] { let copied = false break }
+    }
+    if copied { return "I cannot use a teaching table as a new study." }
+  }
+  if not grid_unchanged(tool) { return "I cannot save this study. The grid changed." }
+  let saved = {"version":1,"generation":len(history),"record":trial[0]}
+  if not checkpoint_write(grid_table_path(tool["name"]),saved) { return "I cannot save the verified grid." }
+  let report = "Verified grid " ++ tool["name"] ++ " with generation " ++ str(len(history)) ++ ". "
+    ++ grid_check_report(trial[0])
+  do pi_report_append(report ++ "\n")
+  return report
+}
+
+skill grid_prediction(tool,history,key) -> Any {
+  let saved = grid_read_state(grid_table_path(tool["name"]))
+  let generation = saved["generation"]
+  if typeof(generation) != "int" or generation < 1 or generation > len(history) {
+    return ["I cannot predict without a current study. Use 'Study grid " ++ tool["name"] ++ "'.",null]
+  }
+  let record = saved["record"]
+  let program = grid_replay(tool,record,history[generation-1]["program"],false)
+  if program == null { return ["I cannot confirm the saved study. Please study the grid again.",null] }
+  let values = record["observed"]
+  if values[key] != null { return ["Measured " ++ str(values[key]) ++ " " ++ tool["unit"] ++ ".",tool["source"] ++ " contains " ++ key ++ "."] }
+  let paths = grid_paths(tool["settings"],key)
+  if paths == null or len(paths) == 0 { return ["I cannot connect that row and column within nine cells.",null] }
+  # Independent checks on another component do not certify this one.
+  let adj = grid_neighbors(grid_edges(tool["settings"]),tool["settings"])
+  let component = grid_walk(adj,grid_ends(key)[0],null)
+  let count = 0
+  for check in record["checks"] {
+    if component[grid_ends(check[0])[0]] != null { count += 1 }
+  }
+  if count < 2 { return ["I cannot verify two checks in this part of the grid.",null] }
+  let path = null
+  let y = null
+  let body = grid_unroll(program,len(paths[0]))
+  if body == null { return ["I cannot cover this path with the current procedure.",null] }
+  for candidate in paths {
+    let xs = grid_inputs(candidate,values)
+    let v = grid_calc(body,xs)
+    if v == null or grid_calc(body,reverse(xs)) != v { continue }
+    if y != null and v != y { return ["I cannot reconcile two paths to that cell.",null] }
+    if y == null { let path = candidate let y = v }
+  }
+  if path == null or not grid_prove(body,[[grid_inputs(path,values),y]]) {
+    return ["I cannot verify an exact result for this path.",null]
+  }
+  if not grid_distinct(program,tool["settings"],component,values,paths,y) {
+    return ["I cannot choose between grid rules that agree on the readings.",null]
+  }
+  let names = []
+  for cell in path { let names = append(names,str(values[cell])) }
+  let reason = "Grid " ++ tool["name"] ++ ", generation " ++ str(generation) ++ ". Used " ++ join(path,", ") ++ ".\n"
+    ++ grid_show(grid_unroll(program,len(path)),names) ++ " = " ++ str(y) ++ " " ++ tool["unit"] ++ ".\n"
+    ++ grid_check_report(record)
+  return ["Estimated " ++ str(y) ++ " " ++ tool["unit"] ++ ".",reason]
+}
+
+skill grid_turn(st,text) -> Any {
+  let imagine = slice(text,0,9) == "imagine: "
+  if imagine { let text = slice(text,9,len(text)) }
+  let learn = "learn grid search from "
+  let study = "study grid "
+  let ask = "predict grid "
+  let query = slice(text,0,len(ask)) == ask
+  let training = slice(text,0,len(learn)) == learn
+  let testing = slice(text,0,len(study)) == study
+  if not query and (imagine or (not training and not testing and not contains(["grid procedure","rollback grid search"],text))) { return null }
+  let st = put(put(put(st,"number_reason",null),"argument_reason",null),"evidence_reason",null)
+  let saved = grid_records()
+  if saved == null { return ["I cannot verify the grid procedure. Check its saved lessons.",st,false] }
+  let history = grid_checked(saved)
+  if text == "rollback grid search" and len(saved) > 0 {
+    let n = len(saved)-1
+    if not checkpoint_write(grid_search_path(),{"version":1,"history":slice(saved,0,n)}) {
+      return ["I cannot restore the earlier grid procedure.",st,false]
+    }
+    if n > len(history) { return ["Removed one generation. Another lesson still needs verification.",st,false] }
+    return ["Restored grid search generation " ++ str(n) ++ ".",st,false]
+  }
+  if len(history) != len(saved) and not query {
+    return ["I cannot verify a grid lesson. Restore its source or use 'Rollback grid search'.",st,false]
+  }
+  if text == "grid procedure" or text == "rollback grid search" {
+    if len(history) == 0 { return ["No grid procedure. Try 'Learn grid search from NAME'.",st,false] }
+    let lines = []
+    for entry in history {
+      let lines = append(lines,"Learned from " ++ entry["name"] ++ ". " ++ grid_formula(entry["program"]))
+    }
+    return [join(lines,"\n"),st,false]
+  }
+  let prefix = if query { ask } else if training { learn } else { study }
+  let parts = split(slice(text,len(prefix),len(text)),"|")
+  if (query and (len(parts) != 2 or len(split(parts[1])) != 2)) or (not query and len(parts) != 1) {
+    return ["Use 'Learn grid search from NAME', 'Study grid NAME' or 'Predict grid NAME | ROW COLUMN'.",st,false]
+  }
+  let tool = grid_open(trim(parts[0]))
+  if tool == null { return ["I cannot find a valid grid with that name.",st,false] }
+  if training { return [grid_learn(tool,history),st,false] }
+  if testing { return [grid_study(tool,history),st,false] }
+  let result = grid_prediction(tool,history,join(split(parts[1])," "))
+  return [result[0],put(st,"number_reason",result[1]),false]
+}

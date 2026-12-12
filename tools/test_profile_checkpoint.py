@@ -434,6 +434,41 @@ class Checkpoints(unittest.TestCase):
         self.assertIn("no pending goal", self.launch("ask", "What do you need?"))
 
     @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_launcher_grid_rollback_restores_the_procedure_and_its_study(self):
+        self.install_launcher()
+        search = self.profile / "grid_search.state"
+        study = self.profile / "grid_table_rentals.state"
+        query = "Predict grid rentals | maple friday"
+        first = self.launch(turns=["Learn grid search from studio", "Checkpoint Pi"])
+        self.assertIn("Promoted grid search generation 1.", first)
+        self.assertIn("Pi checkpoint saved", first)
+        parent = search.read_bytes()
+
+        def learn_and_study():
+            output = self.launch(turns=["Learn grid search from lofts", "Study grid rentals"])
+            self.assertIn("Promoted grid search generation 2.", output)
+            self.assertIn("Verified grid rentals", output)
+            self.assertIn("Estimated 67 credits.", self.launch("ask", query))
+            return search.read_bytes(), study.read_bytes()
+
+        trained = learn_and_study()
+        self.assertIn("Pi restored its checkpoint", self.launch("ask", "Rollback Pi"))
+        self.assertEqual(search.read_bytes(), parent)
+        self.assertFalse(study.exists())
+        self.assertIn("without a current study", self.launch("ask", query))
+        self.assertEqual(learn_and_study(), trained)
+
+        # A procedure-only rollback leaves the later study on disk. It must
+        # remain unusable until the whole profile has its matching procedure.
+        self.assertIn("Pi checkpoint saved", self.launch("ask", "Checkpoint Pi"))
+        self.assertIn("Restored grid search generation 1.", self.launch("ask", "Rollback grid search"))
+        self.assertEqual(study.read_bytes(), trained[1])
+        self.assertIn("without a current study", self.launch("ask", query))
+        self.assertIn("Pi restored its checkpoint", self.launch("ask", "Rollback Pi"))
+        self.assertEqual((search.read_bytes(), study.read_bytes()), trained)
+        self.assertIn("Estimated 67 credits.", self.launch("ask", query))
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
     def test_launcher_recovery_keeps_only_acknowledged_turns(self):
         # No profile_checkpoint.py command in this working directory. Normal
         # commits must go through the live launcher and wait for its reply.

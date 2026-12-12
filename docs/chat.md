@@ -10,6 +10,7 @@
 [Transition grammar](#learning-a-transition-grammar) ·
 [Search timing](#tuning-transition-search) ·
 [Search procedures](#evolving-a-transition-search-procedure) ·
+[Missing table values](#predicting-a-missing-table-value) ·
 [Reasoning](#reasoning-about-events-in-conversation) ·
 [Commands](#other-capabilities-in-chat) ·
 [Prediction](#evolving-the-prediction-unit)
@@ -626,6 +627,50 @@ new table still needs two successful predictions on fresh measurements.
 A changed or missing source disables the procedure. The search can
 learn up to three cancellation instructions for this transition model.
 See [how the generations are tested](../ARCHITECTURE_PROGRESS.md#evolving-a-transition-search-procedure).
+
+## Predicting a missing table value
+
+Run `./pi < examples/grid-search.in` in a fresh profile or try these
+turns. The rental table lists prices for some rooms and time slots.
+It has no entry for Maple on Friday.
+
+```text
+Learn grid search from studio
+Study grid rentals
+Learn grid search from lofts
+Grid procedure
+Study grid rentals
+Predict grid rentals | maple friday
+Why?
+```
+
+The first lesson teaches Pi to complete a rectangle from three cells.
+The first study fails because the rental table has larger gaps. The
+lofts lesson teaches Pi how to reuse its first calculation on a longer
+path. It checks the result against three reserved rental prices. Pi
+can now trace seven known prices through shared rooms and time slots
+to estimate **67 credits**. `Why?` shows the cells and calculation.
+
+`Imagine: Predict grid rentals | maple friday` uses only a verified
+study. `Rollback grid search` removes one generation and suspends
+studies that require it. `Checkpoint Pi` and `Rollback Pi` include both
+lessons and studies. If a source changes, restore the original file
+or roll back the affected lesson and learn again.
+
+To add a table, put a file like [studio.grid](../examples/native/measurements/studio.grid)
+in `examples/native/measurements/`. The first line is the unit. Each
+remaining line gives a positive integer through 1,000,000, a row label
+and a column label, separated by spaces. Use up to 64 distinct cells
+in 8,192 bytes. Names start with a lowercase letter and may also contain
+digits or hyphens. File stems allow 48 characters, units and labels 24.
+Use `List instruments` or `Read instrument grid/studio | bay monday`
+to inspect the available readings. Direct reads are logged separately.
+
+Use one rule family per profile. A new study tests the existing rule
+against its own readings. Two independent checks in the relevant part
+of the table are required. Arbitrary price changes at an unlisted
+setting cannot be inferred. See [the search and evaluation](../ARCHITECTURE_PROGRESS.md#learning-to-complete-sparse-tables)
+for the limits.
 
 ## Continuing improvement and pending plans
 

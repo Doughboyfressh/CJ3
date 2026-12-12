@@ -1,0 +1,128 @@
+# Each setting is an edge in a bipartite graph. A row and a column
+# with the same label are distinct vertices. No observations enter here.
+skill grid_ends(key) -> Any {
+  if typeof(key) != "text" { return null }
+  let parts = split(key)
+  if len(parts) != 2 or join(parts," ") != key { return null }
+  return ["r" ++ parts[0],"c" ++ parts[1]]
+}
+
+skill grid_edges(settings) -> Any {
+  if typeof(settings) != "list" or len(settings) < 1 or len(settings) > 64 { return null }
+  let edges = {}
+  for key in settings {
+    let ends = grid_ends(key)
+    if ends == null or edges[key] != null { return null }
+    let edges = put(edges,key,ends)
+  }
+  return edges
+}
+
+# Visit incident edges in key order to break ties between shortest paths.
+skill grid_neighbors(edges,ordered) -> Any {
+  let adj = {}
+  for key in ordered {
+    let a = edges[key][0]
+    let b = edges[key][1]
+    let adj = put(adj,a,append(get(adj,a,[]),[b,key]))
+    let adj = put(adj,b,append(get(adj,b,[]),[a,key]))
+  }
+  return adj
+}
+
+# Breadth first from one row. For a prediction, stop at the requested
+# column or after nine edges. For a tree, visit the whole component.
+skill grid_walk(adj,source,goal) -> Any {
+  let paths = put({},source,[])
+  let queue = [source]
+  let i = 0
+  while i < len(queue) {
+    let v = queue[i]
+    i += 1
+    if goal != null and len(paths[v]) >= 9 { break }
+    for edge in get(adj,v,[]) {
+      let w = edge[0]
+      if paths[w] != null { continue }
+      let paths = put(paths,w,append(paths[v],edge[1]))
+      if w == goal { return paths }
+      let queue = append(queue,w)
+    }
+  }
+  return paths
+}
+
+# Breadth first from the target column gives the distance of each vertex
+# on a shortest path. Follow every edge that reduces that distance by one.
+# Equal-length alternatives stay in key order, including after they merge.
+skill grid_paths(settings,target) -> Any {
+  let edges = grid_edges(settings)
+  let ends = grid_ends(target)
+  if edges == null or ends == null or edges[target] != null { return null }
+  let adj = grid_neighbors(edges,sort(keys(edges)))
+  let suffix = grid_walk(adj,ends[1],ends[0])
+  if suffix[ends[0]] == null { return null }
+  let distance = len(suffix[ends[0]])
+  let layer = [[ends[0],[]]]
+  let proposed = 0
+  while distance > 0 {
+    let distance = distance-1
+    let next = []
+    for item in layer {
+      for edge in adj[item[0]] {
+        let w = edge[0]
+        if suffix[w] == null or len(suffix[w]) != distance { continue }
+        proposed += 1
+        # Each distinct prefix has at least one completion, so even an
+        # intermediate layer wider than 256 forces a complete-path overflow.
+        if proposed > 8192 or len(next) >= 256 { return null }
+        let next = append(next,[w,append(item[1],edge[1])])
+      }
+    }
+    let layer = next
+  }
+  let out = []
+  for item in layer { let out = append(out,item[1]) }
+  return out
+}
+
+# Root each component at its highest-degree row, breaking ties by key.
+# Every non-root vertex contributes just its incoming edge to the forest.
+skill grid_design(settings) -> Any {
+  let edges = grid_edges(settings)
+  if edges == null { return null }
+  let ordered = sort(keys(edges))
+  let adj = grid_neighbors(edges,ordered)
+  let seen = {}
+  let tree = []
+  while true {
+    let root = null
+    let degree = 0
+    for key in ordered {
+      let row = edges[key][0]
+      if seen[row] == null and len(adj[row]) > degree {
+        let root = row
+        let degree = len(adj[row])
+      }
+    }
+    if root == null { break }
+    let paths = grid_walk(adj,root,null)
+    for v in keys(paths) {
+      let seen = put(seen,v,true)
+      let path = paths[v]
+      if len(path) > 0 { let tree = append(tree,path[len(path)-1]) }
+    }
+  }
+  # Hold out all chords together. Even an unsupported exercise must be
+  # returned to the caller, never silently dropped or used as evidence.
+  let tree = sort(tree)
+  let forest = grid_neighbors(edges,tree)
+  let exercises = []
+  for key in ordered {
+    if contains(tree,key) { continue }
+    let ends = edges[key]
+    let path = grid_walk(forest,ends[0],ends[1])[ends[1]]
+    if path == null { return null }
+    let exercises = append(exercises,[key,path])
+  }
+  return [tree,exercises]
+}

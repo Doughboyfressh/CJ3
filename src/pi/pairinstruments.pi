@@ -44,32 +44,153 @@ skill pair_remember(tool,key,value) -> Any {
   return rt_append_file(chat_data("demonstrations.txt"),"\ninstrument|" ++ prompt ++ "|" ++ tool["stamp"] ++ "|" ++ str(value) ++ "|end\n")
 }
 
-skill pair_select(settings,trees,rows) -> Any {
+# Count pairs of candidate programs that a reading would distinguish.
+# Ties favor settings covering new input values. A unanimous prediction
+# cannot resolve a disagreement, even if the setting happens to be new.
+skill pair_separation(trees,xs) -> Any {
+  let counts = {}
+  let score = 0
+  let n = 0
+  for tree in trees {
+    let y = cog_eval(tree,xs,0)
+    if y == null { return 0 }
+    let same = get(counts,y,0)
+    let score = score+n-same
+    let counts = put(counts,y,same+1)
+    n += 1
+  }
+  return score
+}
+
+# With no candidate yet, prefer settings that add an independent
+# constraint to the smallest incomplete polynomial basis. This is design
+# of the next observation only. The actual fit still reserves two rows.
+skill pair_basis(inputs) -> Any {
+  for degree in [2,3] {
+    let terms = feature_terms(degree)
+    let pivots = {}
+    for xs in inputs {
+      let next = feature_extend(pivots,terms,xs,0)
+      if next != null { let pivots = next }
+      if len(keys(pivots)) == len(terms) { break }
+    }
+    if len(keys(pivots)) < len(terms) { return [terms,pivots] }
+  }
+  return null
+}
+
+skill pair_select(settings,trees,inputs) -> Any {
+  let design = if len(trees) == 0 { pair_basis(inputs) } else { null }
   let chosen = null
-  let score = 0-1
+  let best = -1
   for key in settings {
     let xs = []
     for n in split(key) { let xs = append(xs,hm_number(n)) }
-    let known = false
-    for row in rows { if row[0] == xs { let known = true } }
-    if known { continue }
-    let disagreement = len(cog_outputs(trees,xs))
-    if disagreement > score { let chosen = key let score = disagreement }
+    if contains(inputs,xs) { continue }
+    let gain = 0
+    if len(trees) > 0 {
+      let gain = pair_separation(trees,xs)
+      if gain == 0 { continue }
+    } else if design != null {
+      let extra = feature_extend(design[1],design[0],xs,0)
+      if extra != null and len(keys(extra)) > len(keys(design[1])) { let gain = 1 }
+    }
+    let fresh = [1,1]
+    for known in inputs {
+      for i in [0,1] { if known[i] == xs[i] { fresh[i] = 0 } }
+    }
+    let score = 3*gain+fresh[0]+fresh[1]
+    if score > best { let chosen = key let best = score }
   }
   return chosen
 }
 
-skill pair_probe(pattern,trees,rows) -> Any {
-  let matches = []
-  for tool in pair_inventory() { if tool["input"] == pattern { let matches = append(matches,tool) } }
-  # Never arbitrarily choose between instruments that claim the same schema.
-  if len(matches) != 1 { return null }
-  let tool = matches[0]
-  let key = pair_select(tool["settings"],trees,rows)
-  if key == null { return null }
+skill pair_unique(tools,pattern) -> Any {
+  let found = null
+  for tool in tools {
+    if tool["input"] != pattern { continue }
+    if found != null { return null }
+    let found = tool
+  }
+  return found
+}
+
+skill pair_read(tool,key,reason) -> Any {
   let value = instrument_call(tool,key)
   if value == null or not pair_remember(tool,key,value) { return null }
   let report = "Measured " ++ tool["id"] ++ " at " ++ key ++ ": " ++ str(value) ++ "."
-  do pi_report_append("cognition: " ++ report ++ " source " ++ tool["source"] ++ ".\n")
-  return report
+  do pi_report_append("cognition: " ++ report ++ " " ++ reason ++ " Source " ++ tool["source"] ++ ".\n")
+  return [report,value]
+}
+
+skill pair_probe(pattern,trees,rows) -> Any {
+  if len(rows) >= 128 { return null }
+  let tool = pair_unique(pair_inventory(),pattern)
+  if tool == null { return null }
+  let inputs = []
+  for row in rows { let inputs = append(inputs,row[0]) }
+  let key = pair_select(tool["settings"],trees,inputs)
+  if key == null { return null }
+  let why = if len(trees) == 0 { "Seeking a new constraint." } else { "Separating candidate programs." }
+  let result = pair_read(tool,key,why)
+  return if result == null { null } else { result[0] }
+}
+
+# Revisit only settings previously observed through the same instrument.
+# A saved prediction is never an observation. Skip missing user examples,
+# ambiguous devices and any source whose current readings contradict it.
+skill pair_recover(state,data,pattern,budget) -> Any {
+  let graph = discovery_graph(state["library"])
+  if graph[pattern] == null { return null }
+  let needs = discovery_ancestry(graph,pattern)
+  let tools = pair_inventory()
+  let plan = []
+  for name in needs {
+    let entry = graph[name]
+    let expected = entry["examples"]
+    if typeof(expected) != "list" or len(expected) > 128 or not discovery_evidence(entry,expected) { return null }
+    let rows = discovery_rows(data,name)
+    if len(rows) > 128 { return null }
+    if len(rows) > 0 and not cog_fit(entry["tree"],rows) { return null }
+    if discovery_evidence(entry,rows) { continue }
+    let tool = pair_unique(tools,name)
+    if tool == null { return null }
+    let prior = {}
+    let id = slice(tool["id"],5,len(tool["id"]))
+    for line in split(data,"\n") {
+      let fields = split(line,"|")
+      if len(fields) != 5 or fields[0] != "instrument" or fields[4] != "end" { continue }
+      if split(fields[2],":")[0] == id { let prior = put(prior,fields[1],true) }
+    }
+    for example in expected {
+      if contains(rows,example) { continue }
+      if typeof(example) != "list" or len(example) != 2 or typeof(example[0]) != "list" or len(example[0]) != 2 { return null }
+      let xs = example[0]
+      if typeof(xs[0]) != "int" or typeof(xs[1]) != "int" { return null }
+      let key = str(xs[0]) ++ " " ++ str(xs[1])
+      if not prior[demo_fill(name,xs)] or not contains(tool["settings"],key) { return null }
+      let plan = append(plan,[name,key,xs])
+    }
+  }
+  if len(plan) == 0 { return null }
+  let lines = []
+  let why = "Rechecking evidence for " ++ pattern ++ "."
+  for item in plan {
+    if budget == 0 {
+      let left = len(plan)-len(lines)
+      let lines = append(lines,"I reached the eight-reading limit. Ask again to check " ++ str(left) ++ " remaining settings.")
+      return [why ++ "\n" ++ join(lines,"\n"),budget,true]
+    }
+    let name = item[0]
+    let tool = pair_unique(tools,name)
+    let result = pair_read(tool,item[1],why)
+    let budget = budget-1
+    if result == null { return ["I could not save a new measurement.",0,true] }
+    let lines = append(lines,result[0])
+    if result[1] != cog_eval(graph[name]["tree"],item[2],0) {
+      let lines = append(lines,"The new reading contradicts " ++ name ++ ".")
+      break
+    }
+  }
+  return [why ++ "\n" ++ join(lines,"\n"),budget,false]
 }

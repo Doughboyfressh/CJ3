@@ -19,6 +19,83 @@ skill discovery_evidence(entry,rows) -> Any {
   return true
 }
 
+# Chat, night and both memory backends check the same two representations.
+skill cog_eval(t,x,depth) -> Any {
+  if depth > 16 or t == null or typeof(t) != "list" or len(t) < 2 { return null }
+  let op = t[0]
+  if op == "v" { return if t[1] >= 0 and t[1] < len(x) { x[t[1]] } else { null } }
+  if op == "k" { return t[1] }
+  if op == "if" {
+    if len(t) != 4 { return null }
+    let p = cog_eval(t[1],x,depth+1)
+    if p == null { return null }
+    return cog_eval(if p != 0 { t[2] } else { t[3] },x,depth+1)
+  }
+  if len(t) != 3 { return null }
+  let a = cog_eval(t[1],x,depth+1)
+  let b = cog_eval(t[2],x,depth+1)
+  if a == null or b == null or abs(a) > 1000000 or abs(b) > 1000000 { return null }
+  if op == "+" { return a+b }
+  if op == "-" { return a-b }
+  if op == "*" { return a*b }
+  if op == "//" { return if b != 0 and a % b == 0 { a // b } else { null } }
+  if op == "<" { return if a < b { 1 } else { 0 } }
+  if op == "=" { return if a == b { 1 } else { 0 } }
+  return null
+}
+
+skill cog_fit(t,rows) -> Any {
+  if len(rows) == 0 { return false }
+  for r in rows { if cog_eval(t,r[0],0) != r[1] { return false } }
+  return true
+}
+
+skill cog_unmind(t) -> Any {
+  if t == null { return null }
+  if t[0] == "q" { return ["k",t[1]] }
+  if t[0] != "op" { return null }
+  if t[1] == "head" or t[1] == "last" {
+    if t[2][0] != V("x") { return null }
+    return ["v",if t[1] == "head" { 0 } else { 1 }]
+  }
+  let op = if t[1] == "ite" { "if" } else { if t[1] == "==" { "=" } else { t[1] } }
+  let tree = [op]
+  for a in t[2] {
+    let child = cog_unmind(a)
+    if child == null { return null }
+    let tree = append(tree,child)
+  }
+  return tree
+}
+
+skill discovery_levels() -> Any { return 4 }
+
+skill discovery_depth(call,lib) -> Any {
+  let depth = 0
+  for name in call[1] { let depth = max(depth,1+lib[name]["depth"]) }
+  return depth
+}
+
+# Build a source-first list for explanations and missing evidence. Callers
+# supply a graph that has already passed structural validation.
+skill discovery_ancestry(graph,goal) -> Any {
+  let wanted = [goal]
+  let ordered = []
+  for depth in reverse(range(0,discovery_levels()+1)) {
+    for name in sort(keys(graph)) {
+      let e = graph[name]
+      if e["depth"] != depth or not contains(wanted,name) { continue }
+      let ordered = append(ordered,name)
+      if depth > 0 { let wanted = wanted ++ e["call"][1] }
+    }
+  }
+  return reverse(ordered)
+}
+
+skill discovery_named(entry) -> Any {
+  return contains(["learned polynomial","operation composition","operation threshold"],entry["method"])
+}
+
 # Resolve a named call into the same Mind tree used by chat, memory and
 # nightly learning. Keep the names as well as the compiled expression.
 skill discovery_call(call,lib) -> Any {
@@ -34,7 +111,7 @@ skill discovery_call(call,lib) -> Any {
   for name in names {
     if typeof(name) != "text" { return null }
     let source = lib[name]
-    if source == null or source["method"] != "learned polynomial" or source["call"] != null { return null }
+    if source == null or not discovery_named(source) { return null }
     if not discovery_tree_ok(source["mind"],0) { return null }
     let args = append(args,source["mind"])
   }
@@ -46,21 +123,66 @@ skill discovery_call(call,lib) -> Any {
   return t
 }
 
-skill discovery_call_supported(entry,state,data,pre) -> Any {
+# Only bind calls to sources admitted in a previous layer. The compiled
+# body must still mean exactly what the named call says it means.
+skill discovery_binding(entry,ready) -> Any {
   let call = entry["call"]
-  let body = discovery_call(call,state["library"])
+  let body = discovery_call(call,ready)
   let t = entry["mind"]
   if body == null or not discovery_tree_ok(t,0) { return false }
   if entry["method"] == "operation threshold" {
-    if call[0] != "<" or t[1] != "ite" or t[2][0] != body { return false }
-  } else if call[0] == "<" or t != body { return false }
-  for name in call[1] {
-    let source = state["library"][name]
-    let rows = discovery_rows(data,name)
-    if len(rows) > 128 or not discovery_evidence(source,rows) or not verify(source["mind"],rows,[],pre) { return false }
-    if len(call[1]) == 2 and call[1][0] == call[1][1] { break }
+    return call[0] == "<" and t[1] == "ite" and t[2][0] == body
   }
-  return true
+  return entry["method"] == "operation composition" and call[0] != "<" and t == body
+}
+
+# Reconstruct depth from names every time. Missing links and cycles
+# never become ready. The graph alone can guide remeasurement but is
+# insufficient to answer a question or restore a saved episode.
+skill discovery_graph(lib) -> Any {
+  let ready = {}
+  let names = sort(keys(lib))
+  if len(names) > 32 { return ready }
+  for depth in range(0,discovery_levels()+1) {
+    let next = ready
+    for name in names {
+      let e = lib[name]
+      if ready[name] != null or not discovery_named(e) { continue }
+      if depth == 0 {
+        if e["method"] != "learned polynomial" or e["call"] != null { continue }
+      } else if not discovery_binding(e,ready) { continue }
+      if not discovery_tree_ok(e["mind"],0) { continue }
+      let tree = cog_unmind(e["mind"])
+      if tree == null or tree != e["tree"] { continue }
+      let next = put(next,name,put(e,"depth",depth))
+    }
+    if len(keys(next)) == len(keys(ready)) { break }
+    let ready = next
+  }
+  return ready
+}
+
+# Verify each node once per pass, including shared ancestors of two
+# branches. A failed check removes only that node and its descendants.
+skill discovery_operations(state,data,pre) -> Any {
+  let graph = discovery_graph(state["library"])
+  let live = {}
+  for depth in range(0,discovery_levels()+1) {
+    for name in keys(graph) {
+      let e = graph[name]
+      if e["depth"] != depth { continue }
+      let ok = true
+      if depth > 0 {
+        for source in e["call"][1] { if live[source] == null { let ok = false } }
+      }
+      if not ok { continue }
+      let rows = discovery_rows(data,name)
+      if len(rows) > 128 or not discovery_evidence(e,rows) or not cog_fit(e["tree"],rows) { continue }
+      if pre == null { let pre = prelude() }
+      if verify(e["mind"],rows,[],pre) { let live = put(live,name,put(e,"examples",rows)) }
+    }
+  }
+  return live
 }
 
 # A shorter transfer lesson borrows a predicate from a named source.
@@ -68,10 +190,7 @@ skill discovery_call_supported(entry,state,data,pre) -> Any {
 # Only original discoveries can be sources, so references cannot cycle.
 skill discovery_supported(entry,rows,state,data,pre) -> Any {
   if not discovery_evidence(entry,rows) { return false }
-  if contains(["operation composition","operation threshold"],entry["method"]) {
-    return discovery_call_supported(entry,state,data,pre)
-  }
-  if entry["call"] != null { return false }
+  if discovery_named(entry) or entry["call"] != null { return false }
   if entry["method"] != "transferred distinction" { return true }
   let name = entry["basis"]
   if typeof(name) != "text" { return false }
@@ -92,6 +211,7 @@ skill discovery_ingest(st) -> Any {
   if not profile_active() { return st }
   let state = discovery_load()
   let data = read_file(chat_data("demonstrations.txt"))
+  let operations = discovery_operations(state,data,st["pre"])
   let episodes = {}
   # Withdraw previously imported interpretations before rechecking the
   # current journal. Other domains' memories are untouched.
@@ -114,10 +234,14 @@ skill discovery_ingest(st) -> Any {
     let entry = state["library"][pattern]
     let tree = entry["mind"]
     if tree == null or not discovery_tree_ok(tree,0) { continue }
-    let examples = discovery_rows(data,pattern)
-    if len(examples) < 5 or len(examples) > 128 { continue }
-    if not discovery_supported(entry,examples,state,data,st["pre"]) { continue }
-    if not verify(tree,examples,[],st["pre"]) { continue }
+    if discovery_named(entry) {
+      if operations[pattern] == null { continue }
+    } else {
+      let examples = discovery_rows(data,pattern)
+      if len(examples) < 5 or len(examples) > 128 { continue }
+      if not discovery_supported(entry,examples,state,data,st["pre"]) { continue }
+      if not verify(tree,examples,[],st["pre"]) { continue }
+    }
     # Aliases of the same program do not manufacture two independent uses.
     let identity = ser(tree)
     if seen[identity] != null { continue }
@@ -150,14 +274,21 @@ skill discovery_tree_ok(t,depth) -> Any {
 
 skill discovery_rows(data,pattern) -> Any {
   let rows = []
+  let current = {}
   if data == null { return rows }
   for line in split(data,"\n") {
     let r = split(line,"|")
     if len(r) != 5 or r[4] != "end" or not contains(["answer","formula","instrument"],r[0]) { continue }
-    if r[0] == "instrument" and not discovery_source_current(r[2]) { continue }
     let f = demo_frame(r[1])
+    if f == null or f[0] != pattern or len(f[1]) != 2 { continue }
+    # Hash each matching source version once per scan. The next scan
+    # starts fresh, even if the journal itself has not changed.
+    if r[0] == "instrument" {
+      if current[r[2]] == null { let current = put(current,r[2],discovery_source_current(r[2])) }
+      if not current[r[2]] { continue }
+    }
     let y = hm_number(r[3])
-    if f == null or f[0] != pattern or len(f[1]) != 2 or y == null { continue }
+    if y == null { continue }
     let item = [f[1],y]
     if not contains(rows,item) { let rows = append(rows,item) }
   }

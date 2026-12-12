@@ -70,16 +70,19 @@ class DiscoveryNight(unittest.TestCase):
         few = [(1,2),(2,3),(3,1),(4,3),(1,5)]
         turns += [f"Example: price {a} beams with {b} struts => {weight(a,b)**2+8}" for a,b in few]
         turns.append("price 5 beams with 4 struts")
+        turns += [f"Example: bill {a} beams with {b} struts => {weight(a,b)**2+weight(a,b)+15}" for a,b in few]
+        turns.append("bill 5 beams with 4 struts")
         r = subprocess.run([CHAT],cwd=self.root,input="\n".join(turns)+"\n",capture_output=True,
                            text=True,check=True,timeout=45)
         self.assertIn("15884\n",r.stdout)
+        self.assertIn("16017\n",r.stdout)
         data = (self.profile/"demonstrations.txt").read_text()
         report = self.run_night(replacement=data+"\nanswer|weigh 1 beams with 1 struts||99|end\n")
-        self.assertEqual(report["imported"],5)
-        self.assertEqual(report["restored_after_rebuild"],5)
-        self.assertEqual(len(report["database"]),5)
+        self.assertEqual(report["imported"],6)
+        self.assertEqual(report["restored_after_rebuild"],6)
+        self.assertEqual(len(report["database"]),6)
         self.assertEqual(len(report["after_withdrawal"]),3)
-        self.assertFalse(any(r[0].startswith(("chat:price","chat:weigh")) for r in report["after_withdrawal"]))
+        self.assertFalse(any(r[0].startswith(("chat:price","chat:weigh","chat:bill")) for r in report["after_withdrawal"]))
 
     def test_alias_does_not_inflate_real_use_count(self):
         path=self.profile/"cognition.txt"

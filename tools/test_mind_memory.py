@@ -154,6 +154,8 @@ class MindMemory(unittest.TestCase):
         few=[(1,2),(2,3),(3,1),(4,3),(1,5)]
         turns += [f"Example: ship {a} beams with {b} struts => {5*fn(a,b)+11}" for a,b in few]
         turns.append("ship 5 beams with 4 struts")
+        turns += [f"Example: bill {a} beams with {b} struts => {(5*fn(a,b)+11)**2+8}" for a,b in few]
+        turns.append("bill 5 beams with 4 struts")
         subprocess.run([CHAT],input="\n".join(turns)+"\n",cwd=self.root,text=True,capture_output=True,check=True,timeout=45)
         path=profile/"cognition.txt"
         state=json.loads(path.read_text().strip().splitlines()[-1][:-4])
@@ -161,11 +163,15 @@ class MindMemory(unittest.TestCase):
         source="weigh @a beams with @b struts"
         entry=state["library"][name]
         self.assertEqual(entry["call"],["use",[source],5,11])
-        self.store([["chat:"+name,entry["mind"],"lists",1,1,0,0]])
+        bill="bill @a beams with @b struts"
+        child=state["library"][bill]
+        self.assertEqual(child["call"],["*",[name,name],1,8])
+        self.store([["chat:"+name,entry["mind"],"lists",1,1,0,0],
+                    ["chat:"+bill,child["mind"],"lists",1,1,0,0]])
         image=self.root/"memory.swssd"
         self.assertGreater(self.run_check("seed",self.records,image)["saved"],0)
         for mode,storage in [("host",self.records),("softwell",image)]:
-            self.assertEqual(self.run_check(mode,storage)["memory_restored"],1)
+            self.assertEqual(self.run_check(mode,storage)["memory_restored"],2)
         del state["library"][source]
         with path.open("a") as f: f.write("\n"+json.dumps(state)+"|end\n")
         for mode,storage in [("host",self.records),("softwell",image)]:

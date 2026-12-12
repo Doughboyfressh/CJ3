@@ -16,36 +16,42 @@ skill feature_terms(degree) -> Any {
   return terms
 }
 
-# Fraction-free elimination. Skip dependent rows, so the first few
-# examples can be collinear. Reserved answers never supply missing rank.
+# Add a row to a fraction-free echelon basis. The last column never
+# selects a pivot. Probe planning uses zero there and sees no answers.
+skill feature_extend(pivots,terms,x,y) -> Any {
+  let n = len(terms)
+  let v = []
+  for t in terms {
+    let value = cog_eval(t,x,0)
+    if value == null or abs(value) > 1000000 { return null }
+    let v = append(v,value)
+  }
+  let v = append(v,y)
+  for i in range(0,n) {
+    if v[i] == 0 { continue }
+    let p = pivots[i]
+    if p == null { return put(pivots,i,v) }
+    let m = v[i]
+    let divisor = 0
+    for j in range(i,n+1) {
+      v[j] = v[j]*p[i]-m*p[j]
+      let divisor = gcd_of(divisor,v[j])
+    }
+    if divisor > 1 {
+      for j in range(i+1,n+1) { v[j] = v[j]//divisor }
+    }
+  }
+  return pivots
+}
+
+# Skip dependent rows, so the first few examples can be collinear.
+# Reserved answers never supply missing rank.
 skill feature_solve(train,terms) -> Any {
   let n = len(terms)
   let pivots = {}
   for row in train {
-    let v = []
-    for t in terms {
-      let x = cog_eval(t,row[0],0)
-      if x == null or abs(x) > 1000000 { return null }
-      let v = append(v,x)
-    }
-    let v = append(v,row[1])
-    for i in range(0,n) {
-      if v[i] == 0 { continue }
-      let p = pivots[i]
-      if p == null {
-        let pivots = put(pivots,i,v)
-        break
-      }
-      let m = v[i]
-      let divisor = 0
-      for j in range(i,n+1) {
-        v[j] = v[j]*p[i]-m*p[j]
-        let divisor = gcd_of(divisor,v[j])
-      }
-      if divisor > 1 {
-        for j in range(i+1,n+1) { v[j] = v[j]//divisor }
-      }
-    }
+    let pivots = feature_extend(pivots,terms,row[0],row[1])
+    if pivots == null { return null }
     if len(keys(pivots)) == n { break }
   }
   if len(keys(pivots)) != n { return null }
@@ -90,16 +96,18 @@ skill feature_polynomial(train,terms) -> Any {
   return parts[0]
 }
 
-# One name per distinct verified body. Compositions cannot serve as
-# independent inputs, so the persisted dependencies have a single level.
+# Resolve aliases in favor of the shallowest currently verified source.
 skill feature_names(lib) -> Any {
   let names = []
   let bodies = []
-  for name in sort(keys(lib)) {
-    let entry = lib[name]
-    if entry["method"] != "learned polynomial" or contains(bodies,entry["mind"]) { continue }
-    let bodies = append(bodies,entry["mind"])
-    let names = append(names,name)
+  let ordered = sort(keys(lib))
+  for depth in range(0,discovery_levels()+1) {
+    for name in ordered {
+      let entry = lib[name]
+      if not discovery_named(entry) or entry["depth"] != depth or contains(bodies,entry["mind"]) { continue }
+      let bodies = append(bodies,entry["mind"])
+      let names = append(names,name)
+    }
   }
   return names
 }
@@ -121,6 +129,17 @@ skill feature_formula(body,call) -> Any {
     }
   }
   return join(split(join(split(text,"head(x)"),"@a"),"last(x)"),"@b")
+}
+
+# Intermediate values explain this prediction. They never enter the journal.
+skill feature_explain(lib,goal,xs) -> Any {
+  let lines = []
+  for name in discovery_ancestry(lib,goal) {
+    let e = lib[name]
+    let y = sev(e["mind"],null,xs,null,[])
+    let lines = append(lines,demo_fill(name,xs) ++ " = " ++ str(y))
+  }
+  return join(lines,"\n")
 }
 
 skill feature_report(lib) -> Any {
@@ -171,12 +190,29 @@ skill feature_combine(train,values,op,names) -> Any {
   return [op,names,line[0],line[1]]
 }
 
+# A scaled copy and its source can give two spellings of exactly the same
+# rule. Fold consecutive affine calls algebraically. Other competing
+# programs must still be distinguished by observations.
+skill feature_fold(call,lib) -> Any {
+  if call[0] != "use" { return call }
+  for i in range(0,discovery_levels()) {
+    let inner = lib[call[1][0]]["call"]
+    if inner == null or inner[0] != "use" { break }
+    let scale = call[2]*inner[2]
+    let bias = call[2]*inner[3]+call[3]
+    if abs(scale) > 1000000 or abs(bias) > 1000000 { break }
+    let call = ["use",inner[1],scale,bias]
+  }
+  return call
+}
+
 # Keep every fitting alternative in a tier. Partial tiers cannot select
 # a winner. The fourth result carries the recipe aligned with each tree.
 skill feature_reuse(train,valid,lib,used,cap) -> Any {
   let values = {}
   let names = []
   for name in feature_names(lib) {
+    if lib[name]["depth"] >= discovery_levels() { continue }
     let column = feature_values(lib[name]["tree"],train)
     if column != null {
       let values = put(values,name,column)
@@ -197,6 +233,7 @@ skill feature_reuse(train,valid,lib,used,cap) -> Any {
           let m = mark()
           let call = release(m,feature_combine(train,values,op,inputs))
           if call == null { continue }
+          let call = feature_fold(call,lib)
           let body = discovery_call(call,lib)
           if not discovery_tree_ok(body,0) { continue }
           let t = cog_unmind(body)
@@ -221,6 +258,7 @@ skill feature_reuse(train,valid,lib,used,cap) -> Any {
         let t = release(m,dim_fit(train,valid,axis,pred,3))
         if t == null or not cog_fit(t,train) or not cog_fit(t,valid) or contains(found,t) { continue }
         if len(found) >= 16 { return [[],used,"too many explanations"] }
+        if not discovery_tree_ok(cog_mind(t),0) { continue }
         let found = append(found,t)
         let calls = append(calls,["<",[name],pred[2][1],0])
       } }

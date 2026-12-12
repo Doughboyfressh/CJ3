@@ -23,8 +23,8 @@ candidates must pass the new task's evidence and independent verifier.
 | --- | --- | --- |
 | 1. Evolving neurons | Curve, planning, math and stock checks can learn connections to recent errors or a one-bit memory updated by a verified binary function. | General neuron function/rule/connection invention is unproven. Adaptive routing retains its session trial. |
 | 2. Expandable mathematics | Pi can fit a polynomial and use its output as a new numeric variable or learn a threshold on it. It can also transfer a verified threshold between tasks. | Two integer inputs, integer coefficients and total degree at most three for new polynomials. |
-| 3. Executable knowledge | Pi can name and combine two verified polynomial operations. Their dependencies are checked in chat, nightly learning and memory restore. Supported nightly words return to chat as candidates. | Named calls have one level of dependencies. Broader skill composition remains open. |
-| 4. Autonomous curiosity | Ordinary unresolved questions select and read compatible local simulated instruments, journal observations, and resume the request automatically. Without a unique tool, Pi can ask for a distinguishing observation. | Instrument schemas are exact, local, and bounded; open-ended experiment design remains open. |
+| 3. Executable knowledge | Pi can reuse verified compositions and threshold rules. Chat, nightly learning and memory restore check every dependency. Supported nightly words return to chat as candidates. | Named operations can have up to four levels of calls. Broader skill composition remains open. |
+| 4. Autonomous curiosity | Pi selects independent measurements, tests competing explanations and traces missing evidence back to earlier operations. | Automatic measurements require an unambiguous local simulated instrument and share eight reads per request. |
 | 5. Internal universe | Competing programs simulate outputs to select observations; Imagine executes a verified program without creating evidence. | This is a bounded numeric world, not general causal simulation. |
 | 6. Algorithm invention | Pi synthesizes executable arithmetic inverse routines from verified-program traces. Those routines derive unknown parameters in new tasks, pass independent checks, and improve coverage under equal candidate caps. | The inverse-search scaffold, operator grammar, and promotion curriculum are supplied by us. This is bounded procedure synthesis, not general invention of learning algorithms. |
 | 7. Recursive self-improvement | Successive inverse-search generations inherit earlier routines and must solve additional selection tasks without losing previous successes. Tests freeze two generations, check new families, and restore the discovery/replay checkpoint on rollback. | The generator does not redesign itself or neuron connections. The checked changes concern a small solver, not general recursive architectural improvement. |
@@ -67,10 +67,17 @@ not measurements of real crates. `List instruments` lists it as `pair/packing`;
 A `.pair` file's first line is the exact two-slot wording, for example
 `pack @a crates with @b extras`. Remaining lines are integer `a b output`
 records. Place files in `examples/native/measurements/`; use lowercase letters,
-digits, or hyphens for the basename. The autonomous selector sees available
-settings and candidate predictions, not their answers. Each request permits
-at most eight readings. Multiple instruments claiming the same wording do
-not trigger an arbitrary automatic choice.
+digits, or hyphens for the basename. Before measuring an output, Pi ranks
+settings using only the inputs and candidate predictions. When competing
+programs exist it counts how many pairs of programs each reading could
+distinguish. Otherwise it favors independent constraints for the quadratic
+and cubic fits, breaking ties with previously unseen input values.
+
+When a table changes, an ordinary request can trace a suspended operation
+back to the original instrument. Pi rechecks missing settings in dependency
+order, stopping at a contradiction. Recovery and new measurements share
+eight reads per request. Ambiguous instruments cannot supply automatic
+measurements. Simulation, nightly learning and restore never trigger them.
 
 `Sleep` runs the existing native Mind night cycle with the profile. Current
 discoveries are reverified against current observations before import.
@@ -117,6 +124,10 @@ integer coefficients with exact elimination. A quadratic needs six
 independent training rows and a cubic needs ten. Both reserve two more
 rows. Each operation fit and each generated polynomial term uses one unit
 of the search budget. `Learned operations` shows the current formulas.
+Pi rebuilds dependency order from names on every load. A polynomial is
+level zero. A composition or threshold is one level above its deepest
+source, up to level four and the existing expression depth of 16. Missing
+sources and cycles prevent dependent programs from executing.
 
 Validation participates in selection: it is not an untouched final benchmark.
 Mind's existing independent `verify` checks the compiled trees. The external

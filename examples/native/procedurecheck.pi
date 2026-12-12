@@ -27,5 +27,11 @@ skill main() -> Any {
     let r = feature_search(examples,{},used,8192)
     let fits = append(fits,[r[1],len(r[0])])
   }
-  return json_text({"runs":runs,"feature_runs":fits,"rules":rules,"bad_inverse_accepted":solver_check_rule("*:0",bad)})
+  # Both informative settings predict two answers. The balanced split
+  # separates four pairs of programs, while the other separates three.
+  let a = ["v",0]
+  let trees = [["k",0],a,["v",1],["*",a,["-",a,["k",1]]]]
+  let probes = [pair_select(["0 1","1 1"],trees,[]),pair_select(["0 0"],trees,[]),
+                pair_select(["0 1","1 1"],trees,[[1,1]])]
+  return json_text({"runs":runs,"feature_runs":fits,"probes":probes,"rules":rules,"bad_inverse_accepted":solver_check_rule("*:0",bad)})
 }

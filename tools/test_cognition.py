@@ -314,6 +314,135 @@ class Cognition(unittest.TestCase):
         path.write_text(text)
         return path
 
+    def chain_table(self,verb,points,fn):
+        folder = self.root/"examples/native/measurements"
+        folder.mkdir(parents=True,exist_ok=True)
+        path = folder/(verb+".pair")
+        path.write_text(verb+" @a beams with @b struts\n"+
+                        "".join(f"{a} {b} {fn(a,b)}\n" for a,b in points))
+        return path
+
+    def learn_chain(self,second_table=False):
+        def weight(a,b): return 3*a*a+2*a*b+b+7
+        points = [(a,b) for a in range(7) for b in range(7)]
+        source = self.chain_table("weigh",points,weight)
+        # Sorted order begins with seven collinear settings. Eight arbitrary
+        # reads from that prefix cannot determine the quadratic.
+        reply = self.chat("weigh 8 beams with 9 struts")
+        self.assertTrue(reply.endswith("352\n"),reply)
+        self.assertEqual(reply.count("Measured pair/weigh"),8)
+        self.assertNotIn("at 8 9:",reply)
+        few = [(1,2),(2,3),(3,1),(4,3),(1,5)]
+        for i,verb in enumerate(["wrap","ship","price","bill"],1):
+            def fn(a,b): return weight(a,b)**2+(i-1)*weight(a,b)+7*i+1
+            if second_table and i==1:
+                self.chain_table(verb,few,fn)
+            else:
+                self.teach(verb+" {a} beams with {b} struts",few,fn)
+            answer = self.chat(verb+" 5 beams with 4 struts")
+            self.assertTrue(answer.endswith(f"{fn(5,4)}\n"),answer)
+            entry = self.state()["library"][verb+" @a beams with @b struts"]
+            self.assertEqual(entry["depth"],i)
+            self.assertLessEqual(entry["effort"],8192)
+        return source
+
+    def test_four_levels_recheck_a_shared_ancestor_and_explain_the_result(self):
+        table = self.learn_chain()
+        prompt = "bill 3 beams with 6 struts"
+        evidence = self.profile/"demonstrations.txt"
+        before = evidence.read_bytes()
+        reply = self.chat(prompt,"Why?")
+        self.assertTrue(reply.startswith("6033\n"))
+        for verb in ["weigh","wrap","ship","price","bill"]:
+            self.assertEqual(reply.count(verb+" 3 beams with 6 struts ="),1)
+        self.assertEqual(evidence.read_bytes(),before)
+
+        # Reordering invalidates the fingerprint without changing the law.
+        lines = table.read_text().splitlines()
+        table.write_text("\n".join([lines[0],*reversed(lines[1:])])+"\n")
+        self.assertIn("need a verified",self.chat("Imagine: "+prompt))
+        self.assertEqual(evidence.read_bytes(),before)
+        reply = self.chat(prompt)
+        self.assertEqual(reply.count("Measured pair/weigh"),8)
+        self.assertTrue(reply.endswith("6033\n"),reply)
+        self.assertEqual(self.chat(prompt),"6033\n")
+
+        # A new contradiction makes the entire chain unusable. Stop at
+        # that first counterexample and never manufacture replacement data.
+        self.chain_table("weigh",[(a,b) for a in range(7) for b in range(7)],
+                         lambda a,b:3*a*a+2*a*b+b+8)
+        reply = self.chat(prompt)
+        self.assertEqual(reply.count("Measured"),1)
+        self.assertIn("contradicts",reply)
+        self.assertIn("No verified program",reply)
+        self.assertNotIn("Measured",self.chat(prompt))
+        self.assertIn("Named operations: 0",self.chat("Cognition status"))
+
+    def test_one_read_budget_covers_all_ancestors_and_resumes_after_restart(self):
+        table = self.learn_chain(second_table=True)
+        for path in [table,table.with_name("wrap.pair")]:
+            path.write_text(path.read_text()+"\n")
+        prompt = "bill 5 beams with 4 struts"
+        first = self.chat(prompt)
+        self.assertEqual(first.count("Measured"),8)
+        self.assertIn("5 remaining settings",first)
+        self.assertNotIn("16283",first)
+        # Saving an unrelated program must preserve the suspended chain
+        # without making it executable on incomplete measurements.
+        self.teach("pack {a} crates with {b} extras",[(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)],lambda a,b:(a+b)*b)
+        self.assertEqual(self.chat("pack 11 crates with 7 extras"),"126\n")
+        self.assertIn("need a verified",self.chat("Imagine: "+prompt))
+        second = self.chat(prompt)
+        self.assertEqual(second.count("Measured"),5)
+        self.assertNotIn("Measured pair/weigh",second)
+        self.assertTrue(second.endswith("16283\n"),second)
+        self.assertEqual(self.chat(prompt),"16283\n")
+
+    def test_ambiguous_replacement_does_not_repair_a_chain(self):
+        table = self.learn_chain()
+        table.write_text(table.read_text()+"\n")
+        table.with_name("other.pair").write_bytes(table.read_bytes())
+        journal = self.profile/"demonstrations.txt"
+        before = journal.read_bytes()
+        answer = self.chat("bill 5 beams with 4 struts")
+        self.assertNotIn("Measured",answer)
+        self.assertIn("No verified program",answer)
+        self.assertEqual(before,journal.read_bytes())
+
+    def test_depth_is_recomputed_and_indirect_cycles_never_execute(self):
+        self.learn_chain()
+        state = self.state()
+        for entry in state["library"].values():
+            entry["depth"] = 0
+        path = self.profile/"cognition.txt"
+        with path.open("a") as f: f.write("\n"+json.dumps(state)+"|end\n")
+        few = [(1,2),(2,3),(3,1),(4,3),(1,5)]
+        def levy(a,b):
+            w = 3*a*a+2*a*b+b+7
+            return w*w+4*w+36
+        self.teach("levy {a} beams with {b} struts",few,levy)
+        self.assertIn("No verified program",self.chat("levy 5 beams with 4 struts"))
+        self.assertEqual(self.chat("bill 5 beams with 4 struts"),"16283\n")
+        # The compiled answers still fit, but the stored calls now form a loop.
+        state["library"]["ship @a beams with @b struts"]["call"][1][1] = "bill @a beams with @b struts"
+        with path.open("a") as f: f.write("\n"+json.dumps(state)+"|end\n")
+        self.assertIn("Named operations: 2",self.chat("Cognition status"))
+        self.assertIn("need a verified",self.chat("Imagine: bill 5 beams with 4 struts"))
+        self.assertEqual(self.chat("wrap 5 beams with 4 struts"),"15884\n")
+
+    def test_affine_alias_is_not_a_false_disagreement(self):
+        def weight(a,b): return 3*a*a+2*a*b+b+7
+        self.teach("weigh {a} beams with {b} struts",
+                   [(0,0),(1,0),(0,1),(1,1),(2,0),(0,2),(4,3),(3,5)],weight)
+        self.assertEqual(self.chat("weigh 5 beams with 4 struts"),"126\n")
+        few = [(1,2),(2,3),(3,1),(4,3),(1,5)]
+        self.teach("ship {a} beams with {b} struts",few,lambda a,b:5*weight(a,b)+11)
+        self.assertEqual(self.chat("ship 5 beams with 4 struts"),"641\n")
+        self.teach("bill {a} beams with {b} struts",few,lambda a,b:10*weight(a,b)+49)
+        self.assertEqual(self.chat("bill 5 beams with 4 struts"),"1309\n")
+        call = self.state()["library"]["bill @a beams with @b struts"]["call"]
+        self.assertEqual(call,["use",["weigh @a beams with @b struts"],10,49])
+
     def test_autonomous_instrument_learning_and_reuse(self):
         self.instrument(lambda a,b:(a+b)*b)
         self.assertIn("pair/packing",self.chat("List instruments"))

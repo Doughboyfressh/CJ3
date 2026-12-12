@@ -149,6 +149,9 @@ fi
   python3 tools/test_deployment.py "$profile/deploycheck"
   python3 tools/test_answer_memory.py "$profile/chat"
   python3 tools/test_centered.py "$profile/chat" "$profile/procedurecheck"
+  python3 tools/test_calibration.py "$profile/chat" "$profile/procedurecheck"
+  python3 tools/benchmark_calibration.py "$profile/chat" --demo >/dev/null
+  python3 tools/benchmark_calibration.py "$profile/chat" --rounds 2 --seed 1836914662
   python3 tools/test_joint_rotas.py "$profile/chat"
   python3 tools/test_rota_goals.py "$profile/chat"
   python3 tools/benchmark_autonomy.py "$profile/chat" --rounds 2 --seed 1836914662

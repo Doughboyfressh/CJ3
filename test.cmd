@@ -122,6 +122,12 @@ if errorlevel 1 (set fail=1) else (
     if errorlevel 1 set fail=1
     python tools\test_centered.py out\checkpoint-chat.exe out\procedurecheck.exe
     if errorlevel 1 set fail=1
+    python tools\test_calibration.py out\checkpoint-chat.exe out\procedurecheck.exe
+    if errorlevel 1 set fail=1
+    python tools\benchmark_calibration.py out\checkpoint-chat.exe --demo >nul
+    if errorlevel 1 set fail=1
+    python tools\benchmark_calibration.py out\checkpoint-chat.exe --rounds 2 --seed 1836914662
+    if errorlevel 1 set fail=1
     python tools\test_joint_rotas.py out\checkpoint-chat.exe
     if errorlevel 1 set fail=1
     python tools\test_rota_goals.py out\checkpoint-chat.exe

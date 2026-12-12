@@ -1,4 +1,4 @@
-import "gridmath.pi"
+import "calibration.pi"
 import "gridpaths.pi"
 
 # A grid program has a learned three-input body and an optional instruction
@@ -184,8 +184,27 @@ skill grid_calibration(tasks) -> Any {
   return [fit,rest]
 }
 
-# Every candidate receives exactly the same inputs. Complete every
-# forecast before sampling any check, then read each held-out cell once.
+# Commit to one cell, read it, then decide the second from the first
+# result. Keep every other chord sealed until all forecasts are frozen.
+skill grid_adaptive_split(tool,tasks,observed,body) -> Any {
+  if len(tasks) < 4 { return [null,observed] }
+  let fit = []
+  let memory = null
+  for i in [0,1] {
+    let task = cal_next(body,tasks,observed,memory)
+    if task == null { return [null,observed] }
+    let y = grid_sample(tool,task[0])
+    if y == null { return [null,observed] }
+    let memory = append(grid_inputs(task[1],observed),y)
+    let observed = put(observed,task[0],y)
+    let fit = append(fit,task)
+  }
+  let rest = []
+  for task in tasks { if not contains(fit,task) { let rest = append(rest,task) } }
+  return [[fit,rest],observed]
+}
+
+# Each held-out cell is read once, after every competing prediction.
 # The result list stays aligned to the supplied programs, including failures.
 skill grid_batch(tool,programs,design,learn,limit) -> Any {
   let observed = {}
@@ -213,10 +232,17 @@ skill grid_batch(tool,programs,design,learn,limit) -> Any {
   # for the remainder before opening any of the reserved cells.
   let k = null
   let split = if calibrate { grid_calibration(design[2]) } else { null }
+  let policy = tool["cal_policy"]
+  if split != null and policy != null {
+    let choice = grid_adaptive_split(tool,design[2],observed,policy["body"])
+    let split = choice[0]
+    let observed = choice[1]
+  }
   if split != null {
     let calibration = []
     for task in split[0] {
-      let y = grid_sample(tool,task[0])
+      let y = observed[task[0]]
+      if y == null { let y = grid_sample(tool,task[0]) }
       let calibration = append(calibration,[grid_inputs(task[1],observed),y])
       let observed = put(observed,task[0],y)
     }
@@ -271,7 +297,13 @@ skill grid_batch(tool,programs,design,learn,limit) -> Any {
     if error == null {
       let record = {"name":tool["name"],"stamp":tool["stamp"],"program":plan[0],
                     "checks":plan[2],"tried":plan[1],"observed":observed}
-      if not learn and grid_centered(plan[0][0]) { let record = put(record,"offset",k) }
+      if not learn and grid_centered(plan[0][0]) {
+        let record = put(record,"offset",k)
+        if policy != null {
+          let record = put(record,"calibration",[split[0][0][0],split[0][1][0]])
+          let record = put(record,"cal_source",policy["identity"])
+        }
+      }
     }
     let results = append(results,[record,error])
   }

@@ -26,7 +26,7 @@ candidates must pass the new task's evidence and independent verifier.
 | 3. Executable knowledge | Pi can combine results or pass one learned result into either input of another skill. Chat, nightly learning and memory restore check both sources. Supported nightly words return to chat as candidates. | Up to four levels of named calls on two integer inputs. Sequences require examples of the combined task. |
 | 4. Autonomous curiosity | A [scheduling request](#learning-from-a-scheduling-request) can trigger an experiment and retry. Before sleep it chooses a topic, separates competing rules or challenges a saved prediction. | Before sleep, one local pair table with at most eight new readings. No experiments run while Pi is closed. |
 | 5. Internal universe | Pi can compare several decisions under a shared budget, adapt later choices to observed results and replan after a real example. Chat also simulates changes to inputs and intermediate results. | A two-input rule, one integer state, up to six steps and 8,192 simulated model steps. Results depend on the available models and the assumed feedback from one step to the next. |
-| 6. Algorithm invention | Pi can synthesize inverses, a two-row solver, a decision program for competing rates and measurement procedures for directed transitions. It can [learn a rewrite](#learning-a-transition-grammar) that generates new measurement procedures. | The transition model, representation and tests are supplied. The two rates share a pair of features and always return the lower or always the higher value. |
+| 6. Algorithm invention | Pi can synthesize inverses, a two-row solver, a decision program for competing rates and measurement procedures for directed transitions. It can [learn a rewrite](#learning-a-transition-grammar) that generates new measurement procedures. Pi also [learns how to choose calibration readings](#learning-a-two-reading-calibration-procedure). | The transition model, representation and tests are supplied. The two rates share a pair of features and always return the lower or always the higher value. |
 | 7. Recursive self-improvement | A solver can add a feature to its inputs or learn how to pass part of a problem to its predecessor. A verified three-rate lesson can teach the next solver to recover four competing rates. Pi can also [extend a transition search procedure](#evolving-a-transition-search-procedure) from its own unresolved terms. | Each rate family can add two levels. Transition procedures have at most three cancellation instructions. [Sparse tables](#learning-to-complete-sparse-tables) support one recursive extension. Admission rules and evaluators remain fixed. |
 | 8. Unified cognition | Chat, inventory and action planning share verified programs. Pi can jointly optimize worker assignments and job order using learned durations and history-dependent setup charges. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
 
@@ -1452,7 +1452,7 @@ three-cell path `x, y, z` with measured fourth cell `v`, the supplied
 calibration model is `(x-k)(z-k) = (y-k)(v-k)`. Two distinct informative
 rectangles must identify the same nonzero integer offset within ±1,000,000.
 The learner must still find a unique arithmetic rule and verify its
-reserved predictions. On a new table the first two three-cell exercises
+reserved predictions. By default the first two three-cell exercises on a new table
 calibrate a local offset. At least two other exercises remain for checks.
 The original programs forecast all cells before calibration. Only the
 translated program uses the calibration values. The [tests](tools/test_centered.py)
@@ -1505,6 +1505,79 @@ planning won 27 times and tied nine times. Totals were 15,814 and
 and two or three jobs. The [joint tests](tools/test_joint_rotas.py) also
 exercise eight workers and four jobs. All optima depend on the simulated
 laws. An exception confined to an unobserved pair can be undetectable.
+
+### Learning a two-reading calibration procedure
+
+An experiment can fail because Pi chose redundant measurements even
+when it already knows the right arithmetic. The [native learner](src/pi/calibration.pi)
+can now synthesize a small program for deciding which measurements to
+skip. Only the second decision can depend on a measured fourth cell.
+
+1. Reproduce a fixed-fee lesson. Choose two fitting rectangles that
+   each contain four distinct values and jointly identify the offset.
+   The original lesson's reserved predictions stay out of practice.
+2. Recombine the first rectangle's four values into 64 ordered triples.
+   Also vary each slot at two scales around the origin. The parent
+   expression supplies exact in-range outcomes. The existing estimator
+   labels which pairs failed to calibrate.
+3. Test three local equality conditions and 24 ordered ways to match
+   the three inputs with three of the first rectangle's four values.
+   Retain conditions that explain failures without excluding useful
+   examples. An incomplete search cannot submit a proposal.
+4. Freeze the program. Verify its classifications on the second set of
+   recombinations. Require both original rectangles to remain usable
+   together in either order. [Admission](src/pi/calibrationstate.pi)
+   requires success on a separate table where replay of the original
+   first-two policy fails. Neither a failure nor a tie permits a retry
+   on another table in that experiment.
+
+The selector sees the spanning tree, available paths and at most one
+calibration result. It never gets the source map or the answer key.
+Each study uses two calibration readings beyond the tree and predicts
+every remaining chord before checking any of them. At least two checks
+are required. The procedure is regenerated against current sources on
+restart. Older fixed studies and formula comparisons retain their original
+selection rule. [Tests](tools/test_calibration.py) include changing only
+the first result, changing unobserved values, a truncated search, evidence
+tampering, rollback and transfer from a price grid to a worker schedule.
+
+The [benchmark](tools/benchmark_calibration.py) uses new names, prices
+and fee levels after training. It compares native studies against two
+independent references. One picks the best fixed pair in hindsight for
+each group of identical visible inputs. The other computes a provisional
+fee from the first observation and uses it to avoid a redundant second
+rectangle. All require two distinct informative rectangles.
+
+```sh
+./build.sh examples/native/chat.pi
+python3 tools/benchmark_calibration.py out/chat --rounds 12 --seed 279151328
+```
+
+| Correct hidden prices | Original first two | Best fixed pair | Learned | Analytic adaptive |
+| --- | ---: | ---: | ---: | ---: |
+| Dense tables | 48/48 | 48/48 | 48/48 | 48/48 |
+| Repeated columns | 0/48 | 48/48 | 48/48 | 48/48 |
+| Uninformative first rectangle | 0/48 | 48/48 | 48/48 | 48/48 |
+| Identical initial readings | 96/144 | 96/144 | 144/144 | 144/144 |
+| Total | 144/288 | 240/288 | 288/288 | 288/288 |
+
+In each of 48 groups of three, one of four candidate paths is
+uninformative. Each pair among the remaining three duplicates a
+constraint in one of the three tables. Committing to a pair before
+seeing the first result therefore caps coverage at two per group.
+Pi changed its second choice in every group. Both native procedures
+declined 24 ambiguous and 24 inconsistent controls without wrong
+answers. The learned procedure retained every previous success.
+Its successful studies recorded 576 calibration readings and 1,296
+separate checks, in addition to the tree values.
+
+This gain is specific to the two-rectangle evidence requirement.
+A single informative rectangle can algebraically identify a fee.
+The learned policy matched the supplied adaptive comparison. The
+arithmetic model, comparison language and admission criteria are fixed.
+The more complete workflow also took longer. One Linux run spent
+7.05 seconds on learned trials and 3.30 on original trials, including
+fixture writes, study, restart, prediction and journal checks.
 
 ### Replay, evidence and checkpoint integrity
 

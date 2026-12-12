@@ -1,5 +1,8 @@
 # Softwell
 
+This page describes the TypeScript machine. For the runtime used by
+Pi chat and Mind, see [native Softwell execution and checkpoints](../docs/softwell.md).
+
 The only GPU, CPU, SSD, and RAM Pi needs. The program is the chip.
 
 One cycle register. The SSD page-in advances it, each host statement advances it, and the GPU launch advances it while the CPU waits. The launch's GPU time is the bytes it touches, one bus cycle per 32 bytes. It is not a separate 63-cycle GEMM.

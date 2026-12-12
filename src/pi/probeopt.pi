@@ -1,0 +1,68 @@
+import "probepractice.pi"
+import "swprobe.pi"
+
+skill probe_variant(p,body,mode,flags) -> Any {
+  if mode == 0 { return probe_plan(p,body) }
+  if body == null or not probe_valid(p) or not contains([1,2],mode) or not contains([1,2,3],flags) { return null }
+  let m = mark()
+  let masks = if mode == 2 { swprobe_candidate(p) } else { probe_native_masks(p) }
+  let result = if masks == null { null } else { probe_mask_plan(p,body,masks,flags) }
+  return release(m,result)
+}
+
+skill probe_optimized(p,body,mode) -> Any { return probe_variant(p,body,mode,3) }
+
+# Check every mask and every reachable decision against independent native
+# code. Reject a change of tree or any per-problem increase in column tests.
+skill probe_compare(tasks,body,variants) -> Any {
+  let totals = [0,0,0]
+  let original = 0
+  let steps = 0
+  let original_steps = 0
+  for p in tasks {
+    let m = mark()
+    let reference = probe_plan(p,body)
+    let old = swprobe_masks(p)
+    let masks = swprobe_candidate(p)
+    let direct = probe_native_masks(p)
+    if masks == null or masks[0] != direct[0] or masks[1] != direct[1] or masks[2] <= 0 { return release(m,null) }
+    if old == null or old[0] != masks[0] or old[1] != masks[1] or masks[2] > old[2] { return release(m,null) }
+    original_steps += old[2]
+    original += reference["work"]
+    steps += masks[2]
+    for flags in variants {
+      let attempt = probe_mask_plan(p,body,masks,flags)
+      if attempt["tree"] != reference["tree"] or attempt["work"] > reference["work"] { return release(m,null) }
+      if flags == 0 {
+        if attempt["work"] != reference["work"] { return release(m,null) }
+      } else { totals[flags-1] = totals[flags-1]+attempt["work"] }
+    }
+    let totals = release(m,totals)
+  }
+  return [original,totals,steps,original_steps]
+}
+
+skill probe_tune(body) -> Any {
+  if body == null or body == [] { return null }
+  let variants = [1,2,3]
+  let train = probe_exercises(201,16)
+  let scores = probe_compare(train,body,variants)
+  if scores == null or scores[2] >= scores[3] { return null }
+  let chosen = 0
+  let best = scores[0]
+  for flags in variants {
+    if scores[1][flags-1] < best {
+      let best = scores[1][flags-1]
+      let chosen = flags
+    }
+  }
+  if chosen == 0 { return null }
+  # Freeze the winner before making the validation tasks. No second choice.
+  let tests = probe_exercises(301,8)
+  let check = probe_compare(tests,body,[chosen])
+  if check == null or check[2] >= check[3] or check[1][chosen-1] >= check[0] { return null }
+  return {"version":1,"body":body,"mode":2,"flags":chosen,"trials":scores[1],
+    "before":scores[0],"after":best,"checks":len(train),
+    "validation_before":check[0],"validation_after":check[1][chosen-1],"validation_checks":len(tests),
+    "kernel":"symmetric","original_steps":scores[3]+check[3],"steps":scores[2]+check[2]}
+}

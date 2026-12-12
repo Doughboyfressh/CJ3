@@ -48,13 +48,17 @@ skill probe_exercises(first,n) -> Any {
 }
 
 skill probe_trial(tasks,body) -> Any {
+  return probe_trial_masks(tasks,body,null)
+}
+
+skill probe_trial_masks(tasks,body,masks) -> Any {
   let solved = 0
   let reads = 0
   let work = 0
   let scores = []
   for p in tasks {
     let m = mark()
-    let plan = probe_plan(p,body)
+    let plan = if masks == null { probe_plan(p,body) } else { probe_mask_plan(p,body,masks[len(scores)],0) }
     work += plan["work"]
     let result = release(m,probe_score(p,plan["tree"]))
     solved += result[0]
@@ -90,6 +94,10 @@ skill probe_synthesize(tasks,limit) -> Any {
   let parent = probe_trial(tasks,[])
   let gap = probe_diagnose(tasks,parent)
   if gap["witness"] == null { return null }
+  # Reuse each world's partitions across all expressions. Disable both
+  # reductions during synthesis so saved work counts remain reproducible.
+  let masks = []
+  for p in tasks { let masks = append(masks,probe_native_masks(p)) }
   let frontier = [["pairs"],["worlds"]]
   let best = parent
   let winner = []
@@ -105,7 +113,7 @@ skill probe_synthesize(tasks,limit) -> Any {
           let body = append(prefix,[fold,charge])
           let next = append(next,body)
           let m = mark()
-          let trial = release(m,probe_trial(tasks,body))
+          let trial = release(m,probe_trial_masks(tasks,body,masks))
           tried += 1
           work += trial[2]
           if probe_better(trial,best) or (not probe_better(best,trial) and probe_size(body) < probe_size(winner)) {
@@ -120,5 +128,7 @@ skill probe_synthesize(tasks,limit) -> Any {
     if best[0]+gap["conflicts"] == gap["total"] { break }
   }
   if winner == [] or best[0] <= parent[0] { return null }
+  # Recheck the selected program with the original evaluator before saving.
+  if probe_trial(tasks,winner) != best { return null }
   return {"version":1,"body":winner,"tried":tried,"work":work,"gap":gap,"stages":changes,"before":parent,"after":best}
 }

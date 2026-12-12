@@ -1,0 +1,94 @@
+# Exercise vCPU dispatch through the same resumable entry as the scheduler.
+# Optional "bench" mode scans a synthetic index with Mind's dbidx program.
+import "swsys.pi"
+
+skill cpu_case(code) -> Any {
+  let entry = sw_sys_ptab()
+  for i in range(0,64) { do rt_sw_poke64(entry+8*i,0) }
+  let pc = sw_code_base()
+  do rt_sw_poke64(entry+sw_e_pc(),pc)
+  do rt_sw_poke64(entry+sw_e_code_base(),pc)
+  for w in code {
+    do rt_sw_poke64(pc,w[0]+256*w[1]+65536*w[2]+16777216*w[3]+4294967296*w[4])
+    let pc = pc+8
+  }
+  do rt_sw_poke64(entry+sw_e_code_limit(),pc)
+  do rt_sw_poke64(entry+sw_e_data_base(),131072)
+  do rt_sw_poke64(entry+sw_e_data_limit(),131104)
+  do rt_sw_poke64(entry+sw_e_stack_base(),262144)
+  do rt_sw_poke64(entry+sw_e_stack_limit(),262152)
+  do rt_sw_poke64(entry+sw_e_sp(),262152)
+  return entry
+}
+
+skill cpu_slice(entry,budget,status,pc,steps) -> Any {
+  let actual = rt_sw_exec2(entry,budget)
+  if actual != status or rt_sw_peek64(entry+sw_e_pc()) != pc or rt_sw_peek64(entry+sw_e_steps()) != steps {
+    do fail("Unexpected vCPU status, PC or step count at " ++ str(pc))
+  }
+  return 0
+}
+
+skill cpu_scan(n) -> Any {
+  let pc = sys_load_slot("examples/native/golden/swmind-dbidx.sw",2)
+  # No entry in this zero-filled index has the requested hash.
+  do sw_arg(0,1)
+  do sw_arg(5,32768)
+  let steps = 0
+  for i in range(0,n) {
+    let run = sw_run(pc,500000)
+    if run[0] != sw_ok() or run[2] != 0 { do fail("Index scan failed") }
+    let steps = steps+run[1]
+  }
+  return steps
+}
+
+skill main() -> Any {
+  if arg(1) == "bench" { return cpu_scan(24) }
+  # Resume at both sides of a comparison and jump. A yield advances PC
+  # without charging a step, and a halt leaves it at the instruction.
+  let code = [[2,1,0,0,-3],[2,2,0,0,1],[5,1,1,2,0],[21,3,1,0,0],
+    [20,0,3,0,4112],[22,4,1,0,0],[9,0,4,0,9999],[50,0,0,0,0],[12,0,4,0,0]]
+  for quantum in range(0,14) {
+    let e = cpu_case(code)
+    if quantum < 13 {
+      do cpu_slice(e,quantum,sw_budget(),[4096,4104,4112,4120,4128,4112,4120,4128,4112,4120,4128,4136,4144][quantum],quantum)
+    }
+    do cpu_slice(e,32,sw_yielded(),4160,13)
+    do cpu_slice(e,1,sw_ok(),4160,13)
+    if rt_sw_haltcode() != 1 { do fail("Lost comparison result") }
+  }
+  # A bad branch operand is a separate faulting instruction. A legal
+  # outward jump retires before its target faults at the following fetch.
+  let e = cpu_case([[22,1,0,0,0],[9,0,1,32,4096]])
+  do cpu_slice(e,4,sw_illegal(),4104,1)
+  let e = cpu_case([[21,1,0,0,0],[9,0,1,0,-8]])
+  do cpu_slice(e,2,sw_budget(),-8,2)
+  do cpu_slice(e,1,sw_fault(),-8,2)
+  let e = cpu_case([[22,0,0,0,0]])
+  do cpu_slice(e,2,sw_fault(),4104,1)
+  # A call and return around stores and loads at the last legal word.
+  let e = cpu_case([[2,1,0,0,131104],[10,0,0,0,4120],[12,0,2,0,0],
+    [4,0,1,1,-8],[3,2,1,0,-8],[11,0,0,0,0]])
+  do cpu_slice(e,10,sw_ok(),4112,5)
+  if rt_sw_haltcode() != 131104 { do fail("Lost memory result") }
+  let e = cpu_case([[3,1,0,0,131097]])
+  do cpu_slice(e,1,sw_fault(),4096,0)
+  # Check both ends of each arithmetic dispatch group, including signed
+  # floor division and a shift count larger than the machine word.
+  let ops = [[2,1,0,0,13],[2,2,0,0,6],[2,3,0,0,65],[2,4,0,0,-13],
+    [1,5,1,0,0],[6,6,1,2,0],[7,7,1,2,0],[13,8,1,2,0],[14,9,1,2,0],
+    [15,10,1,2,0],[16,11,1,3,0],[17,12,1,3,0],[18,13,4,2,0],[19,14,4,2,0],
+    [12,0,14,0,0]]
+  let e = cpu_case(ops)
+  do cpu_slice(e,16,sw_ok(),4208,14)
+  let expected = [13,7,78,4,15,11,26,6,-3,5]
+  for i in range(0,len(expected)) {
+    if rt_sw_peek64(e+8*(5+i)) != expected[i] { do fail("Unexpected arithmetic result") }
+  }
+  let e = cpu_case([[18,1,1,0,0]])
+  do cpu_slice(e,1,sw_fault(),4096,0)
+  let e = cpu_case([[23,0,0,0,0]])
+  do cpu_slice(e,1,sw_illegal(),4096,0)
+  return "Softwell vCPU dispatch and resume passed"
+}

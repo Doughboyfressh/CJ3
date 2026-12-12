@@ -3331,7 +3331,7 @@ skill rt_gpu_alloc(nt) -> Any {
 # 1 GB of SSD. The chip holds one 4 KB page of it, not a second RAM. A miss copies that page at
 # 4 bytes a cycle, which is 1,024. The bus still counts only the bytes the instruction uses.
 skill rt_sw_ssd() -> Any {
-  if peek(gaddr(30)) == 0 { do poke(gaddr(30), wcall("VirtualAlloc", 0, 1073741824, 12288, 4)) }
+  if peek(gaddr(30)) == 0 { do poke(gaddr(30), wcall("VirtualAlloc", 0, 1074003968, 12288, 4)) }
   return peek(gaddr(30))
 }
 
@@ -3381,6 +3381,7 @@ skill rt_sw_ssd_st(base, off, v) -> Any {
   if p == 0 { return 0 }
   do poke(p, v)
   do poke(rt_sw_ssd() + o, v)
+  do rt_sw_dirty(rt_sw_ssd(),o,8)
   return 0
 }
 
@@ -3397,6 +3398,7 @@ skill rt_sw_ssd_st32(base, off, bits) -> Any {
   let u = rt_sw_f32_of(bits)
   do rt_poke32(p, u)
   do rt_poke32(rt_sw_ssd() + o, u)
+  do rt_sw_dirty(rt_sw_ssd(),o,4)
   return 0
 }
 
@@ -3427,6 +3429,7 @@ skill rt_sw_ssd_puts(bt, text) -> Any {
       let c = peekb(text + 16 + i)
       do pokeb(p, c)
       do pokeb(rt_sw_ssd() + base + 8 + i, c)
+      do pokeb(peek(gaddr(30))+1073741824+(base+8+i)//4096,1)
     }
     let i = i + 1
   }
@@ -7741,7 +7744,12 @@ skill rt_sw_dma(dstt, offt, nt) -> Any {
   if ram == 0 or ssd == 0 { return rt_tag(0 - 1) }
   let src = ssd + off
   let d = ram + dst
-  if rev == 1 { let src = ram + dst let d = ssd + off }
+  if rev == 1 {
+    let src = ram + dst
+    let d = ssd + off
+    do rt_sw_dirty(ssd,off,nb)
+    do poke(gaddr(20),0)
+  }
   do rt_sw_note((nb + 31) // 32)
   if rt_jit_ready() == 1 {
     let pb = peek(gaddr(9))
@@ -7826,26 +7834,148 @@ skill rt_sw_peek64(offt) -> Any {
   return rt_tag(peek(rt_sw_ram() + rt_untag(offt)))
 }
 
-skill rt_sw_ssd_load(path) -> Any {
-  let h = wcall("CreateFileA", rt_cstr(path), 2147483648, 3, 0, 3, 128, 0)
-  if h == 0 - 1 { return rt_tag(0 - 1) }
-  let size = wcall("GetFileSize", h, 0) % 4294967296
-  if size > 1073741824 { do wcall("CloseHandle", h) return rt_tag(0 - 1) }
-  let base = rt_sw_ssd()
-  if base == 0 { do wcall("CloseHandle", h) return rt_tag(0 - 1) }
-  let done = 0
-  while done < size {
-    let want = size - done
-    if want > 16777216 { let want = 16777216 }
-    do poke(gaddr(2), 0)
-    do wcall("ReadFile", h, base + done, want, gaddr(2), 0)
-    let got = peek(gaddr(2)) % 4294967296
-    if got == 0 { let done = size }
-    if got != 0 { let done = done + got }
+# Physical page metadata lives outside the guest's 1 GiB address range.
+# 0 is known zero, 1 dirty, 2 checked nonzero. Never skip a newly dirty
+# page even when it was previously empty. The page window is write-through.
+skill rt_sw_dirty(base, off, n) -> Any {
+  if n <= 0 or off < 0 or off > 1073741824-n { return 0 }
+  let i = off // 4096
+  let end = (off+n+4095) // 4096
+  while i < end {
+    do pokeb(base + 1073741824 + i, 1)
+    let i = i+1
   }
-  do wcall("CloseHandle", h)
-  do poke(gaddr(8), size)
-  return rt_tag(size)
+  return 0
+}
+
+skill rt_sw_image_reset(base) -> Any {
+  # Reused machines must see zero in holes from the new image.
+  let flags = base + 1073741824
+  let i = 0
+  while i < 262144 {
+    if peekb(flags+i) != 0 {
+      do rt_sw_zero(base+i*4096,4096)
+      do pokeb(flags+i,0)
+    }
+    let i = i+1
+  }
+  do poke(gaddr(8),0)
+  do poke(gaddr(20),0)
+  return 0
+}
+
+# SWPG0001 stores a logical size and page count as little-endian u64s,
+# ordered [u64 page, 4096 data bytes] records and the SHA-256 of the
+# header and records. The 32 digest bytes use standard network order.
+skill rt_sw_image_digest(text, write) -> Any {
+  let n = peek(text+8)
+  do poke(text+8,n-32)
+  let hash = rt_sw_sha256_words(text)
+  do poke(text+8,n)
+  let i = 0
+  while i < 32 {
+    let word = rt_untag(peek(hash+16+8*(i//4)))
+    let byte = band(shr(word,24-8*(i%4)),255)
+    let dest = text+16+n-32+i
+    if write == 1 { do pokeb(dest,byte) }
+    else { if peekb(dest) != byte { return 0 } }
+    let i = i+1
+  }
+  return 1
+}
+
+# Validate the entire directory before touching the running machine.
+skill rt_sw_image_expand(text, base) -> Any {
+  let src = text+16
+  let hw = peek(src+8)
+  let count = peek(src+16)
+  if hw < 131410*4096 or hw > 1073741824 or hw%4096 != 0 { return 0 - 1 }
+  if count < 1 or count > 4096 or peek(text+8) != 56+4104*count { return 0 - 1 }
+  if rt_sw_image_digest(text,0) == 0 { return 0 - 1 }
+  let prev = 0 - 1
+  let mounted = 0
+  let i = 0
+  while i < count {
+    let rec = src+24+i*4104
+    let page = peek(rec)
+    if page <= prev or page >= hw//4096 { return 0 - 1 }
+    if page == 131403 {
+      let sb = rec+8
+      if rt_peek32(sb) != rt_sw_fs_magic() or rt_peek32(sb+4) != 1 { return 0 - 1 }
+      if rt_peek32(sb+8) != 131403 or rt_peek32(sb+12) != 126645 { return 0 - 1 }
+      if rt_peek32(sb+16) != 131404 or rt_peek32(sb+20) != 131408 or rt_peek32(sb+24) != 131409 { return 0 - 1 }
+      let high = rt_peek32(sb+28)
+      if high < 7 or high > 126645 or 131403+high > hw//4096 { return 0 - 1 }
+      let mounted = 1
+    }
+    let prev = page
+    let i = i+1
+  }
+  if mounted == 0 { return 0 - 1 }
+  do rt_sw_image_reset(base)
+  let i = 0
+  while i < count {
+    let rec = src+24+i*4104
+    let page = peek(rec)
+    do rt_sw_copy(base+page*4096,rec+8,4096)
+    do pokeb(base+1073741824+page,2)
+    let i = i+1
+  }
+  do poke(gaddr(8),hw)
+  return hw
+}
+
+# Accept both the original flat tensor/FS image and compact snapshots.
+# Read and write every byte requested, including the last partial chunk.
+skill rt_sw_image_io(h, buf, n, write) -> Any {
+  let done = 0
+  while done < n {
+    let want = n-done
+    if want > 16777216 { let want = 16777216 }
+    do poke(gaddr(2),0)
+    if write == 1 {
+      if wcall("WriteFile",h,buf+done,want,gaddr(2),0) == 0 { return 0 }
+    } else {
+      if wcall("ReadFile",h,buf+done,want,gaddr(2),0) == 0 { return 0 }
+    }
+    let got = peek(gaddr(2))
+    if got <= 0 or got > want { return 0 }
+    let done = done+got
+  }
+  return 1
+}
+
+skill rt_sw_image_read(h, size) -> Any {
+  if size < 1 or size > 1073741824 { return 0 - 1 }
+  let base = rt_sw_ssd()
+  if base == 0 { return 0 - 1 }
+  let head = rt_zero(rt_alloc(8),8)
+  let first = 8
+  if size < first { let first = size }
+  if rt_sw_image_io(h,head,first,0) == 0 { return 0 - 1 }
+  if rt_peek32(head) == 1196447571 or (rt_peek32(head+4) == 825241648 and size%4104 == 56) {
+    if peek(head) != 3544385890653591379 or size < 56 or size > 56+4104*4096 { return 0 - 1 }
+    let text = rt_text_new(size)
+    do poke(text+16,peek(head))
+    if rt_sw_image_io(h,text+24,size-8,0) == 0 { return 0 - 1 }
+    return rt_sw_image_expand(text,base)
+  }
+  do rt_sw_image_reset(base)
+  do rt_sw_dirty(base,0,size)
+  do rt_sw_copy(base,head,first)
+  if rt_sw_image_io(h,base+first,size-first,0) == 0 { return 0 - 1 }
+  do poke(gaddr(8),size)
+  return size
+}
+
+skill rt_sw_ssd_load(path) -> Any {
+  let h = wcall("CreateFileA",rt_cstr(path),2147483648,3,0,3,128,0)
+  if h == 0 - 1 { return rt_tag(0 - 1) }
+  let size = rt_zero(rt_alloc(8),8)
+  do wcallp(rt_proc("kernel32.dll","GetFileSizeEx"),h,size)
+  let result = rt_sw_image_read(h,peek(size))
+  do wcall("CloseHandle",h)
+  return rt_tag(result)
 }
 
 # Executor status codes (also the halt code slot): 0 HALT ok, 1 step budget,
@@ -7999,9 +8129,10 @@ skill rt_sw_mm_page_out(metat, pt) -> Any {
   }
   if sid < 0 { return rt_tag(0 - 1) }
   let page = peek(m + 56)
-  if page >= 262144 { return rt_tag(0 - 1) }
+  if page+(sz+4095)//4096 > 262144 { return rt_tag(0 - 1) }
   let ssd = rt_sw_ssd()
   if ssd == 0 { return rt_tag(0 - 1) }
+  do rt_sw_dirty(ssd,page*4096,sz)
   let words = sz // 8
   let j = 0
   while j < words {
@@ -8067,6 +8198,7 @@ skill rt_sw_fs_wr32(page, off, v) -> Any {
   let p = rt_sw_page_at(page * 4096 + off)
   do rt_poke32(p, v)
   do rt_poke32(rt_sw_ssd() + page * 4096 + off, v)
+  do pokeb(peek(gaddr(30))+1073741824+page,1)
   return 0
 }
 
@@ -8079,6 +8211,7 @@ skill rt_sw_fs_wr8(page, off, v) -> Any {
   let p = rt_sw_page_at(page * 4096 + off)
   do pokeb(p, v)
   do pokeb(rt_sw_ssd() + page * 4096 + off, v)
+  do pokeb(peek(gaddr(30))+1073741824+page,1)
   return 0
 }
 
@@ -8462,29 +8595,68 @@ skill rt_sw_list_to_text(listt) -> Any {
   return t
 }
 
-# Write the vSSD buffer [0, high_water) back to a host file (chunked WriteFile,
-# mirror of rt_sw_ssd_load). high_water = max(image size, FS end). -> bytes written, or -1.
-skill rt_sw_ssd_save(patht) -> Any {
-  let img = peek(gaddr(8))
-  let hw = img
-  let fsend = 0
-  if rt_sw_fs_sb(0) == rt_sw_fs_magic() { let fsend = (131403 + rt_sw_fs_sb(7)) * 4096 }
-  if fsend > hw { let hw = fsend }
-  let h = wcall("CreateFileA", rt_cstr(patht), 1073741824, 0, 0, 2, 128, 0)
-  if h == 0 - 1 { return rt_tag(0 - 1) }
-  let base = rt_sw_ssd()
-  if base == 0 { do wcall("CloseHandle", h) return rt_tag(0 - 1) }
-  let done = 0
-  while done < hw {
-    let want = hw - done
-    if want > 16777216 { let want = 16777216 }
-    do poke(gaddr(2), 0)
-    do wcall("WriteFile", h, base + done, want, gaddr(2), 0)
-    let got = peek(gaddr(2)) % 4294967296
-    if got == 0 { let done = hw }
-    if got != 0 { let done = done + got }
+# Classify only pages changed since the last save. A cleared page becomes
+# a hole again. Dense tensor images stay in the original flat format.
+skill rt_sw_image_pack(base, hw) -> Any {
+  let flags = base+1073741824
+  let count = 0
+  let i = 0
+  while i < hw//4096 {
+    if peekb(flags+i) == 1 {
+      let p = base+4096*i
+      let j = 0
+      while j < 4096 and peek(p+j) == 0 { let j = j+8 }
+      if j == 4096 { do pokeb(flags+i,0) } else { do pokeb(flags+i,2) }
+    }
+    if peekb(flags+i) == 2 {
+      let count = count+1
+      if count > 4096 { return 0 }
+    }
+    let i = i+1
   }
-  do wcall("CloseHandle", h)
+  let text = rt_text_new(56+4104*count)
+  let buf = text+16
+  do poke(buf,3544385890653591379)
+  do poke(buf+8,hw)
+  do poke(buf+16,count)
+  let rec = buf+24
+  let i = 0
+  while i < hw//4096 {
+    if peekb(flags+i) == 2 {
+      do poke(rec,i)
+      do rt_sw_copy(rec+8,base+4096*i,4096)
+      let rec = rec+4104
+    }
+    let i = i+1
+  }
+  do rt_sw_image_digest(text,1)
+  return text
+}
+
+# Keep the public result in logical bytes for existing machine programs.
+# The host file length is available through rt_file_size.
+skill rt_sw_ssd_save(patht) -> Any {
+  let hw = peek(gaddr(8))
+  let base = rt_sw_ssd()
+  if base == 0 { return rt_tag(0 - 1) }
+  let data = base
+  let n = hw
+  if rt_sw_fs_sb(0) == rt_sw_fs_magic() {
+    let high = rt_sw_fs_sb(7)
+    if high < 7 or high > 126645 { return rt_tag(0 - 1) }
+    let fsend = (131403+high)*4096
+    if fsend > hw { let hw = fsend }
+    let n = hw
+    if hw%4096 == 0 {
+      let packed = rt_sw_image_pack(base,hw)
+      if packed != 0 { let data = packed+16 let n = peek(packed+8) }
+    }
+  }
+  let h = wcall("CreateFileA",rt_cstr(patht),1073741824,0,0,2,128,0)
+  if h == 0 - 1 { return rt_tag(0 - 1) }
+  let ok = rt_sw_image_io(h,data,n,1)
+  do wcall("CloseHandle",h)
+  if ok == 0 { return rt_tag(0 - 1) }
   return rt_tag(hw)
 }
 
@@ -8553,10 +8725,9 @@ skill rt_sw_memcpy(dstt, srct, nt) -> Any {
 # `budget` instructions. Registers r0..r31 live in a 256-byte array; r0 reads 0.
 # The machine stack lives at the top of vRAM (sp is a vRAM offset, starts at the
 # top, grows down). Returns a tagged status (see above); the step count is in
-# gaddr(10), the HALT code in gaddr(11). vNPU opcodes dispatch to the firmware
-# above; vCPU opcodes 0x0D-0x16 (AND/OR/XOR/SHL/SHR/DIV/MOD/JNZ/SLT/SEQ)
-# landed with M4. Unimplemented opcodes (VERIFY, INSTALL, YIELD, SPAWN)
-# halt with status 2 until their milestone lands them.
+# gaddr(10), the HALT code in gaddr(11).
+# Ordinary integer instructions dispatch separately from tensor and system
+# instructions. An execution slice owns a private, fixed partition descriptor.
 skill rt_sw_exec_loop(regst, ramt, budgett, pct, spt, partt, outt) -> Any {
   let regs = rt_untag(regst)
   let ram = rt_untag(ramt)
@@ -8578,107 +8749,115 @@ skill rt_sw_exec_loop(regst, ramt, budgett, pct, spt, partt, outt) -> Any {
   do poke(gaddr(11), 0)
   let status = 0
   let running = 1
-  let w = 0
-  let op = 0
-  let dst = 0
-  let sa = 0
-  let sb = 0
-  let immraw = 0
-  let imm = 0
-  let next = 0
-  let handled = 0
-  let needregs = 0
+  let code_lo = peek(part)
+  let code_last = peek(part + 8) - 8
+  let data_lo = peek(part + 16)
+  let data_last = peek(part + 24) - 8
+  if data_lo < 0 or data_last > ramsize - 8 { let data_lo = 1 let data_last = 0 }
   while running == 1 {
-    if steps >= budget { let status = 1 let running = 0 }
-    if running == 1 {
-      if pc < peek(part + 0) or pc + 8 > peek(part + 8) { let status = 3 let running = 0 }
-    }
-    if running == 1 {
+    if steps >= budget {
+      let status = 1 let running = 0
+    } else if pc < code_lo or pc > code_last {
+      let status = 3 let running = 0
+    } else {
       let w = peek(ram + pc)
       let op = band(w, 255)
       let dst = band(shr(w, 8), 255)
       let sa = band(shr(w, 16), 255)
       let sb = band(shr(w, 24), 255)
-      let immraw = band(shr(w, 32), 4294967295)
-      let imm = immraw
-      if immraw >= 2147483648 { let imm = immraw - 4294967296 }
+      let imm = band(shr(w, 32), 4294967295)
+      if imm >= 2147483648 { let imm = imm - 4294967296 }
       let next = pc + 8
-      let handled = 0
-      let needregs = 1
-      if op == 8 or op == 10 or op == 11 { let needregs = 0 }
-      if needregs == 1 {
-        if dst > 31 or sa > 31 or sb > 31 { let status = 2 let running = 0 }
-      }
-      if running == 1 {
-        if op == 1 { do poke(regs + 8 * dst, peek(regs + 8 * sa)) let handled = 1 }
-        if op == 2 { if dst != 0 { do poke(regs + 8 * dst, imm) } let handled = 1 }
-        if op == 3 {
+      # 0xe0e0e000 tests the high three bits of all register bytes.
+      # JMP, CALL and RET have no register operands.
+      if band(w, 3772833792) != 0 and op != 8 and op != 10 and op != 11 {
+        let status = 2 let running = 0
+      } else if op <= 7 {
+        if op == 3 or op == 4 {
           let a = peek(regs + 8 * sa) + imm
-          if rt_untag(rt_sw_part_ok(rt_tag(part), rt_tag(a), rt_tag(8))) != 1 { let status = 3 let running = 0 } else {
-            if dst != 0 { do poke(regs + 8 * dst, peek(ram + a)) }
+          # Check the entire word. Shared, code and stack addresses still
+          # go through the general partition check.
+          let ok = a >= data_lo and a <= data_last
+          if ok == 0 and a >= 0 and a <= ramsize - 8 {
+            let ok = rt_untag(rt_sw_part_ok(partt, rt_tag(a), rt_tag(8)))
           }
-          let handled = 1
-        }
-        if op == 4 {
-          let a = peek(regs + 8 * sa) + imm
-          if rt_untag(rt_sw_part_ok(rt_tag(part), rt_tag(a), rt_tag(8))) != 1 { let status = 3 let running = 0 } else {
+          if ok == 0 {
+            let status = 3 let running = 0
+          } else if op == 4 {
             do poke(ram + a, peek(regs + 8 * sb))
+          } else if dst != 0 {
+            do poke(regs + 8 * dst, peek(ram + a))
           }
-          let handled = 1
+        } else if op == 1 {
+          do poke(regs + 8 * dst, peek(regs + 8 * sa))
+        } else if op == 0 {
+          let status = 2 let running = 0
+        } else if dst != 0 {
+          if op == 2 { do poke(regs + 8 * dst, imm) }
+          else if op == 5 { do poke(regs + 8 * dst, peek(regs + 8 * sa) + peek(regs + 8 * sb)) }
+          else if op == 6 { do poke(regs + 8 * dst, peek(regs + 8 * sa) - peek(regs + 8 * sb)) }
+          else { do poke(regs + 8 * dst, peek(regs + 8 * sa) * peek(regs + 8 * sb)) }
         }
-        if op == 5 { if dst != 0 { do poke(regs + 8 * dst, peek(regs + 8 * sa) + peek(regs + 8 * sb)) } let handled = 1 }
-        if op == 6 { if dst != 0 { do poke(regs + 8 * dst, peek(regs + 8 * sa) - peek(regs + 8 * sb)) } let handled = 1 }
-        if op == 7 { if dst != 0 { do poke(regs + 8 * dst, peek(regs + 8 * sa) * peek(regs + 8 * sb)) } let handled = 1 }
-        if op == 8 { let next = imm let handled = 1 }
-        if op == 9 { if peek(regs + 8 * sa) == 0 { let next = imm } let handled = 1 }
-        if op == 10 {
+      } else if op <= 12 {
+        if op == 8 { let next = imm }
+        else if op == 9 { if peek(regs + 8 * sa) == 0 { let next = imm } }
+        else if op == 10 {
           let sp = sp - 8
           if sp < peek(part + 32) { let status = 3 let running = 0 } else {
             do poke(ram + sp, pc + 8)
             let next = imm
           }
-          let handled = 1
-        }
-        if op == 11 {
+        } else if op == 11 {
           if sp + 8 > peek(part + 40) { let status = 3 let running = 0 } else {
             let next = peek(ram + sp)
             let sp = sp + 8
           }
-          let handled = 1
+        } else {
+          do poke(gaddr(11), peek(regs + 8 * sa))
+          let status = 0 let running = 0
         }
-        if op == 12 { do poke(gaddr(11), peek(regs + 8 * sa)) let status = 0 let running = 0 let handled = 1 }
-        if op == 13 { if dst != 0 { do poke(regs + 8 * dst, band(peek(regs + 8 * sa), peek(regs + 8 * sb))) } let handled = 1 }
-        if op == 14 { if dst != 0 { do poke(regs + 8 * dst, bor(peek(regs + 8 * sa), peek(regs + 8 * sb))) } let handled = 1 }
-        if op == 15 { if dst != 0 { do poke(regs + 8 * dst, bxor(peek(regs + 8 * sa), peek(regs + 8 * sb))) } let handled = 1 }
-        if op == 16 { if dst != 0 { do poke(regs + 8 * dst, shl(peek(regs + 8 * sa), band(peek(regs + 8 * sb), 63))) } let handled = 1 }
-        if op == 17 { if dst != 0 { do poke(regs + 8 * dst, shr(peek(regs + 8 * sa), band(peek(regs + 8 * sb), 63))) } let handled = 1 }
-        if op == 18 {
-          let dv = peek(regs + 8 * sb)
-          if dv == 0 { let status = 3 let running = 0 } else {
-            if dst != 0 { do poke(regs + 8 * dst, peek(regs + 8 * sa) // dv) }
-          }
-          let handled = 1
+      } else if op <= 17 {
+        if dst != 0 {
+          let x = peek(regs + 8 * sa)
+          let y = peek(regs + 8 * sb)
+          if op == 13 { do poke(regs + 8 * dst, band(x, y)) }
+          else if op == 14 { do poke(regs + 8 * dst, bor(x, y)) }
+          else if op == 15 { do poke(regs + 8 * dst, bxor(x, y)) }
+          else if op == 16 { do poke(regs + 8 * dst, shl(x, band(y, 63))) }
+          else { do poke(regs + 8 * dst, shr(x, band(y, 63))) }
         }
-        if op == 19 {
-          let dv = peek(regs + 8 * sb)
-          if dv == 0 { let status = 3 let running = 0 } else {
-            if dst != 0 { do poke(regs + 8 * dst, peek(regs + 8 * sa) % dv) }
-          }
-          let handled = 1
+      } else if op <= 19 {
+        let dv = peek(regs + 8 * sb)
+        if dv == 0 { let status = 3 let running = 0 } else if dst != 0 {
+          if op == 18 { do poke(regs + 8 * dst, peek(regs + 8 * sa) // dv) }
+          else { do poke(regs + 8 * dst, peek(regs + 8 * sa) % dv) }
         }
-        if op == 20 { if peek(regs + 8 * sa) != 0 { let next = imm } let handled = 1 }
-        if op == 21 {
+      } else if op == 20 {
+        if peek(regs + 8 * sa) != 0 { let next = imm }
+      } else if op <= 22 {
+        if dst != 0 {
           let sv = 0
-          if peek(regs + 8 * sa) < peek(regs + 8 * sb) { let sv = 1 }
-          if dst != 0 { do poke(regs + 8 * dst, sv) }
-          let handled = 1
+          if op == 21 { let sv = peek(regs + 8 * sa) < peek(regs + 8 * sb) }
+          else { let sv = peek(regs + 8 * sa) == peek(regs + 8 * sb) }
+          do poke(regs + 8 * dst, sv)
+          # Fuse a comparison and its canonical JZ or JNZ. Fetch only
+          # when both instructions can retire in this slice. Exact operand
+          # matching leaves malformed words to fault at their own PC.
+          if next <= code_last and steps + 1 < budget {
+            let jump = peek(ram + next)
+            let branch = band(jump, 4294967295) - dst * 65536
+            if branch == 9 or branch == 20 {
+              let steps = steps + 1
+              let next = next + 8
+              if (branch == 9 and sv == 0) or (branch == 20 and sv != 0) {
+                let next = band(shr(jump, 32), 4294967295)
+                if next >= 2147483648 { let next = next - 4294967296 }
+              }
+            }
+          }
         }
-        if op == 22 {
-          let sv = 0
-          if peek(regs + 8 * sa) == peek(regs + 8 * sb) { let sv = 1 }
-          if dst != 0 { do poke(regs + 8 * dst, sv) }
-          let handled = 1
-        }
+      } else {
+        let handled = 0
         if op == 32 {
           let d = peek(regs + 8 * dst)
           let o = peek(regs + 8 * sa)

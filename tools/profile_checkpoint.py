@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import shutil
+import struct
 import subprocess
 import sys
 import uuid
@@ -75,6 +76,90 @@ def encoded(value):
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+IMAGE = "pi_softwell.swssd"
+PAGE = 4096
+MAX_PAGES = 4096
+MAX_PACKS = 32
+
+
+def generation_name(name):
+    return (isinstance(name, str) and len(name) == 34 and name.startswith("g-")
+            and all(c in "0123456789abcdef" for c in name[2:]))
+
+
+def image_page_count(logical, count):
+    if (type(logical) is not int or logical % PAGE or not 0 < logical <= 2**30
+            or not 1 <= count <= min(MAX_PAGES, logical // PAGE)):
+        raise CheckpointError("Invalid Softwell image dimensions.")
+    return logical // PAGE
+
+
+def archive_image(target, data, previous):
+    """Persist only new pages in one immutable pack. References go straight
+    to the owning generation, never through a chain of prior manifests."""
+    if len(data) < 56 or not data.startswith(b"SWPG0001"):
+        raise CheckpointError("Truncated or unsupported Softwell image.")
+    logical, count = struct.unpack_from("<QQ", data, 8)
+    limit = image_page_count(logical, count)
+    view = memoryview(data)
+    if len(data) != 56 + count * (8 + PAGE) or hashlib.sha256(view[:-32]).digest() != data[-32:]:
+        raise CheckpointError("Softwell image failed its integrity check.")
+    available = {key: (owner, slot) for _, key, owner, slot in previous}
+    # Occasionally consolidate to bound the number of pack opens per restore.
+    if len({owner for owner, _ in available.values()}) >= MAX_PACKS:
+        available.clear()
+    pages = []
+    pack = bytearray()
+    for i in range(count):
+        start = 24 + i * (8 + PAGE)
+        number, = struct.unpack_from("<Q", data, start)
+        if number >= limit or (pages and number <= pages[-1][0]):
+            raise CheckpointError("Invalid Softwell page index.")
+        block = view[start + 8:start + 8 + PAGE]
+        key = digest(block)
+        if key not in available:
+            available[key] = target.name, len(pack) // PAGE
+            pack.extend(block)
+        pages.append([number, key, *available[key]])
+    if pack:
+        atomic(target / "softwell.pages", pack)
+    return {"logical": logical, "pages": pages}
+
+
+def read_image(generations, image):
+    """Rebuild the exact native stream, checking every referenced page.
+    The ordinary file signature also covers ordering, header and trailer."""
+    pages = image["pages"]
+    logical = image["logical"]
+    limit = image_page_count(logical, len(pages))
+    data = bytearray(24 + len(pages) * (8 + PAGE))
+    struct.pack_into("<8sQQ", data, 0, b"SWPG0001", logical, len(pages))
+    packs = {}
+    for i, (number, key, owner, slot) in enumerate(pages):
+        if (not generation_name(owner) or type(slot) is not int or not 0 <= slot < MAX_PAGES
+                or type(number) is not int or not 0 <= number < limit
+                or (i and number <= pages[i - 1][0])):
+            raise CheckpointError("Invalid Softwell page reference.")
+        start = 24 + i * (8 + PAGE)
+        struct.pack_into("<Q", data, start, number)
+        packs.setdefault(owner, []).append((slot, key, start + 8))
+    if len(packs) > MAX_PACKS:
+        raise CheckpointError("Too many Softwell page packs.")
+    for owner, records in packs.items():
+        path = generations / owner / "softwell.pages"
+        if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+            raise CheckpointError("Invalid Softwell page pack.")
+        with path.open("rb") as pack:
+            for slot, key, start in records:
+                pack.seek(slot * PAGE)
+                block = pack.read(PAGE)
+                if len(block) != PAGE or digest(block) != key:
+                    raise CheckpointError("Softwell page failed its integrity check.")
+                data[start:start + PAGE] = block
+    data.extend(hashlib.sha256(data).digest())
+    return data
 
 
 def valid_path(name):
@@ -202,7 +287,13 @@ class ProfileStore:
                         raise CheckpointError("Profile changed during checkpoint: " + name)
                     signature = [self._file_digest(name, data), len(data)]
                     if previous_meta and previous_meta["files"].get(name) == signature:
-                        unchanged.append(name)
+                        if name == IMAGE and "softwell" in previous_meta:
+                            meta["softwell"] = previous_meta["softwell"]
+                        else:
+                            unchanged.append(name)
+                    elif name == IMAGE and data.startswith(b"SWPG"):
+                        prior = (previous_meta or {}).get("softwell", {}).get("pages", [])
+                        meta["softwell"] = archive_image(target, data, prior)
                     else:
                         atomic(target / "files" / name, data)
                     meta["files"][name] = signature
@@ -222,6 +313,8 @@ class ProfileStore:
                         os.link(source, destination)
                     except OSError:
                         atomic(destination, source.read_bytes())
+                if "softwell" in meta:
+                    meta["version"] = 2
                 raw = encoded(meta)
                 for directory in sorted((p for p in target.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
                     sync_dir(directory)
@@ -238,18 +331,27 @@ class ProfileStore:
                 raise
 
     def verify(self, pointer):
+        target, meta, _ = self._verify(pointer)
+        return target, meta
+
+    def _verify(self, pointer):
         if not isinstance(pointer, dict):
             raise CheckpointError("No checkpoint is available.")
         name = pointer.get("generation", "")
-        if len(name) != 34 or not name.startswith("g-") or any(c not in "0123456789abcdef" for c in name[2:]):
+        if not generation_name(name):
             raise CheckpointError("Invalid checkpoint generation.")
         target = self.control / "generations" / name
         raw = (target / "manifest.json").read_bytes()
         if digest(raw) != pointer.get("digest"):
             raise CheckpointError("Checkpoint manifest failed its integrity check.")
         meta = json.loads(raw)
-        if meta.get("version") != 1:
+        if meta.get("version") != (2 if "softwell" in meta else 1):
             raise CheckpointError("Unsupported checkpoint version.")
+        image = None
+        if "softwell" in meta:
+            if IMAGE not in meta["files"]:
+                raise CheckpointError("Missing Softwell image signature.")
+            image = read_image(target.parent, meta["softwell"])
         for path in [*meta["files"], *meta["dirs"]]:
             if not valid_path(path):
                 raise CheckpointError("Invalid checkpoint path.")
@@ -257,13 +359,13 @@ class ProfileStore:
             source = target / "files" / path
             if source.is_symlink():
                 raise CheckpointError("Invalid checkpoint file.")
-            data = source.read_bytes()
+            data = image if path == IMAGE and image is not None else source.read_bytes()
             if len(data) != size or self._file_digest(path, data) != expected:
                 raise CheckpointError("Checkpoint file failed its integrity check: " + path)
-        return target, meta
+        return target, meta, image
 
     def _restore(self, pointer):
-        target, meta = self.verify(pointer)  # validate everything before changing anything
+        target, meta, image = self._verify(pointer)  # validate everything before changing anything
         current, dirs = self.inventory()
         for name in current:
             if name not in meta["files"]:
@@ -274,7 +376,8 @@ class ProfileStore:
         for name in meta["dirs"]:
             (self.profile / name).mkdir(parents=True, exist_ok=True)
         for name in meta["files"]:
-            atomic(self.profile / name, (target / "files" / name).read_bytes())
+            data = image if name == IMAGE and image is not None else (target / "files" / name).read_bytes()
+            atomic(self.profile / name, data)
         # Also flush retained directories whose only change was a deletion.
         for name in sorted(meta["dirs"], key=lambda x: len(PurePosixPath(x).parts), reverse=True):
             sync_dir(self.profile / name)

@@ -75,6 +75,9 @@ skill probe_game_turn(st,line,text) -> Any {
   }
   if text == "probe result" or slice(text,0,13) == "probe result " {
     if g == null { return ["Start an investigation first.",st,false] }
+    if st["probe_cache"] == null or st["probe_cache"]["files"] != probe_sources() {
+      return ["The strategy changed. Start a new investigation.",probe_forget(st),false]
+    }
     let raw = trim(slice(text,13,len(text)))
     let n = if len(raw) <= 7 { hm_number(raw) } else { null }
     if n == null or n < 0 or n > 1000000 { return ["Give a reading from 0 to 1000000.",st,false] }
@@ -110,8 +113,10 @@ skill probe_game_turn(st,line,text) -> Any {
     let p = probe_parse(request)
     if p == null { return ["Try 'Investigate orchard', 'Investigate freight' or Investigate followed by a JSON object with rows, targets and budget.",put(st,"probe_game",null),false] }
   } else { return null }
-  let plan = probe_decide(p,not chat_checkpoint_busy(st))
-  if plan == null { return ["I cannot verify the saved probe strategy.",put(st,"probe_game",null),false] }
+  let decision = probe_decide(st,p)
+  if decision == null { return ["I cannot verify the saved probe strategy.",probe_forget(st),false] }
+  let plan = decision[0]
+  let st = decision[1]
   let score = probe_score(p,plan["tree"])
   let proof = plan["report"] ++ " Plan resolves " ++ str(score[0]) ++ " of " ++ str(len(p["rows"])) ++ " possible rows."
   let g = {"problem":p,"names":names,"goal":goal,"ids":range(0,len(p["rows"])),"tree":plan["tree"],"log":[],"proof":proof}

@@ -1,0 +1,31 @@
+# Small round-trip harness for both old and compact Softwell images.
+import "swsys.pi"
+
+skill main() -> Any {
+  if arg(1) == "read" {
+    let size = rt_sw_ssd_load(arg(2))
+    if size <= 0 or fs_mounted() != 1 { return "failed" }
+    do sys_boot()
+    let contents = fs_read("example")
+    if contents != [3,1,4,1,5] { return "wrong data" }
+    if arg(3) != null and fs_save(arg(3)) != size { return "save failed" }
+    return size
+  }
+  if arg(1) == "make" {
+    do sys_boot()
+    if fs_create("example",fs_type_data()) != 0 { return "create failed" }
+    if fs_write("example",[3,1,4,1,5]) != 5 { return "write failed" }
+    let size = fs_save(arg(2))
+    if size <= 0 { return "save failed" }
+    # A dirty page in the reserved model region must round-trip even when
+    # it occurs before the first filesystem byte, then disappear on clear.
+    do rt_sw_ssd_put(8192,0,42.5)
+    if fs_save(arg(3)) != size { return "second save failed" }
+    do rt_sw_ssd_put(8192,0,0.0)
+    if fs_save(arg(4)) != size { return "third save failed" }
+    if rt_sw_ssd_load(arg(3)) != size or rt_sw_ssd_real(8192,0) != 42.5 { return "lost model page" }
+    if rt_sw_ssd_load(arg(4)) != size or rt_sw_ssd_real(8192,0) != 0.0 { return "stale model page" }
+    return size
+  }
+  return "unknown test"
+}

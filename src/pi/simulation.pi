@@ -1,0 +1,270 @@
+# Simulations read already checked programs. Changed values live only in
+# this invocation. Rebind every named edge to the upstream result, including
+# a shared source used at several different depths.
+skill world_trace(lib,order,xs,forced) -> Any {
+  let sources = {}
+  let values = {}
+  for name in order {
+    let entry = lib[name]
+    let y = forced[name]
+    if y == null {
+      let body = cog_mind(entry["tree"])
+      let call = entry["call"]
+      if call != null {
+        let body = discovery_call(call,sources)
+        if body == null { return null }
+        if call[0] == "<" {
+          let branches = entry["mind"][2]
+          let body = O("ite",[body,branches[1],branches[2]])
+        }
+      }
+      let y = cog_eval(cog_unmind(body),xs,0)
+      if y == null or sev(body,null,xs,null,[]) != y { return null }
+      if len(keys(forced)) == 0 and cog_eval(entry["tree"],xs,0) != y { return null }
+    }
+    let values = put(values,name,y)
+    let sources = put(sources,name,put(entry,"mind",Q(y)))
+  }
+  return values
+}
+
+# An exact pattern or an unambiguous leading word identifies an upstream
+# operation. Never silently choose between two operations with the same verb.
+skill world_source(label,order) -> Any {
+  if contains(["@a","@b"],label) { return label }
+  let match = null
+  for name in order {
+    if name == label { return name }
+    if split(name)[0] == label {
+      if match != null { return null }
+      let match = name
+    }
+  }
+  return match
+}
+
+skill world_imagine(prompt) -> Any {
+  let parts = split(prompt,"|")
+  let frame = demo_frame(trim(parts[0]))
+  if frame == null or len(frame[1]) != 2 { return "Give a previously learned two-input question after Imagine:." }
+  let goal = frame[0]
+  let xs = frame[1]
+  let lib = cog_library(cog_load(),read_file(chat_data("demonstrations.txt")))
+  if lib[goal] == null { return "I need a verified program for that question before simulating it." }
+  let order = if lib[goal]["call"] == null { [goal] } else { discovery_ancestry(lib,goal) }
+  let limit = "I cannot simulate these inputs within the program's limits."
+  let base = world_trace(lib,order,xs,{})
+  if base == null { return limit }
+  if len(parts) == 1 { return "Simulated prediction: " ++ str(base[goal]) ++ ". This is not an observation." }
+  if len(parts) > 5 { return "I can simulate up to four changes at once." }
+  let changes = {}
+  for part in slice(parts,1,len(parts)) {
+    let terms = split(trim(part),"=")
+    if len(terms) != 2 or slice(terms[0],0,4) != "set " {
+      return "Use | set @a = 2, | set @b = 3 or | set NAME = 10 after the question."
+    }
+    let key = world_source(trim(slice(terms[0],4,len(terms[0]))),order)
+    if key == null or key == goal { return "Choose @a, @b or a unique upstream operation from Learned operations." }
+    if changes[key] != null { return "Set each input or operation only once." }
+    let value = hm_number(trim(terms[1]))
+    if value == null or value < -1000000 or value > 1000000 { return limit }
+    if contains(["@a","@b"],key) and value < 0 { return "Inputs must be nonnegative." }
+    let changes = put(changes,key,value)
+  }
+  let next = [get(changes,"@a",xs[0]),get(changes,"@b",xs[1])]
+  let changed = world_trace(lib,order,next,changes)
+  if changed == null { return limit }
+  let lines = ["Simulation for " ++ demo_fill(goal,next) ++ ". This is not an observation."]
+  for name in order {
+    let note = if changes[name] != null { " (set)" } else { "" }
+    let lines = append(lines,name ++ ": " ++ str(base[name]) ++ " -> " ++ str(changed[name]) ++ note)
+  }
+  return join(lines,"\n") ++ "\nSimulated prediction: " ++ str(changed[goal]) ++ ". Change: " ++ str(changed[goal]-base[goal]) ++ "."
+}
+
+# Preserve alignment between forecasts. Two models can agree at the proposed
+# test and disagree on the user's question, or the other way around.
+skill world_predictions(trees,xs) -> Any {
+  let values = []
+  for tree in trees {
+    let y = cog_eval(tree,xs,0)
+    if y == null { return null }
+    let values = append(values,y)
+  }
+  return values
+}
+
+# First minimize the worst remaining number of possible answers to the
+# user's question. Break ties by the number of separated pairs of models.
+skill world_gain(trees,xs,targets) -> Any {
+  let values = world_predictions(trees,xs)
+  if values == null { return 0 }
+  let counts = {}
+  let branches = {}
+  let answers = []
+  let worst = 0
+  let split_pairs = 0
+  for i in range(0,len(values)) {
+    let y = values[i]
+    let same = get(counts,y,0)
+    let split_pairs = split_pairs+i-same
+    let counts = put(counts,y,same+1)
+    if targets != null {
+      let target = targets[i]
+      if not contains(answers,target) { let answers = append(answers,target) }
+      let branch = get(branches,y,[])
+      if not contains(branch,target) {
+        let branch = append(branch,target)
+        let branches = put(branches,y,branch)
+        let worst = max(worst,len(branch))
+      }
+    }
+  }
+  return (len(answers)-worst)*len(trees)*len(trees)+split_pairs
+}
+
+# Check the same models and predictions in the preview and in the trial.
+# Keep one representative for each (test reading, requested answer) pair.
+skill world_forecasts(trees,frame,point,rows) -> Any {
+  let pairs = []
+  let indices = []
+  let pre = prelude()
+  for i in range(0,len(trees)) {
+    let tree = trees[i]
+    let y = cog_eval(tree,point,0)
+    let z = cog_eval(tree,frame[1],0)
+    if y == null or z == null or not cog_verified_with(tree,rows,pre) { return null }
+    let body = cog_mind(tree)
+    if sev(body,null,point,null,[]) != y or sev(body,null,frame[1],null,[]) != z { return null }
+    if not contains(pairs,[y,z]) {
+      let pairs = append(pairs,[y,z])
+      let indices = append(indices,i)
+    }
+  }
+  return [pairs,indices]
+}
+
+# Save the forecasts before asking. Never save executable candidates in a trial.
+skill world_trial(trees,frame,point,rows) -> Any {
+  if len(trees) < 2 { return null }
+  let forecasts = world_forecasts(trees,frame,point,rows)
+  if forecasts == null or len(forecasts[0]) < 2 { return null }
+  return {"pattern":frame[0],"point":point,"target":frame[1],"pairs":forecasts[0]}
+}
+
+skill world_point(xs) -> Any {
+  return typeof(xs) == "list" and len(xs) == 2 and typeof(xs[0]) == "int" and typeof(xs[1]) == "int"
+}
+
+skill world_valid(test) -> Any {
+  if typeof(test) != "map" or typeof(test["pattern"]) != "text" { return false }
+  if not world_point(test["point"]) or not world_point(test["target"]) { return false }
+  let pairs = test["pairs"]
+  if typeof(pairs) != "list" or len(pairs) < 2 or len(pairs) > 16 { return false }
+  for pair in pairs { if not world_point(pair) { return false } }
+  return true
+}
+
+skill world_observed(state,trial,y) -> Any {
+  if not world_valid(trial) { return state }
+  return put(state,"last_test",put(trial,"observed",y))
+}
+
+skill world_result(state) -> Any {
+  let test = state["last_test"]
+  if not world_valid(test) or typeof(test["observed"]) != "int" { return "No completed model comparison yet." }
+  let rows = cog_rows(read_file(chat_data("demonstrations.txt")),test["pattern"])
+  for row in rows {
+    if row[0] == test["point"] and row[1] != test["observed"] {
+      return "The observations for the last experiment conflict."
+    }
+  }
+  if not contains(rows,[test["point"],test["observed"]]) {
+    return "The reading for the last experiment is no longer supported."
+  }
+  let predictions = []
+  let remaining = []
+  for pair in test["pairs"] {
+    if not contains(predictions,str(pair[0])) { let predictions = append(predictions,str(pair[0])) }
+    if pair[0] == test["observed"] { let remaining = append(remaining,str(pair[1])) }
+  }
+  let report = "Tested " ++ demo_fill(test["pattern"],test["point"]) ++ ". Predicted readings: " ++ join(predictions,", ") ++ ". Observed: " ++ str(test["observed"]) ++ "."
+  if len(remaining) == 0 { return report ++ " All tested predictions were ruled out." }
+  return report ++ " Remaining predictions for " ++ demo_fill(test["pattern"],test["target"]) ++ ": " ++ join(remaining,", ") ++ "."
+}
+
+skill world_others(lib,goal) -> Any {
+  let others = {}
+  for name in keys(lib) { if name != goal { let others = put(others,name,lib[name]) } }
+  return others
+}
+
+# A later lesson can supply a second explanation for an earlier scaled
+# operation. Recheck that tier using at most one proposal per named source.
+# Remove the goal before graph resolution so no descendant can explain it.
+skill world_rivals(lib,goal,rows,xs) -> Any {
+  let saved = lib[goal]["tree"]
+  let others = discovery_graph(world_others(lib,goal))
+  if len(keys(others)) < 2 { return [saved] }
+  let train = slice(rows,0,len(rows)-2)
+  let valid = slice(rows,len(rows)-2,len(rows))
+  let search = feature_reuse(train,valid,others,0,len(keys(others)))
+  let trees = search[0]
+  if not contains(trees,saved) { return [saved] }
+  let answers = cog_outputs(trees,xs)
+  if len(answers) < 2 or contains(answers,null) { return [saved] }
+  return trees
+}
+
+# Run precisely the same bounded search as a new question, without asking,
+# measuring, learning or changing any pending question.
+skill world_compare(prompt) -> Any {
+  let frame = demo_frame(trim(prompt))
+  if frame == null or len(frame[1]) != 2 { return "Give a two-input question after Compare models:." }
+  let state = cog_load()
+  let data = read_file(chat_data("demonstrations.txt"))
+  let rows = cog_rows(data,frame[0])
+  if len(rows) < 5 or len(rows) > 128 { return "I need between 5 and 128 observations to compare models." }
+  # Rebuild without this task. This also excludes its descendants, which
+  # could otherwise "explain" the task by calling it through another name.
+  let others = world_others(state["library"],frame[0])
+  let lib = cog_library(put(state,"library",others),data)
+  let search = cog_candidates(state,lib,rows)
+  let trees = search[0]
+  if len(trees) == 0 { return "No verified program fits these observations within my current search limits." }
+  let question = cog_question(trees,rows,frame[1],cog_fitting(search[2]))
+  let lines = ["Simulated models for " ++ prompt ++ ". No observation recorded."]
+  if question != null { let lines = append(lines,"Proposed test: " ++ demo_fill(frame[0],question) ++ ".") }
+  let point = if question == null { frame[1] } else { question }
+  let forecasts = world_forecasts(trees,frame,point,rows)
+  if forecasts == null { return "I cannot verify the comparison for those inputs." }
+  for j in range(0,len(forecasts[0])) {
+    let pair = forecasts[0][j]
+    let i = forecasts[1][j]
+    let call = null
+    if contains(["operation composition","operation threshold"],search[2]) { let call = search[3][i] }
+    let line = "Prediction " ++ str(pair[1])
+    if question != null { let line = line ++ ", test reading " ++ str(pair[0]) }
+    let lines = append(lines,line ++ " from " ++ feature_formula(cog_mind(trees[i]),call))
+  }
+  return join(lines,"\n")
+}
+
+# Explain an actual refit only when the prior program still passes its old
+# evidence and a new, retained observation disproves it. The explanation
+# never participates in fitting, selection or verification.
+skill world_revision(prior,rows) -> Any {
+  if prior == null or not discovery_tree_ok(prior["mind"],0) { return null }
+  if cog_unmind(prior["mind"]) != prior["tree"] { return null }
+  let old = prior["examples"]
+  if typeof(old) != "list" or len(old) < 5 or len(old) >= len(rows) { return null }
+  for row in old { if not contains(rows,row) { return null } }
+  if not cog_verified(prior["tree"],old) { return null }
+  for row in rows {
+    let y = cog_eval(prior["tree"],row[0],0)
+    if y != null and y != row[1] and sev(prior["mind"],null,row[0],null,[]) == y {
+      return [row[0],y,row[1]]
+    }
+  }
+  return null
+}

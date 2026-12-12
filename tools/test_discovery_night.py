@@ -62,6 +62,15 @@ class DiscoveryNight(unittest.TestCase):
         self.assertEqual(len(report["after_withdrawal"]),2)
         self.assertTrue(all(not r[0].startswith("chat:pack") for r in report["after_withdrawal"]))
 
+    def test_night_rechecks_the_deciding_observation(self):
+        journal=self.profile/"demonstrations.txt"
+        # A five-row fit still exists, but dropping a recorded row requires
+        # a new decision by chat before the night can import that program.
+        journal.write_text(journal.read_text().replace("answer|pack 2 crates with 3 extras||15|end",""))
+        report=self.run_night()
+        self.assertEqual(report["imported"],2)
+        self.assertFalse(any(r[0].startswith("chat:pack") for r in report["database"]))
+
     def test_night_rechecks_the_sources_of_composed_operations(self):
         points = [(0,0),(1,0),(0,1),(1,1),(2,0),(0,2),(4,3),(3,5)]
         def weight(a,b): return 3*a*a+2*a*b+b+7

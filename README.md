@@ -226,6 +226,46 @@ Later lessons can reuse shipping itself, up to four levels of calls. Ask
 `Why?` after a prediction to see intermediate results in dependency order.
 These calculations never count as new observations.
 
+## Simulating changes and testing explanations
+
+Continue the shipping example in the same profile.
+
+```
+Imagine: ship 5 beams with 4 struts | set weigh = 10
+Imagine: ship 5 beams with 4 struts | set @a = 3
+```
+
+The first simulation holds the weight at 10 and changes the shipping
+prediction from 641 to 61. The second changes the beam count, so Pi
+recalculates the weight and predicts 321. Combine up to four changes with
+`| set`. Use a unique first word or the full upstream pattern from
+`Learned operations`. These changes apply only to that simulation.
+
+To see how Pi chooses between explanations, try a new task.
+
+```
+Example: mix 1 bags with 1 bins => 2
+Example: mix 2 bags with 2 bins => 8
+Example: mix 3 bags with 3 bins => 18
+Example: mix 4 bags with 4 bins => 32
+Example: mix 5 bags with 5 bins => 50
+Example: mix 6 bags with 6 bins => 72
+Compare models: mix 9 bags with 4 bins
+mix 9 bags with 4 bins
+```
+
+Here all examples use equal inputs. Both `(a+b)*a` and `(a+b)*b` fit.
+In a fresh profile Pi proposes testing one bag with two bins. The rules
+predict 3 and 6 respectively. If the observed answer is 6, enter
+`Discovery answer: 6`, then `Last experiment`. Pi reports 52 for the
+original question. A different reading can eliminate every candidate.
+
+`Compare models` previews one formula per distinct pair of predictions.
+It leaves pending questions and observations unchanged. An ordinary
+question can request a reading or use a matching local instrument.
+Pi rechecks the observations before saving a rule. Ask `Why?` after a
+revised prediction to see which example disproved the earlier rule.
+
 ## Reasoning about events in conversation
 
 Tell Pi `We have 18 screws. Seven more were promised. How many can we use now?`

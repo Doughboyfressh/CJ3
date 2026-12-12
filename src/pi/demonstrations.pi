@@ -161,6 +161,13 @@ skill chat_demonstration(st,text) -> Any {
       let st = neuron_feedback(st,"math",if str(predicted[2]) == answer { 0 } else { 1 })
       let st = put(st,"cog_prediction",null)
     }
+    if kind == "answer" {
+      let state = cog_load()
+      let pending = state["pending"]
+      if pending != null and demo_frame(pending[0]) == frame {
+        return cog_resume(st,state,hm_number(answer))
+      }
+    }
     return ["Recorded the example with result " ++ answer ++ ".",st,false]
   }
   let data = read_file(path)

@@ -31,7 +31,10 @@ skill main() -> Any {
   # separates four pairs of programs, while the other separates three.
   let a = ["v",0]
   let trees = [["k",0],a,["v",1],["*",a,["-",a,["k",1]]]]
-  let probes = [pair_select(["0 1","1 1"],trees,[]),pair_select(["0 0"],trees,[]),
-                pair_select(["0 1","1 1"],trees,[[1,1]])]
-  return json_text({"runs":runs,"feature_runs":fits,"probes":probes,"rules":rules,"bad_inverse_accepted":solver_check_rule("*:0",bad)})
+  let probes = [pair_select(["0 1","1 1"],trees,[],null),pair_select(["0 0"],trees,[],null),
+                pair_select(["0 1","1 1"],trees,[[1,1]],null)]
+  # At the requested input only the third tree predicts a nonzero result.
+  # The less balanced first setting resolves the question for either reading.
+  let focused = pair_select(["0 1","1 1"],trees,[],world_predictions(trees,[0,2]))
+  return json_text({"focused":focused,"runs":runs,"feature_runs":fits,"probes":probes,"rules":rules,"bad_inverse_accepted":solver_check_rule("*:0",bad)})
 }

@@ -1,0 +1,213 @@
+# One slot is a control. The other holds the initial state, then the last
+# result. Every possible law stays fixed along its entire simulated path.
+skill future_parse(request) -> Any {
+  let parts = split(request,"|")
+  if len(parts) != 4 { return null }
+  let horizon = split(parts[1])
+  let limit = split(parts[2])
+  let goal = trim(parts[3])
+  if len(horizon) != 2 or not contains(["step","steps"],horizon[1]) { return null }
+  if len(limit) != 2 or limit[0] != "budget" or not contains(["maximize","minimize"],goal) { return null }
+  let steps = hm_number(horizon[0])
+  let budget = hm_number(limit[1])
+  if steps == null or steps < 1 or steps > 6 or budget == null or budget < 0 or budget > 1000000 { return null }
+  let words = split(parts[0])
+  let found = null
+  for i in range(1,len(words)-1) {
+    if words[i] != "to" { continue }
+    let lo = hm_number(words[i-1])
+    let hi = hm_number(words[i+1])
+    if lo == null or hi == null { continue }
+    if found != null or lo < 0 or hi < lo or hi > 1000000 or hi-lo >= 8 { return null }
+    let frame = demo_frame(join(slice(words,0,i) ++ slice(words,i+2,len(words))," "))
+    if frame == null or len(frame[1]) != 2 { return null }
+    let slot = if split(frame[0])[i-1] == "@a" { 0 } else { 1 }
+    let start = frame[1][1-slot]
+    if start > 1000000 { return null }
+    let found = {"pattern":frame[0],"slot":slot,"start":start,"lo":lo,"hi":hi,
+                 "steps":steps,"budget":budget,"goal":goal}
+  }
+  return found
+}
+
+skill future_inputs(p,state,action) -> Any {
+  return if p["slot"] == 0 { [action,state] } else { [state,action] }
+}
+
+# Reserve the minimum feasible spend for all subsequent steps.
+skill future_choices(p,left,budget) -> Any {
+  return range(p["lo"],1+min(p["hi"],budget-(left-1)*p["lo"]))
+}
+
+# Every model traverses every affordable prefix once. Splitting on a
+# reading partitions the models; it cannot multiply or drop any of them.
+# Count first so a partial search can never recommend an action.
+skill future_cost(p,left,budget,room) -> Any {
+  let count = 0
+  for a in future_choices(p,left,budget) {
+    count += 1
+    if count > room { return count }
+    if left > 1 {
+      count += future_cost(p,left-1,budget-a,room-count)
+      if count > room { return count }
+    }
+  }
+  return count
+}
+
+# Within one group the imagined observer has seen the same history.
+# Choose a single next action for that entire group, never one per model.
+skill future_action(p,models,state,left,budget,a) -> Any {
+  let xs = future_inputs(p,state,a)
+  let groups = {}
+  for model in models {
+    let y = cog_eval(model[0],xs,0)
+    if y == null or y < 0 or y > 1000000 or sev(model[1],null,xs,null,[]) != y { return null }
+    let groups = put(groups,y,append(get(groups,y,[]),model))
+  }
+  let low = 1000000
+  let high = 0
+  let branches = {}
+  for y in sort(keys(groups)) {
+    let child = {"low":y,"high":y}
+    if left > 1 {
+      let next = future_solve(p,groups[y],y,left-1,budget-a)
+      if next == null { return null }
+      let child = next[0]
+    }
+    let low = min(low,child["low"])
+    let high = max(high,child["high"])
+    let branches = put(branches,y,child)
+  }
+  return {"action":a,"low":low,"high":high,"branches":branches}
+}
+
+# Maximize the lowest terminal value or minimize the highest. Ascending
+# enumeration resolves ties in favor of the smaller immediate spend.
+skill future_solve(p,models,state,left,budget) -> Any {
+  let best = null
+  let score = null
+  let choices = []
+  for a in future_choices(p,left,budget) {
+    let m = mark()
+    let choice = release(m,future_action(p,models,state,left,budget,a))
+    if choice == null { return null }
+    let value = if p["goal"] == "maximize" { choice["low"] } else { 0-choice["high"] }
+    if best == null or value > score {
+      let best = choice
+      let score = value
+    }
+    if left == p["steps"] { let choices = append(choices,choice) }
+  }
+  return [best,choices]
+}
+
+skill future_range(choice) -> Any {
+  let low = str(choice["low"])
+  if choice["low"] == choice["high"] { return low }
+  return low ++ " to " ++ str(choice["high"])
+}
+
+skill future_paths(node,states,actions) -> Any {
+  if node["branches"] == null {
+    return ["Inputs " ++ str(actions) ++ " give states " ++ str(states) ++ ". Total spent " ++ str(sum(actions)) ++ "."]
+  }
+  let lines = []
+  for y in sort(keys(node["branches"])) {
+    let lines = lines ++ future_paths(node["branches"][y],append(states,y),append(actions,node["action"]))
+  }
+  return lines
+}
+
+skill future_compare(p) -> Any {
+  let name = p["pattern"]
+  if p["lo"]*p["steps"] > p["budget"] { return "The budget cannot cover the minimum input at every step." }
+  let state = cog_load()
+  let data = read_file(chat_data("demonstrations.txt"))
+  let rows = cog_rows(data,name)
+  if len(rows) < 5 or len(rows) > 128 { return "I need 5 to 128 observations of that two-input rule before comparing futures." }
+  let search = world_search(state,data,name,rows)
+  let trees = search[0]
+  # A still-supported saved interpretation also competes if a new
+  # search tier has since become available. Discard stale dependencies.
+  if state["library"][name] != null {
+    let entry = cog_library(state,data)[name]
+    if entry != null and not contains(trees,entry["tree"]) { let trees = append(trees,entry["tree"]) }
+  }
+  if len(trees) >= 16 or contains(["budget exhausted","too many explanations"],search[2]) {
+    return "The model search reached its limit. I cannot rank these futures."
+  }
+  if len(trees) == 0 { return "No verified program fits the current observations for this forecast." }
+  let room = 8192 // len(trees)
+  let cost = future_cost(p,p["steps"],p["budget"],room)
+  if cost > room { return "This comparison exceeds 8192 model steps. Try fewer steps or a smaller range." }
+  let pre = prelude()
+  let models = []
+  for tree in trees {
+    if not cog_verified_with(tree,rows,pre) { return "I could not verify every competing rule." }
+    let models = append(models,[tree,cog_mind(tree)])
+  }
+  let result = future_solve(p,models,p["start"],p["steps"],p["budget"])
+  if result == null { return "I cannot verify every branch within the state range 0 to 1000000. No recommendation." }
+  let best = result[0]
+  let prompt = demo_fill(name,future_inputs(p,p["start"],best["action"]))
+  let duration = if p["steps"] == 1 { "1 step" } else { str(p["steps"]) ++ " steps" }
+  let lines = ["Simulated " ++ duration ++ " with budget " ++ str(p["budget"]) ++ ". No action taken."]
+  for choice in result[1] {
+    let values = []
+    for y in sort(keys(choice["branches"])) { let values = append(values,str(y)) }
+    let line = "Spend " ++ str(choice["action"]) ++ " first."
+    if p["steps"] > 1 { let line = line ++ " Next " ++ join(values," or ") ++ "." }
+    let lines = append(lines,line ++ " Final " ++ future_range(choice) ++ ".")
+  }
+  let worst = if p["goal"] == "maximize" { best["low"] } else { best["high"] }
+  let lines = append(lines,"Best first step: " ++ prompt ++ ". Worst modeled final result: " ++ str(worst) ++ ".")
+  let lines = append(lines,"To continue, report the actual result with Example: " ++ prompt ++ " => NUMBER.")
+  let label = if p["slot"] == 0 { "@a" } else { "@b" }
+  let programs = if len(models) == 1 { "1 program" } else { str(len(models)) ++ " programs" }
+  let checks = if cost*len(models) == 1 { "1 model step" } else { str(cost*len(models)) ++ " model steps" }
+  let why = ["I checked " ++ checks ++ " across " ++ programs ++ " fitting " ++ str(len(rows)) ++ " observations of " ++ name ++ "."]
+  let why = append(why,"Each " ++ label ++ " costs its value. The result becomes the other input. I " ++ p["goal"] ++ " the worst final result and break ties with the smaller current input.")
+  if len(models) > 1 and p["steps"] > 1 { let why = append(why,"Later choices can differ only after different readings.") }
+  let why = why ++ future_paths(best,[p["start"]],[])
+  return [join(lines,"\n"),join(why,"\n"),prompt,sort(keys(best["branches"]))]
+}
+
+skill future_turn(st,request) -> Any {
+  let st = put(put(put(put(st,"argument_reason",null),"evidence_reason",null),"number_reason",null),"future",null)
+  let p = future_parse(request)
+  if p == null {
+    return ["Use Compare futures: grow 2 buds with 1 to 4 drops | 2 steps | budget 5 | maximize. Choose 1 to 6 steps, up to 8 controls and maximize or minimize.",st,false]
+  }
+  let r = future_compare(p)
+  if typeof(r) == "text" { return [r,st,false] }
+  # A checkpoint holds the question and numeric forecasts, never candidate code.
+  let st = put(put(st,"number_reason",r[1]),"future",[request,r[2],r[3]])
+  return [r[0],st,false]
+}
+
+# Only an explicitly supplied integer observation of the proposed first
+# step can advance this comparison. Refit using the current journal.
+skill future_observed(reply,frame,value) -> Any {
+  let follow = future_follow(reply[1],frame,value)
+  if follow == null { return reply }
+  return [reply[0] ++ "\n" ++ follow[0],follow[1],reply[2]]
+}
+
+skill future_follow(st,frame,value) -> Any {
+  let saved = st["future"]
+  if typeof(saved) != "list" or len(saved) != 3 or typeof(saved[0]) != "text" or typeof(saved[1]) != "text" or typeof(saved[2]) != "list" { return null }
+  if demo_frame(saved[1]) != frame { return null }
+  let p = future_parse(saved[0])
+  if p == null or p["pattern"] != frame[0] { return null }
+  let action = frame[1][p["slot"]]
+  if frame[1][1-p["slot"]] != p["start"] or not contains(future_choices(p,p["steps"],p["budget"]),action) { return null }
+  let st = put(put(st,"future",null),"number_reason",null)
+  let note = if contains(saved[2],value) { "That matched a simulated branch." } else { "That ruled out every simulated branch." }
+  if p["steps"] == 1 { return [note ++ " The forecast is complete.",st,false] }
+  if value < 0 or value > 1000000 { return [note ++ " The next state is outside the supported range.",st,false] }
+  let span = str(p["lo"]) ++ " to " ++ str(p["hi"])
+  let request = demo_fill(p["pattern"],future_inputs(p,value,span)) ++ " | " ++ str(p["steps"]-1) ++ " steps | budget " ++ str(p["budget"]-action) ++ " | " ++ p["goal"]
+  let r = future_turn(st,request)
+  return [note ++ "\n" ++ r[0],r[1],false]
+}

@@ -25,7 +25,7 @@ candidates must pass the new task's evidence and independent verifier.
 | 2. Expandable mathematics | Pi can reuse polynomial outputs, learn thresholds and discover repeating coordinates. A second task can reuse a coordinate with different outputs. | Two integer inputs, polynomial degree up to three and periods from two to eight. New cycles need distinct outputs for each position. |
 | 3. Executable knowledge | Pi can combine results or pass one learned result into either input of another skill. Chat, nightly learning and memory restore check both sources. Supported nightly words return to chat as candidates. | Up to four levels of named calls on two integer inputs. Sequences require examples of the combined task. |
 | 4. Autonomous curiosity | Pi can complete a lesson before a question arrives. Before sleep it chooses a topic, separates competing rules or challenges a saved prediction. | One local simulated pair table per experiment, at most eight readings. No experiments run while Pi is closed. |
-| 5. Internal universe | Chat simulates input and intermediate changes through verified operations. Competing models forecast test readings before Pi asks or measures. A counterexample can replace a rule and appear in its explanation. | Simulations cover two integer inputs and learned dependencies. Causality beyond the supplied calculation remains untested. |
+| 5. Internal universe | Pi can compare several decisions under a shared budget, adapt later choices to observed results and replan after a real example. Chat also simulates changes to inputs and intermediate results. | A two-input rule, one integer state, up to six steps and 8,192 simulated model steps. Results depend on the available models and the assumed feedback from one step to the next. |
 | 6. Algorithm invention | Pi uses a generated arithmetic inverse to synthesize a two-row procedure for learning both coefficients of a new rule. Its promotion requires more correct tasks per candidate, no loss of solved tasks, and independent checks. | The expression grammar, feature set and selection tasks are supplied. The new procedure handles two integer coefficients on two features. |
 | 7. Recursive self-improvement | A verified solver can connect an extra feature to its own inputs. The next generation can repeat the process on a lesson it solved. Each change must preserve prior successes, improve coverage per candidate and pass separate arithmetic checks. | This changes solver connections in two bounded steps. The search grammar, admission rules and evaluator remain fixed. |
 | 8. Unified cognition | Chat, simulated instruments, inventory and quantity planning use the same verified programs. A goal can request an observation, survive restart and resume with its evidence. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
@@ -142,6 +142,47 @@ profiles abstain on all 36. This tests what Pi learns before a prediction
 request. Answering a direct question can still trigger measurements in
 either mode. The [managed profile tests](tools/test_profile_checkpoint.py)
 check topic selection, nightly import, counterexamples and rollback.
+
+## Comparing possible futures
+
+[Compare futures](docs/chat.md#comparing-possible-futures) treats one input
+as the current state and the other as a choice whose value is its cost.
+The result becomes the next state. This feedback assumption comes from the
+command. Examples teach the transition rule. Pi cannot establish that the
+same rule will keep holding outside its observations.
+
+The [native planner](src/pi/futures.pi) shares the bounded candidate
+search with `Compare models`. It excludes the task and its descendants
+as sources, and includes a previously saved solution if it still passes
+the current evidence and dependency checks. Pi verifies each candidate
+against the observed rows, then checks each simulated transition in two
+evaluators. It declines to rank plans on search overflow, an invalid
+transition or a disagreement between evaluators.
+
+For each affordable choice the planner groups the candidate rules by
+their predicted next reading. All rules in a group share the same next
+decision. Rules stay fixed along a path and separate groups can choose
+different actions. The planner maximizes the lowest final state or
+minimizes the highest, breaking ties with the smaller current spend.
+It reserves the minimum required for later steps. Counting affordable
+prefixes times the number of models before simulation keeps the whole
+comparison within budget.
+
+The [chat tests](tools/test_cognition.py) enumerate complete action
+sequences for 12 quadratic rules, two horizons and both objectives.
+They check every first choice and the full winning path in all 48 cases.
+In a separate two-rule test, the best fixed pair guarantees 27 within
+those models. Spending zero first gives a reading of 16 or 17. Spending
+three after 16 and zero after 17 gives final states of 49 and 33.
+When both rules instead predict 12, choosing different follow-ups would
+incorrectly raise the forecast from 23 to 28. The test checks that Pi
+uses a single follow-up in that case.
+
+Forecasts never supply observations. A matching numeric `Example` goes
+through the normal journal once, even when it also answers a pending
+discovery question. Pi searches again from the reported result with
+the remaining budget. [Managed profile tests](tools/test_profile_checkpoint.py)
+cover restart, cancellation and rollback of that conversation.
 
 ## Learning connections between three feedback sources
 

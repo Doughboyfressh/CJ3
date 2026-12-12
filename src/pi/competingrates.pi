@@ -141,21 +141,28 @@ skill rates_propose(ctx,teacher,cap) -> Any {
   return [null,used]
 }
 
-# Specialize the generated decision program to two executable rates. Keep
-# a canonical rate order so discovering the other side first is not a rival.
-skill rates_fit(ctx,body,terms,matrix,pair,train,valid) -> Any {
+# Both the two-rate search and its descendants use this same leaf.
+skill rates_two(ctx,body,matrix,pair) -> Any {
   let first = layer_leaf(ctx,pair)
   if first == null { return null }
   let result = rates_complete(ctx,body,matrix,first[0])
   if result == null { return null }
-  let a = first[0]
-  let b = result[0]
-  let tag = result[2]
+  return [[first[0],result[0]],first[1] ++ result[1],result[2]]
+}
+
+# Specialize the generated decision program to two executable rates. Keep
+# a canonical rate order so discovering the other side first is not a rival.
+skill rates_fit(ctx,body,terms,matrix,pair,train,valid) -> Any {
+  let solution = rates_two(ctx,body,matrix,pair)
+  if solution == null { return null }
+  let a = solution[0][0]
+  let b = solution[0][1]
+  let tag = solution[2]
   if a[0] > b[0] or (a[0] == b[0] and a[1] > b[1]) {
     # The tag describes the losing value relative to the winner. It is
     # unchanged when the two rates exchange positions in the expression.
-    let a = result[0]
-    let b = first[0]
+    let a = solution[0][1]
+    let b = solution[0][0]
   }
   let left = paired_program(terms[0],terms[1],a[0],a[1])
   let right = paired_program(terms[0],terms[1],b[0],b[1])
@@ -164,8 +171,21 @@ skill rates_fit(ctx,body,terms,matrix,pair,train,valid) -> Any {
   let tree = ["if",["=",classifier,["k",tag]],right,left]
   if not cog_fit(tree,train) or not cog_fit(tree,valid) { return null }
   let fit = []
-  for i in first[1] ++ result[1] { let fit = append(fit,train[i]) }
+  for i in solution[1] { let fit = append(fit,train[i]) }
   return [tree,fit]
+}
+
+skill rates_seeds(matrix) -> Any {
+  let directions = []
+  let seeds = []
+  for row in matrix {
+    let d = rates_direction(row)
+    if d == null or contains(directions,d) { continue }
+    let directions = append(directions,d)
+    let seeds = append(seeds,row)
+    if len(seeds) == 3 { break }
+  }
+  return seeds
 }
 
 # Among three distinct directions at least two came from the same rate.
@@ -182,15 +202,7 @@ skill rates_search(ctx,body,rows,used,cap) -> Any {
     let basis = [terms[i],terms[j]]
     let matrix = layer_matrix(basis,train)
     if matrix == null { continue }
-    let directions = []
-    let seeds = []
-    for row in matrix {
-      let d = rates_direction(row)
-      if d == null or contains(directions,d) { continue }
-      let directions = append(directions,d)
-      let seeds = append(seeds,row)
-      if len(seeds) == 3 { break }
-    }
+    let seeds = rates_seeds(matrix)
     if len(seeds) < 3 { continue }
     for k in range(0,3) {
       if used >= cap { return [[],used,"budget exhausted"] }
@@ -213,8 +225,7 @@ skill rates_search(ctx,body,rows,used,cap) -> Any {
 # result is never eligible for admission while both kinds still fit.
 skill rates_compare(s,rows,search,cap) -> Any {
   if not rates_check(s["rates"]) { return search }
-  let ctx = rates_context(paired_active(s))
-  let rivals = rates_search(ctx,s["rates"],rows,search[1],cap)
+  let rivals = tier_run(s,paired_active(s),rows,search[1],cap)
   if rivals[2] == "no operation" { return [search[0],rivals[1],search[2],search[3]] }
   if len(rivals[0]) == 0 { return rivals }
   let trees = search[0] ++ rivals[0]
@@ -243,8 +254,8 @@ skill rates_evolve(state,lib,rows,used,cap) -> Any {
   let s = put(put(s,"trial",trial),"tried",put(s["tried"],id,true))
   let next = put(s,"rates",body)
   let width = len(layer_links(s))+2
-  let before = solver_selection(s,trial,width,true)
-  let after = solver_selection(next,trial,width,true)
+  let before = solver_selection(s,trial,width,true,0)
+  let after = solver_selection(next,trial,width,true,0)
   let rejected = [put(state,"solver",s),[[],run[1],"no operation"]]
   if not paired_beats(after,before) { return rejected }
   for name in keys(lib) {

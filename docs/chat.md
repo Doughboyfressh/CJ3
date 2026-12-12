@@ -172,6 +172,42 @@ If several explanations fit, answer Pi's test question with
 `Discovery answer: NUMBER` using the observed value. `Rollback search`
 restores the previous solver and keeps the examples.
 
+### Learning from a previous solver
+
+Pi can use a verified two-rate lesson to learn a procedure for three
+rates. It can then use a three-rate lesson to learn a procedure for
+four. To try both upgrades in a fresh profile, run these commands in
+order from the checkout.
+
+```sh
+./pi < examples/competing-rates.in
+./pi < examples/recursive-rates.in
+```
+
+If you already completed the competing quotes lesson, run just the
+second command. Both save examples in the active profile.
+The [second lesson](../examples/recursive-rates.in) includes two questions.
+
+| Question | What Pi learns | Answer |
+| --- | --- | ---: |
+| `freight 13 cases with 2 labels` | The lowest of three offers, 185, 149 and 305 | 149 |
+| `capacity 13 cases with 2 labels` | The highest of four limits, 401, 235, 391 and 355 | 401 |
+
+Ask `Why?` after a prediction to see the rates and the observations
+that determined them. `Search procedures` shows which earlier solver
+each generation calls. The lesson ends by using the new capacity rule
+in a two-step forecast with a budget of four.
+
+Three rates need at least 11 observations and four need at least 14.
+Each rate must win at three distinct input ratios in the training
+examples. Ties and repeated ratios do not add support. The last two
+examples check the result. Both tasks assume the same pair of features
+for all rates and a consistent choice of the lowest or highest value.
+
+Use `Checkpoint Pi` before experimenting with `Rollback search`.
+Each search rollback removes one solver generation and keeps your
+examples. `Rollback Pi` returns the whole profile to the checkpoint.
+
 ## Simulating changes and testing explanations
 
 Continue the shipping example in the same profile.

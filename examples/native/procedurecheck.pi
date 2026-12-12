@@ -72,7 +72,31 @@ skill check_rates() -> Any {
     "short":short,"fits":len(run[0]),"spent":run[1],"limited":limited})
 }
 
+# Only the prior solver and its own saved discoveries can supply the
+# exercises. Read the triggering lesson separately for the budget test.
+skill check_rate_link() -> Any {
+  let state = cog_load()
+  let s = solver_state(state)
+  let h = s["history"][len(s["history"])-1]
+  if h["added"] != "rate link" { return "null" }
+  let parent = tier_context(put(s,"orders",h["orders"]))
+  let ctx = tier_context(s)
+  let teacher = tier_teacher(parent,h["library"])
+  if teacher == null or ctx == null { return "null" }
+  let proposal = tier_propose(parent,teacher[1],8192)
+  let short = tier_propose(parent,teacher[1],proposal[1]-1)
+  let rows = discovery_rows(read_file(chat_data("demonstrations.txt")),arg(2))
+  let depth = len(ctx["orders"])
+  let run = tier_search(ctx,depth,rows,0,8192)
+  let limited = tier_search(ctx,depth,rows,8193-run[1],8192)
+  let wrong = tier_extend(parent,[1,0,2,3],[-1,1])
+  return json_text({"reproduced":proposal[0] == h["body"],"teacher":teacher[0],
+    "cost":proposal[2],"short":short,"fits":len(run[0]),"spent":run[1],
+    "limited":limited,"wrong":tier_check(wrong["orders"][depth-1])})
+}
+
 skill main() -> Any {
+  if arg(1) == "rate-link" { return check_rate_link() }
   if arg(1) == "rates" { return check_rates() }
   if arg(1) == "sequence" {
     let data = read_file(chat_data("demonstrations.txt"))

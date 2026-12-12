@@ -7,7 +7,7 @@ skill layer_method(n) -> Any {
 }
 
 skill layer_method_fit(method) -> Any {
-  return contains([layer_method(2),layer_method(3),layer_method(4),rates_method()],method)
+  return contains([layer_method(2),layer_method(3),layer_method(4),rates_method(),tier_method(3),tier_method(4)],method)
 }
 
 skill layer_links(s) -> Any {
@@ -253,11 +253,7 @@ skill layer_teacher(ctx,lib) -> Any {
   return null
 }
 
-# Search all permutations and possible pivot columns. Prefer lower peak
-# intermediate magnitudes on the teaching cases to leave arithmetic headroom.
-skill layer_propose(ctx,trials,cap) -> Any {
-  if len(trials) == 0 { return [null,0] }
-  let n = 3+len(ctx["steps"])
+skill layer_permutations() -> Any {
   let permutations = [[]]
   for i in range(0,4) {
     let next = []
@@ -266,6 +262,15 @@ skill layer_propose(ctx,trials,cap) -> Any {
     } }
     let permutations = next
   }
+  return permutations
+}
+
+# Search all permutations and possible pivot columns. Prefer lower peak
+# intermediate magnitudes on the teaching cases to leave arithmetic headroom.
+skill layer_propose(ctx,trials,cap) -> Any {
+  if len(trials) == 0 { return [null,0] }
+  let n = 3+len(ctx["steps"])
+  let permutations = layer_permutations()
   let used = 0
   let best = null
   let peak = null
@@ -377,6 +382,7 @@ skill layer_evolve(state,lib,rows,used,cap) -> Any {
   let s = solver_state(state)
   let links = layer_links(s)
   if typeof(links) != "list" or len(links) >= 2 or len(rows) < 6+len(links) or len(rows) > 128 { return null }
+  if s["orders"] != null and tier_context(s) == null { return null }
   let n = len(links)+3
   let id = str(s["generation"]) ++ ":layer:" ++ str(n)
   if s["tried"][id] != null { return null }
@@ -396,8 +402,9 @@ skill layer_evolve(state,lib,rows,used,cap) -> Any {
   let trial = s["trial"]+1
   let s = put(put(s,"trial",trial),"tried",put(s["tried"],id,true))
   let next = put(s,"layers",append(links,proposal[0]))
-  let before = solver_selection(s,trial,n,s["rates"] != null)
-  let after = solver_selection(next,trial,n,s["rates"] != null)
+  let depth = len(tier_links(s))
+  let before = solver_selection(s,trial,n,s["rates"] != null,depth)
+  let after = solver_selection(next,trial,n,s["rates"] != null,depth)
   let rejected = [put(state,"solver",s),[[],run[1],"no operation"]]
   if not paired_beats(after,before) { return rejected }
   for name in keys(lib) {

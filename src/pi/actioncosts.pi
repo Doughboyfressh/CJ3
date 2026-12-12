@@ -48,7 +48,8 @@ skill action_prices(net,spec,unit,events,inputs) -> Any {
 # with equal readings, since a subsequent control may distinguish them.
 skill action_order(events,steps,costs,meter) -> Any {
   let level = [["",0,[]]]
-  let code = if meter == null { null } else { cost_mind(meter["tree"],false) }
+  let directed = meter != null and meter["tree"][0] == "transition"
+  let code = if meter == null or directed { null } else { cost_mind(meter["tree"],false) }
   let groups = {}
   for depth in range(0,steps+1) {
     let next = []
@@ -59,7 +60,11 @@ skill action_order(events,steps,costs,meter) -> Any {
       for event in events {
         let increment = costs[event]
         let inputs = path[2]
-        if meter != null {
+        if directed {
+          let increment = if depth == 0 { meter["observed"][event] } else { meter["tree"][2][inputs ++ " " ++ event] }
+          if increment == null { return null }
+          let inputs = event
+        } else if meter != null {
           let reading = meter["observed"][event]
           let increment = cost_eval(meter["tree"],inputs,reading,0)
           if increment == null or increment < 0 or increment != sev(code,null,[reading] ++ inputs,null,[]) { return null }

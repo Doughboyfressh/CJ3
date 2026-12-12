@@ -26,7 +26,7 @@ candidates must pass the new task's evidence and independent verifier.
 | 3. Executable knowledge | Pi can combine results or pass one learned result into either input of another skill. Chat, nightly learning and memory restore check both sources. Supported nightly words return to chat as candidates. | Up to four levels of named calls on two integer inputs. Sequences require examples of the combined task. |
 | 4. Autonomous curiosity | Pi can complete a lesson before a question arrives. Before sleep it chooses a topic, separates competing rules or challenges a saved prediction. | One local simulated pair table per experiment, at most eight readings. No experiments run while Pi is closed. |
 | 5. Internal universe | Pi can compare several decisions under a shared budget, adapt later choices to observed results and replan after a real example. Chat also simulates changes to inputs and intermediate results. | A two-input rule, one integer state, up to six steps and 8,192 simulated model steps. Results depend on the available models and the assumed feedback from one step to the next. |
-| 6. Algorithm invention | Pi can synthesize an inverse, a two-row coefficient solver and a decision program that separates two competing rates from unlabeled outcomes. Each new procedure must pass independent checks and preserve earlier successes. | The grammar, search strategy and selection tasks are supplied. The two rates share a pair of features and always return the lower or always the higher value. |
+| 6. Algorithm invention | Pi can synthesize inverses, a two-row solver, a decision program for competing rates and measurement procedures for directed transitions. Each new procedure must pass independent checks and preserve earlier successes. | The grammar, search strategy and selection tasks are supplied. The two rates share a pair of features and always return the lower or always the higher value. |
 | 7. Recursive self-improvement | A solver can add a feature to its inputs or learn how to pass part of a problem to its predecessor. A verified three-rate lesson can teach the next solver to recover four competing rates. Each promotion must preserve earlier successes and improve coverage per candidate. | Each family can add two levels. The search grammar, admission rules and evaluator remain fixed. |
 | 8. Unified cognition | Chat, inventory and action planning share verified programs. Pi can learn history-dependent charges, transfer a program to another device, check the effect and resume after restart. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
 
@@ -1016,6 +1016,101 @@ a successful feature set and choosing when to search it. The feature
 operators, elimination algorithm and admission policy remain fixed.
 There is no unrestricted self-modification or third-party certification.
 
+### Synthesizing measurement operators
+
+[Run the example](docs/chat.md#learning-a-measurement-operator) to see
+Pi distinguish controls that have the same isolated reading. The previous
+learner could only see the list of prices. In the loom example, two lists
+of five tens correspond to 58 and 42 joules. The old search declined the
+task. The new learner can use control identity after a conflicting pair of
+measurements, or on an explicit request to study transitions.
+
+The [synthesizer](src/pi/edgeoperators.pi) receives control names, the
+available settings, the names of previously measured settings and up to
+three verified procedures. It cannot see the meter values. It uses a
+supplied model with an initial charge and a separate charge for each
+ordered pair of consecutive controls. It must generate both the list
+of experiments to perform and the arithmetic for turning their readings
+into a table of charges.
+
+For two slots a and b, each experiment contributes a count for the
+initial control and counts for aa, ab, ba and bb. Pi enumerates sums of
+up to seven available patterns of one to five steps. It groups sums that
+agree on all counts except ab. Subtracting two members cancels those
+other charges. The difference in ab counts supplies the divisor. Slots
+must work for all ordered pairs, including the same control twice.
+Repeated terms use the same reading. Search charges each sum and each
+comparison, completing the tier before choosing a procedure that needs
+the fewest distinct measurements.
+
+A transferred procedure first attempts direct reuse. When a setting
+is missing, Pi can insert or delete a symbol at a shared position across
+same-length patterns and add up to two copies of existing terms on each
+side. It computes the new divisor from the edited expression. Each
+teacher gets up to 256 proposals for edits and comparisons within the
+shared cap. A failed transfer leaves the remaining budget for ordinary
+synthesis. A verified child can teach subsequent searches.
+
+| Example | Required probe | From scratch | With earlier examples |
+| --- | --- | ---: | ---: |
+| Loom | abb | 84 | First lesson |
+| Dryer | abbb | 462 | 58 |
+| Furnace | abbbb | 1,716 | 76 |
+
+These are proposal counts for the [example conversation](examples/learn-transitions.in).
+They exclude the cost of learning the teachers. Different proposal types
+can require different computation.
+
+**Verification.** A separate simulator tests the generated numerator on
+six unit vectors before division. These span the two initial and four
+transition prices. The identity holds by linearity within this model.
+Pi also compiles the arithmetic to Mind, checks the interpreter against
+the synthetic cases and checks the fitted table against native execution.
+A negative, fractional or out-of-range charge rejects the fit.
+
+A model must reproduce every recorded total and predict two fresh
+measurements without using either for fitting. Before use, Pi reconstructs
+the table from the saved operator and training readings. The earlier
+teacher can then be removed. A later contradiction withdraws the local
+table from planning and future teaching. Checkpoints preserve unfinished
+measurements and verified procedures. No simulated calibration data
+enters the observation journal.
+
+**Evaluation.** Build chat and procedurecheck as above, then run the
+[separate Python evaluator](tools/benchmark_transitions.py).
+
+```sh
+python3 tools/benchmark_transitions.py out/chat out/procedurecheck --rounds 8 --seed 2633312133
+```
+
+The evaluator randomizes prices across eight targets per setting pattern.
+It trains on two separate tasks before creating each target. Both arms
+have the same target proposal cap and 12-reading allowance. Success
+requires all four directed charges to be exact.
+
+| Available probes | Fresh, 128 | Transfer, 128 | Fresh, 8,192 | Transfer, 8,192 |
+| --- | ---: | ---: | ---: | ---: |
+| abb | 8 | 8 | 8 | 8 |
+| abbb | 0 | 8 | 8 | 8 |
+| abbbb | 0 | 8 | 8 | 8 |
+| aabb | 0 | 0 | 8 | 8 |
+| All five-step sequences | 0 | 0 | 0 | 8 |
+| Closed walks only | 0 | 0 | 0 | 0 |
+| **Complete tables out of 48** | **8** | **24** | **32** | **40** |
+
+All other trials declined. The dense case is a deliberate stress test
+of the complete-tier limit. For the closed walks, every trip from a to b
+is matched by a return from b to a. The two charges cannot be identified
+separately. The learner requires a complete table even for a query whose
+total might be identifiable on its own.
+
+After the production chat learner exited, the evaluator drew 20 unseen
+sequences per target, including the four ordered pairs, and queried a
+fresh process without changing its target journal. With prior lessons,
+800 predictions matched, 160 were declined and none were incorrect.
+These are synthetic tests with a fixed model and operator grammar.
+They do not cover arbitrary history dependence or the locked benchmark.
+
 ## Verified memory across restart
 
 The host life previously had an episode-loading mechanism, but ordinary
@@ -1073,7 +1168,7 @@ verified-memory tests and the newly added nightly driver-rebuild check.
    and task families and equal measured instruction or time budgets.
 2. Evaluate further generations on independent domains and extend rollback
    across all affected host and Softwell state.
-3. Distinguish controls with equal readings and test transfer beyond serial sequence problems.
+3. Test measurement operators beyond adjacent controls and transfer to non-sequential problems.
 4. Test larger circuits and reuse between units. Measure task completion and
    the cost of asking extra questions on independent conversations.
 5. Extend coordinated profile recovery to future architecture changes whose

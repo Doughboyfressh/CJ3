@@ -1,0 +1,437 @@
+# Learn a measurement procedure, not the prices of another instrument.
+# For a sequence with additive nearest-neighbor charges, a total is linear
+# in two starting prices and four directed charges. Find two sums of probe
+# totals that cancel all coordinates except the charge for a followed by b.
+# Templates use slots a and b, never a device's control names or readings.
+skill edge_key(pattern,a,b) -> Any {
+  let path = []
+  for c in chars(pattern) { let path = append(path,if c == "a" { a } else { b }) }
+  return join(path," ")
+}
+
+skill edge_needs(events,patterns) -> Any {
+  let requested = {}
+  for a in events { for b in events {
+    for pattern in patterns {
+      let key = edge_key(pattern,a,b)
+      let requested = put(requested,key,true)
+    }
+  } }
+  return sort(keys(requested))
+}
+
+skill edge_support(tool,patterns) -> Any {
+  let needed = edge_needs(tool["events"],patterns)
+  for key in needed { if not contains(tool["keys"],key) { return null } }
+  return needed
+}
+
+skill edge_vector(pattern) -> Any {
+  let counts = {}
+  let prev = ""
+  for c in chars(pattern) {
+    let key = prev ++ c
+    let counts = put(counts,key,get(counts,key,0)+1)
+    let prev = c
+  }
+  let row = []
+  for key in ["a","b","aa","ba","bb","ab"] { let row = append(row,get(counts,key,0)) }
+  return row
+}
+
+# Group unordered sums by nuisance coefficients. Repeated leaves give
+# integer weights. Only pairs inside one group can isolate a parameter.
+# Charge one proposal per sum and per comparison. Refuse a partial tier.
+skill edge_search(tool,seen,limit) -> Any {
+  let alphabet = [""]
+  let terms = []
+  for i in range(0,5) {
+    let next = []
+    for prefix in alphabet { for c in ["a","b"] {
+      let word = prefix ++ c
+      let next = append(next,word)
+      if edge_support(tool,[word]) != null { let terms = append(terms,[word,edge_vector(word)]) }
+    } }
+    let alphabet = next
+  }
+  let level = [[0,[],[0,0,0,0,0,0]]]
+  let tried = 0
+  for width in range(1,8) {
+    let groups = {}
+    let next = []
+    let best = null
+    let price = null
+    for node in level {
+      for i in range(node[0],len(terms)) {
+        if tried >= limit { return [null,tried] }
+        tried += 1
+        let row = []
+        for j in range(0,6) { let row = append(row,node[2][j]+terms[i][1][j]) }
+        let words = append(node[1],terms[i][0])
+        let key = str(slice(row,0,5))
+        let group = get(groups,key,[])
+        for other in group {
+          if tried >= limit { return [null,tried] }
+          tried += 1
+          let delta = row[5]-other[1]
+          if delta == 0 { continue }
+          let plan = if delta > 0 { [words,other[0],delta] } else { [other[0],words,0-delta] }
+          let needed = edge_needs(tool["events"],words ++ other[0] ++ ["a","b"])
+          let n = len(needed)
+          if edge_room(tool,seen,needed) and (price == null or n < price) {
+            let best = plan
+            let price = n
+          }
+        }
+        let groups = put(groups,key,append(group,[words,row[5]]))
+        if width < 7 { let next = append(next,[i,words,row]) }
+      }
+    }
+    if best != null { return [best,tried] }
+    let level = next
+  }
+  return [null,tried]
+}
+
+# Transfer edits operate on the previous program, including its signs and
+# repeated uses of the same experiment. Apply a common insertion/deletion
+# to all probes of one length, then add up to two existing terms on each
+# side. A child must cancel all five nuisance terms independently.
+skill edge_edit(side,n,i,c) -> Any {
+  let out = []
+  for word in side {
+    if len(word) == n {
+      let j = if c == "" { i+1 } else { i }
+      let word = slice(word,0,i) ++ c ++ slice(word,j,n)
+    }
+    let out = append(out,word)
+  }
+  return out
+}
+
+skill edge_sums(side) -> Any {
+  let sums = [side]
+  let distinct = []
+  for word in side {
+    if not contains(distinct,word) { let distinct = append(distinct,word) }
+  }
+  for i in range(0,len(distinct)) {
+    if len(side) < 7 { let sums = append(sums,append(side,distinct[i])) }
+    if len(side) < 6 {
+      for j in range(i,len(distinct)) { let sums = append(sums,side ++ [distinct[i],distinct[j]]) }
+    }
+  }
+  return sums
+}
+
+skill edge_divisor(pos,neg) -> Any {
+  let total = [0,0,0,0,0,0]
+  let sign = 1
+  for side in [pos,neg] {
+    for word in side {
+      let row = edge_vector(word)
+      for j in range(0,6) { total[j] = total[j]+sign*row[j] }
+    }
+    let sign = 0-sign
+  }
+  if slice(total,0,5) != [0,0,0,0,0] { return 0 }
+  return total[5]
+}
+
+skill edge_room(tool,seen,needs) -> Any {
+  if needs == null { return false }
+  let free = 0
+  for key in tool["keys"] { if seen[key] == null and not contains(needs,key) { free += 1 } }
+  return free >= 2
+}
+
+skill edge_adapt(tool,seen,parent,limit) -> Any {
+  let tried = 0
+  let sizes = []
+  for word in parent[0] ++ parent[1] {
+    if not contains(sizes,len(word)) { let sizes = append(sizes,len(word)) }
+  }
+  let best = null
+  let price = null
+  for n in sizes {
+    for i in range(0,n+1) { for c in ["","a","b"] {
+      if c == "" and (i == n or n == 1) { continue }
+      if c != "" and n == 5 { continue }
+      if tried >= limit { return [null,tried] }
+      tried += 1
+      let a = edge_edit(parent[0],n,i,c)
+      let b = edge_edit(parent[1],n,i,c)
+      let needs = edge_support(tool,a ++ b)
+      if not edge_room(tool,seen,needs) { continue }
+      for pos in edge_sums(a) { for neg in edge_sums(b) {
+        if len(pos) != len(neg) { continue }
+        if tried >= limit { return [null,tried] }
+        tried += 1
+        let d = edge_divisor(pos,neg)
+        if d > 0 and (price == null or len(needs) < price) {
+          let best = [pos,neg,d]
+          let price = len(needs)
+        }
+      } }
+    } }
+  }
+  return [best,tried]
+}
+
+skill edge_formula(plan) -> Any {
+  let sides = []
+  for side in [plan[0],plan[1]] {
+    let names = []
+    let counts = {}
+    for word in side { let counts = put(counts,word,get(counts,word,0)+1) }
+    for word in keys(counts) {
+      let factor = if counts[word] == 1 { "" } else { str(counts[word]) ++ "*" }
+      let names = append(names,factor ++ "M(" ++ word ++ ")")
+    }
+    let sides = append(sides,"(" ++ join(names," + ") ++ ")")
+  }
+  return "(" ++ sides[0] ++ " - " ++ sides[1] ++ ") / " ++ str(plan[2])
+}
+
+# Compile the learned arithmetic body into Mind. Probe selection and
+# argument binding depend on the generated leaves, including repetitions.
+skill edge_code(plan) -> Any {
+  let i = 0
+  let sums = []
+  for side in [plan[0],plan[1]] {
+    let total = null
+    for word in side {
+      let input = HD(O("drop",[Q(i),V("x")]))
+      let total = if total == null { input } else { O("+",[total,input]) }
+      i += 1
+    }
+    let sums = append(sums,total)
+  }
+  return O("//",[O("-",sums),Q(plan[2])])
+}
+
+# The search uses counts. The verifier instead runs six artificial meters,
+# each charging one unit for a different component. Check before division
+# so truncation cannot make a spurious identity pass. Linearity makes these
+# tests sufficient for the arithmetic identity, not for the model of nature.
+skill edge_valid(plan) -> Any {
+  if typeof(plan) != "list" or len(plan) != 3 { return false }
+  if typeof(plan[2]) != "int" or plan[2] < 1 or plan[2] > 28 { return false }
+  for side in [plan[0],plan[1]] {
+    if typeof(side) != "list" or len(side) < 1 or len(side) > 7 { return false }
+    for word in side {
+      if typeof(word) != "text" or len(word) < 1 or len(word) > 5 { return false }
+      for c in chars(word) { if c != "a" and c != "b" { return false } }
+    }
+  }
+  if len(plan[0]) != len(plan[1]) { return false }
+  let tests = []
+  for unit in ["a","b","aa","ab","ba","bb"] {
+    let values = []
+    let numerator = 0
+    for word in plan[0] ++ plan[1] {
+      let y = if slice(word,0,1) == unit { 1 } else { 0 }
+      for j in range(1,len(word)) {
+        if slice(word,j-1,j+1) == unit { y += 1 }
+      }
+      if len(values) < len(plan[0]) { numerator += y } else { let numerator = numerator-y }
+      let values = append(values,y)
+    }
+    let expected = if unit == "ab" { 1 } else { 0 }
+    if numerator != expected*plan[2] { return false }
+    let tests = append(tests,[values,expected])
+  }
+  return verify(edge_code(plan),tests,[],prelude())
+}
+
+# No target answers other than the requested training probes are inputs.
+skill edge_fit(plan,events,observed,checks) -> Any {
+  let code = edge_code(plan)
+  let table = {}
+  let tests = []
+  for a in events { for b in events {
+    let inputs = []
+    let numerator = 0
+    for word in plan[0] ++ plan[1] {
+      let key = edge_key(word,a,b)
+      let y = observed[key]
+      if y == null or contains(checks,key) { return null }
+      if len(inputs) < len(plan[0]) { numerator += y } else { let numerator = numerator-y }
+      let inputs = append(inputs,y)
+    }
+    if numerator % plan[2] != 0 { return null }
+    let price = sev(code,null,inputs,null,[])
+    if price != numerator//plan[2] or price < 0 or price > 1000000 { return null }
+    let table = put(table,a ++ " " ++ b,price)
+    let tests = append(tests,[inputs,price])
+  } }
+  if not verify(code,tests,[],prelude()) { return null }
+  return table
+}
+
+skill edge_predict(observed,table,key) -> Any {
+  let prev = null
+  let total = 0
+  let parts = []
+  for event in split(key) {
+    let y = if prev == null { observed[event] } else { table[prev ++ " " ++ event] }
+    if y == null { return [null,[]] }
+    total += y
+    let parts = append(parts,str(y))
+    let prev = event
+  }
+  return [total,parts]
+}
+
+skill edge_matches(table,observed) -> Any {
+  for key in keys(observed) {
+    if edge_predict(observed,table,key)[0] != observed[key] { return false }
+  }
+  return true
+}
+
+# If two controls have the same isolated price, compare traces the numeric
+# model cannot distinguish. Prefer a short pair and avoid remeasuring it.
+skill edge_probe(tool,seen) -> Any {
+  let singles = []
+  let tied = false
+  for event in tool["events"] {
+    if contains(singles,seen[event]) { let tied = true }
+    let singles = append(singles,seen[event])
+  }
+  if not tied { return null }
+  let known = {}
+  let groups = {}
+  let best = null
+  for key in tool["keys"] {
+    let path = split(key)
+    if len(path) < 2 { continue }
+    let readings = []
+    for event in path { let readings = append(readings,seen[event]) }
+    let id = str(readings)
+    if seen[key] != null {
+      if known[id] != null and seen[known[id]] != seen[key] { return [known[id],key] }
+      let known = put(known,id,key)
+    }
+    if groups[id] == null { let groups = put(groups,id,key) }
+    else if best == null or len(path) < len(split(best[0])) { let best = [groups[id],key] }
+  }
+  return best
+}
+
+skill edge_verified(tool,record) -> Any {
+  let t = record["tree"]
+  if len(t) != 3 or not edge_valid(t[1]) or typeof(t[2]) != "map" { return false }
+  if record["transition"] != true or typeof(record["sources"]) != "list" { return false }
+  let seen = record["observed"]
+  for key in keys(seen) {
+    if not contains(tool["keys"],key) or typeof(seen[key]) != "int" or seen[key] < 0 or seen[key] > 6000000 { return false }
+    if contains(tool["events"],key) and seen[key] > 1000000 { return false }
+  }
+  let table = edge_fit(t[1],tool["events"],seen,record["checks"])
+  return table != null and table == t[2] and edge_matches(table,seen)
+}
+
+# Planning has no meter callback or numeric measurements.
+skill edge_propose(tool,seen,teachers,limit) -> Any {
+  let plan = null
+  let sources = []
+  let adapted = false
+  let tried = 0
+  for teacher in teachers {
+    if tried >= limit { break }
+    tried += 1
+    let op = teacher[1]
+    let needs = edge_support(tool,op[0] ++ op[1])
+    if not edge_room(tool,seen,needs) { continue }
+    let plan = op
+    let sources = [teacher[0]]
+    break
+  }
+  if plan == null {
+    for teacher in teachers {
+      if tried >= limit { break }
+      let m = mark()
+      let child = release(m,edge_adapt(tool,seen,teacher[1],min(256,limit-tried)))
+      tried += child[1]
+      if child[0] != null {
+        let adapted = true
+        let plan = child[0]
+        let sources = [teacher[0]]
+        break
+      }
+    }
+  }
+  if plan == null {
+    let m = mark()
+    let found = release(m,edge_search(tool,seen,limit-tried))
+    let plan = found[0]
+    tried += found[1]
+  }
+  return [plan,sources,adapted,tried]
+}
+
+skill edge_trial(tool,record,budget,limit,teachers,seen,samples,log) -> Any {
+  let available = {"events":tool["events"],"keys":tool["keys"]}
+  let used = {}
+  for key in keys(seen) { let used = put(used,key,true) }
+  let choice = edge_propose(available,used,teachers,limit)
+  let plan = choice[0]
+  let sources = choice[1]
+  let adapted = choice[2]
+  let tried = choice[3]
+  if adapted {
+    let log = append(log,"Adapted the measurement operator from " ++ sources[0] ++ " to different probes.")
+  } else if len(sources) > 0 {
+    let log = append(log,"Reusing the measurement operator from " ++ sources[0] ++ ".")
+  }
+  let tree = null
+  let checks = []
+  let status = "No complete measurement operator fits the settings and search budget."
+  if plan != null and edge_valid(plan) {
+    let log = append(log,"Charge for b after a = " ++ edge_formula(plan) ++ ".")
+    let ready = true
+    for key in edge_needs(tool["events"],plan[0] ++ plan[1]) {
+      if seen[key] != null { continue }
+      if len(samples) >= budget { let ready = false break }
+      let y = instrument_call(tool,key)
+      let seen = put(seen,key,y)
+      let samples = append(samples,[key,[],y])
+      let log = append(log,"Measured " ++ key ++ " at " ++ str(y) ++ ".")
+    }
+    let status = "More readings needed."
+    if ready {
+      let table = edge_fit(plan,tool["events"],seen,[])
+      if table == null or not edge_matches(table,seen) {
+        let status = "The measurements contradict the transition model."
+      } else {
+        let space = cost_space(tool["keys"],seen)
+        while len(checks) < 2 and len(samples) < budget {
+          let choice = meter_choose(space,tool["keys"],seen,[])
+          if choice == null { let status = "No fresh settings remain for independent checks." break }
+          let key = choice[0]
+          let challenge = len(keys(seen)) >= len(tool["events"])+3
+          if challenge and len(checks) == 0 and len(samples)+2 > budget { break }
+          let expected = edge_predict(seen,table,key)[0]
+          let y = instrument_call(tool,key)
+          let seen = put(seen,key,y)
+          let samples = append(samples,[key,[expected],y])
+          let log = append(log,"Test on " ++ key ++ ". Predicted " ++ str(expected) ++ ", measured " ++ str(y) ++ ".")
+          if y != expected { let status = "The measurements contradict the transition model." break }
+          if challenge { let checks = append(checks,key) }
+        }
+        if len(checks) == 2 {
+          let tree = ["transition",plan,table]
+          let status = "Verified the transition program on two fresh challenges."
+        }
+      }
+    }
+  }
+  let result = {"adapted":adapted,"stamp":tool["stamp"],"observed":seen,"checks":checks,"tree":tree,
+                "sources":sources,"considered":teachers,
+                "round":record["round"]+1,"tried":tried,"transition":true,"status":status}
+  if tree != null and not meter_verified(tool,result) {
+    let result = put(put(result,"tree",null),"status","The independent interpreter rejected this program.")
+  }
+  return [result,log,samples]
+}

@@ -1,3 +1,4 @@
+import "edgeoperators.pi"
 import "costprograms.pi"
 
 # A resettable cost meter exposes the available control sequences. Only a
@@ -67,14 +68,15 @@ skill meter_load(tool) -> Any {
 skill meter_verified(tool,record) -> Any {
   if record == null or record["stamp"] != tool["stamp"] or record["tree"] == null { return false }
   let t = record["tree"]
-  let size = cost_size(t,false)
-  if size == null or size > 24 { return false }
   let observed = record["observed"]
   let checks = record["checks"]
   if typeof(observed) != "map" or len(keys(observed)) < len(tool["events"])+5 { return false }
   if typeof(checks) != "list" or len(checks) != 2 or checks[0] == checks[1] { return false }
   for key in checks { if observed[key] == null or contains(tool["events"],key) { return false } }
   for event in tool["events"] { if observed[event] == null { return false } }
+  if typeof(t) == "list" and len(t) > 0 and t[0] == "transition" { return edge_verified(tool,record) }
+  let size = cost_size(t,false)
+  if size == null or size > 24 { return false }
   let code = cost_mind(t,false)
   let tests = []
   for key in keys(observed) {
@@ -101,6 +103,7 @@ skill meter_atoms(tool) -> Any {
   let atoms = []
   let sources = []
   let parents = []
+  let operators = []
   for file in sort(listdir("examples/native/benches")) {
     if not ends(file,".meter") and not ends(file,".jobs") { continue }
     let name = split(file,".")[0]
@@ -110,6 +113,12 @@ skill meter_atoms(tool) -> Any {
     let record = meter_load(other)
     if not meter_verified(other,record) { continue }
     let t = record["tree"]
+    if t[0] == "transition" {
+      let known = false
+      for op in operators { if t[1] == op[1] { let known = true } }
+      if not known and len(operators) < 3 { let operators = append(operators,[name,t[1]]) }
+      continue
+    }
     if cost_size(t,false) < 2 or cost_size(t,false) > 16 or contains(atoms,t) { continue }
     if t[0] == "memory" {
       if contains(parents,t) or len(parents) >= 3 { continue }
@@ -119,9 +128,9 @@ skill meter_atoms(tool) -> Any {
       let atoms = append(atoms,t)
     }
     let sources = append(sources,name)
-    if len(sources) == 6 { break }
+    if len(sources) == 6 and len(operators) == 3 { break }
   }
-  return [atoms,sources,parents]
+  return [atoms,sources,parents,operators]
 }
 
 # Minimize the largest surviving group. With no disagreement, challenge
@@ -189,6 +198,28 @@ skill meter_trial(tool,record,budget,limit,fast,memory,imports) -> Any {
     let seen = put(seen,event,y)
     let samples = append(samples,[event,[],y])
     let log = append(log,"Measured " ++ event ++ " alone at " ++ str(y) ++ " " ++ tool["unit"] ++ ".")
+  }
+  let pair = null
+  let teachers = if len(imports) > 3 { imports[3] } else { [] }
+  if memory {
+    let directed = record["transition"] == true
+    let pair = if directed { null } else { edge_probe(tool,seen) }
+    if pair != null {
+      for key in pair {
+        if seen[key] != null or len(samples) >= budget { continue }
+        let y = instrument_call(tool,key)
+        let seen = put(seen,key,y)
+        let samples = append(samples,[key,[],y])
+        let log = append(log,"Compared " ++ key ++ " at " ++ str(y) ++ ".")
+      }
+      if seen[pair[0]] != null and seen[pair[1]] != null and seen[pair[0]] != seen[pair[1]] {
+        let log = append(log,"Identical isolated readings gave different totals. Testing control identities.")
+        let directed = true
+      }
+    }
+    if directed {
+      return edge_trial(tool,record,budget,limit,teachers,seen,samples,log)
+    }
   }
   let space = cost_space(tool["keys"],seen)
   let fits = []
@@ -281,6 +312,16 @@ skill meter_trial(tool,record,budget,limit,fast,memory,imports) -> Any {
     }
     let fits = retained
     if len(fits) == 0 {
+      # Later observations may expose a distinction the initial pair missed.
+      if pair != null {
+        let conflict = edge_probe(tool,seen)
+        if conflict != null and seen[conflict[0]] != null and seen[conflict[1]] != null and seen[conflict[0]] != seen[conflict[1]] {
+          let log = append(log,"A counterexample distinguishes controls with equal readings.")
+          let trial = edge_trial(tool,record,budget,limit-search["tried"],teachers,seen,samples,log)
+          let result = put(trial[0],"tried",trial[0]["tried"]+search["tried"])
+          return [result,trial[1],trial[2]]
+        }
+      }
       let log = append(log,"Counterexample. Expanding the program search.")
       let checks = []
       continue
@@ -303,6 +344,17 @@ skill meter_trial(tool,record,budget,limit,fast,memory,imports) -> Any {
 skill meter_explain(tool,record) -> Any {
   let parts = []
   for event in tool["events"] { let parts = append(parts,event ++ " " ++ str(record["observed"][event])) }
+  if record["tree"][0] == "transition" {
+    let origin = "Generated here"
+    if len(record["sources"]) > 0 {
+      let verb = if record["adapted"] { "Adapted from " } else { "Reused from " }
+      let origin = verb ++ record["sources"][0]
+    }
+    return "Isolated readings in " ++ tool["unit"] ++ " (" ++ join(parts,", ") ++ ").\n"
+      ++ origin ++ ". Charge for b after a = " ++ edge_formula(record["tree"][1]) ++ ".\n"
+      ++ "M is the measured total for the indicated sequence. Checked " ++ str(len(keys(record["observed"])))
+      ++ " readings, including " ++ join(record["checks"]," and ") ++ ". Tried " ++ str(record["tried"]) ++ " proposals."
+  }
   let lines = ["Isolated readings in " ++ tool["unit"] ++ " from " ++ tool["source"] ++ " ("
     ++ join(parts,", ") ++ ").","For each control add " ++ cost_formula(record["tree"]) ++ ".",
     "Checked " ++ str(len(keys(record["observed"]))) ++ " readings. Reserved " ++ join(record["checks"]," and ") ++ ".",
@@ -351,7 +403,9 @@ skill meter_study(tool,record) -> Any {
   if current == null or current["stamp"] != tool["stamp"] { return [null,["The meter changed during the experiment."]] }
   if not checkpoint_write(tool["file"],record) { return [null,["Could not save the meter experiment."]] }
   let summary = "Cost research on " ++ tool["name"] ++ ", round " ++ str(record["round"]) ++ "."
-  if record["tree"] != null { let summary = summary ++ " Add " ++ cost_formula(record["tree"]) ++ " at each step." }
+  if record["tree"] != null and record["tree"][0] == "transition" {
+    let summary = summary ++ " Charge for b after a = " ++ edge_formula(record["tree"][1]) ++ "."
+  } else if record["tree"] != null { let summary = summary ++ " Add " ++ cost_formula(record["tree"]) ++ " at each step." }
   do pi_report_append(summary ++ "\n" ++ join(log,"\n") ++ "\n")
   return [record,log]
 }
@@ -376,7 +430,10 @@ skill meter_research(automatic) -> Any {
       # A stalled search becomes useful again when another instrument has
       # supplied an executable ingredient the first search lacked.
       let imports = meter_atoms(tool)
-      if len(imports[1]) == 0 or record["sources"] == imports[1] { continue }
+      if record["transition"] == true {
+        if record["status"] == "The measurements contradict the transition model." or len(imports[3]) == 0 { continue }
+        if record["considered"] == imports[3] { continue }
+      } else if len(imports[1]) == 0 or record["sources"] == imports[1] { continue }
     }
     let rank = if n == 0 { 65 } else { n + if record["tree"] == null { 0 } else { 100 } }
     if priority == null or rank < priority {
@@ -394,6 +451,7 @@ skill meter_predict(record,trace) -> Any {
   let parts = []
   let prefix = []
   let tree = record["tree"]
+  if tree[0] == "transition" { return edge_predict(record["observed"],tree[2],trace) }
   let code = cost_mind(tree,false)
   for event in split(trace) {
     let x = record["observed"][event]
@@ -422,7 +480,8 @@ skill meter_turn(st,text) -> Any {
   if slice(text,0,14) == "schedule jobs " {
     return [meter_schedule(slice(text,14,len(text))),put(st,"number_reason",null),false]
   }
-  let study = slice(text,0,16) == "study costs for "
+  let directed = slice(text,0,22) == "study transitions for "
+  let study = directed or slice(text,0,16) == "study costs for "
   let ask = slice(text,0,17) == "predict cost for "
   if not ask and (imagine or (not study and text != "research costs")) { return null }
   let st = put(put(put(st,"number_reason",null),"argument_reason",null),"evidence_reason",null)
@@ -430,15 +489,21 @@ skill meter_turn(st,text) -> Any {
     let reply = meter_research(false)
     return [if reply == "" { "No open meter experiments." } else { reply },st,false]
   }
-  let parts = split(slice(text,if study { 16 } else { 17 },len(text)),"|")
+  let parts = split(slice(text,if directed { 22 } else if study { 16 } else { 17 },len(text)),"|")
   if (study and len(parts) != 1) or (ask and len(parts) != 2) {
-    return ["Use 'Study costs for NAME' or 'Predict cost for NAME | CONTROLS'.",st,false]
+    return ["Use 'Study costs for NAME', 'Study transitions for NAME' or 'Predict cost for NAME | CONTROLS'.",st,false]
   }
   let tool = meter_open(trim(parts[0]))
   if tool == null { return ["I need a matching bench and cost meter.",st,false] }
   let record = meter_load(tool)
   if record == null { return ["I could not verify the saved meter record.",st,false] }
   if study {
+    if directed {
+      if meter_verified(tool,record) and record["tree"][0] != "transition" {
+        return ["A verified cost program is already active for this device.",st,false]
+      }
+      let record = put(record,"transition",true)
+    }
     let r = meter_study(tool,record)
     let lines = r[1]
     if r[0] != null and r[0]["tree"] != null { let lines = append(lines,meter_explain(tool,r[0])) }

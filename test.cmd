@@ -14,17 +14,17 @@ cd /d "%~dp0"
 if not exist out mkdir out
 set fail=0
 set n=0
-seed\pic.exe examples\pic.pi out\t_g1.exe >nul
-if not exist out\t_g1.exe (echo FAIL: the seed did not compile the compiler & exit /b 1)
-out\t_g1.exe examples\pic.pi out\t_g2.exe >nul
-out\t_g2.exe examples\pic.pi out\t_g3.exe >nul
+call :bootstrap seed\pic.exe out\t_g1.exe || exit /b 1
+call :bootstrap out\t_g1.exe out\t_g2.exe || exit /b 1
+call :bootstrap out\t_g2.exe out\t_g3.exe || exit /b 1
 fc /b out\t_g2.exe out\t_g3.exe >nul
 if errorlevel 1 (echo FAIL fixpoint: the compiler does not reproduce itself & set fail=1) else (echo ok   fixpoint: the compiler reproduces itself)
 fc /b out\t_g2.exe seed\pic.exe >nul
 if errorlevel 1 (echo note seed is stale: run build.cmd reseed once this passes) else (echo ok   seed is current)
-out\t_g2.exe examples\pic.pi out\t_gl linux >nul
+call :bootstrap out\t_g2.exe out\t_gl linux || exit /b 1
 fc /b out\t_gl seed\pic >nul
 if errorlevel 1 (echo note the Linux seed is stale: run build.cmd reseed once this passes) else (echo ok   the Linux compiler built here is seed\pic)
+python tools\test_bootstrap.py || exit /b 1
 for %%f in (examples\native\golden\*.out) do (
   set p=%%~nf
   set skip=0
@@ -169,3 +169,12 @@ if errorlevel 1 (set fail=1) else (
 if !fail!==0 (echo ALL PASS: fixpoint and !n! programs & exit /b 0)
 echo SOME FAILED
 exit /b 1
+
+:bootstrap
+if exist %2 del %2
+if exist %2 (echo FAIL could not clear %2 & exit /b 1)
+%1 examples\pic.pi %2 %3 >nul
+if errorlevel 1 (echo FAIL %1 could not build %2 & exit /b 1)
+if not exist %2 (echo FAIL %1 did not write %2 & exit /b 1)
+if %~z2 equ 0 (echo FAIL %1 wrote an empty %2 & exit /b 1)
+exit /b 0

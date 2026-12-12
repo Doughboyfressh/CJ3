@@ -12,15 +12,29 @@ cd "$(dirname "$0")" || exit 1
 mkdir -p out
 if [ "$1" = "reseed" ]; then
   ./test.sh || { echo "reseed: the suite failed, the seeds are unchanged"; exit 1; }
-  cp out/t_g2 seed/pic && chmod +x seed/pic && cp out/t_gw.exe seed/pic.exe
+  # Verify both copies before replacing either working compiler.
+  stage=$(mktemp -d seed/.reseed.XXXXXX) || exit 1
+  trap 'rm -rf "$stage"' EXIT
+  cp out/t_g2 "$stage/pic" && chmod +x "$stage/pic" &&
+    cp out/t_gw.exe "$stage/pic.exe" &&
+    cmp -s out/t_g2 "$stage/pic" && cmp -s out/t_gw.exe "$stage/pic.exe" &&
+    cp -p seed/pic "$stage/previous" && cmp -s seed/pic "$stage/previous" ||
+    { echo "reseed: failed to stage the compilers" >&2; exit 1; }
+  mv -f "$stage/pic" seed/pic || exit 1
+  if ! mv -f "$stage/pic.exe" seed/pic.exe; then
+    mv -f "$stage/previous" seed/pic || { trap - EXIT; echo "reseed: recover seed/pic from $stage/previous" >&2; }
+    exit 1
+  fi
+  cmp -s out/t_g2 seed/pic && cmp -s out/t_gw.exe seed/pic.exe ||
+    { echo "reseed: failed to verify installed compilers" >&2; exit 1; }
   echo "reseed: seed/pic and seed/pic.exe are now the compilers built from the current examples/pic.pi"
   exit 0
 fi
-rm -f out/pic1 out/pic
-seed/pic examples/pic.pi out/pic1 > /dev/null
-[ -x out/pic1 ] || { echo "build: the seed failed to compile the compiler"; exit 1; }
-out/pic1 examples/pic.pi out/pic > /dev/null
-[ -x out/pic ] || { echo "build: the compiler failed to compile itself"; exit 1; }
+rm -f out/pic1 out/pic || exit 1
+seed/pic examples/pic.pi out/pic1 > /dev/null &&
+  [ -s out/pic1 ] && [ -x out/pic1 ] || { echo "build: the seed failed to compile the compiler"; exit 1; }
+out/pic1 examples/pic.pi out/pic > /dev/null &&
+  [ -s out/pic ] && [ -x out/pic ] || { echo "build: the compiler failed to compile itself"; exit 1; }
 if [ -z "$1" ]; then echo "Built out/pic"; exit 0; fi
 OUT="$2"
 [ -n "$OUT" ] || OUT="out/$(basename "$1" .pi)"

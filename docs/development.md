@@ -28,6 +28,12 @@ The last command prints **840**. Heed applies the learned rule to the new inputs
 
 Run `./test.sh` on Linux or `test.cmd` on Windows for the compiler self-build and golden-output checks. The build scripts also accept other Pi source files. The compiler supports cross-compilation with `pic SOURCE OUTPUT linux` and `pic SOURCE OUTPUT windows`.
 
+## Refresh the bootstrap compilers
+
+After a change to `examples/pic.pi` or `examples/native/rt.pi`, the suite may report a stale seed. Normal builds leave both seeds alone. To refresh them, run `./build.sh reseed` on Linux or `build.cmd reseed` on Windows.
+
+Reseeding runs the full suite, checks that the compiler builds itself byte for byte, and cross-compiles the other platform's compiler. Both copies are verified before installation. Run the suite again and check for `seed is current` and a match for the other platform. Commit both binaries together and keep `seed/pic` executable in Git.
+
 ## Teach Heed a word
 
 The [quick start](#quick-start) teaches “ravels” and applies it to a new list. The following examples explore how Heed handles ambiguous lessons and learns more complex rules.
@@ -70,7 +76,7 @@ Nothing else is core.
 | `softwell/` | Pi's machine: virtual vCPU, vGPU, vNPU, vRAM and vSSD on the modeled chip (512 MiB RAM, 1 GiB SSD, 16 KiB TMEM, 32-byte bus, 256 SMs), one shared clock. No physical chip |
 | `tools/` | Python tools: repair/memory (live), refinement checks, world generators and scorers (locked-law side, never Pi-visible) |
 | `research/eating/` | Eating language models — the prototypes, reports, and verify data for every round (warm, cold 1–7, word-reuse, cold interventions); files over 50 MB are excluded and reproducible from the scripts |
-| `seed/pic.exe`, `seed/pic` | the bootstrap compilers for Windows and Linux. The bundled seed is stale — run `./build.sh reseed` once the suite passes to refresh it; reseeding is a separate decision, not part of a normal build. |
+| `seed/pic.exe`, `seed/pic` | the [bootstrap compilers](#refresh-the-bootstrap-compilers) for Windows and Linux |
 | `build.cmd`, `test.cmd` | build and test on Windows |
 | `build.sh`, `test.sh` | build and test on Linux |
 | `LANGUAGE.md` | the full language — syntax, words, modules, and how it runs |

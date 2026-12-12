@@ -16,9 +16,13 @@ if /i "%~1"=="reseed" goto reseed
 rem never let a compiler left from an earlier build pass for this one
 if exist out\pic1.exe del out\pic1.exe
 if exist out\pic.exe del out\pic.exe
+if exist out\pic1.exe exit /b 1
+if exist out\pic.exe exit /b 1
 seed\pic.exe examples\pic.pi out\pic1.exe >nul
+if errorlevel 1 (echo build: the seed failed to compile the compiler & exit /b 1)
 if not exist out\pic1.exe (echo build: the seed failed to compile the compiler & exit /b 1)
 out\pic1.exe examples\pic.pi out\pic.exe >nul
+if errorlevel 1 (echo build: the compiler failed to compile itself & exit /b 1)
 if not exist out\pic.exe (echo build: the compiler failed to compile itself & exit /b 1)
 if "%~1"=="" ( echo Built out\pic.exe & exit /b 0 )
 set "OUT=%~2"
@@ -31,8 +35,31 @@ exit /b 1
 
 :reseed
 call "%~dp0test.cmd"
-if errorlevel 1 (echo reseed: the suite failed, the seed is unchanged & exit /b 1)
-copy /y out\t_g2.exe seed\pic.exe >nul
-copy /y out\t_gl seed\pic >nul
+if errorlevel 1 (echo reseed: the suite failed, the seeds are unchanged & exit /b 1)
+rem Verify both copies before replacing either working compiler.
+set "stage=seed\.reseed-%RANDOM%-%RANDOM%"
+mkdir "%stage%" || exit /b 1
+copy /b /y out\t_g2.exe "%stage%\pic.exe" >nul || goto reseed_failed
+copy /b /y out\t_gl "%stage%\pic" >nul || goto reseed_failed
+fc /b out\t_g2.exe "%stage%\pic.exe" >nul || goto reseed_failed
+fc /b out\t_gl "%stage%\pic" >nul || goto reseed_failed
+copy /b /y seed\pic.exe "%stage%\previous" >nul || goto reseed_failed
+fc /b seed\pic.exe "%stage%\previous" >nul || goto reseed_failed
+move /y "%stage%\pic.exe" seed\pic.exe >nul || goto reseed_failed
+move /y "%stage%\pic" seed\pic >nul || goto restore_seed
+del "%stage%\previous"
+rmdir "%stage%"
+fc /b out\t_g2.exe seed\pic.exe >nul || goto reseed_failed
+fc /b out\t_gl seed\pic >nul || goto reseed_failed
 echo reseed: seed\pic.exe and seed\pic are now the compilers built from the current examples\pic.pi
 exit /b 0
+
+:restore_seed
+move /y "%stage%\previous" seed\pic.exe >nul && goto reseed_failed
+echo reseed: recover seed\pic.exe from %stage%\previous
+exit /b 1
+
+:reseed_failed
+if exist "%stage%" rmdir /s /q "%stage%"
+echo reseed: failed to install and verify both compilers
+exit /b 1

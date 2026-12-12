@@ -1,4 +1,5 @@
 """Native meter research with isolated profiles and public chat commands."""
+from itertools import product
 import json
 from pathlib import Path
 import shutil
@@ -127,6 +128,76 @@ class CostResearch(unittest.TestCase):
         self.record.write_bytes(previous[:-3])
         self.assertIn("could not verify",self.chat(self.goal))
         self.assertFalse(self.probes.exists())
+
+    def test_memory_transfer_refits_time_and_schedules_after_restart(self):
+        request = "Schedule jobs workshop | pack dry cut pack dry"
+        self.assertIn("Study costs for workshop first", self.chat(request))
+        self.assertIn("No supported", self.chat("Study costs for bindery"))
+        self.assertIn("17*change(1)", self.chat("Study costs for motor"))
+        self.assertIn("No supported", self.chat("Study costs for workshop"))
+        self.assertIn("6*change(1) + 2*past(2)", self.chat("Study costs for bindery"))
+        r = self.chat("Study costs for workshop")
+        self.assertIn("14*change(1) + 2*past(2) + 5*repeat(2)", r)
+        self.assertIn("two fresh challenges", r)
+        self.assertLess(int(r.split("Tried ")[1].split()[0]), 100)
+        for name in ("motor", "bindery"):
+            (self.profile / f"cost_{name}.state").unlink()
+        state = self.profile / "cost_workshop.state"
+        frozen = state.read_bytes()
+        reply = self.chat(request, "Imagine: Predict cost for workshop | pack dry cut pack dry")
+        self.assertIn("Schedule cut pack pack dry dry. Estimated 245 minutes across 30 orders.", reply)
+        self.assertIn("Estimated cost 287 minutes.", reply)
+        self.assertEqual(state.read_bytes(), frozen)
+        self.assertIn("Unknown job", self.chat(request + " missing"))
+        self.assertIn("one to six", self.chat(request + " dry cut"))
+        self.assertIn("job timing table", self.chat("Schedule jobs motor | idle start"))
+
+    def test_counterexample_withdraws_schedule_without_erasing_parent(self):
+        jobs = self.tables / "workshop.jobs"
+        jobs.write_text(jobs.read_text().replace("231 dry pack cut pack", "999 dry pack cut pack"))
+        self.chat("Study costs for motor", "Study costs for bindery", "Study costs for workshop")
+        parent = self.profile / "cost_bindery.state"
+        before = parent.read_bytes()
+        self.assertIn("Estimated", self.chat("Schedule jobs workshop | pack dry"))
+        self.assertIn("withdrew", self.chat("Study costs for workshop"))
+        self.assertIn("first", self.chat("Schedule jobs workshop | pack dry"))
+        self.assertEqual(parent.read_bytes(), before)
+        self.assertIn("Estimated", self.chat("Schedule jobs bindery | cut pack"))
+
+    def test_disallows_stale_or_duplicate_job_tables_and_short_budget(self):
+        run = self.search("motor")
+        self.assertEqual(run, self.search("motor", "reference"))
+        self.assertIsNone(self.search("motor", cap=run["record"]["tried"] - 1)["record"]["tree"])
+        self.chat("Study costs for motor")
+        table = self.tables / "motor.meter"
+        table.write_text(table.read_text() + "\n")
+        self.assertIn("No supported", self.chat("Study costs for bindery"))
+        jobs = self.tables / "bindery.jobs"
+        jobs.write_text(jobs.read_text().replace("minutes cut dry pack", "minutes cut cut pack"))
+        self.assertIn("job timing table", self.chat("Schedule jobs bindery | cut pack"))
+
+    def test_delay_must_survive_shorter_challenge(self):
+        # Every four-step reading agrees with both a delayed charge and
+        # twice the earlier peak. Shorter traces disambiguate them.
+        prices = {"amber": 6, "blue": 28, "coral": 11}
+        (self.tables / "ambiguous.bench").write_text("reset a\na 0 amber a blue a coral a\n")
+        paths = [p for n in (1, 2, 3) for p in product(prices, repeat=n)]
+        paths += [s.split() for s in ("blue amber coral amber", "blue blue blue amber",
+                                      "blue coral blue blue", "coral amber coral blue",
+                                      "blue coral coral coral")]
+        rows = ["credits"]
+        for path in paths:
+            xs = [prices[x] for x in path]
+            y = sum(xs) + 2 * sum(max(xs[:i]) for i in range(1, len(xs)))
+            rows.append(f"{y} " + " ".join(path))
+        (self.tables / "ambiguous.meter").write_text("\n".join(rows) + "\n")
+        result = self.search("ambiguous")
+        self.assertIsNone(result["formula"])
+        self.assertIn(["amber amber amber", [18], 42], result["samples"])
+        self.chat("Study costs for cargo lift")
+        self.assertIn("two fresh challenges", self.chat("Study costs for ambiguous"))
+        self.assertIn("Estimated cost 42 credits.", self.chat(
+            "Imagine: Predict cost for ambiguous | amber amber amber"))
 
     def test_refuses_bad_requests_before_experimenting(self):
         invalid = [self.goal.replace("joules","credits"),self.goal.replace("2 steps","6 steps"),

@@ -5,6 +5,7 @@
 [Simulation](#simulating-changes-and-testing-explanations) ·
 [Action costs](#choosing-actions-by-estimated-cost) ·
 [Cost research](#learning-costs-from-action-history) ·
+[Scheduling](#scheduling-jobs-with-learned-memory) ·
 [Reasoning](#reasoning-about-events-in-conversation) ·
 [Commands](#other-capabilities-in-chat) ·
 [Prediction](#evolving-the-prediction-unit)
@@ -404,6 +405,53 @@ lowercase alphabetic controls and up to 64 distinct sequences. Pi needs
 at least five longer sequences, including two fresh challenges. A study
 can take up to 12 readings and test up to 8,192 expressions. The separate
 planner limit of 32 new device outcomes per turn still applies.
+
+## Scheduling jobs with learned memory
+
+Run `./pi < examples/schedule-jobs.in` in a fresh checkout. To repeat
+the steps yourself, enter these requests in chat.
+
+```text
+Study costs for motor
+Study costs for bindery
+Study costs for workshop
+Schedule jobs workshop | pack dry cut pack dry
+Predict cost for workshop | pack dry cut pack dry
+Why?
+```
+
+The motor draws extra energy when its reading changes. After learning
+that comparison, Pi can search for a second effect in a bindery. It
+learns that the duration also depends on the job two places back. In
+the workshop, Pi can add a third effect for a repeated reading two
+places back. Each study fits its own coefficients from the local data.
+The motor's 17 joules never become 17 minutes.
+
+| Workshop order | Estimated minutes |
+| --- | ---: |
+| Requested order, pack dry cut pack dry | 287 |
+| Best of 30 distinct orders, cut pack pack dry dry | 245 |
+
+`Schedule jobs` keeps the requested number of each job. It compares
+every distinct order of one to six jobs, breaking ties in table order.
+It uses a verified program without taking measurements. If the program
+is missing, out of date or unable to price any order, Pi declines the
+comparison. The result minimizes predicted duration on a single serial
+queue. It does not account for deadlines, precedence or parallel workers.
+
+For a custom table, put a file like [bindery.jobs](../examples/native/benches/bindery.jobs)
+in `examples/native/benches/`. Use a lowercase alphabetic basename up
+to 48 letters long with no matching bench. The first line supplies a
+unit (seconds, minutes or hours) followed by two to six distinct job
+names. Subsequent lines follow the meter format above. Include short
+and long traces, changes and repetitions.
+
+In the learned expression, `past(k)` reads the isolated duration k jobs
+back. `change(k)` and `repeat(k)` return one for different and equal
+readings respectively. Each returns zero for missing history. Jobs
+with identical isolated durations are indistinguishable to these tests.
+A subsequent `Study costs for workshop` can withdraw an earlier rule on
+conflicting evidence. Earlier lessons remain available.
 
 ## Reasoning about events in conversation
 

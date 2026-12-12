@@ -5,13 +5,29 @@ import "costprograms.pi"
 # with ordinary Pi measurements and bind prior results to both source files.
 skill meter_open(subject) -> Any {
   let bench = chat_bench(subject)
-  if bench == null or len(bench[3]) < 2 or len(bench[3]) > 6 { return null }
-  let name = slice(bench[9]["id"],6,len(bench[9]["id"]))
-  let path = "examples/native/benches/" ++ name ++ ".meter"
+  let name = join(split(lower(subject)),"-")
+  let jobs = bench == null
+  if jobs and (len(name) > 48 or not hm_word(name)) { return null }
+  let path = "examples/native/benches/" ++ name ++ if jobs { ".jobs" } else { ".meter" }
   let raw = read_file(path)
   if raw == null or len(raw) > 32768 { return null }
   let lines = split(trim(raw),"\n")
-  let unit = qty_unit(split(lines[0]))
+  let header = split(lines[0])
+  let unit = qty_unit(header)
+  let events = []
+  let source = ""
+  if jobs {
+    if len(header) < 3 or not contains(["minutes","seconds","hours"],header[0]) { return null }
+    let unit = header[0]
+    for word in slice(header,1,len(header)) {
+      if not hm_word(word) or contains(events,word) { return null }
+      let events = append(events,word)
+    }
+  } else {
+    let events = bench[3]
+    let source = bench[6]
+  }
+  if len(events) < 2 or len(events) > 6 { return null }
   if unit == null or len(lines) > 65 { return null }
   let data = {}
   for line in slice(lines,1,len(lines)) {
@@ -19,15 +35,15 @@ skill meter_open(subject) -> Any {
     if len(words) < 2 or len(words) > 7 { return null }
     let y = hm_number(words[0])
     if y == null or y < 0 or y > 6000000 { return null }
-    let events = slice(words,1,len(words))
-    for e in events { if not hm_word(e) or not contains(bench[3],e) { return null } }
-    let key = join(events," ")
+    let trace = slice(words,1,len(words))
+    for e in trace { if not hm_word(e) or not contains(events,e) { return null } }
+    let key = join(trace," ")
     if data[key] != null { return null }
     let data = put(data,key,y)
   }
-  for e in bench[3] { if data[e] == null or data[e] > 1000000 { return null } }
-  let stamp = rt_sw_sha256_hex(raw ++ "\n[bench]\n" ++ bench[6])
-  return {"name":name,"unit":unit,"events":bench[3],"keys":sort(keys(data)),"stamp":stamp,
+  for e in events { if data[e] == null or data[e] > 1000000 { return null } }
+  let stamp = rt_sw_sha256_hex(raw ++ "\n[bench]\n" ++ source)
+  return {"name":name,"unit":unit,"events":events,"jobs":jobs,"keys":sort(keys(data)),"stamp":stamp,
           "file":chat_data("cost_" ++ name ++ ".state"),"source":path,"data":data,"read":instrument_measure}
 }
 
@@ -84,21 +100,28 @@ skill meter_verified(tool,record) -> Any {
 skill meter_atoms(tool) -> Any {
   let atoms = []
   let sources = []
+  let parents = []
   for file in sort(listdir("examples/native/benches")) {
-    if not ends(file,".meter") { continue }
-    let name = slice(file,0,len(file)-6)
+    if not ends(file,".meter") and not ends(file,".jobs") { continue }
+    let name = split(file,".")[0]
     if name == tool["name"] { continue }
     let other = meter_open(name)
-    if other == null { continue }
+    if other == null or other["source"] != "examples/native/benches/" ++ file { continue }
     let record = meter_load(other)
     if not meter_verified(other,record) { continue }
     let t = record["tree"]
     if cost_size(t,false) < 2 or cost_size(t,false) > 16 or contains(atoms,t) { continue }
-    let atoms = append(atoms,t)
+    if t[0] == "memory" {
+      if contains(parents,t) or len(parents) >= 3 { continue }
+      let parents = append(parents,t)
+    } else {
+      if len(atoms) >= 3 { continue }
+      let atoms = append(atoms,t)
+    }
     let sources = append(sources,name)
-    if len(atoms) == 3 { break }
+    if len(sources) == 6 { break }
   }
-  return [atoms,sources]
+  return [atoms,sources,parents]
 }
 
 # Minimize the largest surviving group. With no disagreement, challenge
@@ -108,7 +131,15 @@ skill meter_choose(space,settings,observed,fits) -> Any {
   let best = null
   let score = null
   let covered = {}
+  # Long traces can confound a delayed effect with an immediate one.
+  # Test the boundary just before the longest proposed lag can fire.
+  let boundary = 0
+  if len(fits) == 1 and fits[0][0][0] == "memory" {
+    let boundary = 2
+    for f in fits[0][0][1] { let boundary = max(boundary,f[1]) }
+  }
   for key in keys(observed) {
+    if len(split(key)) == boundary { let boundary = 0 }
     let p = space["at"][key]
     while p != 0 and covered[p] == null {
       let covered = put(covered,p,true)
@@ -133,6 +164,7 @@ skill meter_choose(space,settings,observed,fits) -> Any {
     }
     let split = len(fits)-width
     let gain = 100*split+10*novelty+len(space["nodes"][i][2])
+    if len(space["nodes"][i][2])+1 == boundary { gain += 100 }
     if best == null or gain > score {
       let best = [key,sort(keys(groups)),split]
       let score = gain
@@ -161,11 +193,51 @@ skill meter_trial(tool,record,budget,limit,fast,memory,imports) -> Any {
   let space = cost_space(tool["keys"],seen)
   let fits = []
   let transferred = false
+  let parents = if len(imports) > 2 { imports[2] } else { [] }
+  let attempted = false
+  let shortcut = false
+  let required = 3
   while len(samples) < budget {
     if len(fits) == 0 {
+      # Prefer a learned search when there are enough equations to fit
+      # its longest child. A failed shortcut resumes ordinary enumeration.
+      if memory and not attempted and len(parents) > 0 and len(keys(seen)) > len(tool["events"]) {
+        if len(keys(seen)) < len(tool["events"])+required {
+          let probe = meter_choose(space,tool["keys"],seen,[])
+          if probe == null { break }
+          let y = instrument_call(tool,probe[0])
+          let seen = put(seen,probe[0],y)
+          let samples = append(samples,[probe[0],[],y])
+          let log = append(log,"Probed " ++ probe[0] ++ " for memory, measured " ++ str(y) ++ ".")
+          continue
+        }
+        let shortcut = true
+      }
       let m = mark()
-      let next = release(m,cost_level(search,space,seen,limit,fast,memory))
+      let next = if shortcut { null } else { release(m,cost_level(search,space,seen,limit,fast,memory)) }
       if next == null {
+        if memory and not attempted {
+          let attempted = true
+          let temp = mark()
+          let adaptive = release(temp,lag_candidates(space,seen,parents,limit-search["tried"]))
+          let search = put(search,"tried",search["tried"]+adaptive[0])
+          let fits = adaptive[1]
+          let search = put(search,"kept",search["kept"]+len(fits))
+          if shortcut {
+            let sources = imports[1]
+            let log = append(log,"Reusing memory strategies from " ++ join(sources,", ") ++ ".")
+            let shortcut = false
+          }
+          if len(fits) > 0 { continue }
+          if len(parents) > 0 {
+            # A dependent sample may not determine all coefficients.
+            if len(keys(seen)) < len(tool["events"])+5 and len(samples)+3 <= budget {
+              let required = len(keys(seen))-len(tool["events"])+1
+              let attempted = false
+            }
+            continue
+          }
+        }
         if not transferred and len(imports[0]) > 0 {
           let transferred = true
           let sources = imports[1]
@@ -201,6 +273,12 @@ skill meter_trial(tool,record,budget,limit,fast,memory,imports) -> Any {
     for fit in fits {
       if fit[1][space["at"][key]] == y { let retained = append(retained,fit) }
     }
+    # A rejected prediction may supply the missing independent equation
+    # for another strategy. Refit against all observations before fallback.
+    if len(retained) == 0 and fits[0][0][0] == "memory" and len(parents) > 0 {
+      let attempted = false
+      let log = append(log,"Refitting memory strategies with the counterexample.")
+    }
     let fits = retained
     if len(fits) == 0 {
       let log = append(log,"Counterexample. Expanding the program search.")
@@ -229,6 +307,9 @@ skill meter_explain(tool,record) -> Any {
     ++ join(parts,", ") ++ ").","For each control add " ++ cost_formula(record["tree"]) ++ ".",
     "Checked " ++ str(len(keys(record["observed"]))) ++ " readings. Reserved " ++ join(record["checks"]," and ") ++ ".",
     "Tried " ++ str(record["tried"]) ++ " expressions, retaining " ++ str(record["kept"]) ++ " distinct behaviors."]
+  if record["tree"][0] == "memory" {
+    let lines = append(lines,"past(k) reads k steps back. change(k) and repeat(k) compare readings. Missing history contributes zero.")
+  }
   if contains(cost_formula(record["tree"]),"fold(") {
     let lines = append(lines,"Each fold starts at zero. Its state is acc and it reads the earlier controls in order.")
   }
@@ -283,10 +364,10 @@ skill meter_research(automatic) -> Any {
   let best = null
   let priority = null
   for file in sort(files) {
-    if not ends(file,".meter") { continue }
-    let name = slice(file,0,len(file)-6)
+    if not ends(file,".meter") and not ends(file,".jobs") { continue }
+    let name = split(file,".")[0]
     let tool = meter_open(name)
-    if tool == null { continue }
+    if tool == null or tool["source"] != "examples/native/benches/" ++ file { continue }
     let record = meter_load(tool)
     if record == null or (automatic and record["round"] == 0) { continue }
     let n = len(keys(record["observed"]))
@@ -295,9 +376,9 @@ skill meter_research(automatic) -> Any {
       # A stalled search becomes useful again when another instrument has
       # supplied an executable ingredient the first search lacked.
       let imports = meter_atoms(tool)
-      if len(imports[0]) == 0 or record["sources"] == imports[1] { continue }
+      if len(imports[1]) == 0 or record["sources"] == imports[1] { continue }
     }
-    let rank = n + if record["tree"] == null { 0 } else { 100 }
+    let rank = if n == 0 { 65 } else { n + if record["tree"] == null { 0 } else { 100 } }
     if priority == null or rank < priority {
       let best = [tool,record]
       let priority = rank
@@ -338,6 +419,9 @@ skill meter_use(tool,imagine) -> Any {
 skill meter_turn(st,text) -> Any {
   let imagine = slice(text,0,9) == "imagine: "
   if imagine { let text = slice(text,9,len(text)) }
+  if slice(text,0,14) == "schedule jobs " {
+    return [meter_schedule(slice(text,14,len(text))),put(st,"number_reason",null),false]
+  }
   let study = slice(text,0,16) == "study costs for "
   let ask = slice(text,0,17) == "predict cost for "
   if not ask and (imagine or (not study and text != "research costs")) { return null }
@@ -371,4 +455,41 @@ skill meter_turn(st,text) -> Any {
   let reason = meter_explain(tool,record) ++ "\n" ++ join(y[1]," + ") ++ " = " ++ str(y[0]) ++ " " ++ tool["unit"] ++ "."
   let reply = "Estimated cost " ++ str(y[0]) ++ " " ++ tool["unit"] ++ "."
   return [join(append(result[1],reply),"\n"),put(st,"number_reason",reason),false]
+}
+
+# Evaluate each distinct permutation of the requested multiset. Reject
+# partial comparisons, including any order the verified model cannot price.
+skill meter_schedule(request) -> Any {
+  let parts = split(request,"|")
+  if len(parts) != 2 { return "Use Schedule jobs NAME | JOBS." }
+  let tool = meter_open(trim(parts[0]))
+  if tool == null or not tool["jobs"] { return "I need a job timing table." }
+  let jobs = split(parts[1])
+  if len(jobs) < 1 or len(jobs) > 6 { return "Give one to six jobs." }
+  let counts = {}
+  for job in jobs {
+    if not contains(tool["events"],job) { return "Unknown job " ++ job ++ "." }
+    let counts = put(counts,job,get(counts,job,0)+1)
+  }
+  let record = meter_load(tool)
+  if not meter_verified(tool,record) { return "Study costs for " ++ tool["name"] ++ " first." }
+  let paths = [["",counts]]
+  for depth in range(0,len(jobs)) {
+    let next = []
+    for pair in paths {
+      for job in tool["events"] {
+        let left = get(pair[1],job,0)
+        if left > 0 { let next = append(next,[trim(pair[0] ++ " " ++ job),put(pair[1],job,left-1)]) }
+      }
+    }
+    let paths = next
+  }
+  let best = null
+  for pair in paths {
+    let m = mark()
+    let y = release(m,meter_predict(record,pair[0])[0])
+    if y == null { return "Cannot compare every job order." }
+    if best == null or y < best[0] { let best = [y,pair[0]] }
+  }
+  return "Schedule " ++ best[1] ++ ". Estimated " ++ str(best[0]) ++ " " ++ tool["unit"] ++ " across " ++ str(len(paths)) ++ " orders."
 }

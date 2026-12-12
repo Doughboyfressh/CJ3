@@ -1,3 +1,4 @@
+import "lagsearch.pi"
 # Learn a program for the extra charge of a control, given its isolated
 # reading and the complete history of earlier controls. A scan invents a
 # state variable by folding a generated update over that history from zero.
@@ -19,6 +20,7 @@ skill cost_apply(op,a,b) -> Any {
 skill cost_size(t,body) -> Any {
   if t == "x" or t == "one" or (body and t == "s") { return 0 }
   if typeof(t) != "list" { return null }
+  if len(t) == 2 and t[0] == "memory" and not body and lag_valid(t) { return 4*len(t[1]) }
   if len(t) == 2 and t[0] == "scan" and not body {
     let n = cost_size(t[1],true)
     return if n == null { null } else { 1+2*n }
@@ -34,6 +36,7 @@ skill cost_eval(t,prefix,x,s) -> Any {
   if t == "x" { return x }
   if t == "one" { return 1 }
   if t == "s" { return s }
+  if t[0] == "memory" { return lag_charge(t[1],prefix,x) }
   if t[0] == "scan" {
     let state = 0
     for item in prefix {
@@ -51,6 +54,7 @@ skill cost_mind(t,body) -> Any {
   if t == "x" { return if body { V("e") } else { O("head",[V("x")]) } }
   if t == "s" { return ["p",0] }
   if t == "one" { return Q(1) }
+  if t[0] == "memory" { return lag_code(t[1]) }
   if t[0] == "scan" { return O("fold",[cost_mind(t[1],true),Q(0),O("tail",[V("x")])]) }
   return O(t[0],[cost_mind(t[1],body),cost_mind(t[2],body)])
 }
@@ -58,6 +62,7 @@ skill cost_mind(t,body) -> Any {
 skill cost_formula(t) -> Any {
   if t == "x" { return "reading" }
   if t == "one" { return "1" }
+  if t[0] == "memory" { return lag_formula(t[1]) }
   if t[0] == "scan" { return show(cost_mind(t,false)) }
   let a = cost_formula(t[1])
   let b = cost_formula(t[2])

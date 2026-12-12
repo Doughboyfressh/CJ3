@@ -56,6 +56,150 @@ class LearningProcedures(unittest.TestCase):
             self.assertEqual(self.state()["solver"]["generation"],2+i)
         return self.state()["solver"]
 
+    def layered_generation(self,n=5):
+        self.paired_generation()
+        tasks=[("tally",lambda a,b:17*a-11*b),
+               ("charge",lambda a,b:7*a-13*b+29),
+               ("grade",lambda a,b:8*a*a-5*a*b+11*b+17)]
+        journal=self.profile/"demonstrations.txt"
+        for generation,(verb,fn) in enumerate(tasks[:n-2],3):
+            pattern=verb+" {a} beams with {b} struts"
+            points=POINTS+([(3,7)] if generation==5 else [])
+            self.teach(pattern,fn,points)
+            before=journal.read_bytes()
+            goal=pattern.format(a=5,b=4)
+            if generation>3:
+                # The read-only preview cannot promote a new solver.
+                snapshot=self.state()
+                self.assertIn("No verified program",self.chat("Compare models: "+goal))
+                self.assertEqual(self.state(),snapshot)
+            self.assertEqual(self.chat(goal),str(fn(5,4))+"\n")
+            self.assertEqual(before,journal.read_bytes())
+            self.assertEqual(self.state()["solver"]["generation"],generation)
+        return self.state()["solver"]
+
+    def test_recursive_promotions_reproduce_from_prior_lessons(self):
+        s=self.layered_generation()
+        self.assertEqual(len(s["layers"]),2)
+        for depth,verb in enumerate(["tally","charge"],1):
+            h=s["history"][depth+2]
+            before,after=h["before"],h["after"]
+            self.assertEqual(h["added"],"layer")
+            self.assertEqual(h["body"],s["layers"][depth-1])
+            self.assertEqual(h["layers"] or [],s["layers"][:depth-1])
+            self.assertEqual(after["teacher"],verb+" @a beams with @b struts")
+            self.assertIn(after["teacher"],h["library"])
+            self.assertEqual(after["synthesis"],24*(depth+2))
+            self.assertEqual(before["trial"],after["trial"])
+            self.assertEqual(sum(before["solved"]),7+2*depth)
+            self.assertEqual(sum(after["solved"]),9+2*depth)
+            self.assertGreater(sum(after["solved"])*before["effort"],
+                               sum(before["solved"])*after["effort"])
+            for old,new,ok in zip(before["costs"],after["costs"],before["solved"]):
+                self.assertLessEqual(new,8192)
+                if ok:
+                    self.assertLessEqual(new,old)
+        self.assertIn("4-row solver calls the 3-row solver",self.chat("Search procedures"))
+        self.assertIn("Learned from charge",self.chat("What did you learn?"))
+        for limit in [95,71]:
+            check=subprocess.run([CHECK,"layers"],cwd=self.root,capture_output=True,
+                                 text=True,check=True,timeout=45)
+            result=json.loads(check.stdout)
+            self.assertTrue(result["reproduced"])
+            self.assertEqual(result["truncated"],[None,limit])
+            self.assertEqual(result["complete"],1)
+            self.assertEqual(result["limited"],[[],8192,"budget exhausted"])
+            self.assertEqual(result["large"],27)
+            for key in ["over","singular","fraction"]:
+                self.assertIsNone(result[key])
+            self.chat("Rollback search")
+
+    def test_frozen_layers_transfer_and_restore_each_parent(self):
+        s=self.layered_generation()
+        tasks=[("fee",3,lambda a,b:31*a-7*b*b+9),
+               ("carry",4,lambda a,b:3*b**3+17*a-23*a*b+5),
+               ("transfer",4,lambda a,b:13*a**3-9*b*b+23*b+57)]
+        for name,width,fn in tasks:
+            pattern=name+" {a} beams with {b} struts"
+            self.teach(pattern,fn,POINTS+([(3,7)] if width==4 else []))
+            self.assertEqual(self.chat(pattern.format(a=11,b=7)),str(fn(11,7))+"\n")
+            prompt=pattern.format(a=9,b=6)
+            response=self.chat(prompt,"Why?")
+            self.assertTrue(response.startswith(str(fn(9,6))+"\n"),response)
+            self.assertIn(f"generated {width}-row procedure",response)
+            entry=self.state()["library"][pattern.format(a="@a",b="@b")]
+            self.assertLessEqual(entry["effort"],8192)
+            self.assertEqual(len(entry["fit"]),width)
+            for row in entry["fit"]:
+                self.assertIn(row,entry["examples"][:-2])
+            self.assertEqual(self.state()["solver"]["layers"],s["layers"])
+            self.assertIn(f"Simulated prediction: {fn(10,6)}.",
+                          self.chat("Imagine: "+prompt+" | set @a = 10"))
+        journal=self.profile/"demonstrations.txt"
+        evidence=journal.read_bytes()
+        self.assertIn("generation 4",self.chat("Rollback search"))
+        self.assertEqual(self.state()["solver"]["layers"],s["layers"][:1])
+        self.assertEqual(self.state()["library"],s["history"][-1]["library"])
+        self.assertEqual(self.chat("charge 11 beams with 7 struts"),"15\n")
+        self.assertIn("No verified program",self.chat("grade 11 beams with 7 struts"))
+        self.assertIn("generation 3",self.chat("Rollback search"))
+        self.assertFalse(self.state()["solver"].get("layers"))
+        self.assertIn("No verified program",self.chat("charge 11 beams with 7 struts"))
+        self.assertEqual(self.chat("tally 11 beams with 7 struts"),"110\n")
+        self.assertEqual(journal.read_bytes(),evidence)
+
+    def test_upgrade_requires_a_live_parent_fit_and_a_solvable_gap(self):
+        self.paired_generation()
+        self.teach("charge {a} beams with {b} struts",lambda a,b:7*a-13*b+29)
+        goal="charge 11 beams with 7 struts"
+        self.assertIn("No verified program",self.chat(goal))
+        self.teach("tally {a} beams with {b} struts",lambda a,b:17*a-11*b)
+        self.assertEqual(self.chat("tally 5 beams with 4 struts"),"41\n")
+        # An unknown fourth coefficient cannot skip past the third.
+        self.teach("grade {a} beams with {b} struts",lambda a,b:8*a*a-5*a*b+11*b+17,
+                   POINTS+[(3,7)])
+        self.assertIn("No verified program",self.chat("grade 11 beams with 7 struts"))
+        self.assertEqual(self.state()["solver"]["generation"],3)
+        self.chat("Example: tally 2 beams with 3 struts => 999")
+        self.assertIn("No verified program",self.chat(goal))
+        self.assertEqual(self.state()["solver"]["generation"],3)
+        self.teach("alternate {a} beams with {b} struts",lambda a,b:11*a*b+7*a*a)
+        self.assertEqual(self.chat("alternate 5 beams with 4 struts"),"395\n")
+        self.assertEqual(self.chat(goal),"15\n")
+        s=self.state()["solver"]
+        self.assertEqual(s["generation"],4)
+        self.assertIn("alternate",s["history"][-1]["after"]["teacher"])
+        self.assertEqual(s["layers"][0][1],1)
+
+    def test_recursive_fit_never_borrows_rank_or_rounds(self):
+        self.layered_generation()
+        fn=lambda a,b:11*a+7*b+41
+        self.teach("short {a} beams with {b} struts",fn,
+                   [(0,0),(1,1),(2,2),(3,3),(2,5),(4,3)])
+        self.teach("half {a} beams with {b} struts",lambda a,b:a//2+17*b+91,
+                   [(2,3),(6,1),(4,2),(10,3),(6,4),(8,2)])
+        self.teach("huge {a} beams with {b} struts",lambda a,b:1000001*a+5*b+7)
+        for name in ["short","half","huge"]:
+            self.assertIn("No verified program",self.chat(name+" 5 beams with 4 struts"))
+        self.teach("late {a} beams with {b} struts",fn,
+                   [(0,0),(1,1),(2,2),(3,1),(4,5),(2,4)])
+        self.assertEqual(self.chat("late 11 beams with 7 struts"),"211\n")
+        self.chat("Example: late 11 beams with 7 struts => 999")
+        self.assertIn("need a verified",self.chat("Imagine: late 11 beams with 7 struts"))
+
+    def test_malformed_or_disconnected_layers_fail_closed(self):
+        self.layered_generation(4)
+        state=self.state()
+        self.teach("fee {a} beams with {b} struts",lambda a,b:31*a-7*b*b+9)
+        for links in [[[[0,0,1,2],1]],[[[0,1,2,3],3]],[[[0,3,2,1],0]],
+                      [[[0,1,2,3],1]]*3,"invalid"]:
+            state["solver"]["layers"]=links
+            with (self.profile/"cognition.txt").open("a",newline="\n") as f:
+                f.write("\n"+json.dumps(state)+"|end\n")
+            self.assertIn("connections failed verification",self.chat("Search procedures"))
+            self.assertIn("No verified program",self.chat("fee 5 beams with 4 struts"))
+            self.assertEqual(self.chat("tally 11 beams with 7 struts"),"110\n")
+
     def test_two_row_synthesis_promotion_cost_and_budget_cutoffs(self):
         s=self.paired_generation()
         h=s["history"][-1]

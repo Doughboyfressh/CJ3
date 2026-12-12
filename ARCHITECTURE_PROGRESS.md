@@ -901,7 +901,7 @@ x, Pi constructs F + (F − x). This doubles the contribution of the
 remembered peak. The [checkpoint test](tools/test_profile_checkpoint.py)
 shows how a night can reopen that problem and how rollback undoes it.
 
-### Independent cost benchmark
+### Independent cost benchmark before adaptive memory
 
 [Run the evaluator](tools/benchmark_costs.py) from the checkout with
 a locally built compiler. Omit the seed to generate a new run.
@@ -942,6 +942,79 @@ process times were 255.58 ms optimized and 446.66 ms reference. The median
 of the 40 individual speed ratios was 1.65×. Timing includes process startup
 and verification, alternates execution order and excludes the separate
 transfer arm. Results depend on the host.
+
+### Adaptive memory and scheduling
+
+[Memory search](src/pi/lagsearch.pi) starts with 15 one-term plans.
+At each distance from one to five, try the prior reading, an equality
+indicator and a difference indicator. Subtract the sum of isolated
+readings from each observed total and fit the residuals by exact integer
+elimination. Require full rank, nonzero integral weights, agreement on
+every observed total and nonnegative step charges within the meter limit.
+Three-term pivot rows are limited to magnitudes of 10,000 before elimination.
+A fitted program compiles to existing Mind operations for verification.
+
+The initial fallback runs when ordinary enumeration cannot complete
+another tier. A verified memory program changes the next search.
+After the isolated readings fail to explain a sequence, Pi tries the
+previous feature combinations and generates children by adding one
+new term. It discards the old weights and fits all coefficients again.
+Up to three memory programs and three ordinary programs can contribute.
+Each attempted feature combination counts against the 8,192-expression
+budget, including retries. Each study still gets at most 12 measurements.
+These bounds count proposals and readings, not machine instructions.
+
+When possible, a proposed memory rule faces a short trace just before
+the longest delay can contribute. A counterexample can resolve a formerly
+underdetermined system. Pi refits on the expanded evidence and falls back
+to ordinary enumeration when the shortcut fails. Two fresh checks are
+required before a rule can guide a schedule or teach another search.
+Withdrawal removes it from future searches. Already verified descendants
+have their own measurements and remain independent of the teacher.
+
+[Run the example](docs/chat.md#scheduling-jobs-with-learned-memory) to
+see energy measurements inform a search for job durations. On the bundled
+workshop, the target study tried 44 candidates with the two earlier
+lessons. For five local Linux process runs per condition, the median
+workshop study took 16.3 ms with 11,520 KiB peak resident memory after
+the lessons. Starting fresh, the unsuccessful search took 515.3 ms
+and 101,240 KiB. These medians exclude learning the earlier tasks and
+include startup. The two searches had different outcomes.
+
+Reproduce the evaluations using the binaries built above.
+
+```sh
+python3 tools/benchmark_costs.py out/chat out/procedurecheck --seed 4253098879
+python3 tools/benchmark_costs.py out/chat out/procedurecheck --seed 985073116
+python3 tools/benchmark_schedules.py out/chat --seed 1788326900
+python3 tools/benchmark_schedules.py out/chat --novel --seed 994767131
+```
+
+The original cost batches are regression tests. The first exposed an
+incorrect delay rule that matched five long sequences. A shorter probe
+rejected it. On the two original batches combined, starting fresh produced
+720 correct predictions and 80 abstentions. With the prior lift lesson,
+all 800 were correct, up from 640. Neither final run had an incorrect
+prediction. These results describe the two known seeds.
+
+The [schedule evaluator](tools/benchmark_schedules.py)
+generates measurements for sequences of up to four jobs and freezes each
+target before drawing five-job requests. Python prices every permutation
+independently. The second batch changes the delay from two to three and
+the repetition distance from two to one.
+
+| Target across both schedule batches | Prior studies | Correct durations | Optimal orders | Declined |
+| --- | --- | ---: | ---: | ---: |
+| Bindery | None | 0 | 0 | 80 |
+| Bindery | Motor | 80 | 80 | 0 |
+| Workshop | None | 0 | 0 | 80 |
+| Workshop | Motor | 0 | 0 | 80 |
+| Workshop | Motor and bindery | 80 | 80 | 0 |
+
+The synthetic tasks share a sequence model. Transfer here means extending
+a successful feature set and choosing when to search it. The feature
+operators, elimination algorithm and admission policy remain fixed.
+There is no unrestricted self-modification or third-party certification.
 
 ## Verified memory across restart
 
@@ -1000,7 +1073,7 @@ verified-memory tests and the newly added nightly driver-rebuild check.
    and task families and equal measured instruction or time budgets.
 2. Evaluate further generations on independent domains and extend rollback
    across all affected host and Softwell state.
-3. Learn from delayed and switching effects and distinguish controls with identical isolated readings.
+3. Distinguish controls with equal readings and test transfer beyond serial sequence problems.
 4. Test larger circuits and reuse between units. Measure task completion and
    the cost of asking extra questions on independent conversations.
 5. Extend coordinated profile recovery to future architecture changes whose

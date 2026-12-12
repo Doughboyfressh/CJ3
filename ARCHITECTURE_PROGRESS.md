@@ -28,7 +28,7 @@ candidates must pass the new task's evidence and independent verifier.
 | 5. Internal universe | Pi can compare several decisions under a shared budget, adapt later choices to observed results and replan after a real example. Chat also simulates changes to inputs and intermediate results. | A two-input rule, one integer state, up to six steps and 8,192 simulated model steps. Results depend on the available models and the assumed feedback from one step to the next. |
 | 6. Algorithm invention | Pi can synthesize an inverse, a two-row coefficient solver and a decision program that separates two competing rates from unlabeled outcomes. Each new procedure must pass independent checks and preserve earlier successes. | The grammar, search strategy and selection tasks are supplied. The two rates share a pair of features and always return the lower or always the higher value. |
 | 7. Recursive self-improvement | A solver can add a feature to its inputs or learn how to pass part of a problem to its predecessor. A verified three-rate lesson can teach the next solver to recover four competing rates. Each promotion must preserve earlier successes and improve coverage per candidate. | Each family can add two levels. The search grammar, admission rules and evaluator remain fixed. |
-| 8. Unified cognition | Chat, inventory and action planning share verified programs. Pi can price control sequences with a rule learned on another device, verify the effect and resume after restart. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
+| 8. Unified cognition | Chat, inventory and action planning share verified programs. Pi can learn history-dependent charges, transfer a program to another device, check the effect and resume after restart. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
 
 These are bounded engineering mechanisms. The eight research goals are not
 marked complete. General or superhuman intelligence is not established.
@@ -857,8 +857,91 @@ the plan with eight more.
 
 The measurements establish the effect of each tested sequence in the
 simulator. Cost optimality is conditional on the assigned rule, fixed
-control settings, additivity and search horizon. Learning a control's
-resource use from observed changes in the device remains open.
+control settings, additivity and search horizon. With the sequence
+meter below, the estimated charge can also depend on past controls.
+
+## Learning a representation of action history
+
+The [sequence meter](docs/chat.md#learning-costs-from-action-history)
+reports one total for a control sequence from reset. The [experiment
+driver](src/pi/costresearch.pi) measures each control alone. The
+[program generator](src/pi/costprograms.pi) then tries to predict
+whole totals by adding a generated charge at each step. A charge can
+depend on the current isolated reading and the history of earlier ones.
+
+Pi builds arithmetic expressions from the reading, one, addition,
+subtraction, multiplication, minimum and maximum. It can also generate
+a fold over earlier readings. The fold starts at zero. Its update is
+another generated expression that can use the previous state. For the
+cargo lift, the update keeps the larger of the state and the earlier
+reading. Other devices need a sum, a count or the last reading. The
+meter supplies none of those features.
+
+Search proceeds by expression cost. An arithmetic operation costs one,
+a fold costs one and each operation repeated inside a fold costs two.
+Pi compares complete groups of equal cost within 8,192 proposals.
+For each control prefix it caches the child expressions' values.
+Expressions with identical vectors on all available prefixes share one
+representative. This is a finite comparison. They can disagree elsewhere.
+
+After each measurement Pi keeps the simplest surviving programs.
+When several remain, it picks the next input that minimizes the largest
+group that could survive. Ties favor new prefixes. After three readings
+of longer sequences, a sole survivor must predict two more unused
+readings. Pi reconstructs every observed total and checks the generated
+steps with Mind and its separate Pi interpreter. A later counterexample
+withdraws the program and restarts search with the new evidence.
+
+A stalled search can use up to three verified programs from other
+devices as additional atoms within the remaining budget. A successful
+transfer stores the expanded expression, limited to a cost of 24.
+It must pass the target device's own checks. The pump example initially
+exhausts the search budget. With the lift program F and isolated reading
+x, Pi constructs F + (F − x). This doubles the contribution of the
+remembered peak. The [checkpoint test](tools/test_profile_checkpoint.py)
+shows how a night can reopen that problem and how rollback undoes it.
+
+### Independent cost benchmark
+
+[Run the evaluator](tools/benchmark_costs.py) from the checkout with
+a locally built compiler. Omit the seed to generate a new run.
+
+```sh
+out/pic examples/native/chat.pi out/chat
+out/pic examples/native/procedurecheck.pi out/procedurecheck
+python3 tools/benchmark_costs.py out/chat out/procedurecheck --rounds 4 --seed 4253098879
+```
+
+The Python evaluator implements ten billing rules independently. It
+generates four devices per rule, with randomized isolated readings and
+44 available traces of lengths one to four. Each device gets a fresh
+profile in each arm. Only the transfer arm first studies the bundled lift.
+After both native learners exit, the evaluator freezes their records and
+generates ten hidden questions per device, five each of lengths five
+and six. It scores read-only predictions after restart and checks the
+records stayed byte-identical. The repository's locked test is separate.
+
+| Method | Correct | Incorrect | Declined | All ten correct |
+| --- | ---: | ---: | ---: | ---: |
+| Sum of isolated readings | 42 | 358 | 0 | 4/40 devices |
+| Generated programs from scratch | 280 | 0 | 120 | 28/40 devices |
+| Generated programs with the lift lesson | 320 | 0 | 80 | 32/40 devices |
+
+The first learned arm used 276 readings across 40 devices. Disabling
+history led to admission on just the four fixed-price devices. Transfer
+added all four devices charging twice the earlier peak. Both learned
+arms declined all switch-fee and two-step-delay questions. The supplied
+operators, reset convention and measured settings constrain what Pi can
+discover. The benchmark covers synthetic devices with known families.
+It does not establish general intelligence or correctness on new families.
+
+The optimized and reference searches produced identical programs, readings,
+predictions and decisions on all 40 paired replays. The reference recomputes
+each expression and rescans each prefix. On the local Linux run, median
+process times were 255.58 ms optimized and 446.66 ms reference. The median
+of the 40 individual speed ratios was 1.65×. Timing includes process startup
+and verification, alternates execution order and excludes the separate
+transfer arm. Results depend on the host.
 
 ## Verified memory across restart
 
@@ -917,7 +1000,7 @@ verified-memory tests and the newly added nightly driver-rebuild check.
    and task families and equal measured instruction or time budgets.
 2. Evaluate further generations on independent domains and extend rollback
    across all affected host and Softwell state.
-3. Learn how control costs vary with state and test transfer to devices with unfamiliar controls.
+3. Learn from delayed and switching effects and distinguish controls with identical isolated readings.
 4. Test larger circuits and reuse between units. Measure task completion and
    the cost of asking extra questions on independent conversations.
 5. Extend coordinated profile recovery to future architecture changes whose

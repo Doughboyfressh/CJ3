@@ -95,7 +95,22 @@ skill check_rate_link() -> Any {
     "limited":limited,"wrong":tier_check(wrong["orders"][depth-1])})
 }
 
+# Replay the actual acquisition policy with the same fresh evidence and
+# proposal budget. The reference evaluator recomputes each expression.
+skill check_costs() -> Any {
+  let tool = meter_open(arg(2))
+  let mode = arg(3)
+  let cap = hm_number(arg(4))
+  if tool == null or not contains(["fast","reference","stateless"],mode) { return "null" }
+  if cap == null or cap < 1 or cap > 8192 { return "null" }
+  let r = meter_trial(tool,meter_new(tool),12,cap,mode != "reference",mode != "stateless",[[],[]])
+  let record = r[0]
+  let formula = if record["tree"] == null { null } else { cost_formula(record["tree"]) }
+  return json_text({"record":record,"samples":r[2],"formula":formula})
+}
+
 skill main() -> Any {
+  if arg(1) == "costs" { return check_costs() }
   if arg(1) == "rate-link" { return check_rate_link() }
   if arg(1) == "rates" { return check_rates() }
   if arg(1) == "sequence" {

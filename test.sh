@@ -135,6 +135,7 @@ fi
   python3 tools/test_cognition.py "$profile/chat"
   out/t_g2 examples/native/procedurecheck.pi "$profile/procedurecheck" >/dev/null
   python3 tools/test_learning_procedures.py "$profile/chat" "$profile/procedurecheck"
+  python3 tools/test_cost_research.py "$profile/chat" "$profile/procedurecheck"
   out/t_g2 examples/native/discoverynight.pi "$profile/discoverynight" >/dev/null
   python3 tools/test_discovery_night.py "$profile/chat" "$profile/discoverynight"
   out/t_g2 examples/native/memorycheck.pi "$profile/memorycheck" >/dev/null

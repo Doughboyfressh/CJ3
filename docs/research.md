@@ -96,8 +96,12 @@ limits of this result.
 A [cross-domain planning experiment](../ARCHITECTURE_PROGRESS.md#from-a-learned-quantity-to-an-action-plan)
 uses a learned numeric rule to choose a sequence on a different
 simulator after restart. Pi checks the effect against device readings
-and can compare hypothetical costs using saved evidence. The user
-still supplies the mapping from controls to numeric inputs.
+and can compare hypothetical costs using saved evidence. Settings
+can come from the user. With a sequence meter, Pi can instead
+[learn costs from action history](chat.md#learning-costs-from-action-history).
+The [generated-device benchmark](../ARCHITECTURE_PROGRESS.md#independent-cost-benchmark)
+compares fresh profiles, transfer from an earlier problem and a baseline
+that sums isolated readings. This evaluation is separate from the locked test.
 
 `Sleep` now reloads verified episodes from the active profile. The Softwell
 driver uses the same restoration checks, retaining programs, attempt/success

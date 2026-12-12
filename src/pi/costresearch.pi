@@ -1,0 +1,374 @@
+import "costprograms.pi"
+
+# A resettable cost meter exposes the available control sequences. Only a
+# selected measurement enters the experiment. Share the instrument protocol
+# with ordinary Pi measurements and bind prior results to both source files.
+skill meter_open(subject) -> Any {
+  let bench = chat_bench(subject)
+  if bench == null or len(bench[3]) < 2 or len(bench[3]) > 6 { return null }
+  let name = slice(bench[9]["id"],6,len(bench[9]["id"]))
+  let path = "examples/native/benches/" ++ name ++ ".meter"
+  let raw = read_file(path)
+  if raw == null or len(raw) > 32768 { return null }
+  let lines = split(trim(raw),"\n")
+  let unit = qty_unit(split(lines[0]))
+  if unit == null or len(lines) > 65 { return null }
+  let data = {}
+  for line in slice(lines,1,len(lines)) {
+    let words = split(line)
+    if len(words) < 2 or len(words) > 7 { return null }
+    let y = hm_number(words[0])
+    if y == null or y < 0 or y > 6000000 { return null }
+    let events = slice(words,1,len(words))
+    for e in events { if not hm_word(e) or not contains(bench[3],e) { return null } }
+    let key = join(events," ")
+    if data[key] != null { return null }
+    let data = put(data,key,y)
+  }
+  for e in bench[3] { if data[e] == null or data[e] > 1000000 { return null } }
+  let stamp = rt_sw_sha256_hex(raw ++ "\n[bench]\n" ++ bench[6])
+  return {"name":name,"unit":unit,"events":bench[3],"keys":sort(keys(data)),"stamp":stamp,
+          "file":chat_data("cost_" ++ name ++ ".state"),"source":path,"data":data,"read":instrument_measure}
+}
+
+skill meter_new(tool) -> Any {
+  return {"stamp":tool["stamp"],"observed":{},"round":0,"tried":0,"kept":0,"checks":[]}
+}
+
+skill meter_load(tool) -> Any {
+  let text = read_file(tool["file"])
+  if text == null { return meter_new(tool) }
+  let lines = split(text,"\n")
+  if len(lines) != 3 or lines[0] != "pi-state-1" or str(rt_sw_sha256_words(lines[2])) != lines[1] { return null }
+  let record = checkpoint_parse(text)
+  if typeof(record) != "map" { return null }
+  if record["stamp"] != tool["stamp"] { return meter_new(tool) }
+  return record
+}
+
+# Reconstruct the native and interpreted program from syntax, never saved
+# callables or predictions. Every recorded total must be reproduced.
+skill meter_verified(tool,record) -> Any {
+  if record == null or record["stamp"] != tool["stamp"] or record["tree"] == null { return false }
+  let t = record["tree"]
+  let size = cost_size(t,false)
+  if size == null or size > 24 { return false }
+  let observed = record["observed"]
+  let checks = record["checks"]
+  if typeof(observed) != "map" or len(keys(observed)) < len(tool["events"])+5 { return false }
+  if typeof(checks) != "list" or len(checks) != 2 or checks[0] == checks[1] { return false }
+  for key in checks { if observed[key] == null or contains(tool["events"],key) { return false } }
+  for event in tool["events"] { if observed[event] == null { return false } }
+  let code = cost_mind(t,false)
+  let tests = []
+  for key in keys(observed) {
+    if not contains(tool["keys"],key) { return false }
+    let total = 0
+    let prefix = []
+    for event in split(key) {
+      let x = observed[event]
+      let input = [x] ++ prefix
+      let y = cost_eval(t,prefix,x,0)
+      if y == null or y < 0 or y != sev(code,null,input,null,[]) { return false }
+      total += y
+      let prefix = append(prefix,x)
+      if not contains(tests,[input,y]) { let tests = append(tests,[input,y]) }
+    }
+    if total != observed[key] { return false }
+  }
+  return verify(code,tests,[],prelude())
+}
+
+# Reuse a successful program as a new atom in the grammar.
+# The expanded tree still has to earn admission on the new device alone.
+skill meter_atoms(tool) -> Any {
+  let atoms = []
+  let sources = []
+  for file in sort(listdir("examples/native/benches")) {
+    if not ends(file,".meter") { continue }
+    let name = slice(file,0,len(file)-6)
+    if name == tool["name"] { continue }
+    let other = meter_open(name)
+    if other == null { continue }
+    let record = meter_load(other)
+    if not meter_verified(other,record) { continue }
+    let t = record["tree"]
+    if cost_size(t,false) < 2 or cost_size(t,false) > 16 or contains(atoms,t) { continue }
+    let atoms = append(atoms,t)
+    let sources = append(sources,name)
+    if len(atoms) == 3 { break }
+  }
+  return [atoms,sources]
+}
+
+# Minimize the largest surviving group. With no disagreement, challenge
+# a model on the trace adding the most unseen prefixes, then longer ones.
+# This function receives input settings and predictions, never the meter.
+skill meter_choose(space,settings,observed,fits) -> Any {
+  let best = null
+  let score = null
+  let covered = {}
+  for key in keys(observed) {
+    let p = space["at"][key]
+    while p != 0 and covered[p] == null {
+      let covered = put(covered,p,true)
+      let p = space["nodes"][p][0]
+    }
+  }
+  for key in settings {
+    if observed[key] != null { continue }
+    let i = space["at"][key]
+    let groups = {}
+    let width = 0
+    for f in fits {
+      let y = f[1][i]
+      let groups = put(groups,y,get(groups,y,0)+1)
+      let width = max(width,groups[y])
+    }
+    let novelty = 0
+    let p = i
+    while p != 0 and covered[p] == null {
+      novelty += 1
+      let p = space["nodes"][p][0]
+    }
+    let split = len(fits)-width
+    let gain = 100*split+10*novelty+len(space["nodes"][i][2])
+    if best == null or gain > score {
+      let best = [key,sort(keys(groups)),split]
+      let score = gain
+    }
+  }
+  return best
+}
+
+skill meter_trial(tool,record,budget,limit,fast,memory,imports) -> Any {
+  let seen = record["observed"]
+  let log = []
+  let samples = []
+  let checks = []
+  let status = "More readings needed."
+  let tree = null
+  let search = cost_begin()
+  let sources = []
+  for event in tool["events"] {
+    if seen[event] != null { continue }
+    if len(samples) >= budget { break }
+    let y = instrument_call(tool,event)
+    let seen = put(seen,event,y)
+    let samples = append(samples,[event,[],y])
+    let log = append(log,"Measured " ++ event ++ " alone at " ++ str(y) ++ " " ++ tool["unit"] ++ ".")
+  }
+  let space = cost_space(tool["keys"],seen)
+  let fits = []
+  let transferred = false
+  while len(samples) < budget {
+    if len(fits) == 0 {
+      let m = mark()
+      let next = release(m,cost_level(search,space,seen,limit,fast,memory))
+      if next == null {
+        if not transferred and len(imports[0]) > 0 {
+          let transferred = true
+          let sources = imports[1]
+          let log = append(log,"Trying verified programs from " ++ join(sources,", ") ++ ".")
+          let retry = put(put(cost_begin(),"tried",search["tried"]),"kept",search["kept"])
+          let search = put(retry,"imports",imports[0])
+          continue
+        }
+        let status = "No supported cost program within the search budget."
+        break
+      }
+      let search = next[0]
+      let fits = next[1]
+      if len(fits) == 0 { continue }
+    }
+    let choice = meter_choose(space,tool["keys"],seen,fits)
+    if choice == null { let status = "No fresh settings remain for independent checks." break }
+    let key = choice[0]
+    let forecasts = choice[1]
+    if len(fits) > 1 and choice[2] == 0 {
+      let status = "Different programs fit every available total. I need a distinguishing trace."
+      break
+    }
+    let why = "Explore"
+    if choice[2] > 0 { let why = "Separate " ++ str(len(fits)) ++ " programs" }
+    else if len(keys(seen)) >= len(tool["events"])+3 { let why = "Challenge" }
+    if why == "Challenge" and len(checks) == 0 and len(samples)+2 > budget { break }
+    let y = instrument_call(tool,key)
+    let seen = put(seen,key,y)
+    let samples = append(samples,[key,forecasts,y])
+    let log = append(log,why ++ " on " ++ key ++ ". Predicted " ++ str(forecasts) ++ ", measured " ++ str(y) ++ ".")
+    let retained = []
+    for fit in fits {
+      if fit[1][space["at"][key]] == y { let retained = append(retained,fit) }
+    }
+    let fits = retained
+    if len(fits) == 0 {
+      let log = append(log,"Counterexample. Expanding the program search.")
+      let checks = []
+      continue
+    }
+    if why == "Challenge" { let checks = append(checks,key) }
+    if len(checks) == 2 {
+      let tree = fits[0][0]
+      let status = "Verified the cost program on two fresh challenges."
+      break
+    }
+  }
+  let result = {"stamp":tool["stamp"],"observed":seen,"tree":tree,"checks":checks,"sources":sources,
+                "round":record["round"]+1,"tried":search["tried"],"kept":search["kept"],"status":status}
+  if tree != null and not meter_verified(tool,result) {
+    let result = put(put(result,"tree",null),"status","The independent interpreter rejected this program.")
+  }
+  return [result,log,samples]
+}
+
+skill meter_explain(tool,record) -> Any {
+  let parts = []
+  for event in tool["events"] { let parts = append(parts,event ++ " " ++ str(record["observed"][event])) }
+  let lines = ["Isolated readings in " ++ tool["unit"] ++ " from " ++ tool["source"] ++ " ("
+    ++ join(parts,", ") ++ ").","For each control add " ++ cost_formula(record["tree"]) ++ ".",
+    "Checked " ++ str(len(keys(record["observed"]))) ++ " readings. Reserved " ++ join(record["checks"]," and ") ++ ".",
+    "Tried " ++ str(record["tried"]) ++ " expressions, retaining " ++ str(record["kept"]) ++ " distinct behaviors."]
+  if contains(cost_formula(record["tree"]),"fold(") {
+    let lines = append(lines,"Each fold starts at zero. Its state is acc and it reads the earlier controls in order.")
+  }
+  return join(lines,"\n")
+}
+
+# Explicit research and a night can challenge an accepted program. A failed
+# challenge becomes evidence immediately. No stale price survives a failure.
+skill meter_study(tool,record) -> Any {
+  let log = []
+  let budget = 12
+  let accepted = meter_verified(tool,record)
+  if accepted {
+    let space = cost_space(tool["keys"],record["observed"])
+    let choice = meter_choose(space,tool["keys"],record["observed"],[])
+    if choice == null { return [record,["All available meter settings have been tested."]] }
+    let key = choice[0]
+    let prediction = meter_predict(record,key)
+    let y = instrument_call(tool,key)
+    let budget = budget-1
+    let record = put(record,"observed",put(record["observed"],key,y))
+    let log = append(log,"Challenge on " ++ key ++ ". Predicted " ++ str(prediction[0]) ++ ", measured " ++ str(y) ++ ".")
+    if prediction[0] == y and meter_verified(tool,record) {
+      let record = put(record,"round",record["round"]+1)
+      let log = append(log,"The program passed another challenge.")
+    } else {
+      let accepted = false
+      let record = put(record,"tree",null)
+      let log = append(log,"Counterexample. I withdrew the previous cost program.")
+    }
+  }
+  if not accepted {
+    let m = mark()
+    let trial = release(m,meter_trial(tool,record,budget,8192,true,true,meter_atoms(tool)))
+    let record = trial[0]
+    let log = append(log ++ trial[1],record["status"])
+  }
+  let current = meter_open(tool["name"])
+  if current == null or current["stamp"] != tool["stamp"] { return [null,["The meter changed during the experiment."]] }
+  if not checkpoint_write(tool["file"],record) { return [null,["Could not save the meter experiment."]] }
+  let summary = "Cost research on " ++ tool["name"] ++ ", round " ++ str(record["round"]) ++ "."
+  if record["tree"] != null { let summary = summary ++ " Add " ++ cost_formula(record["tree"]) ++ " at each step." }
+  do pi_report_append(summary ++ "\n" ++ join(log,"\n") ++ "\n")
+  return [record,log]
+}
+
+# Choose a gap before revisiting a verified program, then favor the least
+# explored device. Background work stays on devices already requested.
+skill meter_research(automatic) -> Any {
+  let files = listdir("examples/native/benches")
+  if files == null { return "" }
+  let best = null
+  let priority = null
+  for file in sort(files) {
+    if not ends(file,".meter") { continue }
+    let name = slice(file,0,len(file)-6)
+    let tool = meter_open(name)
+    if tool == null { continue }
+    let record = meter_load(tool)
+    if record == null or (automatic and record["round"] == 0) { continue }
+    let n = len(keys(record["observed"]))
+    if n == len(tool["keys"]) { continue }
+    if record["tree"] == null and record["status"] != null and record["status"] != "More readings needed." {
+      # A stalled search becomes useful again when another instrument has
+      # supplied an executable ingredient the first search lacked.
+      let imports = meter_atoms(tool)
+      if len(imports[0]) == 0 or record["sources"] == imports[1] { continue }
+    }
+    let rank = n + if record["tree"] == null { 0 } else { 100 }
+    if priority == null or rank < priority {
+      let best = [tool,record]
+      let priority = rank
+    }
+  }
+  if best == null { return "" }
+  let study = meter_study(best[0],best[1])
+  return "Cost research on " ++ best[0]["name"] ++ ".\n" ++ join(study[1],"\n")
+}
+
+skill meter_predict(record,trace) -> Any {
+  let total = 0
+  let parts = []
+  let prefix = []
+  let tree = record["tree"]
+  let code = cost_mind(tree,false)
+  for event in split(trace) {
+    let x = record["observed"][event]
+    let y = cost_eval(tree,prefix,x,0)
+    if y == null or y < 0 or y != sev(code,null,[x] ++ prefix,null,[]) { return [null,[]] }
+    let total = total+y
+    let parts = append(parts,str(y))
+    let prefix = append(prefix,x)
+  }
+  return [total,parts]
+}
+
+skill meter_use(tool,imagine) -> Any {
+  let record = meter_load(tool)
+  if record == null { return [null,["I could not verify the saved meter record."]] }
+  if meter_verified(tool,record) { return [record,[]] }
+  if imagine { return [null,["I need a verified meter program for this device."]] }
+  let study = meter_study(tool,record)
+  if study[0] == null or study[0]["tree"] == null { return [null,study[1]] }
+  return study
+}
+
+skill meter_turn(st,text) -> Any {
+  let imagine = slice(text,0,9) == "imagine: "
+  if imagine { let text = slice(text,9,len(text)) }
+  let study = slice(text,0,16) == "study costs for "
+  let ask = slice(text,0,17) == "predict cost for "
+  if not ask and (imagine or (not study and text != "research costs")) { return null }
+  let st = put(put(put(st,"number_reason",null),"argument_reason",null),"evidence_reason",null)
+  if text == "research costs" {
+    let reply = meter_research(false)
+    return [if reply == "" { "No open meter experiments." } else { reply },st,false]
+  }
+  let parts = split(slice(text,if study { 16 } else { 17 },len(text)),"|")
+  if (study and len(parts) != 1) or (ask and len(parts) != 2) {
+    return ["Use 'Study costs for NAME' or 'Predict cost for NAME | CONTROLS'.",st,false]
+  }
+  let tool = meter_open(trim(parts[0]))
+  if tool == null { return ["I need a matching bench and cost meter.",st,false] }
+  let record = meter_load(tool)
+  if record == null { return ["I could not verify the saved meter record.",st,false] }
+  if study {
+    let r = meter_study(tool,record)
+    let lines = r[1]
+    if r[0] != null and r[0]["tree"] != null { let lines = append(lines,meter_explain(tool,r[0])) }
+    return [join(lines,"\n"),st,false]
+  }
+  let events = split(parts[1])
+  if len(events) == 0 or len(events) > 6 { return ["Give one to six controls.",st,false] }
+  for event in events { if not contains(tool["events"],event) { return ["Unknown control " ++ event ++ ".",st,false] } }
+  let result = meter_use(tool,imagine)
+  if result[0] == null { return [join(result[1],"\n"),st,false] }
+  let record = result[0]
+  let y = meter_predict(record,join(events," "))
+  if y[0] == null { return ["I cannot verify this cost within the program limits.",st,false] }
+  let reason = meter_explain(tool,record) ++ "\n" ++ join(y[1]," + ") ++ " = " ++ str(y[0]) ++ " " ++ tool["unit"] ++ "."
+  let reply = "Estimated cost " ++ str(y[0]) ++ " " ++ tool["unit"] ++ "."
+  return [join(append(result[1],reply),"\n"),put(st,"number_reason",reason),false]
+}

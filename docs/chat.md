@@ -4,6 +4,7 @@
 [Teaching](#learning-from-numeric-demonstrations) ·
 [Simulation](#simulating-changes-and-testing-explanations) ·
 [Action costs](#choosing-actions-by-estimated-cost) ·
+[Cost research](#learning-costs-from-action-history) ·
 [Reasoning](#reasoning-about-events-in-conversation) ·
 [Commands](#other-capabilities-in-chat) ·
 [Prediction](#evolving-the-prediction-unit)
@@ -338,11 +339,71 @@ supplying it, say `Continue plan`. With `./pi`, this works after restart.
 `Cancel plan` clears the request.
 
 The search starts at reset and includes doing nothing. It covers one
-to six steps and up to 512 sequences including reset. Each action has
-a fixed additive cost. Inputs and costs must be integers from 0 to
+to six steps and up to 512 sequences including reset. With explicit
+settings, each action has a fixed additive cost. Inputs and costs must be integers from 0 to
 1,000,000. Equal costs favor fewer steps, then the bench's control order.
 A turn can collect 32 new bench outcomes before pausing. Pi only proposes
 actions on these resettable simulators. It does not operate equipment.
+
+## Learning costs from action history
+
+The same control can draw different amounts of energy depending on
+what happened earlier. When a simulator has a sequence meter, Pi can
+investigate this directly. Leave the control settings out of the plan.
+
+```text
+Please raise the platform | minimize joules | 2 steps
+Why?
+Predict cost for cargo lift | prime lift boost
+```
+
+Try [this conversation](../examples/discover-costs.in) with
+`./pi < examples/discover-costs.in` in a fresh profile. Pi measures
+`boost`, `prime` and `lift` separately. Adding those readings predicts
+53 joules for `boost prime lift lift`. The meter reports 146. Pi
+searches for a program that accounts for the discrepancy.
+
+Its proposed rule remembers the largest earlier reading. Each new
+control costs its own reading plus that remembered amount. Two fresh
+checks pass. Here is how it prices a sequence the meter omits.
+
+| Control | Isolated reading | Largest earlier reading | Predicted charge |
+| --- | ---: | ---: | ---: |
+| `prime` | 4 | 0 | 4 |
+| `lift` | 9 | 4 | 13 |
+
+Pi predicts 17 joules and checks that the two controls raise the
+platform on the lift simulator. The simulator confirms the effect.
+The energy cost is still an estimate. Reversing the controls gives
+a different estimate of 22 joules.
+
+| Chat request | What happens |
+| --- | --- |
+| `Study costs for cargo lift` | Learn a program or test an existing one against an unused reading. |
+| `Research costs` | Choose a device to investigate, including an earlier failure that a newly learned program could help solve. |
+| `Imagine: Predict cost for cargo lift \| prime lift` | Use the saved program without collecting evidence. |
+| `What did you learn?` | Inspect the predictions, measurements and counterexamples. |
+
+To see transfer, start with a fresh profile and run
+`./pi < examples/research-costs.in`. The pump problem initially exceeds
+Pi's search budget. After the lift lesson, Pi tries its verified
+program as a building block. Two new pump readings check the resulting
+procedure. It predicts 229 tokens for five controls from a table
+containing sequences of at most three controls.
+
+With curiosity enabled, `Sleep` can revisit a cost problem you already
+started. A conflicting reading withdraws the old program. When a
+bench or meter file changes, Pi requires fresh evidence. Managed
+checkpoints include meter readings and programs.
+
+A [meter file](../examples/native/benches/cargo-lift.meter) sits beside
+the matching `.bench` file. Its first line names the unit. Each remaining
+line contains a nonnegative integer total followed by one to six control
+names. Supply a separate reading for every control. Use two to six
+lowercase alphabetic controls and up to 64 distinct sequences. Pi needs
+at least five longer sequences, including two fresh challenges. A study
+can take up to 12 readings and test up to 8,192 expressions. The separate
+planner limit of 32 new device outcomes per turn still applies.
 
 ## Reasoning about events in conversation
 

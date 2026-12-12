@@ -636,7 +636,10 @@ class Checkpoints(unittest.TestCase):
     def test_curiosity_challenges_a_saved_rule_and_withdraws_its_descendant(self):
         import sequence_lessons as seq
         tables = self.curiosity_world()
-        (tables/"packing.pair").unlink()
+        # This trial isolates a challenge to a verified rule. Unexplored
+        # instruments have higher priority, so start with no bundled pairs.
+        for table in tables.glob("*.pair"):
+            table.unlink()
         with self.store.session():
             self.assertIn("16907",self.dialogue(*seq.lesson()))
             (tables/"scale.pair").write_text("weigh @a beams with @b struts\n5 4 999\n")

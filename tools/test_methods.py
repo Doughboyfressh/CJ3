@@ -117,13 +117,15 @@ class Experiments(unittest.TestCase):
         before = snapshot(self.root)
         self.assertIn("separate", self.chat("Research methods from grid/boards | grid/rentals"))
         target = self.tables / "boards.grid"
-        original = target.read_text()
-        target.write_text(original.replace("cm2", "cm"))
+        # Evidence hashes include line endings. Keep the original bytes
+        # so restoring an LF fixture on Windows also restores its digest.
+        original = target.read_bytes()
+        target.write_bytes(original.replace(b"cm2", b"cm"))
         self.assertIn("cannot verify earlier", self.chat("Method status"))
         self.assertIn("Search unchanged", self.chat(second))
         self.assertIn("Search unchanged", self.chat("Learn grid search from studio"))
         self.assertEqual(snapshot(self.root), before)
-        target.write_text(original)
+        target.write_bytes(original)
         self.assertIn("Promoted 2 methods.", self.chat(second))
         status = self.chat("Method status")
         self.assertIn("Now verified grid/rentals", status)

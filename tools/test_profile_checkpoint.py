@@ -458,6 +458,50 @@ class Checkpoints(unittest.TestCase):
             self.assertNotIn("check it", muted)
 
     @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_circuit_rollback_rebuilds_the_frozen_candidate_before_promotion(self):
+        link_or_copy(ROOT / "tools", self.root / "tools")
+        log = self.profile / "chat_neuron.log"
+        block = "".join(f"@curve\n{a}\n@plan\n{b}\n@stock\n{c}\n@math\n{a^b^c}\n"
+                        for a in (0,1) for b in (0,1) for c in (0,1))
+        log.write_bytes((block*6).encode("ascii"))
+
+        def chat(*turns):
+            r = subprocess.run([CHAT], cwd=self.root, input="\n".join(turns)+"\n",
+                               text=True, capture_output=True, timeout=45, check=True)
+            return r.stdout
+
+        with self.store.session():
+            report = chat("Neuron evolution","Checkpoint Pi")
+            self.assertIn("Math circuit validating 16/32",report)
+            self.assertIn("Pi checkpoint saved",report)
+            log.write_bytes((block*8).encode("ascii"))
+            promoted = chat("Neuron evolution")
+            self.assertIn("Math circuit active",promoted)
+            restored = chat("Rollback Pi","Neuron evolution")
+            self.assertIn("Pi restored its checkpoint",restored)
+            self.assertIn("Math circuit validating 16/32",restored)
+            self.assertNotIn("Math circuit active",restored)
+            self.assertEqual(log.read_text(),block*6)
+            log.write_bytes((block*8).encode("ascii"))
+            self.assertEqual(chat("Neuron evolution"),promoted)
+
+            points = [(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)]
+            lessons = [f"Example: pack {a} crates with {b} extras => {(a+b)*b}" for a,b in points]
+            ask = "Using our inventory, how many parcels?"
+            result = chat(*lessons,"Use pack to estimate parcels","We have 7 extras",
+                          "We have 11 crates",ask,"Checkpoint Pi")
+            self.assertIn("Can you check the result?",result)
+            confirmed = chat("Example: pack 11 crates with 7 extras => 126",ask)
+            self.assertNotIn("Can you check",confirmed)
+            self.assertEqual(log.read_text(),block*8+"@math\n0\n")
+            self.assertIn("Can you check the result?",chat("Rollback Pi",ask))
+            self.assertEqual(log.read_text(),block*8)
+            # A later direct question can supersede an unanswered estimate.
+            latest = chat("We have 13 crates",ask,"Example: pack 13 crates with 7 extras => 140")
+            self.assertIn("Estimated 140 parcels",latest)
+            self.assertEqual(log.read_text(),block*8+"@math\n0\n")
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
     def test_curve_arrays_and_prediction_context_survive_restart(self):
         link_or_copy(ROOT / "tools", self.root / "tools")
         with self.store.session():

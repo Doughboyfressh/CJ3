@@ -2,6 +2,7 @@
 # feedback. Each tagged source contributes its last two observations.
 # Never substitute an agreement for missing history.
 import "cognition.pi"
+import "neuroncircuit.pi"
 
 # All estimates and their histories share a single Softwell page.
 skill neuron_sources() -> Any { return ["curve","plan","math","stock"] }
@@ -36,7 +37,7 @@ skill neuron_history(slot) -> Any {
 
 # Run only after scoring. All proposed transitions have causal histories
 # for training. A selected transition executes as a verified Mind program.
-skill neuron_advance(slot,rules,bits,source,error) -> Any {
+skill neuron_advance(slot,stats,bits,source,error) -> Any {
   do rt_sw_ssd_put(slot,neuron_address(2*source+1),bits[2*source])
   do rt_sw_ssd_put(slot,neuron_address(2*source),error)
   let tables = neuron_updates()
@@ -45,11 +46,13 @@ skill neuron_advance(slot,rules,bits,source,error) -> Any {
     let index = start+i
     let prior = max(0,bits[index])
     let value = tables[i][2*prior+error]
-    for name in keys(rules) {
-      let rule = rules[name]["rule"]
-      if rule != null and rule["update"] != null and rule["links"][0] == index {
-        let value = sev(rule["update"],null,[prior,error],null,[])
-        break
+    for group in [stats["rules"],stats["circuits"]] {
+      for name in keys(group) {
+        let rule = group[name]["rule"]
+        if rule != null and rule["memory"] == index {
+          let value = sev(rule["update"],null,[prior,error],null,[])
+          break
+        }
       }
     }
     do rt_sw_ssd_put(slot,neuron_address(index),value)
@@ -58,15 +61,16 @@ skill neuron_advance(slot,rules,bits,source,error) -> Any {
 }
 
 skill neuron_scores() -> Any {
-  return {"n":0,"loss":0,"shared":0,"local":0,"adaptive":0,"high":0,"extra":0,"correct":0}
+  return {"n":0,"loss":0,"shared":0,"local":0,"adaptive":0,"high":0,"extra":0,"correct":0,"pairs":[0,0,0]}
 }
 
 skill neuron_rule_state() -> Any {
   return {"rows":[],"rule":null,"passed":0,"block":neuron_scores(),
-          "promoted":0,"retired":0,"rejected":0,"scored":0,"loss":0,"base":0}
+          "promoted":0,"retired":0,"rejected":0,"scored":0,"loss":0,"base":0,"pairs":[0,0,0]}
 }
 
 skill neuron_inputs(bits,links) -> Any {
+  if len(links) == 3 { return [bits[links[0]],bits[links[1]],bits[links[2]]] }
   return [bits[links[0]],bits[links[1]]]
 }
 
@@ -150,33 +154,36 @@ skill neuron_propose(rows) -> Any {
   let program = neuron_compile(best[2])
   if program == null { return null }
   let rule = {"links":best[1],"outputs":best[2],"program":program}
-  if best[1][0] >= direct {
-    let tables = neuron_updates()
-    let index = best[1][0]-direct
-    let table = tables[index%len(tables)]
-    let update = neuron_compile(table)
-    if update == null { return null }
-    let rule = put(put(rule,"table",table),"update",update)
-    let rule = put(rule,"source",neuron_sources()[index//len(tables)])
-  }
+  if best[1][0] >= direct { return neuron_attach_memory(rule,best[1][0]) }
   return rule
+}
+
+skill neuron_attach_memory(rule,link) -> Any {
+  let tables = neuron_updates()
+  let index = link-2*len(neuron_sources())
+  let table = tables[index%len(tables)]
+  let update = neuron_compile(table)
+  if update == null { return null }
+  let rule = put(put(put(rule,"transition",table),"update",update),"memory",link)
+  return put(rule,"source",neuron_sources()[index//len(tables)])
 }
 
 skill neuron_predict(rule,bits) -> Any {
   let x = neuron_inputs(bits,rule["links"])
-  if x[0] < 0 or x[1] < 0 { return null }
+  if contains(x,-1) { return null }
   return sev(rule["program"],null,x,null,[])
 }
 
 # Collect 32 training rows, freeze one candidate, then score future
 # observations before writing their bits. The original predictors keep
 # training even when the new program is active.
-skill neuron_learn(s,bits,error,parent,local,adaptive,already_checking) -> Any {
+skill neuron_learn(s,bits,error,parent,local,adaptive,already_checking,circuit) -> Any {
   let rule = s["rule"]
   if rule == null {
     let rows = append(s["rows"],[bits,error])
     if len(rows) < 32 { return put(s,"rows",rows) }
-    return put(put(s,"rows",[]),"rule",neuron_propose(rows))
+    let proposed = if circuit { circuit_propose(rows) } else { neuron_propose(rows) }
+    return put(put(s,"rows",[]),"rule",proposed)
   }
   let y = neuron_predict(rule,bits)
   if y == null { return s }
@@ -188,13 +195,16 @@ skill neuron_learn(s,bits,error,parent,local,adaptive,already_checking) -> Any {
     let s = put(s,"scored",s["scored"]+1)
     let s = put(s,"loss",s["loss"]+loss)
     let s = put(s,"base",s["base"]+shared)
+    if circuit { let s = put(s,"pairs",circuit_compare(s["pairs"],rule,bits,error)) }
   }
   # Score the additional checks that would be requested at the ordinary
   # threshold. A good overall forecast alone need not improve these checks.
   let b = s["block"]
   let extra = b["extra"]
   if y > 512 and not already_checking { let extra = extra + 2*error - 1 }
-  let b = {"n":b["n"]+1,"loss":b["loss"]+loss,"shared":b["shared"]+shared,
+  let pairs = b["pairs"]
+  if circuit { let pairs = circuit_compare(pairs,rule,bits,error) }
+  let b = {"pairs":pairs,"n":b["n"]+1,"loss":b["loss"]+loss,"shared":b["shared"]+shared,
            "local":b["local"]+local,"adaptive":b["adaptive"]+adaptive,
            "high":b["high"]+(y > 512),"extra":extra,"correct":b["correct"]+((y > 512) == error)}
   # Retire early on three net false alarms. A new connection must also
@@ -203,7 +213,10 @@ skill neuron_learn(s,bits,error,parent,local,adaptive,already_checking) -> Any {
   let s = put(s,"block",neuron_scores())
   let margin = if active { 16384 } else { 65536 }
   let reference = min(b["shared"],b["local"],b["adaptive"],16*262144)
-  let weak = extra <= 0 or b["high"] < 2 or b["high"] > 14 or b["loss"]+16*margin >= reference
+  # Each added connection must demonstrate a benefit on future data.
+  # These controls cannot change their fitted outputs between blocks.
+  let redundant = circuit and b["loss"]+16*16384 >= min(pairs[0],pairs[1],pairs[2])
+  let weak = redundant or extra <= 0 or b["high"] < 2 or b["high"] > 14 or b["loss"]+16*margin >= reference
   if weak or (not active and b["correct"] < 13) {
     let counter = if active { "retired" } else { "rejected" }
     let s = put(s,counter,s[counter]+1)
@@ -223,7 +236,7 @@ skill neuron_rule_report(s,domain) -> Any {
     let links = rule["links"]
     let inputs = ""
     if rule["update"] != null {
-      let inputs = rule["source"] ++ " memory, update " ++ str(rule["table"])
+      let inputs = rule["source"] ++ " memory, update " ++ str(rule["transition"])
     } else {
       let inputs = names[links[0]]
       if links[0] != links[1] { let inputs = inputs ++ " and " ++ names[links[1]] }

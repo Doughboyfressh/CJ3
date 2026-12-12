@@ -604,6 +604,8 @@ The [prediction unit](src/pi/chatneuron.pi) tracks feedback from curves, plannin
 
 Pi can [learn a rule](src/pi/neuronrule.pi) for requesting an extra check during ordinary chat. It compares one or two recent errors with a one-bit memory updated by a binary function of the previous state and the incoming error. Each source supports six candidate updates. Pi fits a rule on 32 observations of the target task. Mind checks the response and any selected update on all four binary input combinations. Pi then freezes the rule for two further blocks of 16 observations. In each block it must predict at least 13 outcomes correctly, improve squared error over the existing predictors and identify more useful than unnecessary extra checks. Feedback delayed across another observation updates the history but stays out of rule fitting and scoring.
 
+Pi can also [build a circuit](src/pi/neuroncircuit.pi) from three different feedback sources. It can learn a hidden function that combines two signals and passes its result to a third, or use one signal to select between two learned functions. One connection may read an earlier event or a recurrent memory cell. Every connection has to improve predictions on later observations when compared with leaving it out. The [circuit tests and limits](ARCHITECTURE_PROGRESS.md#learning-connections-between-three-feedback-sources) cover what Pi can currently learn.
+
 An accepted rule can ask for an additional curve observation, planner probe, numeric result or stock count. The answer still requires the usual evidence. Pi retires the rule after a weak block or three net false alarms within a block. Restart and profile rollback reconstruct the rule from the journal.
 
 | Chat command | Effect |
@@ -612,6 +614,8 @@ An accepted rule can ask for an additional curve observation, planner probe, num
 | `Neuron evolution` | Show learned inputs, outputs, validation progress, retirements and prediction errors. |
 | `Neuron trial on` | Also enable the experimental split routing for this session. |
 | `Neuron trial off` | Use only the shared estimate for this session. Feedback still trains the predictors. |
+
+For example, after `Use pack to estimate parcels`, an inventory estimate from two reported counts can trigger a request to check `pack 11 crates with 7 extras`. Reply with `Example: pack 11 crates with 7 extras => 126` only if you observed that value. A minimum search can try hundreds of settings without training the neuron on its own predictions.
 
 On restart, verified extra checks are enabled and experimental split routing is off.
 

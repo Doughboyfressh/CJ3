@@ -18,7 +18,7 @@ skill neuron_stats() -> Any {
   for domain in neuron_sources() { let rules = put(rules,domain,neuron_rule_state()) }
   return {"split":false,"pending":false,"splits":0,"merges":0,"n":0,"shared":0,"adaptive":0,
           "curve":[0,0],"plan":[0,0],"events":0,"late":0,
-          "rules":rules}
+          "rules":rules,"circuits":{}}
 }
 
 # Each domain tracks [observations, shared squared loss - local squared loss]
@@ -51,10 +51,25 @@ skill neuron_step(slot,stats,domain,error,late) -> Any {
   } else {
     let rules = stats["rules"]
     # The shared estimate alone never requests a stock or math check.
-    let updated = neuron_learn(rules[domain],bits,error,shared,b*b,used*used,trial and shared > 512)
+    let checking = trial and shared > 512
+    let prior = rules[domain]
+    let updated = neuron_learn(prior,bits,error,shared,b*b,used*used,checking,false)
     let stats = put(stats,"rules",put(rules,domain,updated))
+    # Score only incremental checks. A simpler rule promoted by this
+    # observation was not yet available when the prediction was made.
+    if circuit_ready(bits) {
+      let circuits = stats["circuits"]
+      let state = circuits[domain]
+      if state == null { let state = neuron_rule_state() }
+      if prior["passed"] == 2 {
+        let estimate = neuron_predict(prior["rule"],bits)
+        if estimate != null and estimate > 512 { let checking = true }
+      }
+      let learned = neuron_learn(state,bits,error,shared,b*b,used*used,checking,true)
+      let stats = put(stats,"circuits",put(circuits,domain,learned))
+    }
   }
-  do neuron_advance(slot,stats["rules"],bits,offset//8-1,error)
+  do neuron_advance(slot,stats,bits,offset//8-1,error)
   do rt_sw_ssd_put(slot,offset,neuron_update(local,error))
   if not trial { return stats }
   let pair = stats[domain]
@@ -157,9 +172,12 @@ skill neuron_domain_gate(st,domain) -> Any {
   # A validated rule can request an extra check in ordinary chat. Never
   # suppress an existing probe or use it as evidence for the answer.
   if domain != "" and st["neuron_trial"] != false {
-    let learned = st["neuron_stats"]["rules"][domain]
-    if learned["passed"] == 2 {
-      let predicted = neuron_predict(learned["rule"],neuron_history(slot))
+    let bits = null
+    for key in ["rules","circuits"] {
+      let learned = st["neuron_stats"][key][domain]
+      if learned == null or learned["passed"] != 2 { continue }
+      if bits == null { let bits = neuron_history(slot) }
+      let predicted = neuron_predict(learned["rule"],bits)
       if predicted != null { let value = max(value,predicted) }
     }
   }
@@ -187,10 +205,16 @@ skill neuron_report(st) -> Any {
   if s["n"] > 0 {
     let loss = "Mean squared error (millionths), shared " ++ str(neuron_mse(s["shared"],s["n"])) ++ ", adaptive " ++ str(neuron_mse(s["adaptive"],s["n"])) ++ "."
   }
+  let circuits = ""
+  let labels = ["Curve","Plan","Math","Stock"]
+  for i in range(0,len(labels)) {
+    let c = s["circuits"][neuron_sources()[i]]
+    if c != null { let circuits = circuits ++ "\n" ++ circuit_report(c,labels[i]) }
+  }
   return "Adaptive predictor " ++ mode ++ ". Session trial " ++ trial ++ ".\n" ++
     "Candidates out of 1024, curve " ++ str(int(rt_sw_ssd_real(slot,8))) ++ ", plan " ++ str(int(rt_sw_ssd_real(slot,16))) ++ ".\n" ++
     "Split trial. Tagged observations " ++ str(s["n"]) ++ ", splits " ++ str(s["splits"]) ++ ", merges " ++ str(s["merges"]) ++ ".\n" ++ loss ++ note ++ "\n" ++
     "Learned checks " ++ checks ++ ". Delayed feedback excluded from rule scoring " ++ str(s["late"]) ++ ".\n" ++
     neuron_rule_report(s["rules"]["curve"],"Curve") ++ "\n" ++ neuron_rule_report(s["rules"]["plan"],"Plan") ++ "\n" ++
-    neuron_rule_report(s["rules"]["math"],"Math") ++ "\n" ++ neuron_rule_report(s["rules"]["stock"],"Stock")
+    neuron_rule_report(s["rules"]["math"],"Math") ++ "\n" ++ neuron_rule_report(s["rules"]["stock"],"Stock") ++ circuits
 }

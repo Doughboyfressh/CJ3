@@ -1,4 +1,6 @@
 """Run against a compiled native chat binary. Every test uses a fresh directory."""
+import ast
+import itertools
 from pathlib import Path
 import random
 import re
@@ -273,6 +275,202 @@ class NeuronEvolution(unittest.TestCase):
         self.chat("pack 11 crates with 7 extras", "Example: pack 11 crates with 7 extras => 126")
         self.assertEqual(self.log.read_bytes(),prior+b"@math\n0\n")
         self.assertIn("Math learning 1/32",self.chat("Neuron evolution"))
+
+    @staticmethod
+    def circuit_rows(function, n=96, seed=73, recurrent=False):
+        # Independent, shuffled blocks. No input is a look-ahead label.
+        rng = random.Random(seed)
+        memory = 0
+        rows = []
+        for _ in range((n+7)//8):
+            cases = list(itertools.product(range(2),repeat=3))
+            rng.shuffle(cases)
+            for a,b,c in cases:
+                values = [c]
+                if recurrent:
+                    x,y = rng.randrange(2),rng.randrange(2)
+                    values = [x,y,c ^ memory ^ x ^ y]
+                    memory = c
+                stock = "".join(f"@stock\n{bit}\n" for bit in values)
+                rows.append(f"@curve\n{a}\n@plan\n{b}\n{stock}@math\n{function(a,b,c)}\n")
+        return "".join(rows[:n])
+
+    def circuit(self,history):
+        return next(line for line in self.replay(history).splitlines()
+                    if line.startswith("Math circuit "))
+
+    def test_all_three_input_functions_and_reconstructed_wiring(self):
+        # Decode the learned gates independently of the native compiler.
+        # Only functions that actually use all three inputs qualify.
+        checked = 0
+        for mask in range(256):
+            table = [(mask >> i) & 1 for i in range(8)]
+            if not all(any(table[i] != table[i^bit] for i in range(8))
+                       for bit in (1,2,4)):
+                continue
+            report = self.circuit(self.circuit_rows(lambda a,b,c: table[4*a+2*b+c],32))
+            self.assertIn("validating 0/32",report)
+            names,gates = report.split(" using ")[1].split(". ",1)
+            order = [("last curve","last plan","last stock").index(name)
+                     for name in names.split(", ")]
+            left,right = [ast.literal_eval(s) for s in re.findall(r"\[[01, ]+\]",gates)[:2]]
+            for i,inputs in enumerate(itertools.product(range(2),repeat=3)):
+                x,y,z = (inputs[j] for j in order)
+                if gates.startswith("hidden"):
+                    result = right[2*left[2*x+y]+z]
+                else:
+                    self.assertTrue(gates.startswith("selector"))
+                    result = (right if z else left)[2*x+y]
+                self.assertEqual(result,table[i],(mask,i,report))
+            checked += 1
+        self.assertEqual(checked,218)
+
+    def test_circuit_is_frozen_scored_and_replaced_after_drift(self):
+        parity = lambda a,b,c: a ^ b ^ c
+        for n in (32,48,63):
+            report = self.circuit(self.circuit_rows(parity,n))
+            self.assertIn(f"validating {n-32}/32",report)
+            self.assertIn("hidden [0, 1, 1, 0] then output [0, 1, 1, 0]",report)
+        reversed_labels = self.circuit_rows(parity,48)+self.circuit_rows(
+            lambda a,b,c: 1 ^ a ^ b ^ c,16,seed=417)
+        self.assertIn("promoted 0, retired 0, rejected 1",self.circuit(reversed_labels))
+        report = self.circuit(self.circuit_rows(parity))
+        self.assertIn("After promotion on 32 observations",report)
+        self.assertIn("MSE in millionths 3044 vs best reduced 250000",report)
+        active = self.circuit_rows(parity,64)
+        change = "@curve\n1\n@plan\n1\n@stock\n1\n@math\n0\n"
+        self.assertIn("circuit active",self.circuit(active+change*2))
+        self.assertIn("promoted 1, retired 1",self.circuit(active+change*3))
+        other = self.circuit_rows(lambda a,b,c: b if c else a,seed=109)
+        report = self.circuit(active+change*3+other)
+        self.assertIn("selector [0, 0, 1, 1] or [0, 1, 0, 1]",report)
+        self.assertIn("promoted 2, retired 1",report)
+
+    def test_each_link_must_help_on_future_observations(self):
+        training = self.circuit_rows(lambda a,b,c: int(a+b+c >= 2),32)
+        # The classifier is perfect, but dropping the third connection is
+        # just as useful on this block. A redundant circuit must not pass.
+        block = ("@curve\n0\n@plan\n0\n@stock\n1\n@math\n0\n"
+                 "@curve\n1\n@plan\n1\n@stock\n1\n@math\n1\n")*8
+        self.assertIn("rejected 1",self.circuit(training+block))
+        simple = self.circuit_rows(lambda a,b,c: a ^ b)
+        report = self.replay(simple)
+        self.assertIn("Math active using last curve and last plan",report)
+        self.assertIn("Math circuit learning 0/32, promoted 0",report)
+        # Incomplete coverage and independent noise cannot justify a link.
+        incomplete = "@curve\n0\n@plan\n1\n@stock\n0\n@math\n1\n"*96
+        self.assertIn("promoted 0",self.circuit(incomplete))
+        for seed in range(920,930):
+            rng = random.Random(seed)
+            noise = self.circuit_rows(lambda a,b,c: rng.randrange(2),seed=seed+500)
+            self.assertIn("promoted 0",self.circuit(noise))
+
+    def test_unbalanced_streams_and_irrelevant_link_control(self):
+        # No input balancing. Count first adoption and retention separately.
+        for name in ("parity","selector","irrelevant","noise"):
+            admitted = active = retired = 0
+            for seed in range(4500,4550):
+                rng = random.Random(seed)
+                rows = []
+                for _ in range(192):
+                    a,b,c = (rng.randrange(2) for _ in range(3))
+                    noise = rng.randrange(2)
+                    error = {"parity":a^b^c, "selector":b if c else a,
+                             "irrelevant":a^b, "noise":noise}[name]
+                    rows.append(f"@curve\n{a}\n@plan\n{b}\n@stock\n{c}\n@math\n{error}\n")
+                report = self.circuit("".join(rows))
+                admitted += "promoted 0," not in report
+                active += "circuit active" in report
+                retired += "retired 0," not in report
+            print(f"{name} in 50 streams, {admitted} promoted, {active} active at end, "
+                  f"{retired} with a retirement")
+            if name in ("irrelevant","noise"):
+                self.assertEqual(admitted,0)
+            else:
+                self.assertGreaterEqual(admitted,40)
+                self.assertGreaterEqual(active,35)
+
+    def test_circuit_memory_and_late_feedback_replay(self):
+        parity = lambda a,b,c: a ^ b ^ c
+        report = self.circuit(self.circuit_rows(parity,recurrent=True))
+        self.assertIn("active using last curve, last plan, stock memory [0, 1, 1, 0]",report)
+        self.assertIn("3044 vs best reduced 250000",report)
+        self.assertIn(report,self.chat("Neuron evolution"))
+        late = self.circuit_rows(parity,48)+"@late-math\n1\n"*40
+        self.assertIn("validating 16/32",self.circuit(late))
+        self.assertIn("Delayed feedback excluded from rule scoring 40.",self.chat("Neuron evolution"))
+        self.assertIn("circuit active",self.circuit(late+self.circuit_rows(parity,16)))
+
+    def test_circuit_checks_inventory_estimates_but_never_scores_simulations(self):
+        history = self.circuit_rows(lambda a,b,c: a ^ b ^ c,64)
+        history += "@curve\n1\n@plan\n1\n@stock\n1\n"
+        self.replay(history)
+        points = [(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)]
+        lessons = [f"Example: pack {a} crates with {b} extras => {(a+b)*b}" for a,b in points]
+        self.chat(*lessons,"Use pack to estimate parcels")
+        stock = ["We have 7 extras","We have 11 crates"]
+        ask = "Using our inventory, how many parcels?"
+        detail = "Example: pack 11 crates with 7 extras => "
+        goal = "Using our inventory, find the fewest crates from 1 to 20 for at least 120 parcels"
+        journal = self.root/"out/demonstrations.txt"
+        before = journal.read_bytes()
+        self.assertNotIn("Can you check",self.chat(*stock,goal))
+        self.assertNotIn("Can you check",self.chat("Neuron trial off",*stock,ask))
+        reply = self.chat(*stock,ask,"Why?")
+        self.assertIn("Estimated 126 parcels from inventory.",reply)
+        self.assertIn(detail+"observed number.",reply)
+        self.assertIn("Checked 6 examples",reply)
+        self.assertEqual(journal.read_bytes(),before)
+        self.assertEqual(self.log.read_text(),history)
+        # Only an observation matching an actual prediction earns feedback.
+        self.chat(*stock,goal,detail+"126")
+        self.assertEqual(self.log.read_text(),history)
+        self.assertNotIn("Can you check",self.chat(*stock,ask))
+        self.chat("We have 13 crates","We have 8 extras",ask,
+                  "Example: pack 13 crates with 8 extras => 168")
+        self.assertEqual(self.log.read_text(),history+"@math\n0\n")
+
+    def test_live_circuit_grows_from_chat_and_changes_an_inventory_check(self):
+        # No seeded log. Train the curve, exercise a real planning probe,
+        # then report whether the stock prediction was correct. Each block
+        # visits every (curve error, plan error, prior stock error) once.
+        turns = ["Teach curve ramp 0=0 4=4","I have 500 apples",
+                 "2 apples were sold","I have 498 apples","3 apples were sold",
+                 "I have 495 apples","1 apples were sold","I have 494 apples"]
+        expected = ["@stock\n0\n"]
+        stock,point,previous = 494,2,0
+        for sequence in ("31202301","30131202","23110230","31320201",
+                         "22010313","31032210","02302113","31312020"):
+            seen = set()
+            for digit in sequence:
+                a,b = divmod(int(digit),2)
+                seen.add((a,b,previous))
+                # Four misses make the next planner probe available even
+                # when a following curve prediction succeeds.
+                for error in [1,1,1,1,a]:
+                    point ^= error
+                    turns.extend(["Curve ramp at 2",f"Teach curve ramp 2={point}"])
+                    expected.append(f"@curve\n{error}\n")
+                turns.extend(["Plan goal 1 using events press","0","0",str(b),"Cancel plan"])
+                expected.append(f"@plan\n{b}\n")
+                previous ^= a ^ b
+                stock = stock-1+previous
+                turns.extend(["1 apples were sold",f"I have {stock} apples"])
+                if previous:
+                    turns.append(f"The starting count was {stock+1}")
+                expected.append(f"@stock\n{previous}\n")
+            self.assertEqual(len(seen),8)
+        report = self.chat(*turns,"Neuron evolution")
+        self.assertEqual(self.log.read_text(),"".join(expected))
+        self.assertIn("Stock circuit active using last curve, last plan, last stock",report)
+        self.assertTrue(report.endswith(self.chat("Neuron evolution")))
+        ask = ["I have 160 apples","1 apples were sold"]
+        self.assertNotIn("Can you check",self.chat(*ask))
+        self.chat("Curve ramp at 2","Teach curve ramp 2=17")
+        self.assertIn("159 apples available. Can you check",self.chat(*ask))
+        muted = self.chat("Neuron trial off",*ask)
+        self.assertIn("159 apples available.",muted)
+        self.assertNotIn("Can you check",muted)
 
     def test_legacy_and_truncated_log(self):
         self.replay("1\n@curve\nbad\n1\n0\n@plan")

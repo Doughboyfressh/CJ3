@@ -63,7 +63,9 @@ skill world_imagine(prompt) -> Any {
     if len(terms) != 2 or slice(terms[0],0,4) != "set " {
       return "Use | set @a = 2, | set @b = 3 or | set NAME = 10 after the question."
     }
-    let key = world_source(trim(slice(terms[0],4,len(terms[0]))),order)
+    let label = trim(slice(terms[0],4,len(terms[0])))
+    let key = world_source(label,order)
+    if label == "@position" and cycle_method(lib[goal]["method"]) { let key = label }
     if key == null or key == goal { return "Choose @a, @b or a unique upstream operation from Learned operations." }
     if changes[key] != null { return "Set each input or operation only once." }
     let value = hm_number(trim(terms[1]))
@@ -72,11 +74,26 @@ skill world_imagine(prompt) -> Any {
     let changes = put(changes,key,value)
   }
   let next = [get(changes,"@a",xs[0]),get(changes,"@b",xs[1])]
+  let axis = lib[goal]["axis"]
+  let position = changes["@position"]
+  if position != null {
+    if position < 0 or position >= axis[0] { return "Choose a position from 0 through " ++ str(axis[0]-1) ++ "." }
+    let table = lib[goal]["levels"]
+    let body = cycle_branch(Q(position),table,0,len(table))
+    let y = sev(body,null,next,null,[])
+    if y != table[position] { return limit }
+    let changes = put(changes,goal,y)
+  }
   let changed = world_trace(lib,order,next,changes)
   if changed == null { return limit }
   let lines = ["Simulation for " ++ demo_fill(goal,next) ++ ". This is not an observation."]
+  if cycle_method(lib[goal]["method"]) {
+    let simulated = if position == null { cycle_position(axis,next) } else { position }
+    let note = if position == null { "" } else { " (set)" }
+    let lines = append(lines,"Position: " ++ str(cycle_position(axis,xs)) ++ " -> " ++ str(simulated) ++ note)
+  }
   for name in order {
-    let note = if changes[name] != null { " (set)" } else { "" }
+    let note = if changes[name] != null and name != goal { " (set)" } else { "" }
     let lines = append(lines,name ++ ": " ++ str(base[name]) ++ " -> " ++ str(changed[name]) ++ note)
   }
   return join(lines,"\n") ++ "\nSimulated prediction: " ++ str(changed[goal]) ++ ". Change: " ++ str(changed[goal]-base[goal]) ++ "."
@@ -250,7 +267,12 @@ skill world_compare(prompt) -> Any {
     if contains(["operation composition","operation threshold"],search[2]) { let call = search[3][i] }
     let line = "Prediction " ++ str(pair[1])
     if question != null { let line = line ++ ", test reading " ++ str(pair[0]) }
-    let lines = append(lines,line ++ " from " ++ feature_formula(cog_mind(trees[i]),call))
+    let description = feature_formula(cog_mind(trees[i]),call)
+    if cycle_method(search[2]) {
+      let fit = search[3][i]
+      let description = cycle_formula(fit[0],fit[1],fit[2])
+    }
+    let lines = append(lines,line ++ " from " ++ description)
   }
   return join(lines,"\n")
 }

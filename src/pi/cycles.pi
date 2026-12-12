@@ -1,0 +1,174 @@
+# A repeating coordinate is (u*a + v*b) mod p. One coefficient is
+# normalized to 1. A source and a transfer share only this coordinate,
+# never their output tables. All outputs are learned from observations.
+skill cycle_method(method) -> Any {
+  return method == "learned cycle" or method == "transferred cycle"
+}
+
+# When v has an inverse mod p, swapping the inputs and permuting the
+# response table would only rename the positions of an existing cycle.
+skill cycle_axes(p) -> Any {
+  let axes = []
+  if p < 2 or p > 8 { return axes }
+  for k in range(1,p) {
+    let axes = append(axes,[p,1,k])
+    let a = p
+    let b = k
+    while b != 0 {
+      let remainder = a % b
+      let a = b
+      let b = remainder
+    }
+    if a != 1 { let axes = append(axes,[p,k,1]) }
+  }
+  return axes
+}
+
+skill cycle_position(axis,x) -> Any {
+  return (axis[1]*(x[0]%axis[0])+axis[2]*(x[1]%axis[0]))%axis[0]
+}
+
+# Infer the period from distinct source outputs. Different positions
+# need distinct responses only for the original discovery. Require
+# repeated evidence for each and counterexamples to both single inputs.
+skill cycle_fit(train,axis,transfer) -> Any {
+  let p = axis[0]
+  if len(train) < p or (not transfer and len(train) < 2*p) { return null }
+  let slots = {}
+  let counts = {}
+  let labels = []
+  let left = {}
+  let right = {}
+  let needs_a = false
+  let needs_b = false
+  for row in train {
+    let x = row[0]
+    let y = row[1]
+    if abs(y) > 1000000 { return null }
+    let k = cycle_position(axis,x)
+    if slots[k] != null and slots[k] != y { return null }
+    let slots = put(slots,k,y)
+    let counts = put(counts,k,get(counts,k,0)+1)
+    if not contains(labels,y) { let labels = append(labels,y) }
+    if left[x[0]] != null and left[x[0]] != y { let needs_b = true }
+    if right[x[1]] != null and right[x[1]] != y { let needs_a = true }
+    let left = put(left,x[0],y)
+    let right = put(right,x[1],y)
+  }
+  if len(keys(slots)) != p or len(labels) < 2 { return null }
+  if not transfer and (len(labels) != p or not needs_a or not needs_b) { return null }
+  let table = []
+  for k in range(0,p) {
+    if not transfer and counts[k] < 2 { return null }
+    let table = append(table,slots[k])
+  }
+  # Never retain unused positions when the response repeats sooner.
+  for d in range(1,p) {
+    if p % d != 0 { continue }
+    let shorter = true
+    for k in range(d,p) { if table[k] != table[k%d] { let shorter = false break } }
+    if shorter { return null }
+  }
+  return table
+}
+
+# Balanced branches keep the compiled operation shallow enough to compose.
+skill cycle_branch(pos,table,lo,hi) -> Any {
+  if hi-lo == 1 { return Q(table[lo]) }
+  let mid = (lo+hi)//2
+  let left = cycle_branch(pos,table,lo,mid)
+  let right = cycle_branch(pos,table,mid,hi)
+  if left == right { return left }
+  return O("ite",[O("<",[pos,Q(mid)]),left,right])
+}
+
+skill cycle_body(axis,table) -> Any {
+  let p = Q(axis[0])
+  let a = O("%",[HD(V("x")),p])
+  let b = O("%",[O("last",[V("x")]),p])
+  if axis[1] != 1 { let a = O("*",[Q(axis[1]),a]) }
+  if axis[2] != 1 { let b = O("*",[Q(axis[2]),b]) }
+  let pos = O("%",[O("+",[a,b]),p])
+  return cycle_branch(pos,table,0,len(table))
+}
+
+# Rebuild the exact body before trusting persisted metadata. The source
+# link expresses a mathematical dependency, not a call to its output.
+skill cycle_bound(entry,lib) -> Any {
+  let axis = entry["axis"]
+  let table = entry["levels"]
+  if typeof(axis) != "list" or len(axis) != 3 { return false }
+  for n in axis { if typeof(n) != "int" { return false } }
+  if not contains(cycle_axes(axis[0]),axis) { return false }
+  if typeof(table) != "list" or len(table) != axis[0] { return false }
+  for y in table { if typeof(y) != "int" or abs(y) > 1000000 { return false } }
+  if entry["mind"] != cycle_body(axis,table) or entry["call"] != null { return false }
+  if entry["method"] == "learned cycle" { return entry["basis"] == null }
+  let name = entry["basis"]
+  if typeof(name) != "text" { return false }
+  let source = lib[name]
+  return source != null and source["method"] == "learned cycle" and source["axis"] == axis
+}
+
+# The verified journal has already supplied these rows. Duplicating a
+# saved example cannot manufacture support for a position or a holdout.
+skill cycle_evidence(entry) -> Any {
+  let examples = entry["examples"]
+  let seen = []
+  for row in examples {
+    if typeof(row) != "list" or len(row) != 2 or typeof(row[0]) != "list" or len(row[0]) != 2 { return false }
+    for n in [row[0][0],row[0][1],row[1]] { if typeof(n) != "int" { return false } }
+    if contains(seen,row[0]) { return false }
+    let seen = append(seen,row[0])
+  }
+  let train = slice(examples,0,len(examples)-2)
+  return cycle_fit(train,entry["axis"],entry["method"] == "transferred cycle") == entry["levels"]
+}
+
+skill cycle_axis_text(axis) -> Any {
+  let a = if axis[1] == 1 { "@a" } else { str(axis[1]) ++ " * @a" }
+  let b = if axis[2] == 1 { "@b" } else { str(axis[2]) ++ " * @b" }
+  return "(" ++ a ++ " + " ++ b ++ ") mod " ++ str(axis[0])
+}
+
+skill cycle_formula(axis,table,basis) -> Any {
+  let text = "position = " ++ cycle_axis_text(axis) ++ ", outputs " ++ str(table) ++ " starting at position 0"
+  if basis != null { let text = text ++ ", using the coordinate from [" ++ basis ++ "]" }
+  return text
+}
+
+skill cycle_explain(entry,x) -> Any {
+  return cycle_formula(entry["axis"],entry["levels"],entry["basis"]) ++ ". These inputs give position " ++ str(cycle_position(entry["axis"],x))
+}
+
+# Keep one verified origin per distinct coordinate. Use stable ordering
+# so repeat lessons cannot change the choice on restart.
+skill cycle_sources(lib) -> Any {
+  let axes = []
+  let sources = []
+  for name in sort(keys(lib)) {
+    let entry = lib[name]
+    if entry["method"] != "learned cycle" or contains(axes,entry["axis"]) { continue }
+    let axes = append(axes,entry["axis"])
+    let sources = append(sources,name)
+  }
+  return [axes,sources]
+}
+
+# New evidence can make an old transfer ambiguous without contradicting
+# any existing row. Suspend it and its descendants until the ordinary
+# experiment loop separates the competing coordinates.
+skill cycle_disputed(entry,rows,live) -> Any {
+  let train = slice(rows,0,len(rows)-2)
+  for axis in cycle_sources(live)[0] {
+    if axis == entry["axis"] { continue }
+    let table = cycle_fit(train,axis,true)
+    if table == null { continue }
+    let match = true
+    for row in slice(rows,len(train),len(rows)) {
+      if table[cycle_position(axis,row[0])] != row[1] { let match = false }
+    }
+    if match { return true }
+  }
+  return false
+}

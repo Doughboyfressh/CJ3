@@ -126,7 +126,7 @@ skill cog_pool(lib) -> Any {
   for name in sort(keys(lib)) {
     # Keep named operations in the dependency-aware search below. Inlining
     # them here would drop the link to their original observations.
-    if lib[name]["method"] == "learned polynomial" or lib[name]["call"] != null { continue }
+    if discovery_named(lib[name]) { continue }
     let tree = lib[name]["tree"]
     # Inline immutable verified bodies: dependencies cannot dangle on rollback.
     if len(json_text(tree)) <= 160 and not contains(pool,tree) { let pool = append(pool,tree) }
@@ -244,7 +244,7 @@ skill cog_pipeline(rows,pool,lib,s) -> Any {
 }
 
 skill cog_fitting(method) -> Any {
-  return layer_method_fit(method) or contains(["operation composition","operation threshold","learned distinction","transferred distinction","affine response"],method)
+  return cycle_method(method) or layer_method_fit(method) or contains(["operation composition","operation threshold","learned distinction","transferred distinction","affine response"],method)
 }
 
 # Imagined predictions only select a question. They never enter cog_rows.
@@ -320,7 +320,7 @@ skill cog_turn(st,text) -> Any {
     let lib = cog_library(state,data)
     if text == "learned operations" { return [feature_report(lib),st,false] }
     let solver = solver_state(state)
-    return ["Verified demonstration programs: " ++ str(len(keys(lib))) ++ ". Search procedure generation: " ++ str(state["generation"]) ++ ". Solver generation: " ++ str(solver["generation"]) ++ ", generated inverse routines: " ++ str(len(keys(solver["rules"]))) ++ ". Reusable distinctions: " ++ str(len(dim_retained(lib))) ++ ". Named operations: " ++ str(len(feature_names(lib))) ++ ". Pending observation: " ++ str(state["pending"] != null) ++ ".",st,false]
+    return ["Verified demonstration programs: " ++ str(len(keys(lib))) ++ ". Search procedure generation: " ++ str(state["generation"]) ++ ". Solver generation: " ++ str(solver["generation"]) ++ ", generated inverse routines: " ++ str(len(keys(solver["rules"]))) ++ ". Reusable distinctions: " ++ str(len(dim_retained(lib))) ++ ". Repeating coordinates: " ++ str(len(cycle_sources(lib)[0])) ++ ". Named operations: " ++ str(len(feature_names(lib))) ++ ". Pending observation: " ++ str(state["pending"] != null) ++ ".",st,false]
   }
   let explicit = slice(text,0,18) == "discovery answer: "
   if not explicit and text != "cancel" and text != "what do you need" and hm_number(text) == null { return null }
@@ -405,6 +405,7 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   let method = "forward enumeration"
   let call = null
   let degree = null
+  let cycle = null
   let fit = null
   if cached != null {
     let trees = [cached["tree"]]
@@ -441,6 +442,7 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
     }
     if len(search[0]) > 0 and len(search) > 3 {
       if search[2] == "learned polynomial" { let degree = search[3][0] }
+      else if cycle_method(search[2]) { let cycle = search[3][0] }
       else if layer_method_fit(search[2]) { let fit = search[3][0] }
       else { let call = search[3][0] }
     }
@@ -486,6 +488,13 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
     if len(keys(lib)) >= 32 { return ["The current discovery library has reached its 32-program limit.",st,false] }
     let entry = {"tree":tree,"mind":cog_mind(tree),"examples":rows,"effort":effort,"source":"demonstrations.txt","validation":2,"method":method,"solver_generation":solver_state(state)["generation"]}
     if fit != null { let entry = put(entry,"fit",fit) }
+    if cycle != null {
+      let entry = put(put(entry,"axis",cycle[0]),"levels",cycle[1])
+      let entry = put(put(entry,"basis",cycle[2]),"depth",0)
+      if not cycle_bound(entry,lib) or not discovery_evidence(entry,rows) {
+        return ["I could not verify the repeating coordinate.",st,false]
+      }
+    }
     if degree != null { let entry = put(put(entry,"degree",degree),"depth",0) }
     if call != null {
       let entry = put(entry,"call",call)
@@ -523,6 +532,7 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   if method == "learned polynomial" or layer_method_fit(method) or call != null {
     let description = feature_formula(cog_mind(tree),call) ++ ", where @a and @b are your first and second numbers"
   }
+  if cycle_method(method) { let description = cycle_explain(lib[frame[0]],frame[1]) }
   let reason = "Learned " ++ description ++ ". I checked " ++ str(len(rows)) ++ " recorded examples (last two reserved during selection). Source: demonstrations.txt. Search method: " ++ method ++ ". Predictions beyond these observations remain conditional."
   if layer_method_fit(method) {
     let reason = reason ++ paired_reason(lib[frame[0]]["fit"],frame[0],rows)
@@ -531,7 +541,12 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   if typeof(revision) == "list" and len(revision) == 3 and world_point(revision[0]) and typeof(revision[1]) == "int" and contains(rows,[revision[0],revision[2]]) {
     let reason = reason ++ "\nI replaced a rule that predicted " ++ str(revision[1]) ++ " for " ++ demo_fill(frame[0],revision[0]) ++ ". The recorded answer was " ++ str(revision[2]) ++ "."
   }
-  if call != null and lib[frame[0]]["depth"] > 1 {
+  let explain = false
+  if call != null {
+    let explain = lib[frame[0]]["depth"] > 1
+    for name in call[1] { if cycle_method(lib[name]["method"]) { let explain = true } }
+  }
+  if explain {
     let reason = reason ++ "\n" ++ feature_explain(lib,frame[0],frame[1])
   }
   let st = put(st,"number_reason",reason)

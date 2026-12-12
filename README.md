@@ -231,6 +231,13 @@ Later lessons can reuse shipping itself, up to four levels of calls. Ask
 `Why?` after a prediction to see intermediate results in dependency order.
 These calculations never count as new observations.
 
+Pi can also discover a repeating position from two counts. For example,
+two processes can follow the same five-step cycle and give different
+answers at each step. See [the worked example](ARCHITECTURE_PROGRESS.md#transferring-a-repeating-coordinate)
+to teach both tasks, inspect the shared formula with `Learned operations`
+and try `Imagine: sort 11 crates with 7 shifts | set @position = 3` without
+changing any observations.
+
 ## Simulating changes and testing explanations
 
 Continue the shipping example in the same profile.

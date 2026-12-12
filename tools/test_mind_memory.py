@@ -166,6 +166,37 @@ class MindMemory(unittest.TestCase):
         for mode,path in [("host",self.records),("softwell",image)]:
             self.assertEqual(self.run_check(mode,path)["memory_restored"],0)
 
+    def test_cycle_coordinate_is_required_for_both_memory_backends(self):
+        profile = self.root/".pi-profile"
+        profile.mkdir()
+        (profile/"active").write_text("1\n")
+        source = [(a,b) for b in (0,1) for a in range(5)]+[(4,4),(6,2)]
+        target = [(a,0) for a in range(5)]+[(1,3),(3,4)]
+        turns = []
+        for pattern,points,levels in [
+            ("rotate {a} trays with {b} steps",source,[17,4,13,8,21]),
+            ("sort {a} crates with {b} shifts",target,[42,9,12,25,6]),
+        ]:
+            turns.extend(f"Example: {pattern.format(a=a,b=b)} => {levels[(a+2*b)%5]}"
+                         for a,b in points)
+            turns.append(pattern.format(a=11,b=7))
+        result = subprocess.run([CHAT],cwd=self.root,input="\n".join(turns)+"\n",
+                                text=True,capture_output=True,check=True,timeout=45)
+        self.assertIn("42\n",result.stdout)
+        state = json.loads((profile/"cognition.txt").read_text().strip().splitlines()[-1][:-4])
+        name = "sort @a crates with @b shifts"
+        entry = state["library"][name]
+        self.assertEqual(entry["method"],"transferred cycle")
+        self.store([["chat:"+name,entry["mind"],"lists",1,1,0,0]])
+        image = self.root/"memory.swssd"
+        self.assertGreater(self.run_check("seed",self.records,image)["saved"],0)
+        for mode,path in [("host",self.records),("softwell",image)]:
+            self.assertEqual(self.run_check(mode,path)["memory_restored"],1)
+        with (profile/"demonstrations.txt").open("a") as f:
+            f.write("\nanswer|rotate 1 trays with 1 steps||0|end\n")
+        for mode,path in [("host",self.records),("softwell",image)]:
+            self.assertEqual(self.run_check(mode,path)["memory_restored"],0)
+
     def test_missing_source_invalidates_a_saved_operation_even_if_its_results_fit(self):
         profile=self.root/".pi-profile"
         profile.mkdir()

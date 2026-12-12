@@ -212,6 +212,29 @@ class Checkpoints(unittest.TestCase):
             self.assertEqual(self.store.run_chat([sys.executable,"-c","pass"]), 0)
             self.assertEqual(self.store.read("SESSION")["child_state"], "done")
 
+    def test_launch_receipt_must_match_before_recovery(self):
+        self.store.commit()
+        self.store.write("SESSION", {"token": "old", "child_state": "starting", "launch": "new"})
+        for launch in (None, "old", "new"):
+            if launch:
+                self.store.write("CHAT_CHILD", {"launch": launch, "pid": os.getpid()})
+            reason = "still running" if launch == "new" else "during process launch"
+            with self.assertRaisesRegex(CheckpointError, reason):
+                with self.store.session():
+                    self.fail("recovered an unconfirmed or live process")
+        exited = subprocess.Popen([sys.executable, "-c", "pass"])
+        self.assertEqual(exited.wait(timeout=10), 0)
+        self.store.write("CHAT_CHILD", {"launch": "new", "pid": exited.pid})
+        with self.store.session():
+            self.assertFalse((self.store.control / "CHAT_CHILD").exists())
+            # A native reader on Windows can deny replacement of SESSION
+            # from the instant it starts until the launcher has joined it.
+            with patch.object(self.store, "write", wraps=self.store.write) as publish:
+                self.assertEqual(self.store.run_chat([sys.executable, "-c", "pass"]), 0)
+            self.assertEqual([call.args[0] for call in publish.call_args_list],
+                             ["SESSION", "CHAT_CHILD", "SESSION"])
+            self.assertFalse((self.store.control / "CHAT_CHILD").exists())
+
     def test_second_launcher_is_excluded_and_symlinks_are_rejected(self):
         with self.store.session():
             with self.assertRaises(CheckpointError):

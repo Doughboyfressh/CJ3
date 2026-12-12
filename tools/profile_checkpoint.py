@@ -299,13 +299,19 @@ class ProfileStore:
                 pending = self.read("RESTORE")
                 previous = self.read("SESSION")
                 if previous and previous.get("child_state") == "starting":
-                    raise CheckpointError("Pi stopped during process launch; verify its processes before recovery.")
+                    # The child may have started reading SESSION before Popen
+                    # returned. A separate receipt binds its PID to this launch.
+                    child = self.read("CHAT_CHILD")
+                    if not child or not previous.get("launch") or child.get("launch") != previous["launch"]:
+                        raise CheckpointError("Pi stopped during process launch; verify its processes before recovery.")
+                    previous.update(child_state="running", child_pid=child["pid"])
                 if previous and previous.get("child_state") == "running" and process_alive(previous["child_pid"]):
                     raise CheckpointError("The previous native Pi process is still running.")
                 if previous:
                     # A delayed supervisor from the stopped chat must not
                     # acquire its first lease after we check for active writers.
                     self.write("SESSION", {"token": uuid.uuid4().hex, "pid": os.getpid(), "child_state": "none"})
+                (self.control / "CHAT_CHILD").unlink(missing_ok=True)
             if initialize is not None:
                 initialize()
             if pending:
@@ -351,17 +357,19 @@ class ProfileStore:
                         os.set_handle_inheritable(handle, True)
                     info = subprocess.STARTUPINFO(lpAttributeList={"handle_list": handles})
                     options = dict(startupinfo=info, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr)
-                record.update(child_state="starting", commit_pipes=handles)
+                # Keep SESSION immutable for the entire native process. On
+                # Windows a reader can block os.replace, and a simultaneous
+                # open can mistake a replacement for a missing session.
+                record.update(child_state="starting", launch=uuid.uuid4().hex, commit_pipes=handles)
                 self.write("SESSION", record)
                 try:
                     child = subprocess.Popen(args, **options)
                 except OSError:
-                    del record["commit_pipes"]
+                    del record["commit_pipes"], record["launch"]
                     record["child_state"] = "none"
                     self.write("SESSION", record)
                     raise
-            record.update(child_state="running", child_pid=child.pid)
-            self.write("SESSION", record)
+            self.write("CHAT_CHILD", {"launch": record["launch"], "pid": child.pid})
             while True:
                 request = os.read(requests, 1)
                 if not request:
@@ -378,9 +386,10 @@ class ProfileStore:
                 if os.write(replies, bytes([len(error)]) + error) != len(error) + 1:
                     raise CheckpointError("Incomplete checkpoint acknowledgement.")
             result = child.wait()
-        del record["commit_pipes"]
+        del record["commit_pipes"], record["launch"]
         record["child_state"] = "done"
         self.write("SESSION", record)
+        (self.control / "CHAT_CHILD").unlink(missing_ok=True)
         return result
 
     def worker(self, args):

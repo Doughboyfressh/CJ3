@@ -46,7 +46,13 @@ skill chat_checkpoint_pipes() -> Any {
   let session = json_parse(read_file(".pi-checkpoints/SESSION"))
   let pipes = session["commit_pipes"]
   if pipes == null { return null }
-  if session["child_state"] != "starting" and session["child_pid"] != rt_chat_pid() { return null }
+  # The launcher publishes the PID separately once spawn returns. A fast
+  # child can already be running with inherited handles at that point.
+  let receipt = read_file(".pi-checkpoints/CHAT_CHILD")
+  if receipt != null {
+    let child = json_parse(receipt)
+    if child["launch"] != session["launch"] or child["pid"] != rt_chat_pid() { return null }
+  } else if session["child_state"] != "starting" and session["child_pid"] != rt_chat_pid() { return null }
   for h in pipes {
     if not rt_chat_private_pipe(h) { do fail("chat: cannot isolate checkpoint pipes") }
   }

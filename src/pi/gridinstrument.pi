@@ -1,0 +1,64 @@
+# A sparse categorical instrument lists only the settings it can measure.
+# Keep labels unambiguous as single words and file names as local stems.
+skill grid_token(text,limit) -> Any {
+  if typeof(text) != "text" or len(text) == 0 or len(text) > limit { return false }
+  # Pi's substring search folds ASCII case.
+  if text != lower(text) { return false }
+  let letters = "abcdefghijklmnopqrstuvwxyz"
+  if not contains(letters,slice(text,0,1)) { return false }
+  for c in chars(text) {
+    if not contains(letters ++ "0123456789-",c) { return false }
+  }
+  return true
+}
+
+skill grid_name(text) -> Any { return grid_token(text,48) }
+
+skill grid_open(name) -> Any {
+  if not grid_name(name) { return null }
+  let path = "examples/native/measurements/" ++ name ++ ".grid"
+  # Read at most one byte beyond the limit, including on a growing file.
+  let raw = read_at(path,0,8193)
+  if raw == null or len(raw) > 8192 { return null }
+  let lines = split(raw,"\n")
+  if ends(raw,"\n") { let lines = slice(lines,0,len(lines)-1) }
+  if len(lines) < 2 or len(lines) > 65 { return null }
+  let unit = trim(lines[0])
+  if not grid_token(unit,24) { return null }
+  let values = {}
+  for line in slice(lines,1,len(lines)) {
+    let cells = split(line)
+    if len(cells) != 3 or len(cells[0]) > 7 { return null }
+    let value = hm_number(cells[0])
+    if value == null or value < 1 or value > 1000000 { return null }
+    if not grid_token(cells[1],24) or not grid_token(cells[2],24) { return null }
+    let key = cells[1] ++ " " ++ cells[2]
+    if values[key] != null { return null }
+    let values = put(values,key,value)
+  }
+  return {"id":"grid/" ++ name,"name":name,"kind":"grid","unit":unit,"input":"row column","output":unit,
+          "source":path,"settings":sort(keys(values)),"data":values,"stamp":rt_sw_sha256_hex(raw),"read":instrument_measure}
+}
+
+skill grid_inventory() -> Any {
+  let files = listdir("examples/native/measurements/")
+  let tools = []
+  if files == null { return tools }
+  for file in sort(files) {
+    if not ends(file,".grid") { continue }
+    let tool = grid_open(slice(file,0,len(file)-5))
+    if tool != null { let tools = append(tools,tool) }
+  }
+  return tools
+}
+
+# A direct read goes only to the report. Studies collect their own evidence.
+skill grid_read_direct(tool,input) -> Any {
+  let value = instrument_call(tool,input)
+  if value == null { return "Unavailable setting. Available settings: " ++ join(tool["settings"],", ") }
+  let reading = input ++ " -> " ++ str(value) ++ " " ++ tool["unit"]
+  let reply = reading ++ "\nsource: " ++ tool["source"]
+  let report = "Direct reading " ++ tool["id"] ++ " " ++ reading ++ ". Source " ++ tool["source"] ++ ". Excluded from grid studies.\n"
+  if not pi_report_append(report) { return reply ++ "\nCould not log the direct reading." }
+  return reply
+}

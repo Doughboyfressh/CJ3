@@ -27,7 +27,7 @@ candidates must pass the new task's evidence and independent verifier.
 | 4. Autonomous curiosity | Pi can complete a lesson before a question arrives. Before sleep it chooses a topic, separates competing rules or challenges a saved prediction. | One local simulated pair table per experiment, at most eight readings. No experiments run while Pi is closed. |
 | 5. Internal universe | Pi can compare several decisions under a shared budget, adapt later choices to observed results and replan after a real example. Chat also simulates changes to inputs and intermediate results. | A two-input rule, one integer state, up to six steps and 8,192 simulated model steps. Results depend on the available models and the assumed feedback from one step to the next. |
 | 6. Algorithm invention | Pi can synthesize inverses, a two-row solver, a decision program for competing rates and measurement procedures for directed transitions. It can [learn a rewrite](#learning-a-transition-grammar) that generates new measurement procedures. | The transition model, representation and tests are supplied. The two rates share a pair of features and always return the lower or always the higher value. |
-| 7. Recursive self-improvement | A solver can add a feature to its inputs or learn how to pass part of a problem to its predecessor. A verified three-rate lesson can teach the next solver to recover four competing rates. Pi can also [extend a transition search procedure](#evolving-a-transition-search-procedure) from its own unresolved terms. | Each rate family can add two levels. Transition procedures have at most three cancellation instructions. Admission rules and evaluators remain fixed. |
+| 7. Recursive self-improvement | A solver can add a feature to its inputs or learn how to pass part of a problem to its predecessor. A verified three-rate lesson can teach the next solver to recover four competing rates. Pi can also [extend a transition search procedure](#evolving-a-transition-search-procedure) from its own unresolved terms. | Each rate family can add two levels. Transition procedures have at most three cancellation instructions. [Sparse tables](#learning-to-complete-sparse-tables) support one recursive extension. Admission rules and evaluators remain fixed. |
 | 8. Unified cognition | Chat, inventory and action planning share verified programs. Pi can learn history-dependent charges, transfer a program to another device, check the effect and resume after restart. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
 
 These are bounded engineering mechanisms. The eight research goals are not
@@ -1312,6 +1312,57 @@ went unsolved. These are tests of bounded procedure generation within
 one adjacent-charge model. The editor, verifier, 15-term width limit
 and 8,192-proposal ceiling are fixed.
 
+### Learning to complete sparse tables
+
+Pi can now learn an arithmetic procedure on unordered pairs of
+categorical labels. A [table](examples/native/measurements/rentals.grid)
+can contain rooms and time slots, for example. The [planner](src/pi/gridpaths.pi)
+uses only the settings to build a spanning forest of the row and column
+vertices. Each remaining cell can be tested from a path of tree cells.
+No test supplies an input to another test.
+
+The [first search](src/pi/gridmath.pi) enumerates 192 expressions over
+three inputs, two tree shapes and four arithmetic operations. Each
+input occurs once. Independent rational probes group equivalent
+expressions. A candidate must reverse cleanly and cancel backtracking.
+The [second search](src/pi/gridprograms.pi) tries 18 ways to insert
+that learned expression into itself on five-cell paths. It retains the
+original calculation on three cells and can repeat the new instruction
+on seven or nine. Either search needs at least two fitting cases and two
+reserved predictions. An incomplete sweep, disagreement or failed
+prediction prevents publication. Native execution requires exact integer
+division and a bounded result. Mind independently checks the expression.
+
+A new study fits no coefficients. It predicts every non-tree reading
+before measuring any of them. [Chat](src/pi/gridresearch.pi) replays
+lesson and study records against current source identities. Predictions
+check all shortest paths within the limits of 256 paths and 8,192
+partial proposals. Competing reversible rules that fit the component
+and disagree on the requested value block the estimate.
+
+The [independent benchmark](tools/benchmark_grids.py) generates devices
+after training. It uses separate profiles for additive and multiplicative
+effects. Each target has four missing values at distances 3, 5, 7 and 9
+and two disconnected controls. The two lessons use a dense table and
+six parallel three-edge paths. Three of the five target layouts differ
+from both teaching layouts.
+
+```sh
+python3 tools/benchmark_grids.py out/chat --rounds 4 --seed 1836914662
+python3 tools/benchmark_grids.py out/chat --rounds 5 --seed 785346059
+```
+
+| Run | Target grids | First generation correct | Second generation correct | Disconnected controls declined by generation two |
+| --- | ---: | ---: | ---: | ---: |
+| Four rounds | 40 | 8 of 160 | 160 of 160 | 80 of 80 |
+| Five rounds | 50 | 10 of 200 | 200 of 200 | 100 of 100 |
+
+There were no wrong estimates on these generated devices. These
+results cover positive separable tables. The planner, arithmetic
+grammar, reduction search and admission checks are supplied. The
+expressions and their composition are learned. More general interactions
+between rows and columns can violate both tested families.
+
 ### Replay, evidence and checkpoint integrity
 
 - Ordinary improvement records effective policy keys and a cursor next
@@ -1387,7 +1438,7 @@ verified-memory tests and the newly added nightly driver-rebuild check.
    across machines, independent task families and full study deadlines.
 2. Evaluate further generations on independent domains and extend rollback
    across all affected host and Softwell state.
-3. Test measurement operators beyond adjacent controls and transfer to non-sequential problems.
+3. Test whether a learned procedure can choose between several table models in one profile and detect interactions beyond separable row and column effects.
 4. Test larger circuits and reuse between units. Measure task completion and
    the cost of asking extra questions on independent conversations.
 5. Extend coordinated profile recovery to future architecture changes whose

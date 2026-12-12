@@ -1,0 +1,225 @@
+import "gridmath.pi"
+import "gridpaths.pi"
+
+# A grid program has a learned three-input body and an optional instruction
+# for reducing longer paths. Substitute trees, preserving the identity of
+# every measured input for the independent Mind execution.
+skill grid_bind(t,args) -> Any {
+  if t[0] == "v" { return args[t[1]] }
+  return [t[0],grid_bind(t[1],args),grid_bind(t[2],args)]
+}
+
+skill grid_unroll(program,width) -> Any {
+  if width < 3 or width > 9 or width % 2 == 0 { return null }
+  let body = program[0]
+  let step = program[1]
+  let inputs = []
+  for i in range(0,width) { let inputs = append(inputs,["v",i]) }
+  while len(inputs) > 3 {
+    if step == null { return null }
+    let start = step[0]
+    let args = []
+    for i in step[1] { let args = append(args,inputs[start+i]) }
+    let sub = grid_bind(body,args)
+    let inputs = slice(inputs,0,start) ++ [sub] ++ slice(inputs,start+3,len(inputs))
+  }
+  return grid_bind(body,inputs)
+}
+
+# Lifting a formula from a rectangle to longer paths requires reversal
+# symmetry and cancellation of a step followed by its inverse. Check these
+# properties on independent probes before testing any new measurements.
+skill grid_laws(body) -> Any {
+  for x in [2,3,5] { for y in [7,11,13] {
+    if grid_calc(body,[x,y,y]) != x or grid_calc(body,[y,y,x]) != x { return false }
+    for z in [17,19,23] {
+      if grid_math_reduced(body,[x,y,z]) != grid_math_reduced(body,[z,y,x]) { return false }
+    }
+  } }
+  return true
+}
+
+# Each candidate uses every slot once. As in grid_math_key, equality at
+# three points on each axis proves rational identity. Fail closed on a
+# singular probe. Exact integer evaluation is still required on real data.
+skill grid_same_path(left,right) -> Any {
+  for a in [2,3,5] { for b in [7,11,13] { for c in [17,19,23] {
+    for d in [29,31,37] { for e in [41,43,47] {
+      let xs = [a,b,c,d,e]
+      let y = grid_math_reduced(left,xs)
+      if y == null or y != grid_math_reduced(right,xs) { return false }
+    } }
+  } } }
+  return true
+}
+
+# Search only the composition of the verified parent with itself. Try
+# every contiguous triple and permutation. Freeze the first representative
+# only if every fitting instruction agrees on the five-input function.
+skill grid_extend(parent,rows,limit) -> Any {
+  if grid_math_width(rows) != 5 or not grid_math_shape(parent,3) or not grid_laws(parent) { return [null,0] }
+  let chosen = null
+  let first = null
+  let tried = 0
+  for start in [0,1,2] {
+    for order in grid_permutations() {
+      if tried >= limit { return [null,tried] }
+      tried += 1
+      let program = [parent,[start,order]]
+      let t = grid_unroll(program,5)
+      if not grid_math_fit(t,rows) { continue }
+      if first == null {
+        let chosen = program
+        let first = t
+      } else {
+        let m = mark()
+        if not release(m,grid_same_path(first,t)) { return [null,tried] }
+      }
+    }
+  }
+  if first == null or not grid_prove(first,rows) { return [null,tried] }
+  return [chosen,tried]
+}
+
+skill grid_synthesize(parent,rows,limit) -> Any {
+  if parent != null { return grid_extend(parent[0],rows,limit) }
+  let search = grid_induce(rows,limit)
+  let fits = search[0]
+  if len(fits) != 1 or not grid_laws(fits[0]) { return [null,search[1]] }
+  return [[fits[0],null],search[1]]
+}
+
+skill grid_formula(program) -> Any {
+  let formula = "F(x, y, z) = " ++ grid_show(program[0],["x","y","z"]) ++ "."
+  if program[1] == null { return formula }
+  let step = program[1]
+  let args = []
+  for slot in step[1] { let args = append(args,str(step[0]+slot+1)) }
+  return formula ++ " On longer paths, replace cells " ++ str(step[0]+1) ++ " through " ++ str(step[0]+3)
+    ++ " with F applied in order " ++ join(args,", ") ++ ". Repeat until three cells remain."
+}
+
+# Partition before taking a reading. A lesson uses at least two examples
+# for fitting and withholds two more of the same path length. A new target
+# fits nothing, so all non-tree cells are independent tests.
+skill grid_partition(settings,width) -> Any {
+  let design = grid_design(settings)
+  if design == null or len(design[1]) < 2 { return null }
+  let fit = []
+  let checks = []
+  for task in design[1] {
+    if width == null { let checks = append(checks,task) }
+    else if len(task[1]) == width { let fit = append(fit,task) }
+    else { return null }
+  }
+  if width != null {
+    if len(fit) < 4 { return null }
+    let checks = slice(fit,len(fit)-2,len(fit))
+    let fit = slice(fit,0,len(fit)-2)
+  }
+  return [design[0],fit,checks]
+}
+
+skill grid_inputs(path,observed) -> Any {
+  let xs = []
+  for key in path {
+    if observed[key] == null { return null }
+    let xs = append(xs,observed[key])
+  }
+  return xs
+}
+
+# Freeze the whole batch of predictions before opening any test cell.
+# A test can never become an input to a second test in this batch.
+skill grid_forecast(program,tasks,observed) -> Any {
+  let forecasts = []
+  let by_width = {}
+  for task in tasks {
+    let xs = grid_inputs(task[1],observed)
+    if xs == null or observed[task[0]] != null { return null }
+    let body = grid_unroll(program,len(xs))
+    if body == null { return null }
+    let y = grid_calc(body,xs)
+    if y == null or grid_calc(body,reverse(xs)) != y { return null }
+    let key = str(len(xs))
+    let by_width = put(by_width,key,append(get(by_width,key,[]),[xs,y]))
+    let forecasts = append(forecasts,[task[0],y])
+  }
+  for key in keys(by_width) {
+    if not grid_prove(grid_unroll(program,int(key)),by_width[key]) { return null }
+  }
+  return forecasts
+}
+
+skill grid_sample(tool,key) -> Any {
+  if tool["replay"] != null { return tool["replay"][key] }
+  return instrument_call(tool,key)
+}
+
+skill grid_trial(tool,parent,learn,limit) -> Any {
+  let width = null
+  if learn { let width = if parent == null { 3 } else { 5 } }
+  let design = grid_partition(tool["settings"],width)
+  if design == null {
+    if learn { return [null,"I need four independent " ++ str(width) ++ "-cell examples."] }
+    return [null,"I need at least two independent checks within the path limit."]
+  }
+  let observed = {}
+  for key in design[0] { let observed = put(observed,key,grid_sample(tool,key)) }
+  let program = parent
+  let tried = 0
+  if learn {
+    let rows = []
+    for task in design[1] {
+      let y = grid_sample(tool,task[0])
+      let rows = append(rows,[grid_inputs(task[1],observed),y])
+      let observed = put(observed,task[0],y)
+    }
+    let result = grid_synthesize(parent,rows,limit)
+    let program = result[0]
+    let tried = result[1]
+    if program == null { return [null,"The examples did not identify a unique verified rule."] }
+  }
+  let checks = grid_forecast(program,design[2],observed)
+  if checks == null { return [null,"The procedure cannot verify all the required paths."] }
+  for check in checks {
+    let y = grid_sample(tool,check[0])
+    if y != check[1] {
+      return [null,"On " ++ check[0] ++ " I predicted " ++ str(check[1]) ++ " and measured " ++ str(y) ++ "."]
+    }
+    let observed = put(observed,check[0],y)
+  }
+  return [{"name":tool["name"],"stamp":tool["stamp"],"program":program,
+           "checks":checks,"tried":tried,"observed":observed},null]
+}
+
+# One instrument can agree with several reversible rules. Enumerate the
+# three-input grammar on backtracking paths, then check surviving rivals
+# against every non-tree reading in the queried component. A rival that
+# fits and predicts another value prevents use of the point estimate.
+skill grid_distinct(program,settings,component,values,paths,answer) -> Any {
+  let laws = grid_induce([[[2,3,3],2],[[5,5,7],7],[[11,13,13],11],[[17,17,19],19]],192)
+  if len(laws[0]) == 0 { return false }
+  let tasks = grid_design(settings)[1]
+  for rival in laws[0] {
+    if rival == program[0] or not grid_laws(rival) { continue }
+    let other = [rival,program[1]]
+    let consistent = true
+    for task in tasks {
+      if component[grid_ends(task[0])[0]] == null { continue }
+      let body = grid_unroll(other,len(task[1]))
+      if grid_calc(body,grid_inputs(task[1],values)) != values[task[0]] {
+        let consistent = false
+        break
+      }
+    }
+    if consistent {
+      let body = grid_unroll(other,len(paths[0]))
+      for path in paths {
+        let prediction = grid_calc(body,grid_inputs(path,values))
+        if prediction != null and prediction != answer { return false }
+      }
+    }
+  }
+  return true
+}

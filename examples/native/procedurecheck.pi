@@ -145,7 +145,24 @@ skill check_strategy_gate() -> Any {
                     "duplicate":edge_promote([base[0],base[0],base[2],base[3]])})
 }
 
+# Reproduce a grid lesson without publication. The caller can stop one
+# candidate early or compare the same settings with changed test readings.
+skill check_grid() -> Any {
+  let tool = grid_open(arg(2))
+  let limit = hm_number(arg(3))
+  let saved = grid_records()
+  if tool == null or limit == null or limit < 0 or limit > 8192 or saved == null { return "null" }
+  let history = grid_checked(saved)
+  if history != saved or len(history) >= 2 { return "null" }
+  let width = if len(history) == 0 { 3 } else { 5 }
+  let design = grid_partition(tool["settings"],width)
+  if design == null { return "null" }
+  let trial = grid_trial(tool,grid_active(history),true,limit)
+  return json_text({"tree":design[0],"fit":design[1],"tests":design[2],"record":trial[0],"error":trial[1]})
+}
+
 skill main() -> Any {
+  if arg(1) == "grid" { return check_grid() }
   if arg(1) == "strategy-gate" { return check_strategy_gate() }
   if arg(1) == "costs" or arg(1) == "strategy" { return check_costs() }
   if arg(1) == "rate-link" { return check_rate_link() }

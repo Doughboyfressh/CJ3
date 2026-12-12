@@ -1,3 +1,5 @@
+import "gridinstrument.pi"
+
 # A local instrument advertises its input and output, its source, and
 # the native reader used for both chat requests and autonomous probes.
 skill instrument_call(tool,input) -> Any {
@@ -22,6 +24,7 @@ skill instrument_bench(data,trace) -> Any {
 skill instrument_inventory() -> Any {
   let found = []
   for tool in pair_inventory() { let found = append(found,[tool,null]) }
+  for tool in grid_inventory() { let found = append(found,[tool,null]) }
   for device in measure_inventory() { let found = append(found,[device["tool"],device]) }
   let files = listdir("examples/native/benches")
   if files != null {
@@ -49,6 +52,7 @@ skill chat_instrument(line) -> Any {
     let names = append(names,tool["id"] ++ ": " ++ tool["input"] ++ " -> " ++ tool["output"])
     if list or tool["id"] != trim(parts[0]) { continue }
     let input = join(split(trim(parts[1]))," ")
+    if tool["kind"] == "grid" { return grid_read_direct(tool,lower(input)) }
     if tool["kind"] == "pair" {
       let value = instrument_call(tool,input)
       if value == null { return "Unavailable setting. Available settings: " ++ join(tool["settings"],", ") }

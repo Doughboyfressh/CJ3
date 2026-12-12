@@ -1,0 +1,322 @@
+# Synthesize a coefficient estimator over two rows. Its six inputs are
+# [u0,u1,v0,v1,y0,y1]. Swapping the feature columns asks for the second
+# coefficient. Only the search grammar and this calling convention are fixed.
+skill paired_mind(t) -> Any {
+  if t[0] == "v" {
+    let xs = V("x")
+    for i in range(0,t[1]) { let xs = TL(xs) }
+    return HD(xs)
+  }
+  return O(t[0],[paired_mind(t[1]),paired_mind(t[2])])
+}
+
+skill paired_shape(t,depth) -> Any {
+  if typeof(t) != "list" { return false }
+  if depth == 3 {
+    return len(t) == 2 and t[0] == "v" and typeof(t[1]) == "int" and t[1] >= 0 and t[1] < 6
+  }
+  if len(t) != 3 { return false }
+  if depth == 0 {
+    if t[0] != "//" { return false }
+  } else if not contains(["+","-","*"],t[0]) { return false }
+  return paired_shape(t[1],depth+1) and paired_shape(t[2],depth+1)
+}
+
+skill paired_swap(x) -> Any { return [x[2],x[3],x[0],x[1],x[4],x[5]] }
+
+# Undo one inferred constant in an arithmetic program. Accept only one
+# occurrence, so the result varies linearly in that hole even when nested.
+# The primitive pool's small constants stay fixed.
+skill paired_template(t) -> Any {
+  if t[0] == "v" { return [t,null] }
+  if t[0] == "k" {
+    if abs(t[1]) <= 2 { return [t,null] }
+    return [["h"],t[1]]
+  }
+  if not contains(["+","-","*"],t[0]) { return null }
+  let a = paired_template(t[1])
+  let b = paired_template(t[2])
+  if a == null or b == null or (a[1] != null and b[1] != null) { return null }
+  let k = if a[1] != null { a[1] } else { b[1] }
+  return [[t[0],a[0],b[0]],k]
+}
+
+# Run the same program at parameter 0 and 1. This exposes its two columns
+# without prescribing their shapes. Only training rows supply traces.
+skill paired_columns(template,k,rows) -> Any {
+  let zero = solver_fill(template,0)
+  let one = solver_fill(template,1)
+  let columns = []
+  for row in slice(rows,0,min(6,len(rows)-2)) {
+    let v = cog_eval(zero,row[0],0)
+    let z = cog_eval(one,row[0],0)
+    if v == null or z == null or abs(v) > 1000000 or abs(z) > 1000000 { continue }
+    let u = z-v
+    if k*u+v != row[1] or abs(u) > 1000000 or abs(row[1]) > 1000000 { continue }
+    let g = gcd_of(u,v)
+    if g == 0 { continue }
+    if u < 0 or (u == 0 and v < 0) { let g = 0-g }
+    let columns = append(columns,[u,v,row[1],[u//g,v//g]])
+  }
+  return columns
+}
+
+skill paired_traces(lib) -> Any {
+  let scales = []
+  let samples = []
+  for name in sort(keys(lib)) {
+    let entry = lib[name]
+    if entry["method"] != "generated inverse routines" { continue }
+    let lesson = paired_template(entry["tree"])
+    if lesson == null or lesson[1] == null or contains(scales,lesson[1]) { continue }
+    let columns = paired_columns(lesson[0],lesson[1],entry["examples"])
+    let pairs = []
+    for i in range(0,len(columns)) { for j in range(i+1,len(columns)) {
+      let a = columns[i]
+      let b = columns[j]
+      # Skip proportional rows without using the estimator being sought.
+      if a[3] == b[3] { continue }
+      let x = [a[0],b[0],a[1],b[1],a[2],b[2]]
+      let pairs = append(append(pairs,[x,lesson[1]]),[paired_swap(x),1])
+    } }
+    if len(pairs) < 4 { continue }
+    let scales = append(scales,lesson[1])
+    let samples = samples ++ pairs
+    if len(scales) == 2 { return samples }
+  }
+  return []
+}
+
+# The previous generation's inverse consumes two expressions. Enumerate a
+# common expression over two columns and specialize its operands to the
+# measured output and the unknown's feature column. No fitted constants
+# or reference estimator are available to the generator.
+skill paired_bind(t,args) -> Any {
+  if t[0] == "v" { return args[t[1]] }
+  return [t[0],paired_bind(t[1],args),paired_bind(t[2],args)]
+}
+
+skill paired_propose(samples,inverse,cap) -> Any {
+  if len(samples) < 8 or typeof(inverse) != "list" or len(inverse) != 3 { return [null,0] }
+  if not contains(["+","-","*","//"],inverse[0]) { return [null,0] }
+  for term in [inverse[1],inverse[2]] {
+    if not contains([["v",0],["v",1]],term) { return [null,0] }
+  }
+  if not solver_check_rule("*:0",inverse) { return [null,0] }
+  let fields = [["v",0],["v",1],["v",2],["v",3]]
+  let observed = [["v",4],["v",5],["v",2],["v",3]]
+  let terms = []
+  for op in ["+","-","*"] {
+    for i in range(0,4) { for j in range(0,4) {
+      if i == j or (op != "-" and j < i) { continue }
+      let terms = append(terms,[op,fields[i],fields[j]])
+    } }
+  }
+  let used = 0
+  for op in ["+","-","*"] {
+    for left in terms { for right in terms {
+      if used >= cap { return [null,used] }
+      used += 1
+      let m = mark()
+      let expression = [op,left,right]
+      let body = paired_bind(inverse,[paired_bind(expression,observed),expression])
+      let fit = release(m,if cog_fit(body,samples) { body } else { null })
+      if fit != null { return [fit,used] }
+    } }
+  }
+  return [null,used]
+}
+
+# Generate independent forward examples, including negative and zero
+# coefficients. A candidate must recover both parameters through Mind and
+# the independent interpreter. Singular and fractional cases must abstain.
+skill paired_check(body) -> Any {
+  if not paired_shape(body,0) { return false }
+  let code = paired_mind(body)
+  let checks = []
+  for u in [[1,0,0,1],[0,7,3,0],[5,-2,4,3],[-3,8,7,-2],[11,13,2,9]] {
+    for weights in [[0,7],[-13,4],[23,-9],[-5,-17]] {
+      let y = weights[0]*u[0]+weights[1]*u[2]
+      let z = weights[0]*u[1]+weights[1]*u[3]
+      let x = u ++ [y,z]
+      let checks = append(append(checks,[x,weights[0]]),[paired_swap(x),weights[1]])
+    }
+  }
+  for x in [[1,2,2,4,5,10],[0,0,0,0,0,0],[2,0,0,1,1,5]] {
+    if cog_eval(body,x,0) != null { return false }
+  }
+  for row in checks {
+    if cog_eval(body,row[0],0) != row[1] or sev(code,null,row[0],null,[]) != row[1] { return false }
+  }
+  return verify(code,checks,[],prelude())
+}
+
+skill paired_active(s) -> Any {
+  let body = s["paired"]
+  return if body != null and paired_check(body) { body } else { null }
+}
+
+skill paired_scaled(t,k) -> Any {
+  if k == 0 { return null }
+  if k == 1 { return t }
+  if t == ["k",1] { return ["k",k] }
+  return ["*",["k",k],t]
+}
+
+skill paired_program(a,b,p,q) -> Any {
+  let left = paired_scaled(a,p)
+  let right = paired_scaled(b,q)
+  if left == null { return right }
+  if right == null { return left }
+  return ["+",left,right]
+}
+
+# Try every pair in a bounded feature set. One attempt on two training
+# rows costs one candidate, including a singular or nonintegral result.
+# Never pick a winner from an incomplete tier.
+skill paired_search(rows,lib,body,used,cap) -> Any {
+  if body == null or len(rows) < 5 or len(rows) > 128 { return [[],used,"no operation"] }
+  let train = slice(rows,0,len(rows)-2)
+  let valid = slice(rows,len(rows)-2,len(rows))
+  let terms = feature_terms(3)
+  # As in cog_pool, only inline self-contained programs. Named operations
+  # and transferred predicates must retain their source dependencies.
+  for name in sort(keys(lib)) {
+    let entry = lib[name]
+    if entry["method"] == "forward enumeration" and entry["tree"][0] == "if" and not contains(terms,entry["tree"]) {
+      let terms = append(terms,entry["tree"])
+      if len(terms) >= 16 { break }
+    }
+  }
+  let code = paired_mind(body)
+  let columns = []
+  for t in terms {
+    let values = []
+    for row in train { let values = append(values,cog_eval(t,row[0],0)) }
+    let columns = append(columns,values)
+  }
+  let found = []
+  let fits = []
+  for i in range(0,len(terms)) { for j in range(i+1,len(terms)) {
+    let a = columns[i]
+    let b = columns[j]
+    let first = null
+    for r in range(0,len(train)) {
+      if a[r] == null or b[r] == null or (a[r] == 0 and b[r] == 0) { continue }
+      if first == null { let first = r continue }
+      if used >= cap { return [[],used,"budget exhausted"] }
+      used += 1
+      let x = [a[first],a[r],b[first],b[r],train[first][1],train[r][1]]
+      let p = cog_eval(body,x,0)
+      if p == null or abs(p) > 1000000 { continue }
+      let q = cog_eval(body,paired_swap(x),0)
+      if q == null or abs(q) > 1000000 { continue }
+      if sev(code,null,x,null,[]) != p or sev(code,null,paired_swap(x),null,[]) != q { break }
+      let t = paired_program(terms[i],terms[j],p,q)
+      if t != null and not contains(found,t) and cog_fit(t,train) and cog_fit(t,valid) {
+        if len(found) >= 16 { return [[],used,"too many explanations"] }
+        let found = append(found,t)
+        let fits = append(fits,[train[first],train[r]])
+      }
+      break
+    }
+  } }
+  if len(found) == 0 { return [[],used,"no operation"] }
+  return [found,used,"generated two-row procedure",fits]
+}
+
+# Evaluate the current procedure and its proposed extension through the same
+# chat pipeline, with an empty library and no private answer programs. The
+# six original selection families test retention. Three additional families
+# use independent coefficients and inputs outside the trace generator.
+skill paired_score(s,trial) -> Any {
+  # Spell out the reference programs independently of paired_program
+  # and the learner's feature generator.
+  let a = ["v",0]
+  let b = ["v",1]
+  let tasks = solver_exam(trial)
+  let tasks = append(tasks,["+",["*",["k",12+trial],a],["*",["k",-11-trial],["*",a,b]]])
+  let tasks = append(tasks,["+",["*",["k",13+trial],b],["*",["k",-10-trial],["*",a,a]]])
+  let tasks = append(tasks,["+",["*",["k",16+trial],["*",b,b]],["*",["k",-16-trial],["*",b,["*",b,b]]]])
+  let solved = []
+  let costs = []
+  let effort = 0
+  let pool = solver_base_pool()
+  let pre = prelude()
+  for task in tasks {
+    let target = cog_mind(task)
+    let rows = []
+    for x in [[1,4],[3,1],[5,2],[4,5],[2,3],[6,1]] {
+      let rows = append(rows,[x,sev(target,null,x,null,[])])
+    }
+    let run = cog_pipeline(rows,pool,{},s)
+    let held = []
+    for x in [[7,8],[12,5],[9,11]] { let held = append(held,[x,sev(target,null,x,null,[])]) }
+    let ok = len(run[0]) > 0 and run[1] <= 8192
+    for tree in run[0] {
+      if not cog_verified_with(tree,rows ++ held,pre) { let ok = false }
+    }
+    let solved = append(solved,ok)
+    let costs = append(costs,run[1])
+    effort += run[1]
+  }
+  return {"solved":solved,"costs":costs,"effort":effort,"budget":8192,"trial":trial}
+}
+
+skill paired_beats(after,before) -> Any {
+  if not solver_beats(after,before) { return false }
+  let a = 0
+  let b = 0
+  for i in range(0,len(before["solved"])) {
+    if after["costs"][i] > before["budget"] { return false }
+    if before["solved"][i] {
+      if after["costs"][i] > before["costs"][i] { return false }
+      b += 1
+    }
+    if after["solved"][i] { a += 1 }
+  }
+  return a*before["effort"] > b*after["effort"]
+}
+
+skill paired_evolve(state,lib) -> Any {
+  let s = solver_state(state)
+  let inverse = s["rules"]["*:0"]
+  let id = str(s["generation"]) ++ ":two-row"
+  if s["paired"] != null or inverse == null or s["tried"][id] != null { return state }
+  let samples = paired_traces(lib)
+  if len(samples) == 0 { return state }
+  let proposal = paired_propose(samples,inverse,8192)
+  let body = proposal[0]
+  let s = put(s,"tried",put(s["tried"],id,true))
+  let state = put(state,"solver",s)
+  if not paired_check(body) { return state }
+  let trial = s["trial"]+1
+  let s = put(s,"trial",trial)
+  let state = put(state,"solver",s)
+  let before = paired_score(s,trial)
+  let next = put(s,"paired",body)
+  let after = paired_score(next,trial)
+  if not paired_beats(after,before) { return state }
+  let pre = prelude()
+  for name in keys(lib) {
+    if not cog_verified_with(lib[name]["tree"],lib[name]["examples"],pre) { return state }
+  }
+  let after = put(put(after,"synthesis",proposal[1]),"traces",len(samples))
+  return solver_promote(state,lib,s,next,before,after,"two-row",body)
+}
+
+skill paired_show(t) -> Any {
+  if t[0] == "v" { return ["u0","u1","v0","v1","y0","y1"][t[1]] }
+  return "(" ++ paired_show(t[1]) ++ " " ++ t[0] ++ " " ++ paired_show(t[2]) ++ ")"
+}
+
+# Show only observed rows that still belong to the user's journal.
+skill paired_reason(fit,pattern,rows) -> Any {
+  if typeof(fit) != "list" or len(fit) != 2 { return "" }
+  let examples = []
+  for row in fit {
+    if not contains(rows,row) { return "" }
+    let examples = append(examples,demo_fill(pattern,row[0]) ++ " = " ++ str(row[1]))
+  }
+  return "\nI recovered the coefficients using " ++ join(examples," and ") ++ ". I checked the rule on the reserved examples."
+}

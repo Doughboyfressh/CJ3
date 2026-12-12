@@ -86,6 +86,11 @@ if errorlevel 1 (set fail=1) else (
   if errorlevel 1 set fail=1
   python tools\test_job_cache.py out\t_g2.exe out\checkpoint-chat.exe
   if errorlevel 1 set fail=1
+  out\t_g2.exe examples\native\procedurecheck.pi out\procedurecheck.exe >nul
+  if errorlevel 1 (set fail=1) else (
+    python tools\test_learning_procedures.py out\checkpoint-chat.exe out\procedurecheck.exe
+    if errorlevel 1 set fail=1
+  )
   out\t_g2.exe examples\native\checkpointcheck.pi out\checkpointcheck.exe >nul
   if errorlevel 1 (set fail=1) else (
     python tools\test_profile_checkpoint.py out\checkpointcheck.exe out\checkpoint-chat.exe

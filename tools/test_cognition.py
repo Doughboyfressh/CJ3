@@ -128,6 +128,98 @@ class Cognition(unittest.TestCase):
                    lambda a,b: 3*a+7 if sides[a,b] else 2*a+11)
         self.assertIn("No verified program",self.chat("paint 7 panels with 9 stripes"))
 
+    def test_cubic_uses_independent_rows_and_survives_restart(self):
+        p = "balance {a} boxes with {b} plates"
+        # Five initial points on a single line do not determine a cubic.
+        train = [(0,0),(1,0),(2,0),(3,0),(4,0),(0,1),(1,1),(0,2),(1,2),(2,1),(0,3)]
+        def fn(a,b):
+            return a**3-2*b**3+3*a*a*b+4*a*b*b+5*a*a-6*a*b+7*b*b+8*a-9*b+10
+        self.teach(p,train+[(4,3),(3,5)],fn)
+        self.assertEqual(self.chat("balance 5 boxes with 4 plates"),"748\n")
+        entry = self.state()["library"]["balance @a boxes with @b plates"]
+        self.assertEqual(entry["method"],"learned polynomial")
+        self.assertEqual(entry["degree"],3)
+        self.assertLessEqual(entry["effort"],8192)
+        for a,b in [(1,7),(5,0),(0,9),(11,8)]:
+            self.assertEqual(self.chat(p.format(a=a,b=b)),f"{fn(a,b)}\n")
+        self.assertIn("cannot simulate",self.chat("Imagine: balance 2000 boxes with 4 plates"))
+
+    def test_reject_rank_deficit_fractional_coefficients_and_bad_validation(self):
+        points = [(0,0),(1,0),(0,1),(1,1),(2,0),(0,2),(4,3),(3,5)]
+        # No training row separates a and a^2. The last two rows cannot supply rank.
+        thin = [(0,0),(1,0),(0,1),(0,2),(1,1),(1,2),(2,0),(3,3)]
+        examples = [
+            ("weigh",thin,lambda a,b: 3*a*a+2*a*b+b+7),
+            ("scale",points,lambda a,b: (a*a-a)//2+19*a*b+4*b+31),
+            ("price",points,lambda a,b: 3*a*a+2*a*b+b+7+int(a==4))]
+        for verb,rows,fn in examples:
+            self.teach(verb+" {a} beams with {b} struts",rows,fn)
+            self.assertIn("No verified program",self.chat(verb+" 5 beams with 4 struts"))
+        self.assertIn("No verified polynomial",self.chat("Learned operations"))
+
+    def test_compose_two_named_operations_with_source_ablation(self):
+        points = [(0,0),(1,0),(0,1),(1,1),(2,0),(0,2),(4,3),(3,5)]
+        few = [(1,2),(2,3),(3,1),(4,3),(1,5)]
+        first = "weigh {a} beams with {b} struts"
+        second = "rate {a} beams with {b} struts"
+        target = "price {a} beams with {b} struts"
+        def weight(a,b): return 3*a*a+2*a*b+b+7
+        def rating(a,b): return 2*b*b-a*b+5*a+13
+        def price(a,b): return 3*weight(a,b)*rating(a,b)+4
+        self.teach(target,few,price)
+        query = "price 5 beams with 4 struts"
+        self.assertIn("No verified program",self.chat(query))
+        self.teach(first,points,weight)
+        self.assertEqual(self.chat("weigh 5 beams with 4 struts"),"126\n")
+        self.assertIn("No verified program",self.chat(query))
+        self.teach(second,points,rating)
+        self.assertEqual(self.chat("rate 5 beams with 4 struts"),"50\n")
+        answer = self.chat(query,"Why?")
+        self.assertTrue(answer.startswith("18904\n"))
+        self.assertIn("operation composition",answer)
+        names = ["rate @a beams with @b struts","weigh @a beams with @b struts"]
+        self.assertIn("3 * ([" + "] * [".join(names) + "]) + 4",answer)
+        name = "price @a beams with @b struts"
+        entry = self.state()["library"][name]
+        self.assertEqual(entry["call"],["*",names,3,4])
+        self.assertLessEqual(entry["effort"],8192)
+        self.assertIn(name,self.chat("Learned operations"))
+        journal = self.profile/"demonstrations.txt"
+        before = journal.read_bytes()
+        self.assertIn(f"Simulated prediction: {price(4,6)}.",self.chat("Imagine: price 4 beams with 6 struts"))
+        self.assertEqual(before,journal.read_bytes())
+        self.assertEqual(self.chat("price 6 beams with 2 struts"),"16501\n")
+        self.chat("Example: weigh 1 beams with 1 struts => 99")
+        self.assertIn("need a verified",self.chat("Imagine: "+query))
+        self.assertIn("No verified program",self.chat(query))
+        remaining = self.chat("Learned operations")
+        self.assertIn(names[0],remaining)
+        self.assertNotIn(names[1],remaining)
+        self.assertNotIn(name,remaining)
+        self.assertEqual(self.chat("rate 5 beams with 4 struts"),"50\n")
+
+    def test_threshold_on_learned_feature_and_damaged_call(self):
+        source = "weigh {a} beams with {b} struts"
+        target = "price {a} beams with {b} struts"
+        def weight(a,b): return 3*a*a+2*a*b+b+7
+        points = [(2,7),(1,12),(3,1),(4,0),(1,15),(2,12),(1,1),(5,1)]
+        self.teach(target,points,lambda a,b: 3*a+7 if weight(a,b)<55 else 2*a+11)
+        self.assertIn("No verified program",self.chat("price 7 beams with 4 struts"))
+        self.teach(source,[(0,0),(1,0),(0,1),(1,1),(2,0),(0,2),(4,3),(3,5)],weight)
+        self.chat("weigh 5 beams with 4 struts")
+        self.assertEqual(self.chat("price 7 beams with 4 struts","price 1 beams with 5 struts"),"25\n10\n")
+        state = self.state()
+        name = "price @a beams with @b struts"
+        entry = state["library"][name]
+        self.assertEqual(entry["call"],["<",["weigh @a beams with @b struts"],55,0])
+        # Formula still fits every row. A wrong threshold or cyclic call
+        # must nevertheless disable the saved executable interpretation.
+        for call in [["<",entry["call"][1],56,0],["<",[name],55,0],None]:
+            entry["call"] = call
+            with (self.profile/"cognition.txt").open("a") as f:
+                f.write("\n"+json.dumps(state)+"|end\n")
+            self.assertIn("need a verified",self.chat("Imagine: price 1 beams with 5 struts"))
+
     def test_retained_program_composition(self):
         p = "pack {a} crates with {b} extras"
         q = "ship {a} pallets with {b} bundles"

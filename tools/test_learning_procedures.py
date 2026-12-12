@@ -117,6 +117,7 @@ class LearningProcedures(unittest.TestCase):
         r=subprocess.run([CHECK],cwd=self.root,text=True,capture_output=True,timeout=45,check=True)
         result=json.loads(r.stdout)
         self.assertFalse(result["bad_inverse_accepted"])
+        self.assertEqual(result["feature_runs"],[[8192,0],[8187,0],[8192,1]])
         self.assertEqual(len(result["rules"]),1)
         for run in result["runs"]:
             self.assertLessEqual(run["effort"],run["cap"])

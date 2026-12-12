@@ -6,10 +6,60 @@ import "json.pi"
 # five-row discovery. Withdrawing training or validation rows must force
 # a refit, even if the surviving rows all happen to fit.
 skill discovery_evidence(entry,rows) -> Any {
-  if not contains(["learned distinction","transferred distinction","affine response"],entry["method"]) { return true }
-  let minimum = if entry["method"] == "learned distinction" { 8 } else if entry["method"] == "transferred distinction" { 6 } else { 5 }
+  let limits = {"learned distinction":8,"transferred distinction":6,"affine response":5,
+                "learned polynomial":8,"operation composition":5,"operation threshold":8}
+  let minimum = limits[entry["method"]]
+  if minimum == null { return true }
+  if entry["method"] == "learned polynomial" {
+    if not contains([2,3],entry["degree"]) { return false }
+    if entry["degree"] == 3 { let minimum = 12 }
+  }
   if typeof(entry["examples"]) != "list" or len(entry["examples"]) < minimum { return false }
   for example in entry["examples"] { if not contains(rows,example) { return false } }
+  return true
+}
+
+# Resolve a named call into the same Mind tree used by chat, memory and
+# nightly learning. Keep the names as well as the compiled expression.
+skill discovery_call(call,lib) -> Any {
+  if typeof(call) != "list" or len(call) != 4 or typeof(call[1]) != "list" { return null }
+  let op = call[0]
+  let names = call[1]
+  if not contains(["use","+","-","*","<"],op) { return null }
+  let arity = if op == "use" or op == "<" { 1 } else { 2 }
+  if len(names) != arity { return null }
+  if arity == 2 and names[0] == names[1] and op != "*" { return null }
+  for i in [2,3] { if typeof(call[i]) != "int" or abs(call[i]) > 1000000 { return null } }
+  let args = []
+  for name in names {
+    if typeof(name) != "text" { return null }
+    let source = lib[name]
+    if source == null or source["method"] != "learned polynomial" or source["call"] != null { return null }
+    if not discovery_tree_ok(source["mind"],0) { return null }
+    let args = append(args,source["mind"])
+  }
+  if op == "<" { return if call[3] == 0 { O("<",[args[0],Q(call[2])]) } else { null } }
+  if call[2] == 0 { return null }
+  let t = if arity == 1 { args[0] } else { O(op,args) }
+  if call[2] != 1 { let t = O("*",[Q(call[2]),t]) }
+  if call[3] != 0 { let t = O("+",[t,Q(call[3])]) }
+  return t
+}
+
+skill discovery_call_supported(entry,state,data,pre) -> Any {
+  let call = entry["call"]
+  let body = discovery_call(call,state["library"])
+  let t = entry["mind"]
+  if body == null or not discovery_tree_ok(t,0) { return false }
+  if entry["method"] == "operation threshold" {
+    if call[0] != "<" or t[1] != "ite" or t[2][0] != body { return false }
+  } else if call[0] == "<" or t != body { return false }
+  for name in call[1] {
+    let source = state["library"][name]
+    let rows = discovery_rows(data,name)
+    if len(rows) > 128 or not discovery_evidence(source,rows) or not verify(source["mind"],rows,[],pre) { return false }
+    if len(call[1]) == 2 and call[1][0] == call[1][1] { break }
+  }
   return true
 }
 
@@ -18,6 +68,10 @@ skill discovery_evidence(entry,rows) -> Any {
 # Only original discoveries can be sources, so references cannot cycle.
 skill discovery_supported(entry,rows,state,data,pre) -> Any {
   if not discovery_evidence(entry,rows) { return false }
+  if contains(["operation composition","operation threshold"],entry["method"]) {
+    return discovery_call_supported(entry,state,data,pre)
+  }
+  if entry["call"] != null { return false }
   if entry["method"] != "transferred distinction" { return true }
   let name = entry["basis"]
   if typeof(name) != "text" { return false }

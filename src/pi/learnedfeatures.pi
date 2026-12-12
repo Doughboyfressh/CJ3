@@ -1,0 +1,253 @@
+# The inputs are ordinary two-slot examples. Infer a feature in the
+# smallest supported polynomial space with an exact, unique solution.
+# Terms are generated in increasing total degree, starting with 1.
+skill feature_terms(degree) -> Any {
+  let terms = [["k",1]]
+  for d in range(1,degree+1) {
+    for j in range(0,d+1) {
+      let term = null
+      for i in range(0,d) {
+        let x = ["v",if i < j { 1 } else { 0 }]
+        let term = if term == null { x } else { ["*",term,x] }
+      }
+      let terms = append(terms,term)
+    }
+  }
+  return terms
+}
+
+# Fraction-free elimination. Skip dependent rows, so the first few
+# examples can be collinear. Reserved answers never supply missing rank.
+skill feature_solve(train,terms) -> Any {
+  let n = len(terms)
+  let pivots = {}
+  for row in train {
+    let v = []
+    for t in terms {
+      let x = cog_eval(t,row[0],0)
+      if x == null or abs(x) > 1000000 { return null }
+      let v = append(v,x)
+    }
+    let v = append(v,row[1])
+    for i in range(0,n) {
+      if v[i] == 0 { continue }
+      let p = pivots[i]
+      if p == null {
+        let pivots = put(pivots,i,v)
+        break
+      }
+      let m = v[i]
+      let divisor = 0
+      for j in range(i,n+1) {
+        v[j] = v[j]*p[i]-m*p[j]
+        let divisor = gcd_of(divisor,v[j])
+      }
+      if divisor > 1 {
+        for j in range(i+1,n+1) { v[j] = v[j]//divisor }
+      }
+    }
+    if len(keys(pivots)) == n { break }
+  }
+  if len(keys(pivots)) != n { return null }
+  let weights = {}
+  for i in reverse(range(0,n)) {
+    let p = pivots[i]
+    let y = p[n]
+    for j in range(i+1,n) { let y = y-p[j]*weights[j] }
+    if y % p[i] != 0 { return null }
+    let w = y//p[i]
+    if abs(w) > 1000000 { return null }
+    let weights = put(weights,i,w)
+  }
+  return weights
+}
+
+# Balance the sum so even two dense cubics can fit in a Mind expression.
+skill feature_polynomial(train,terms) -> Any {
+  let weights = feature_solve(train,terms)
+  if weights == null { return null }
+  let parts = []
+  for i in range(0,len(terms)) {
+    let c = weights[i]
+    if c == 0 { continue }
+    let t = terms[i]
+    if i == 0 { let t = ["k",c] }
+    else if c != 1 { let t = ["*",["k",c],t] }
+    let parts = append(parts,t)
+  }
+  if len(parts) == 0 { return null }
+  while len(parts) > 1 {
+    let sums = []
+    let i = 0
+    while i < len(parts) {
+      let t = parts[i]
+      if i+1 < len(parts) { let t = ["+",t,parts[i+1]] }
+      let sums = append(sums,t)
+      i += 2
+    }
+    let parts = sums
+  }
+  return parts[0]
+}
+
+# One name per distinct verified body. Compositions cannot serve as
+# independent inputs, so the persisted dependencies have a single level.
+skill feature_names(lib) -> Any {
+  let names = []
+  let bodies = []
+  for name in sort(keys(lib)) {
+    let entry = lib[name]
+    if entry["method"] != "learned polynomial" or contains(bodies,entry["mind"]) { continue }
+    let bodies = append(bodies,entry["mind"])
+    let names = append(names,name)
+  }
+  return names
+}
+
+# Refer to existing operations by their chat patterns instead of expanding
+# two large polynomials in every explanation.
+skill feature_formula(body,call) -> Any {
+  let text = show(body)
+  if call != null {
+    let x = "[" ++ call[1][0] ++ "]"
+    if call[0] == "<" {
+      let text = "if " ++ x ++ " < " ++ str(call[2]) ++ " then " ++ show(body[2][1]) ++ " else " ++ show(body[2][2])
+    } else {
+      let text = x
+      if call[0] != "use" { let text = "(" ++ x ++ " " ++ call[0] ++ " [" ++ call[1][1] ++ "])" }
+      if call[2] != 1 { let text = str(call[2]) ++ " * " ++ text }
+      if call[3] > 0 { let text = text ++ " + " ++ str(call[3]) }
+      if call[3] < 0 { let text = text ++ " - " ++ str(abs(call[3])) }
+    }
+  }
+  return join(split(join(split(text,"head(x)"),"@a"),"last(x)"),"@b")
+}
+
+skill feature_report(lib) -> Any {
+  let lines = []
+  for name in sort(keys(lib)) {
+    let entry = lib[name]
+    if entry["method"] == "learned polynomial" or entry["call"] != null {
+      let line = name ++ " = " ++ feature_formula(entry["mind"],entry["call"])
+      let lines = append(lines,line ++ " (" ++ str(len(entry["examples"])) ++ " examples)")
+    }
+  }
+  if len(lines) == 0 { return "No verified polynomial operations yet." }
+  return join(lines,"\n")
+}
+
+# Cache the training outputs of each operation once, before trying pairs.
+# Each input and the combined value must vary on at least three settings.
+skill feature_values(t,train) -> Any {
+  let values = []
+  let seen = {}
+  for row in train {
+    let v = cog_eval(t,row[0],0)
+    if v == null or abs(v) > 1000000 { return null }
+    let seen = put(seen,v,true)
+    let values = append(values,v)
+  }
+  return if len(keys(seen)) >= 3 { values } else { null }
+}
+
+skill feature_combine(train,values,op,names) -> Any {
+  let samples = []
+  let seen = {}
+  for i in range(0,len(train)) {
+    let x = values[names[0]][i]
+    if op != "use" {
+      let y = values[names[1]][i]
+      if op == "+" { let x = x+y }
+      if op == "-" { let x = x-y }
+      if op == "*" { let x = x*y }
+    }
+    if abs(x) > 1000000 { return null }
+    let seen = put(seen,x,true)
+    let samples = append(samples,[x,[],train[i][1]])
+  }
+  if len(keys(seen)) < 3 { return null }
+  let line = rep_line(samples,1000000,1000000)
+  if line == null or line[0] == 0 { return null }
+  return [op,names,line[0],line[1]]
+}
+
+# Keep every fitting alternative in a tier. Partial tiers cannot select
+# a winner. The fourth result carries the recipe aligned with each tree.
+skill feature_reuse(train,valid,lib,used,cap) -> Any {
+  let values = {}
+  let names = []
+  for name in feature_names(lib) {
+    let column = feature_values(lib[name]["tree"],train)
+    if column != null {
+      let values = put(values,name,column)
+      let names = append(names,name)
+    }
+  }
+  for tier in [1,2] {
+    let found = []
+    let calls = []
+    for i in range(0,len(names)) {
+      let end = if tier == 1 { i+1 } else { len(names) }
+      for j in range(i,end) {
+        let inputs = if tier == 1 { [names[i]] } else { [names[i],names[j]] }
+        let ops = if tier == 1 { ["use"] } else if i == j { ["*"] } else { ["+","-","*"] }
+        for op in ops {
+          if used >= cap { return [[],used,"budget exhausted"] }
+          used += 1
+          let m = mark()
+          let call = release(m,feature_combine(train,values,op,inputs))
+          if call == null { continue }
+          let body = discovery_call(call,lib)
+          if not discovery_tree_ok(body,0) { continue }
+          let t = cog_unmind(body)
+          if t == null or not cog_fit(t,train) or not cog_fit(t,valid) or contains(found,t) { continue }
+          if len(found) >= 16 { return [[],used,"too many explanations"] }
+          let found = append(found,t)
+          let calls = append(calls,call)
+        }
+      }
+    }
+    if len(found) > 0 { return [found,used,"operation composition",calls] }
+  }
+  let found = []
+  let calls = []
+  if len(train) >= 6 {
+    for name in names {
+      let source = lib[name]["tree"]
+      for pred in dim_boundaries(train,source) { for axis in [0,1] {
+        if used >= cap { return [[],used,"budget exhausted"] }
+        used += 1
+        let m = mark()
+        let t = release(m,dim_fit(train,valid,axis,pred,3))
+        if t == null or not cog_fit(t,train) or not cog_fit(t,valid) or contains(found,t) { continue }
+        if len(found) >= 16 { return [[],used,"too many explanations"] }
+        let found = append(found,t)
+        let calls = append(calls,["<",[name],pred[2][1],0])
+      } }
+    }
+  }
+  if len(found) > 0 { return [found,used,"operation threshold",calls] }
+  return [[],used,"no operation"]
+}
+
+skill feature_search(rows,lib,used,cap) -> Any {
+  if len(rows) < 5 or len(rows) > 128 { return [[],used,"insufficient data"] }
+  let train = slice(rows,0,len(rows)-2)
+  let valid = slice(rows,len(rows)-2,len(rows))
+  let reuse = feature_reuse(train,valid,lib,used,cap)
+  if reuse[2] != "no operation" { return reuse }
+  let used = reuse[1]
+  for degree in [2,3] {
+    let terms = feature_terms(degree)
+    if len(train) < len(terms) { break }
+    # Charge one candidate per generated term.
+    if used+len(terms) > cap { return [[],used,"budget exhausted"] }
+    used += len(terms)
+    let m = mark()
+    let tree = release(m,feature_polynomial(train,terms))
+    if tree != null and cog_fit(tree,train) and cog_fit(tree,valid) {
+      return [[tree],used,"learned polynomial",[degree]]
+    }
+  }
+  return [[],used,"no operation"]
+}

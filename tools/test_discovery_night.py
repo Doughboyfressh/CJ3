@@ -62,6 +62,25 @@ class DiscoveryNight(unittest.TestCase):
         self.assertEqual(len(report["after_withdrawal"]),2)
         self.assertTrue(all(not r[0].startswith("chat:pack") for r in report["after_withdrawal"]))
 
+    def test_night_rechecks_the_sources_of_composed_operations(self):
+        points = [(0,0),(1,0),(0,1),(1,1),(2,0),(0,2),(4,3),(3,5)]
+        def weight(a,b): return 3*a*a+2*a*b+b+7
+        turns = [f"Example: weigh {a} beams with {b} struts => {weight(a,b)}" for a,b in points]
+        turns.append("weigh 5 beams with 4 struts")
+        few = [(1,2),(2,3),(3,1),(4,3),(1,5)]
+        turns += [f"Example: price {a} beams with {b} struts => {weight(a,b)**2+8}" for a,b in few]
+        turns.append("price 5 beams with 4 struts")
+        r = subprocess.run([CHAT],cwd=self.root,input="\n".join(turns)+"\n",capture_output=True,
+                           text=True,check=True,timeout=45)
+        self.assertIn("15884\n",r.stdout)
+        data = (self.profile/"demonstrations.txt").read_text()
+        report = self.run_night(replacement=data+"\nanswer|weigh 1 beams with 1 struts||99|end\n")
+        self.assertEqual(report["imported"],5)
+        self.assertEqual(report["restored_after_rebuild"],5)
+        self.assertEqual(len(report["database"]),5)
+        self.assertEqual(len(report["after_withdrawal"]),3)
+        self.assertFalse(any(r[0].startswith(("chat:price","chat:weigh")) for r in report["after_withdrawal"]))
+
     def test_alias_does_not_inflate_real_use_count(self):
         path=self.profile/"cognition.txt"
         state=json.loads(path.read_text().strip().splitlines()[-1][:-4])

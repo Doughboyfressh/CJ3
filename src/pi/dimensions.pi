@@ -12,19 +12,25 @@ skill dim_response(axis,line) -> Any {
 
 # Require adjacent training values on either side of a new threshold.
 # Without that evidence, choosing an integer inside a gap is arbitrary.
+skill dim_boundaries(train,axis) -> Any {
+  let tests = []
+  let seen = {}
+  for row in train {
+    let v = cog_eval(axis,row[0],0)
+    if v != null and abs(v) <= 1000000 { let seen = put(seen,v,true) }
+  }
+  for k in sort(keys(seen)) {
+    if seen[k-1] { let tests = append(tests,["<",axis,["k",k]]) }
+  }
+  return tests
+}
+
 skill dim_generate(train) -> Any {
   let a = ["v",0]
   let b = ["v",1]
   let tests = []
   for axis in [a,b,["+",a,b],["-",a,b],["*",a,b]] {
-    let seen = {}
-    for row in train {
-      let v = cog_eval(axis,row[0],0)
-      if v != null and abs(v) <= 1000000 { let seen = put(seen,v,true) }
-    }
-    for k in sort(keys(seen)) {
-      if seen[k-1] { let tests = append(tests,["<",axis,["k",k]]) }
-    }
+    let tests = tests ++ dim_boundaries(train,axis)
   }
   return tests
 }

@@ -16,5 +16,16 @@ skill main() -> Any {
     let runs = append(runs,{"cap":cap,"effort":run[1],"found":len(run[0])})
   }
   let bad = ["+",["v",0],["k",1]]
-  return json_text({"runs":runs,"rules":rules,"bad_inverse_accepted":solver_check_rule("*:0",bad)})
+  # Leave five and then six units in the existing request budget. An
+  # incomplete quadratic basis must not select even a perfect fit.
+  let examples = []
+  for x in [[0,0],[1,0],[0,1],[1,1],[2,0],[0,2],[4,3],[3,5]] {
+    let examples = append(examples,[x,3*x[0]*x[0]+2*x[0]*x[1]+x[1]+7])
+  }
+  let fits = []
+  for used in [8192,8187,8186] {
+    let r = feature_search(examples,{},used,8192)
+    let fits = append(fits,[r[1],len(r[0])])
+  }
+  return json_text({"runs":runs,"feature_runs":fits,"rules":rules,"bad_inverse_accepted":solver_check_rule("*:0",bad)})
 }

@@ -533,6 +533,31 @@ class Checkpoints(unittest.TestCase):
         return r.stdout
 
     @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_meter_research_resumes_stalled_problems_before_sleep_and_rolls_back(self):
+        self.curiosity_world()
+        pump = self.profile/"cost_pump.state"
+        lift = self.profile/"cost_cargo-lift.state"
+        question = "Imagine: Predict cost for pump | halt coast run halt run"
+        with self.store.session():
+            self.assertIn("No supported cost program",self.dialogue("Study costs for pump"))
+            goal = "Please raise the platform | minimize joules | 2 steps"
+            self.assertIn("17 joules.",self.dialogue(goal,"Curiosity off","Checkpoint Pi"))
+            originals = [file.read_bytes() for file in (pump,lift)]
+            self.assertNotIn("Cost research",self.dialogue("Sleep"))
+            self.assertEqual(originals,[file.read_bytes() for file in (pump,lift)])
+            r = self.dialogue("Curiosity on","Sleep")
+            self.assertIn("Cost research on pump.",r)
+            self.assertIn("Trying verified programs from cargo-lift",r)
+            self.assertIn("Estimated cost 229 tokens.",self.dialogue(question))
+            self.assertEqual(originals[1],lift.read_bytes())
+            self.assertNotEqual(originals[0],pump.read_bytes())
+            self.dialogue("Rollback Pi")
+            self.assertEqual(originals,[file.read_bytes() for file in (pump,lift)])
+            self.assertIn("need a verified",self.dialogue(question))
+            self.assertIn("plan prime lift",self.dialogue("Continue plan"))
+            self.assertIn("17 joules.",self.dialogue("Imagine: "+goal))
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
     def test_action_cost_search_resumes_and_rolls_back_with_both_sources(self):
         link_or_copy(ROOT/"tools",self.root/"tools")
         native = self.root/"examples/native"

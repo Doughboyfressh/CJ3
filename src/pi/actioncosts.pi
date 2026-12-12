@@ -1,5 +1,5 @@
-# A bench supplies control names and binary readings. A quantity assignment
-# supplies a price model. Only the user can say which inputs each control uses.
+# Control costs come from explicit settings for a quantity program or from
+# a separate simulated meter reporting total charges for entire sequences.
 skill action_goal(st,phrase) -> Any {
   let words = split(phrase)
   if len(words) >= 5 and slice(words,0,2) == ["plan","goal"] and words[3] == "for" {
@@ -46,8 +46,9 @@ skill action_prices(net,spec,unit,events,inputs) -> Any {
 # traces by total cost, then length (0..6). Within a tie use bench order.
 # A cheap prefix need not lead to a cheap solution. Do not merge prefixes
 # with equal readings, since a subsequent control may distinguish them.
-skill action_order(events,steps,costs) -> Any {
-  let level = [["",0]]
+skill action_order(events,steps,costs,meter) -> Any {
+  let level = [["",0,[]]]
+  let code = if meter == null { null } else { cost_mind(meter["tree"],false) }
   let groups = {}
   for depth in range(0,steps+1) {
     let next = []
@@ -56,7 +57,15 @@ skill action_order(events,steps,costs) -> Any {
       let groups = put(groups,rank,append(get(groups,rank,[]),path[0]))
       if depth == steps { continue }
       for event in events {
-        let next = append(next,[trim(path[0] ++ " " ++ event),path[1]+costs[event]])
+        let increment = costs[event]
+        let inputs = path[2]
+        if meter != null {
+          let reading = meter["observed"][event]
+          let increment = cost_eval(meter["tree"],inputs,reading,0)
+          if increment == null or increment < 0 or increment != sev(code,null,[reading] ++ inputs,null,[]) { return null }
+          let inputs = append(inputs,reading)
+        }
+        let next = append(next,[trim(path[0] ++ " " ++ event),path[1]+increment,inputs])
       }
     }
     let level = next
@@ -126,7 +135,6 @@ skill action_probe(bench,subject,goal,paths,imagine) -> Any {
 
 skill action_plan(st,request,imagine) -> Any {
   let subject = request["subject"]
-  let goal = request["goal"]
   let bench = chat_bench(subject)
   if bench == null or len(bench[3]) == 0 { return ["I need a resettable bench for " ++ subject ++ ".",st,false] }
   let events = bench[3]
@@ -135,6 +143,15 @@ skill action_plan(st,request,imagine) -> Any {
   for i in range(0,steps) { let size = 1+size*len(events) }
   if size > 512 { return ["This search exceeds 512 traces. Choose fewer steps.",st,false] }
   let unit = request["unit"]
+  if len(request["fields"]) == 0 {
+    let tool = meter_open(subject)
+    if tool == null or tool["unit"] != unit { return ["I need a matching cost meter or a setting for every control.",st,false] }
+    if not imagine { let st = action_start(st,request) }
+    let learned = meter_use(tool,imagine)
+    if learned[0] == null { return [join(learned[1],"\n"),st,false] }
+    let why = meter_explain(tool,learned[0])
+    return action_finish(st,request,bench,imagine,[{},[why]],learned[1],learned[0])
+  }
   let net = qty_network(st,unit)
   let spec = net["rules"][unit]
   if spec == null { return ["Assign a cost rule first, for example 'Use meter to estimate " ++ unit ++ "'.",st,false] }
@@ -146,10 +163,7 @@ skill action_plan(st,request,imagine) -> Any {
     return ["Give one setting for each of " ++ join(events,", ") ++ " matching " ++ spec[0] ++ ".",st,false]
   }
   let report = []
-  if not imagine {
-    let st = put(put(put(st,"goal_request",null),"planning",null),"neuron_expected",null)
-    let st = put(put(st,"plan_subject",subject),"cost_request",put(request,"pattern",spec[0]))
-  }
+  if not imagine { let st = action_start(st,put(request,"pattern",spec[0])) }
   let name = spec[0]
   if net["library"][name] == null {
     let prompt = demo_fill(name,inputs[events[0]])
@@ -174,7 +188,21 @@ skill action_plan(st,request,imagine) -> Any {
   }
   let prices = action_prices(net,spec,unit,events,inputs)
   if prices == null { return ["I need an unambiguous cost from 0 to 1000000 for every control.",st,false] }
-  let result = action_probe(bench,subject,goal,action_order(events,steps,prices[0]),imagine)
+  return action_finish(st,request,bench,imagine,prices,report,null)
+}
+
+skill action_start(st,request) -> Any {
+  let st = put(put(put(st,"goal_request",null),"planning",null),"neuron_expected",null)
+  return put(put(st,"plan_subject",request["subject"]),"cost_request",request)
+}
+
+skill action_finish(st,request,bench,imagine,prices,report,meter) -> Any {
+  let subject = request["subject"]
+  let steps = request["steps"]
+  let unit = request["unit"]
+  let paths = action_order(bench[3],steps,prices[0],meter)
+  if paths == null { return ["A sequence cost could not be verified. I cannot establish a minimum.",st,false] }
+  let result = action_probe(bench,subject,request["goal"],paths,imagine)
   let path = result[0]
   let reason = join(prices[1] ++ result[2],"\n")
   let reply = result[1]
@@ -183,7 +211,8 @@ skill action_plan(st,request,imagine) -> Any {
     let horizon = if steps == 1 { "1 step" } else { str(steps) ++ " steps" }
     let reply = choice ++ "\nMinimum estimated cost for " ++ subject ++ " within " ++ horizon ++ ": " ++ str(path[1]) ++ " " ++ unit ++ "."
     let terms = []
-    for event in split(path[0]) { let terms = append(terms,str(prices[0][event])) }
+    if meter != null { let terms = meter_predict(meter,path[0])[1] }
+    else { for event in split(path[0]) { let terms = append(terms,str(prices[0][event])) } }
     if len(terms) > 1 { let reason = reason ++ "\n" ++ join(terms," + ") ++ " = " ++ str(path[1]) ++ " " ++ unit ++ "." }
   }
   if imagine { let reply = "Simulated comparison using saved readings only.\n" ++ reply }

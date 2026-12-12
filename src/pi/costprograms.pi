@@ -1,0 +1,207 @@
+# Learn a program for the extra charge of a control, given its isolated
+# reading and the complete history of earlier controls. A scan invents a
+# state variable by folding a generated update over that history from zero.
+# In a scan body x is the old reading being processed and s is its state.
+skill cost_ops() -> Any { return ["+","-","*","min","max"] }
+
+skill cost_apply(op,a,b) -> Any {
+  if a == null or b == null { return null }
+  let value = null
+  if op == "+" { let value = a+b }
+  if op == "-" { let value = a-b }
+  if op == "*" { let value = a*b }
+  if op == "min" { let value = min(a,b) }
+  if op == "max" { let value = max(a,b) }
+  if value == null or abs(value) > 1000000 { return null }
+  return value
+}
+
+skill cost_size(t,body) -> Any {
+  if t == "x" or t == "one" or (body and t == "s") { return 0 }
+  if typeof(t) != "list" { return null }
+  if len(t) == 2 and t[0] == "scan" and not body {
+    let n = cost_size(t[1],true)
+    return if n == null { null } else { 1+2*n }
+  }
+  if len(t) != 3 or not contains(cost_ops(),t[0]) { return null }
+  let a = cost_size(t[1],body)
+  let b = cost_size(t[2],body)
+  return if a == null or b == null { null } else { a+b+1 }
+}
+
+# Slow reference evaluator. Every state is reconstructed from its history.
+skill cost_eval(t,prefix,x,s) -> Any {
+  if t == "x" { return x }
+  if t == "one" { return 1 }
+  if t == "s" { return s }
+  if t[0] == "scan" {
+    let state = 0
+    for item in prefix {
+      let state = cost_eval(t[1],[],item,state)
+      if state == null { return null }
+    }
+    return state
+  }
+  return cost_apply(t[0],cost_eval(t[1],prefix,x,s),cost_eval(t[2],prefix,x,s))
+}
+
+# Compile to Mind for independent execution. Its input is the new reading
+# followed by the chronological prefix. No custom cost op enters Mind.
+skill cost_mind(t,body) -> Any {
+  if t == "x" { return if body { V("e") } else { O("head",[V("x")]) } }
+  if t == "s" { return ["p",0] }
+  if t == "one" { return Q(1) }
+  if t[0] == "scan" { return O("fold",[cost_mind(t[1],true),Q(0),O("tail",[V("x")])]) }
+  return O(t[0],[cost_mind(t[1],body),cost_mind(t[2],body)])
+}
+
+skill cost_formula(t) -> Any {
+  if t == "x" { return "reading" }
+  if t == "one" { return "1" }
+  if t[0] == "scan" { return show(cost_mind(t,false)) }
+  let a = cost_formula(t[1])
+  let b = cost_formula(t[2])
+  if t[0] == "max" or t[0] == "min" { return t[0] ++ "(" ++ a ++ ", " ++ b ++ ")" }
+  return "(" ++ a ++ " " ++ t[0] ++ " " ++ b ++ ")"
+}
+
+# Join identical prefixes once. Only trace names and isolated readings enter
+# construction. Multi-control outcomes are private to the experiment driver.
+skill cost_space(settings,base) -> Any {
+  let at = {"":0}
+  let nodes = [[0,0,[]]]
+  for key in settings {
+    let prefix = ""
+    let path = []
+    let parent = 0
+    for event in split(key) {
+      let prefix = trim(prefix ++ " " ++ event)
+      if at[prefix] == null {
+        let at = put(at,prefix,len(nodes))
+        let nodes = append(nodes,[parent,base[event],path])
+      }
+      let parent = at[prefix]
+      let path = append(path,base[event])
+    }
+  }
+  return {"nodes":nodes,"at":at}
+}
+
+# Entries contain the syntax and its exact vector on every prefix, including
+# the settings whose outputs are still hidden. In reference mode ignore both
+# child vectors, rescan histories and recompute the entire expression.
+skill cost_vector(nodes,t,left,right,fast) -> Any {
+  let vec = [0]
+  for i in range(1,len(nodes)) {
+    let node = nodes[i]
+    let value = null
+    if not fast or (left == null and typeof(t) == "list" and t[0] != "scan") { let value = cost_eval(t,node[2],node[1],0) }
+    else if t == "x" { let value = node[1] }
+    else if t == "one" { let value = 1 }
+    else if t[0] == "scan" {
+      let parent = node[0]
+      let value = if parent == 0 { 0 } else { cost_eval(t[1],[],nodes[parent][1],vec[parent]) }
+    } else { let value = cost_apply(t[0],left[i],right[i]) }
+    if value == null { return null }
+    let vec = append(vec,value)
+  }
+  return vec
+}
+
+skill cost_totals(space,vec,observed) -> Any {
+  let totals = [0]
+  let nodes = space["nodes"]
+  for i in range(1,len(nodes)) {
+    if vec[i] < 0 { return null }
+    let totals = append(totals,totals[nodes[i][0]]+vec[i])
+  }
+  for key in keys(observed) {
+    if totals[space["at"][key]] != observed[key] { return null }
+  }
+  return totals
+}
+
+# Construct every ordered binary tree at this cost. Suppress symmetric
+# copies only where the operator commutes. An unfinished tier cannot win.
+skill cost_join(levels,size,limit,body) -> Any {
+  # Count the complete tier first. Avoid building thousands of trees when
+  # the remaining budget cannot pay for all of their competitors.
+  let count = 0
+  let commutative = len(cost_ops())-1
+  for i in range(0,size) {
+    let j = size-1-i
+    let a = len(levels[i])
+    let b = len(levels[j])
+    count += a*b
+    if i < j { count += commutative*a*b }
+    if i == j { count += (commutative*a*(a+1))//2 }
+    if count > limit { return null }
+  }
+  let terms = []
+  for i in range(0,size) {
+    let j = size-1-i
+    let a = levels[i]
+    let b = levels[j]
+    for op in cost_ops() {
+      if op != "-" and i > j { continue }
+      for k in range(0,len(a)) {
+        let start = if op != "-" and i == j { k } else { 0 }
+        if len(terms)+len(b)-start > limit { return null }
+        for m in range(start,len(b)) {
+          let left = a[k]
+          let right = b[m]
+          if body { let terms = append(terms,[op,left,right]) }
+          else { let terms = append(terms,[[op,left[0],right[0]],left[1],right[1]]) }
+        }
+      }
+    }
+  }
+  return terms
+}
+
+skill cost_begin() -> Any {
+  return {"levels":[],"bodies":[["s","x","one"]],"seen":{},"tried":0,"kept":0}
+}
+
+# One unit per arithmetic node, one per fold and two per operation in the
+# repeated update. Only the request budget limits the growth of the trees.
+skill cost_level(search,space,observed,limit,fast,memory) -> Any {
+  let levels = search["levels"]
+  let bodies = search["bodies"]
+  let size = len(levels)
+  let room = limit-search["tried"]
+  let terms = if size == 0 { [["x",null,null],["one",null,null]] } else { cost_join(levels,size,room,false) }
+  if terms == null { return null }
+  if size == 0 and search["imports"] != null {
+    for t in search["imports"] { let terms = append(terms,[t,null,null]) }
+  }
+  if len(terms) > room { return null }
+  if memory and size % 2 == 1 {
+    let depth = size//2
+    if depth >= len(bodies) {
+      let extra = cost_join(bodies,depth,room-len(terms),true)
+      if extra == null { return null }
+      let bodies = append(bodies,extra)
+    }
+    if len(terms)+len(bodies[depth]) > room { return null }
+    for body in bodies[depth] { let terms = append(terms,[["scan",body],null,null]) }
+  }
+  let seen = search["seen"]
+  let fresh = []
+  let fits = []
+  for term in terms {
+    let m = mark()
+    let vec = release(m,cost_vector(space["nodes"],term[0],term[1],term[2],fast))
+    if vec == null { continue }
+    # The full vector is the key. A hash collision cannot merge two laws.
+    let key = str(vec)
+    if seen[key] != null { continue }
+    let seen = put(seen,key,true)
+    let fresh = append(fresh,[term[0],vec])
+    let totals = cost_totals(space,vec,observed)
+    if totals != null { let fits = append(fits,[term[0],totals]) }
+  }
+  let next = {"levels":append(levels,fresh),"bodies":bodies,"seen":seen,
+              "tried":search["tried"]+len(terms),"kept":search["kept"]+len(fresh)}
+  return [next,fits]
+}

@@ -145,6 +145,10 @@ skill curiosity_run(st,focus,before) -> Any {
   }
   let state = cog_load()
   if state["curiosity"] == false or state["pending"] != null { return "" }
+  if focus == null {
+    let report = meter_research(true)
+    if report != "" { return report }
+  }
   let tools = pair_inventory()
   if len(tools) == 0 { return "" }
   let data = read_file(chat_data("demonstrations.txt"))

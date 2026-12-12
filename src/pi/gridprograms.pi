@@ -57,7 +57,8 @@ skill grid_same_path(left,right) -> Any {
 # every contiguous triple and permutation. Freeze the first representative
 # only if every fitting instruction agrees on the five-input function.
 skill grid_extend(parent,rows,limit) -> Any {
-  if grid_math_width(rows) != 5 or not grid_math_shape(parent,3) or not grid_laws(parent) { return [null,0] }
+  let width = grid_math_width(rows)
+  if not contains([5,7,9],width) or not grid_math_shape(parent,3) or not grid_laws(parent) { return [null,0] }
   let chosen = null
   let first = null
   let tried = 0
@@ -66,8 +67,10 @@ skill grid_extend(parent,rows,limit) -> Any {
       if tried >= limit { return [null,tried] }
       tried += 1
       let program = [parent,[start,order]]
+      if not grid_math_fit(grid_unroll(program,width),rows) { continue }
+      # Compare one reduction even when the lesson needs two or three.
+      # An accidental equality after repeated substitution is insufficient.
       let t = grid_unroll(program,5)
-      if not grid_math_fit(t,rows) { continue }
       if first == null {
         let chosen = program
         let first = t
@@ -77,7 +80,7 @@ skill grid_extend(parent,rows,limit) -> Any {
       }
     }
   }
-  if first == null or not grid_prove(first,rows) { return [null,tried] }
+  if first == null or not grid_prove(grid_unroll(chosen,width),rows) { return [null,tried] }
   return [chosen,tried]
 }
 
@@ -99,25 +102,12 @@ skill grid_formula(program) -> Any {
     ++ " with F applied in order " ++ join(args,", ") ++ ". Repeat until three cells remain."
 }
 
-# Partition before taking a reading. A lesson uses at least two examples
-# for fitting and withholds two more of the same path length. A new target
-# fits nothing, so all non-tree cells are independent tests.
-skill grid_partition(settings,width) -> Any {
+# The teaching policy is chosen from topology alone. A study always
+# uses the original forest and tests *all* non-tree cells simultaneously.
+skill grid_study_design(settings) -> Any {
   let design = grid_design(settings)
   if design == null or len(design[1]) < 2 { return null }
-  let fit = []
-  let checks = []
-  for task in design[1] {
-    if width == null { let checks = append(checks,task) }
-    else if len(task[1]) == width { let fit = append(fit,task) }
-    else { return null }
-  }
-  if width != null {
-    if len(fit) < 4 { return null }
-    let checks = slice(fit,len(fit)-2,len(fit))
-    let fit = slice(fit,0,len(fit)-2)
-  }
-  return [design[0],fit,checks]
+  return [design[0],[],design[1]]
 }
 
 skill grid_inputs(path,observed) -> Any {
@@ -156,41 +146,74 @@ skill grid_sample(tool,key) -> Any {
   return instrument_call(tool,key)
 }
 
-skill grid_trial(tool,parent,learn,limit) -> Any {
-  let width = null
-  if learn { let width = if parent == null { 3 } else { 5 } }
-  let design = grid_partition(tool["settings"],width)
-  if design == null {
-    if learn { return [null,"I need four independent " ++ str(width) ++ "-cell examples."] }
-    return [null,"I need at least two independent checks within the path limit."]
-  }
+# Every candidate receives exactly the same inputs. Complete every
+# forecast before sampling any check, then read each held-out cell once.
+# The result list stays aligned to the supplied programs, including failures.
+skill grid_batch(tool,programs,design,learn,limit) -> Any {
   let observed = {}
   for key in design[0] { let observed = put(observed,key,grid_sample(tool,key)) }
-  let program = parent
-  let tried = 0
-  if learn {
-    let rows = []
-    for task in design[1] {
-      let y = grid_sample(tool,task[0])
-      let rows = append(rows,[grid_inputs(task[1],observed),y])
-      let observed = put(observed,task[0],y)
-    }
-    let result = grid_synthesize(parent,rows,limit)
-    let program = result[0]
-    let tried = result[1]
-    if program == null { return [null,"The examples did not identify a unique verified rule."] }
+  let rows = []
+  for task in design[1] {
+    let y = grid_sample(tool,task[0])
+    let rows = append(rows,[grid_inputs(task[1],observed),y])
+    let observed = put(observed,task[0],y)
   }
-  let checks = grid_forecast(program,design[2],observed)
-  if checks == null { return [null,"The procedure cannot verify all the required paths."] }
-  for check in checks {
-    let y = grid_sample(tool,check[0])
-    if y != check[1] {
-      return [null,"On " ++ check[0] ++ " I predicted " ++ str(check[1]) ++ " and measured " ++ str(y) ++ "."]
-    }
-    let observed = put(observed,check[0],y)
+  let plans = []
+  let ready = false
+  for parent in programs {
+    let m = mark()
+    let fit = if learn { grid_synthesize(parent,rows,limit) } else { [parent,0] }
+    let checks = null
+    if fit[0] != null { let checks = grid_forecast(fit[0],design[2],observed) }
+    if checks != null { let ready = true }
+    let plans = append(plans,release(m,[fit[0],fit[1],checks]))
   }
-  return [{"name":tool["name"],"stamp":tool["stamp"],"program":program,
-           "checks":checks,"tried":tried,"observed":observed},null]
+  if ready {
+    for task in design[2] {
+      let observed = put(observed,task[0],grid_sample(tool,task[0]))
+    }
+  }
+  let results = []
+  for plan in plans {
+    let error = null
+    if plan[0] == null { let error = "The examples did not identify a unique verified rule." }
+    else if plan[2] == null {
+      let error = "I could not verify an exact, reversible result on every path."
+      for task in design[2] {
+        let n = len(task[1])
+        if grid_unroll(plan[0],n) == null {
+          let error = "The rule cannot cover the " ++ str(n) ++ "-cell path for " ++ task[0] ++ "."
+          break
+        }
+      }
+    }
+    else {
+      for check in plan[2] {
+        let y = observed[check[0]]
+        if y != check[1] {
+          let error = "On " ++ check[0] ++ " I predicted " ++ str(check[1]) ++ " and measured " ++ str(y) ++ "."
+          break
+        }
+      }
+    }
+    let record = null
+    if error == null {
+      let record = {"name":tool["name"],"stamp":tool["stamp"],"program":plan[0],
+                    "checks":plan[2],"tried":plan[1],"observed":observed}
+    }
+    let results = append(results,[record,error])
+  }
+  return results
+}
+
+skill grid_trial(tool,parent,learn,limit) -> Any {
+  let design = if learn { grid_training_design(tool["settings"]) } else { grid_study_design(tool["settings"]) }
+  if learn and (design == null or (design[3] == 3) != (parent == null)) {
+    let sizes = if parent == null { "3" } else { "5, 7 or 9" }
+    return [null,"I need four independent examples of one length (" ++ sizes ++ " cells)."]
+  }
+  if design == null { return [null,"I need at least two independent checks within the path limit."] }
+  return grid_batch(tool,[parent],design,learn,limit)[0]
 }
 
 # One instrument can agree with several reversible rules. Enumerate the

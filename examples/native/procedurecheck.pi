@@ -153,12 +153,12 @@ skill check_grid() -> Any {
   let saved = grid_records()
   if tool == null or limit == null or limit < 0 or limit > 8192 or saved == null { return "null" }
   let history = grid_checked(saved)
-  if history != saved or len(history) >= 2 { return "null" }
-  let width = if len(history) == 0 { 3 } else { 5 }
-  let design = grid_partition(tool["settings"],width)
+  if history != saved { return "null" }
+  let design = grid_training_design(tool["settings"])
   if design == null { return "null" }
-  let trial = grid_trial(tool,grid_active(history),true,limit)
-  return json_text({"tree":design[0],"fit":design[1],"tests":design[2],"record":trial[0],"error":trial[1]})
+  let trial = grid_propose(tool,history,limit)
+  return json_text({"tree":design[0],"fit":design[1],"tests":design[2],"width":design[3],
+                    "policy":design[4],"record":trial[0],"error":trial[1]})
 }
 
 skill main() -> Any {

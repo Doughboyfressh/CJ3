@@ -1363,6 +1363,69 @@ grammar, reduction search and admission checks are supplied. The
 expressions and their composition are learned. More general interactions
 between rows and columns can violate both tested families.
 
+### Learning across tables and schedules
+
+`Research methods` runs a [native experiment](src/pi/methods.pi).
+Pi groups readings by the two roles supplied by each file format.
+For example, a panel height and width, or a worker and job, form one
+edge. The learner receives paths of numbers without an arithmetic
+family label. It has to infer which arithmetic, if any, fits each table.
+
+- **Memory.** The [history](src/pi/gridresearch.pi) accepts the earlier
+  version-one format and holds two distinct three-input programs, each
+  with one optional refinement. A refinement calls its own verified
+  parent. Failed replay isolates that branch. Studies retain their exact
+  program across unrelated promotions.
+- **Experiment design.** The [planner](src/pi/gridpaths.pi) searches up to
+  eight combinations of root side, degree preference and traversal order
+  using settings alone. It freezes the first forest with at least four
+  exercises of one width. Every chord participates. The last two are
+  checks. A failed check cannot trigger a new plan.
+- **Synthesis.** The initial search tests 192 expressions. A three-cell
+  calculation cannot handle longer paths on its own. Pi can now use
+  five-, seven- or nine-cell lessons to search 18 reductions per parent.
+  Even on longer examples, fitting reductions must agree on their
+  five-input functions. Checks require exact arithmetic and independent
+  Mind execution. The underlying arithmetic grammar, traversal options,
+  two-generation limit and acceptance tests are supplied.
+- **Evaluation.** All competing programs forecast the same reserved
+  readings before Pi requests any of them. The admission test compares
+  each new active method with the history immediately before its addition.
+  A parent and child can enter together, but the child must verify
+  something its parent could not. A changed earlier comparison, ambiguity
+  or failure anywhere in the batch blocks the entire write.
+  `Method status` reconstructs the evidence from source identities.
+- **Application.** The [scheduler](src/pi/rotas.pi) uses the selected
+  program for missing durations. A fixed dynamic program minimizes total
+  minutes over distinct workers. It can decline even when the cheapest
+  measured assignment looks attractive, because an unknown pair might
+  improve it.
+
+The [paired benchmark](tools/benchmark_methods.py) teaches both arithmetic
+families in one profile. It gives the experimental copy two seven-cell
+rota lessons and two separate five-cell grids for admission. Only then
+does it generate fresh questions for both frozen profiles. Each schedule
+has seven workers and three jobs. Python scores all 210 assignments using
+hidden factors and accepts every tied optimum. No optimal pair is listed
+in the rota. Grid questions use distances 3, 5, 7 and 9.
+
+```sh
+python3 tools/benchmark_methods.py out/chat --rounds 12 --seed 279151328
+```
+
+| Fresh cases across both families | Before rota lessons | After rota lessons |
+| --- | ---: | ---: |
+| Correct missing values | 24/96 | 96/96 |
+| Minimum-total schedules | 0/24 | 24/24 |
+| Disconnected pairs declined | 48/48 | 48/48 |
+| Incorrect answers | 0 | 0 |
+
+The gains are on synthetic additive and multiplicative data with a
+shared two-role structure. Both adapters, the scheduling objective
+and the optimizer are supplied. The experiment tests transfer of
+learned arithmetic and reduction steps within that structure. It
+does not establish general learning across arbitrary domains.
+
 ### Replay, evidence and checkpoint integrity
 
 - Ordinary improvement records effective policy keys and a cursor next

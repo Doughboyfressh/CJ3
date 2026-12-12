@@ -85,23 +85,22 @@ skill grid_paths(settings,target) -> Any {
   return out
 }
 
-# Root each component at its highest-degree row, breaking ties by key.
-# Every non-root vertex contributes just its incoming edge to the forest.
-skill grid_design(settings) -> Any {
-  let edges = grid_edges(settings)
-  if edges == null { return null }
-  let ordered = sort(keys(edges))
-  let adj = grid_neighbors(edges,ordered)
+# Pick one root per component. Visit order breaks both degree ties and
+# shortest-path ties. Every other vertex contributes its incoming edge.
+skill grid_forest(edges,visits,side,high) -> Any {
+  let adj = grid_neighbors(edges,visits)
   let seen = {}
   let tree = []
   while true {
     let root = null
     let degree = 0
-    for key in ordered {
-      let row = edges[key][0]
-      if seen[row] == null and len(adj[row]) > degree {
-        let root = row
-        let degree = len(adj[row])
+    for key in visits {
+      let v = edges[key][side]
+      if seen[v] != null { continue }
+      let d = len(adj[v])
+      if root == null or (high and d > degree) or (not high and d < degree) {
+        let root = v
+        let degree = d
       }
     }
     if root == null { break }
@@ -112,9 +111,12 @@ skill grid_design(settings) -> Any {
       if len(path) > 0 { let tree = append(tree,path[len(path)-1]) }
     }
   }
-  # Hold out all chords together. Even an unsupported exercise must be
-  # returned to the caller, never silently dropped or used as evidence.
-  let tree = sort(tree)
+  return sort(tree)
+}
+
+# Hold out every chord together, sorted independently of traversal order.
+# A lesson needs one common width. Reject a mixed lesson as a whole.
+skill grid_exercises(edges,ordered,tree,uniform) -> Any {
   let forest = grid_neighbors(edges,tree)
   let exercises = []
   for key in ordered {
@@ -122,7 +124,50 @@ skill grid_design(settings) -> Any {
     let ends = edges[key]
     let path = grid_walk(forest,ends[0],ends[1])[ends[1]]
     if path == null { return null }
+    if uniform and len(exercises) > 0 and len(path) != len(exercises[0][1]) { return null }
     let exercises = append(exercises,[key,path])
   }
+  return exercises
+}
+
+# Studies keep the original high-degree row root and ascending traversal.
+skill grid_design(settings) -> Any {
+  let edges = grid_edges(settings)
+  if edges == null { return null }
+  let ordered = sort(keys(edges))
+  let tree = grid_forest(edges,ordered,0,true)
+  let exercises = grid_exercises(edges,ordered,tree,false)
+  if exercises == null { return null }
   return [tree,exercises]
+}
+
+# Search at most eight breadth-first plans, starting with the study plan.
+# The settings alone decide the traversal and both reserved tests before
+# the caller takes a reading. No fit or test outcome can trigger a retry.
+skill grid_training_design(settings) -> Any {
+  let edges = grid_edges(settings)
+  if edges == null { return null }
+  let ordered = sort(keys(edges))
+  for high in [true,false] {
+    for side in [0,1] {
+      for descending in [false,true] {
+        let m = mark()
+        let visits = if descending { reverse(ordered) } else { ordered }
+        let tree = grid_forest(edges,visits,side,high)
+        # All spanning forests of this graph have the same edge count.
+        if len(ordered)-len(tree) < 4 { return release(m,null) }
+        let tasks = grid_exercises(edges,ordered,tree,true)
+        if tasks == null { do release(m,null) continue }
+        let width = len(tasks[0][1])
+        if not contains([3,5,7,9],width) { do release(m,null) continue }
+        let role = if side == 0 { "row" } else { "column" }
+        let degree = if high { "max" } else { "min" }
+        let order = if descending { "descending" } else { "ascending" }
+        let policy = join(["bfs",role,degree,order]," ")
+        let cut = len(tasks)-2
+        return release(m,[tree,slice(tasks,0,cut),slice(tasks,cut,len(tasks)),width,policy])
+      }
+    }
+  }
+  return null
 }

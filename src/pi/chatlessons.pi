@@ -19,7 +19,7 @@ import "english.pi"
 import "chatprograms.pi"
 import "actioncosts.pi"
 import "costresearch.pi"
-import "gridresearch.pi"
+import "methods.pi"
 import "notes.pi"
 
 # Read a list-word statement or question, leaving unrelated English to the fact engine.
@@ -100,6 +100,8 @@ skill chat_handle(st,line) -> Any {
   let text = lower(trim(line))
   if ends(text,".") or ends(text,"?") { let text = trim(slice(text,0,len(text)-1)) }
   let st = neuron_start(st)
+  let methods = method_turn(st,text)
+  if methods != null { return methods }
   let grid = grid_turn(st,text)
   if grid != null { return grid }
   let evolution = edge_generation_turn(st,text)

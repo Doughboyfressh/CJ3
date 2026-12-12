@@ -1,6 +1,7 @@
 # Pi chat guide
 
 [Instruments](#discover-and-use-local-instruments) ·
+[Investigations](#choosing-what-to-measure) ·
 [Teaching](#learning-from-numeric-demonstrations) ·
 [Simulation](#simulating-changes-and-testing-explanations) ·
 [Action costs](#choosing-actions-by-estimated-cost) ·
@@ -30,6 +31,47 @@ those files. Repair history is imported into the same profile on launch, includi
 `out/`. To refresh the launcher binary after editing the sources, run
 `./build.sh examples/native/chat.pi out/pi-chat` (Windows:
 `build.cmd examples/native/chat.pi out/pi-chat.exe`).
+
+## Choosing what to measure
+
+Start a conversation with `./pi` and enter these lines one at a time.
+
+```text
+Investigate orchard
+Probe result 0
+Probe result 1
+Why?
+```
+
+In this example, a green fruit with one stripe means harvest week **35**.
+With a red fruit, Pi would ask for its seed count instead. Try
+`Investigate freight` and `Probe result 5` for a shipment that needs
+just one measurement to identify depot 11. Both examples use fictional data.
+
+You can supply your own table on one line.
+
+```text
+Investigate {"rows":[[5,1],[5,2],[8,1],[8,2]],"targets":[11,11,12,13],"budget":2}
+```
+
+Each row represents one equally likely possibility. Columns give the
+readings you would observe in that situation. The matching entry in
+`targets` is the answer. Supply 1 to 12 rows of equal length, 1 to 8
+columns, integers from 0 to 1,000,000 and a budget of 1 to 3 questions.
+Column prompts count from 1. The explanation numbers rows from 0.
+
+Reply with `Probe result N` using a real reading. Pi answers when every
+remaining possibility agrees. It reports an unknown result when it cannot
+decide or no remaining row matches. Use `Cancel investigation` to stop.
+An unfinished investigation ends when you exit chat.
+
+When the first plan leaves distinguishable possibilities unresolved, Pi
+can practice separately and save a better strategy. The learned strategy
+survives restarts. `Audit probes` checks limitations without changing it.
+`Research probes` runs the experiment on demand. Use `Probe status` to
+check the saved program or `Rollback probe search` to remove it. A later
+investigation can learn it again. See the
+[experiment and its limits](../ARCHITECTURE_PROGRESS.md#learning-which-question-to-ask).
 
 ## Discover and use local instruments
 

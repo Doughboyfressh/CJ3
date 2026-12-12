@@ -20,6 +20,7 @@ import "chatprograms.pi"
 import "actioncosts.pi"
 import "costresearch.pi"
 import "methods.pi"
+import "probegames.pi"
 import "notes.pi"
 
 # Read a list-word statement or question, leaving unrelated English to the fact engine.
@@ -152,6 +153,16 @@ skill chat_handle(st,line) -> Any {
 }
 
 skill chat_dispatch(st,line,text) -> Any {
+  # A new request can fall through to another handler, e.g. "Investigate
+  # on your own". Never attach its next reading to an older plan.
+  if st["probe_game"] != null and (text == "investigate" or slice(text,0,12) == "investigate "
+      or (text == "rollback probe search" and not chat_checkpoint_busy(st))) {
+    let st = put(st,"probe_game",null)
+  }
+  let probes = probe_turn(st,text)
+  if probes != null { return probes }
+  let game = probe_game_turn(st,line,text)
+  if game != null { return game }
   let methods = method_turn(st,text)
   if methods != null { return methods }
   let grid = grid_turn(st,text)

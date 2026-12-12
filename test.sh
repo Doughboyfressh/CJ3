@@ -150,6 +150,10 @@ fi
   python3 tools/test_answer_memory.py "$profile/chat"
   python3 tools/test_centered.py "$profile/chat" "$profile/procedurecheck"
   python3 tools/test_calibration.py "$profile/chat" "$profile/procedurecheck"
+  out/t_g2 examples/native/probecheck.pi "$profile/probecheck" >/dev/null
+  python3 tools/test_probes.py "$profile/chat" "$profile/probecheck"
+  python3 tools/test_probe_games.py "$profile/chat"
+  python3 tools/test_probe_trials.py "$profile/chat" "$profile/probecheck"
   python3 tools/benchmark_calibration.py "$profile/chat" --demo >/dev/null
   python3 tools/benchmark_calibration.py "$profile/chat" --rounds 2 --seed 1836914662
   python3 tools/test_joint_rotas.py "$profile/chat"

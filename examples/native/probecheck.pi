@@ -1,0 +1,15 @@
+# Read-only adapter. No case identities, grading interface or training inputs.
+import "chatentry.pi"
+
+skill main() -> Any {
+  if arg(1) != "plan" { return "Usage: probecheck plan" }
+  let body = probe_policy()
+  while true {
+    let m = mark()
+    let line = input()
+    if line == null { do exit(0) }
+    let problem = probe_parse(line)
+    do print(json_text(probe_plan(problem,body)))
+    do release(m,null)
+  }
+}

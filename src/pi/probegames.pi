@@ -1,0 +1,119 @@
+import "probesearch.pi"
+
+# The general JSON reader expects complete input. Isolate the three keys
+# first, then only pass it bounded, balanced integer arrays or a number.
+skill probe_parse(raw) -> Any {
+  if len(raw) > 4096 { return null }
+  let fields = split(raw,"\"")
+  if len(fields) != 7 or trim(fields[0]) != "{" { return null }
+  let problem = {}
+  for i in [1,3,5] {
+    let key = fields[i]
+    if not contains(["rows","targets","budget"],key) or problem[key] != null { return null }
+    let field = trim(fields[i+1])
+    let last = if i == 5 { "}" } else { "," }
+    if slice(field,0,1) != ":" or not ends(field,last) { return null }
+    let depth = 0
+    let parts = []
+    let digits = 0
+    let space = false
+    for c in chars(slice(field,1,len(field)-1)) {
+      if c == " " or c == "\t" { let space = true continue }
+      if contains("0123456789",c) {
+        if (space and digits > 0) or digits >= 7 { return null }
+        digits += 1
+      } else {
+        if not contains("[],",c) { return null }
+        if c == "[" { depth += 1 }
+        if c == "]" { let depth = depth-1 }
+        if depth < 0 or depth > 2 { return null }
+        let digits = 0
+      }
+      if len(parts) >= 1024 { return null }
+      let parts = append(parts,c)
+      let space = false
+    }
+    if depth != 0 or len(parts) == 0 { return null }
+    let compact = join(parts,"")
+    let data = json_parse(compact)
+    if json_text(data) != compact { return null }
+    let problem = put(problem,key,data)
+  }
+  if not probe_valid(problem) { return null }
+  return problem
+}
+
+# Only the user supplies measurements. A strategy can choose a question,
+# but the surviving rows alone determine whether an answer is justified.
+skill probe_game_step(st,g) -> Any {
+  let p = g["problem"]
+  let ids = g["ids"]
+  let target = p["targets"][ids[0]]
+  let certain = true
+  for i in ids { if p["targets"][i] != target { let certain = false } }
+  let proof = g["proof"] ++ " " ++ join(g["log"],"") ++ "Remaining rows " ++ json_text(ids) ++ " (zero-based)."
+  let tree = g["tree"]
+  if certain or len(tree) == 0 or len(g["log"]) >= p["budget"] {
+    let reply = "Unknown. The remaining rows disagree."
+    if certain { let reply = g["goal"] ++ " " ++ str(target) ++ "." }
+    let proof = proof ++ if certain { " All agree on " ++ str(target) ++ "." } else { " No further measurement is planned." }
+    return [reply,put(put(st,"probe_game",null),"number_reason",proof),false]
+  }
+  let col = tree[0]
+  let label = if g["names"] == null { "column " ++ str(col+1) } else { g["names"][col] }
+  let options = []
+  for branch in tree[1] { let options = append(options,str(branch[0])) }
+  let prompt = "Read " ++ label ++ ". Reply 'Probe result N' with N in [" ++ join(options,", ") ++ "]."
+  let proof = proof ++ " Remaining measurement budget is " ++ str(p["budget"]-len(g["log"])) ++ "."
+  return [prompt,put(put(st,"probe_game",put(g,"label",label)),"number_reason",proof),false]
+}
+
+skill probe_game_turn(st,line,text) -> Any {
+  let g = st["probe_game"]
+  if text == "cancel investigation" {
+    return ["Investigation closed.",put(st,"probe_game",null),false]
+  }
+  if text == "probe result" or slice(text,0,13) == "probe result " {
+    if g == null { return ["Start an investigation first.",st,false] }
+    let raw = trim(slice(text,13,len(text)))
+    let n = if len(raw) <= 7 { hm_number(raw) } else { null }
+    if n == null or n < 0 or n > 1000000 { return ["Give a reading from 0 to 1000000.",st,false] }
+    let tree = g["tree"]
+    for branch in tree[1] {
+      if branch[0] != n { continue }
+      let ids = []
+      for i in g["ids"] {
+        if g["problem"]["rows"][i][tree[0]] == n { let ids = append(ids,i) }
+      }
+      if len(ids) == 0 { break }
+      let log = append(g["log"],g["label"] ++ " = " ++ str(n) ++ ". ")
+      return probe_game_step(st,put(put(put(g,"ids",ids),"tree",branch[1]),"log",log))
+    }
+    return ["Unknown. No remaining row predicts that reading. Investigation closed.",put(st,"probe_game",null),false]
+  }
+  let names = null
+  let goal = "Target"
+  if text == "investigate orchard" {
+    # Six example cultivars. Color tells us which other trait matters.
+    let p = {"rows":[[0,0,0],[0,1,0],[0,2,1],[1,0,0],[1,0,1],[1,0,2]],"targets":[32,35,37,39,40,42],"budget":2}
+    let names = ["fruit color (0 green, 1 red)","stripe count","seed count"]
+    let goal = "Harvest week"
+  } else if text == "investigate freight" {
+    # Different parcels can have the same destination.
+    let p = {"rows":[[5,1],[5,2],[8,1],[8,2],[8,3]],"targets":[11,11,12,13,13],"budget":2}
+    let names = ["carrier code","zone code"]
+    let goal = "Depot"
+  } else if text == "investigate" or slice(text,0,12) == "investigate " {
+    let raw = trim(line)
+    let request = trim(slice(raw,11,len(raw)))
+    if request != "" and slice(request,0,1) != "{" { return null }
+    let p = probe_parse(request)
+    if p == null { return ["Try 'Investigate orchard', 'Investigate freight' or Investigate followed by a JSON object with rows, targets and budget.",put(st,"probe_game",null),false] }
+  } else { return null }
+  let plan = probe_decide(p,not chat_checkpoint_busy(st))
+  if plan == null { return ["I cannot verify the saved probe strategy.",put(st,"probe_game",null),false] }
+  let score = probe_score(p,plan["tree"])
+  let proof = plan["report"] ++ " Plan resolves " ++ str(score[0]) ++ " of " ++ str(len(p["rows"])) ++ " possible rows."
+  let g = {"problem":p,"names":names,"goal":goal,"ids":range(0,len(p["rows"])),"tree":plan["tree"],"log":[],"proof":proof}
+  return probe_game_step(st,g)
+}

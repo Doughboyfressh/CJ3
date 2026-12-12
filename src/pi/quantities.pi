@@ -226,28 +226,20 @@ skill qty_learned_edges(models,assumed) -> Any {
 
 # Propagate one value and its derivation per unit. A second, unequal value
 # marks that unit and its downstream quantities as inconsistent.
-skill qty_estimate_with(st,target,models) -> Any {
+skill qty_estimate_with(st,target,net) -> Any {
   let facts = st["qty_counts"]
-  let rates = st["qty_rates"]
   if facts == null { let facts = {} }
-  if rates == null { let rates = {} }
   let known = {}
   let queue = []
   let steps = {}
   let conflicts = {}
   for unit in keys(facts) {
     let known = put(known,unit,[facts[unit],1])
-    let steps = put(steps,unit,["Assumed " ++ str(facts[unit]) ++ " " ++ unit ++ "."])
+    let steps = put(steps,unit,[qty_fact(st,unit,facts[unit])])
     let queue = append(queue,unit)
   }
-  let edges = {}
-  let available = qty_learned_edges(models,rates)
-  for key in keys(rates) { let available = append(available,rates[key]) }
-  for edge in available {
-    let list = edges[edge[0]]
-    if list == null { let list = [] }
-    let edges = put(edges,edge[0],append(list,edge))
-  }
+  let edges = net["edges"]
+  let computed = {}
   let i = 0
   while i < len(queue) {
     let unit = queue[i]
@@ -259,7 +251,25 @@ skill qty_estimate_with(st,target,models) -> Any {
       let next = null
       let line = ""
       let variable = true
-      if len(e) == 6 {
+      let path = steps[unit]
+      let inconsistent = conflicts[unit] != null
+      if len(e) == 2 {
+        let spec = net["rules"][dest]
+        let a = spec[1]
+        let b = spec[2]
+        if known[a] == null or known[b] == null or known[a][1] != 1 or known[b][1] != 1 { continue }
+        let inconsistent = conflicts[a] != null or conflicts[b] != null
+        if computed[dest] == null {
+          let computed = put(computed,dest,qty_compute(net,spec,known))
+        }
+        let next = computed[dest]
+        if next == null { continue }
+        if known[dest] == null {
+          let path = steps[a]
+          for item in steps[b] { if not contains(path,item) { let path = append(path,item) } }
+          let line = qty_trace(net,spec,known,next,dest)
+        }
+      } else if len(e) == 6 {
         let law = e[5]
         let output = poly_at(law,[[known[unit][0]],known[unit][1]])
         if output == null or output[0][0] < 0 { continue }
@@ -274,10 +284,10 @@ skill qty_estimate_with(st,target,models) -> Any {
       if known[dest] == null {
         let known = put(known,dest,next)
         if len(e) > 4 { let line = line ++ e[4] }
-        let steps = put(steps,dest,append(steps[unit],line))
+        let steps = put(steps,dest,append(path,line))
         let queue = append(queue,dest)
       }
-      if conflicts[dest] == null and (known[dest] != next or (conflicts[unit] != null and variable)) {
+      if conflicts[dest] == null and (known[dest] != next or (inconsistent and variable)) {
         let conflicts = put(conflicts,dest,true)
         let queue = append(queue,dest)
       }
@@ -287,47 +297,114 @@ skill qty_estimate_with(st,target,models) -> Any {
     return ["The assumptions imply conflicting values for " ++ target ++ ". Revise a count or rate.",null]
   }
   if known[target] == null {
+    let gap = qty_gap(net,known,conflicts)
+    if gap != null { return gap }
     let units = sort(keys(known))
     let hint = if len(units) == 0 { "Give a starting count with 'assume NUMBER UNIT'." } else { "I can derive " ++ join(units,", ") ++ ". Give a rate connecting one of these to " ++ target ++ "." }
-    return ["I need more information to estimate " ++ target ++ ". " ++ hint,null,units,available]
+    return ["I need more information to estimate " ++ target ++ ". " ++ hint,null,units,net["links"],null,null]
   }
-  return ["Estimated " ++ qty_show(known[target]) ++ " " ++ target ++ " from the assumptions.",join(steps[target],"\n"),known[target]]
+  let source = if st["qty_stock"] == null { " from the assumptions." } else { " from inventory." }
+  return ["Estimated " ++ qty_show(known[target]) ++ " " ++ target ++ source,join(steps[target],"\n"),known[target]]
 }
 
-skill qty_estimate(st,target) -> Any {
-  return qty_estimate_with(st,target,qty_models())
+# Discovery runs only before simulation. All settings share one verified
+# network. Consecutive missing programs share eight instrument readings.
+skill qty_investigate(st,target,net) -> Any {
+  let result = qty_estimate_with(st,target,net)
+  let log = []
+  let investigated = []
+  let tried = []
+  let budget = 8
+  let start = null
+  let waiting = null
+  while len(result) == 6 {
+    let prompt = result[5]
+    if prompt != null {
+      if contains(tried,prompt) or len(tried) >= 32 { break }
+      let pending = cog_load()["pending"]
+      if pending != null {
+        let result = ["First answer the outstanding observation: " ++ pending[0] ++ "?",null]
+        if pending[1] == prompt { let waiting = prompt }
+        break
+      }
+      let tried = append(tried,prompt)
+      let frame = demo_frame(prompt)
+      # Count actual journal appends independently of the displayed log.
+      if start == null { let start = qty_read_count() }
+      else { let budget = 8-(qty_read_count()-start) }
+      let discovery = cog_answer_budget(st,prompt,frame,budget)
+      if discovery == null {
+        let waiting = prompt
+        break
+      }
+      let net = qty_network(st,target)
+      let result = qty_estimate_with(st,target,net)
+      let feedback = []
+      for line in split(discovery[0],"\n") {
+        if slice(line,0,9) == "Measured " { let log = append(log,line) }
+        else { let feedback = append(feedback,line) }
+      }
+      if len(result) == 6 and result[5] == prompt {
+        let pending = cog_load()["pending"]
+        if pending != null and pending[1] == prompt { let waiting = prompt }
+        if pending == null and net["library"][frame[0]] == null { let waiting = prompt }
+        let message = join(feedback,"\n")
+        if message == "More observations are needed." { let message = message ++ " Ask again or give another example for " ++ frame[0] ++ "." }
+        let result = [message,message]
+        break
+      }
+      continue
+    }
+    if len(result[2]) == 0 or len(investigated) >= 4 { break }
+    let unit = if result[4] == null { target } else { result[4] }
+    let d = measure_needed(unit,result[2],measure_inventory(),investigated,result[3])
+    if d == null {
+      if st["qty_variable"] != null and not contains(net["order"],st["qty_variable"]) and len(keys(net["rules"])) > 0 {
+        let result = ["I need a relationship connecting " ++ st["qty_variable"] ++ " to " ++ target ++ ".",null]
+      }
+      break
+    }
+    let log = log ++ measure_investigate(d)
+    let investigated = append(investigated,d["path"])
+    let net = qty_network(st,target)
+    let result = qty_estimate_with(st,target,net)
+  }
+  let ask = null
+  if len(result) == 6 {
+    let ask = result[4]
+    if ask == null and len(result[2]) == 0 {
+      let options = qty_inventory(st)[1][target]
+      if options != null and len(options) == 1 { let ask = options[0] }
+    }
+    if ask != null {
+      let question = if st["qty_stock"] == null { "How many " ++ ask ++ " should I use?" } else { "I need a count of " ++ ask ++ " on hand." }
+      let result = [question,null]
+    }
+  }
+  return [result,log,net,ask,waiting]
 }
 
 skill qty_answer(st,target) -> Any {
-  let st = put(st,"qty_objective",null)
-  let result = qty_estimate(st,target)
-  let st = put(st,"qty_pending_unit",null)
-  if len(result) == 4 and len(result[2]) == 0 {
-    let options = qty_inventory(st)[1][target]
-    if options != null and len(options) == 1 {
-      let st = put(st,"qty_pending_unit",options[0])
-      let result = ["How many " ++ options[0] ++ " should I use?",null]
-    }
-  }
-  let investigated = []
-  let log = []
-  while len(result) == 4 and len(result[2]) > 0 and len(investigated) < 4 {
-    let d = measure_needed(target,result[2],measure_inventory(),investigated,result[3])
-    if d == null { break }
-    let log = log ++ measure_investigate(d)
-    let investigated = append(investigated,d["path"])
-    let result = qty_estimate(st,target)
-  }
-  if len(log) > 0 { let result = [join(append(log,result[0]),"\n"),result[1]] }
+  return qty_answer_with(st,target,qty_network(st,target))
+}
+
+skill qty_answer_with(st,target,net) -> Any {
+  let trial = qty_investigate(st,target,net)
+  let result = trial[0]
+  let reply = join(append(trial[1],result[0]),"\n")
+  let st = put(put(put(st,"qty_objective",null),"qty_pending_unit",trial[3]),"qty_wait",trial[4])
   let st = put(put(st,"qty_target",target),"number_reason",result[1])
-  return [result[0],put(st,"program_result",result[0]),false]
+  return [reply,put(st,"program_result",reply),false]
 }
 
 skill chat_quantities(st,text) -> Any {
   if st["qty_pending_unit"] != null and st["lesson_probe"] == null and st["goal_request"] == null {
     let supplied = qty_spoken(text)
     if supplied != null {
-      let st = put(st,"qty_counts",put({},st["qty_pending_unit"],supplied))
+      let counts = st["qty_counts"]
+      if counts == null { let counts = {} }
+      let st = put(st,"qty_counts",put(counts,st["qty_pending_unit"],supplied))
+      if st["qty_objective"] != null { return qty_goal(st,st["qty_objective"]) }
       return qty_answer(st,st["qty_target"])
     }
   }
@@ -379,7 +456,7 @@ skill chat_quantities(st,text) -> Any {
     return [reply,st,false]
   }
   if text == "clear estimate" {
-    let st = put(put(put(st,"qty_counts",{}),"qty_rates",{}),"qty_target",null)
+    let st = put(put(put(put(st,"qty_wait",null),"qty_counts",{}),"qty_rates",{}),"qty_target",null)
     return ["Estimate cleared.",put(put(st,"qty_pending_unit",null),"qty_objective",null),false]
   }
   for start in ["how many ","about how many "] {
@@ -389,8 +466,7 @@ skill chat_quantities(st,text) -> Any {
       let target = qty_unit(split(trim(parts[0])))
       let anchor = qty_amount(parts[1])
       if target != null and anchor != null {
-        let st = put(st,"qty_counts",put({},anchor[1],anchor[0]))
-        return qty_answer(st,target)
+        return qty_anchor(st,target,anchor)
       }
     }
   }

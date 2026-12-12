@@ -278,6 +278,23 @@ Pi reports 18. Say `They just arrived` and it reports 25. Ask `Why?` for
 the calculation. Given `Assume 2 washers per 1 screws`, asking
 `Using our inventory, how many washers?` uses the available screws.
 
+To plan with a learned rule, tell Pi what the result counts. With the bundled
+packing simulator, try these turns in a fresh profile.
+
+```
+Use pack to estimate parcels
+Find the fewest crates from 1 to 20 for at least 120 parcels
+Seven
+Why?
+```
+
+Pi asks for extras. With seven extras the first setting that meets the goal
+is 11 crates, yielding 126 parcels. After restarting, say `We have 11 crates`,
+then `We have 7 extras`, then `Using our inventory, how many parcels?`.
+Pi checks the same program against the current evidence. See
+[planning with discoveries](ARCHITECTURE_PROGRESS.md#planning-with-discoveries)
+for chaining, evidence checks and limits.
+
 Pi can also infer how an unfamiliar verb changes a count. After
 `Three screws were daxed`, report the new total with `We now have 22 screws`.
 After `Two screws were daxed`, report 20. In a new conversation, Pi can use

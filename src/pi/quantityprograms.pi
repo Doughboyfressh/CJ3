@@ -1,0 +1,268 @@
+# Store a reference to a pattern, never another copy of its implementation.
+# The output meaning must be supplied by the user, even for instruments.
+skill qty_signature(pattern) -> Any {
+  let a = split(pattern," @a ")
+  if len(a) != 2 { return null }
+  let b = split(a[1]," @b ")
+  if len(b) != 2 { return null }
+  let words = split(b[0])
+  if len(words) < 2 or not contains(["with","and","for","across","in","by","on","over"],words[len(words)-1]) { return null }
+  let left = qty_unit(slice(words,0,len(words)-1))
+  let right = qty_unit(split(b[1]))
+  if left == null or right == null or left == right { return null }
+  return [pattern,left,right]
+}
+
+# Reconstruct the argument order from the same pattern that produced
+# the evidence. A damaged saved mapping cannot silently swap operands.
+skill qty_bindings(state) -> Any {
+  let saved = state["quantities"]
+  let bindings = {}
+  if typeof(saved) != "map" { return bindings }
+  for name in keys(saved) {
+    if typeof(name) != "text" or typeof(saved[name]) != "text" or qty_unit(split(name)) != name { continue }
+    let spec = qty_signature(saved[name])
+    if spec != null and name != spec[1] and name != spec[2] { let bindings = put(bindings,name,spec) }
+  }
+  return bindings
+}
+
+skill qty_patterns(state,verb) -> Any {
+  let names = keys(state["library"])
+  for tool in pair_inventory() { let names = append(names,tool["input"]) }
+  let data = read_file(chat_data("demonstrations.txt"))
+  if data != null {
+    for line in split(data,"\n") {
+      let row = split(line,"|")
+      if len(row) != 5 or row[4] != "end" { continue }
+      let frame = demo_frame(row[1])
+      if frame != null and len(frame[1]) == 2 { let names = append(names,frame[0]) }
+    }
+  }
+  let matches = {}
+  for name in names {
+    if name != verb and split(name," @a ")[0] != verb { continue }
+    let spec = qty_signature(name)
+    if spec != null { let matches = put(matches,name,spec) }
+  }
+  return matches
+}
+
+skill chat_qty_binding(st,text) -> Any {
+  let forget = slice(text,0,16) == "forget estimate "
+  let list = text == "learned quantities"
+  if not forget and not list and (slice(text,0,4) != "use " or not contains(text," to estimate ")) { return null }
+  let state = cog_load()
+  let rules = qty_bindings(state)
+  if list {
+    let lib = cog_library(state,read_file(chat_data("demonstrations.txt")))
+    let lines = []
+    for unit in sort(keys(rules)) {
+      let pattern = rules[unit][0]
+      let status = if lib[pattern] == null { "needs verification" } else { "verified" }
+      let lines = append(lines,unit ++ " = " ++ pattern ++ " (" ++ status ++ ")")
+    }
+    if len(lines) == 0 { return ["No quantity programs assigned.",st,false] }
+    return [join(lines,"\n"),st,false]
+  }
+  let parts = split(slice(text,4,len(text))," to estimate ")
+  if forget { let parts = ["",slice(text,16,len(text))] }
+  if len(parts) != 2 { return ["Use 'use pack to estimate parcels'.",st,false] }
+  let unit = qty_unit(split(trim(parts[1])))
+  if unit == null { return ["Name the output unit.",st,false] }
+  let reply = ""
+  if forget {
+    if rules[unit] == null { return ["No quantity program for " ++ unit ++ ".",st,false] }
+    let kept = {}
+    for key in keys(rules) { if key != unit { let kept = put(kept,key,rules[key]) } }
+    let rules = kept
+    let reply = "Removed the estimate for " ++ unit ++ ". The examples and programs are unchanged."
+  } else {
+    let matches = qty_patterns(state,trim(parts[0]))
+    let names = sort(keys(matches))
+    if len(names) == 0 { return ["I need a two-input example or instrument with distinct units, like 'pack 2 crates with 3 extras'.",st,false] }
+    if len(names) > 1 { return ["Specify the full pattern: " ++ join(names," or ") ++ ".",st,false] }
+    let spec = matches[names[0]]
+    if unit == spec[1] or unit == spec[2] { return ["The output needs a different unit from both inputs.",st,false] }
+    if rules[unit] != null and rules[unit] != spec { return ["Say 'forget estimate " ++ unit ++ "' before changing the program.",st,false] }
+    let rules = put(rules,unit,spec)
+    let reply = "I will use " ++ spec[0] ++ " to estimate " ++ unit ++ " after checking its evidence."
+  }
+  let saved = {}
+  for key in keys(rules) { let saved = put(saved,key,rules[key][0]) }
+  if not cog_save(put(state,"quantities",saved)) { return ["Could not save the quantity assignment.",st,false] }
+  return [reply,st,false]
+}
+
+# Walk backwards from the requested unit. A program can feed other
+# programs or ordinary rates. Check evidence once for the entire search.
+skill qty_network(st,target) -> Any {
+  let rates = st["qty_rates"]
+  if rates == null { let rates = {} }
+  let links = qty_learned_edges(qty_models(),rates)
+  for key in keys(rates) { let links = append(links,rates[key]) }
+  let state = cog_load()
+  let bindings = qty_bindings(state)
+  let incoming = {}
+  for edge in links { let incoming = put(incoming,edge[1],append(get(incoming,edge[1],[]),edge)) }
+  let rules = {}
+  let lib = {}
+  let edges = {}
+  let need = [target]
+  let i = 0
+  while i < len(need) {
+    let dest = need[i]
+    let i = i+1
+    for edge in get(incoming,dest,[]) {
+      let src = edge[0]
+      let edges = put(edges,src,append(get(edges,src,[]),edge))
+      if not contains(need,src) { let need = append(need,src) }
+    }
+    let spec = bindings[dest]
+    if spec == null { continue }
+    let rules = put(rules,dest,spec)
+    for src in [spec[1],spec[2]] {
+      # The short edge wakes a program when either operand changes.
+      let edges = put(edges,src,append(get(edges,src,[]),[src,dest]))
+      if not contains(need,src) { let need = append(need,src) }
+    }
+  }
+  if len(keys(rules)) > 0 { let lib = cog_library(state,read_file(chat_data("demonstrations.txt"))) }
+  let rivals = {}
+  for dest in keys(rules) {
+    let name = rules[dest][0]
+    let entry = lib[name]
+    if entry == null or entry["call"] == null or entry["call"][0] != "use" or len(keys(lib)) <= 2 { continue }
+    let trees = world_alternatives(lib,name,entry["examples"])
+    if len(trees) > 1 { let rivals = put(rivals,name,trees) }
+  }
+  return {"edges":edges,"links":links,"rules":rules,"library":lib,"order":need,"rivals":rivals}
+}
+
+skill qty_compute(net,spec,known) -> Any {
+  let entry = net["library"][spec[0]]
+  if entry == null { return null }
+  let xs = [known[spec[1]][0],known[spec[2]][0]]
+  let rivals = net["rivals"][spec[0]]
+  if rivals != null and len(cog_outputs(rivals,xs)) != 1 { return null }
+  let y = cog_eval(entry["tree"],xs,0)
+  if y == null or y < 0 or y != sev(cog_mind(entry["tree"]),null,xs,null,[]) { return null }
+  return [y,1]
+}
+
+skill qty_trace(net,spec,known,next,dest) -> Any {
+  let entry = net["library"][spec[0]]
+  let xs = [known[spec[1]][0],known[spec[2]][0]]
+  let rule = feature_formula(cog_mind(entry["tree"]),entry["call"])
+  let line = spec[0] ++ " = " ++ rule ++ ". Checked " ++ str(len(entry["examples"])) ++ " examples in demonstrations.txt."
+  if layer_method_fit(entry["method"]) { let line = line ++ paired_reason(entry["fit"],spec[0],entry["examples"]) }
+  if entry["call"] != null { let line = line ++ "\n" ++ feature_explain(net["library"],spec[0],xs) }
+  return line ++ "\n" ++ demo_fill(spec[0],xs) ++ " gives " ++ str(next[0]) ++ " " ++ dest ++ "."
+}
+
+# Return a single actionable gap. Wait for both known, unambiguous counts
+# before proposing an experiment. Never round inputs to make a model fit.
+skill qty_gap(net,known,conflicts) -> Any {
+  let ask = null
+  for dest in reverse(net["order"]) {
+    let spec = net["rules"][dest]
+    if spec == null or known[dest] != null { continue }
+    let a = spec[1]
+    let b = spec[2]
+    if conflicts[a] != null or conflicts[b] != null { return ["The inputs to " ++ spec[0] ++ " conflict.",null] }
+    if known[a] == null or known[b] == null {
+      for unit in [a,b] {
+        if known[unit] == null and net["rules"][unit] == null and ask == null { let ask = unit }
+      }
+      continue
+    }
+    if known[a][1] != 1 or known[b][1] != 1 {
+      return ["I need whole counts of " ++ a ++ " and " ++ b ++ " for " ++ dest ++ ".",null]
+    }
+    if net["library"][spec[0]] != null and net["rivals"][spec[0]] == null {
+      return ["I cannot verify a nonnegative result for " ++ dest ++ " at these inputs.",null]
+    }
+    let prompt = demo_fill(spec[0],[known[a][0],known[b][0]])
+    return ["I need a verified rule for " ++ spec[0] ++ ". Check " ++ prompt ++ " or supply observed examples.",null,keys(known),net["links"],null,prompt]
+  }
+  if ask == null { return null }
+  return ["How many " ++ ask ++ " should I use?",null,keys(known),net["links"],ask,null]
+}
+
+skill qty_fact(st,unit,n) -> Any {
+  let stock = st["qty_stock"]
+  if unit == st["qty_variable"] {
+    let line = "Tested " ++ str(n) ++ " " ++ unit ++ "."
+    if stock != null { let line = st[stock][unit][2] ++ " " ++ line }
+    return line
+  }
+  if stock != null { return st[stock][unit][2] }
+  return "Assumed " ++ str(n) ++ " " ++ unit ++ "."
+}
+
+# Only explicit inventory questions use stock. Neither the hypothetical
+# setting nor a promised delivery can become a real count or assumption.
+skill qty_stock_answer(st,owner,request) -> Any {
+  let book = st[owner]
+  if book == null { return ["Give a starting inventory count first.",st,false] }
+  let counts = {}
+  for item in keys(book) {
+    if book[item][0] != null { let counts = put(counts,item,book[item][0]) }
+  }
+  let local = put(put(put(st,"qty_counts",counts),"qty_stock",owner),"qty_wait",null)
+  let result = chat_qty_goal(local,request)
+  if result == null {
+    let target = qty_unit(split(slice(request,9,len(request))))
+    if target == null { return null }
+    let result = qty_answer(local,target)
+  }
+  let updated = put(put(st,"number_reason",result[1]["number_reason"]),"program_result",result[0])
+  if result[1]["qty_wait"] != null { let updated = put(updated,"qty_wait",[result[1]["qty_wait"],owner,request]) }
+  return [result[0],updated,false]
+}
+
+# Carry complementary counts through a single-input question or search.
+# Exclude earlier results and all quantities derived from the varied input.
+skill qty_fixed(st,net,from) -> Any {
+  let facts = st["qty_counts"]
+  if facts == null or len(keys(net["rules"])) == 0 { return {} }
+  let changed = [from]
+  let i = 0
+  while i < len(changed) {
+    for edge in get(net["edges"],changed[i],[]) {
+      if not contains(changed,edge[1]) { let changed = append(changed,edge[1]) }
+    }
+    let i = i+1
+  }
+  if not contains(changed,net["order"][0]) { return {} }
+  let counts = {}
+  for unit in net["order"] {
+    if facts[unit] != null and not contains(changed,unit) { let counts = put(counts,unit,facts[unit]) }
+  }
+  return counts
+}
+
+skill qty_anchor(st,target,anchor) -> Any {
+  let net = qty_network(st,target)
+  let counts = qty_fixed(st,net,anchor[1])
+  return qty_answer_with(put(st,"qty_counts",put(counts,anchor[1],anchor[0])),target,net)
+}
+
+skill qty_read_count() -> Any {
+  let data = read_file(chat_data("demonstrations.txt"))
+  return if data == null { 0 } else { len(split(data,"instrument|"))-1 }
+}
+
+skill qty_wait_prompt(st) -> Any {
+  let wait = st["qty_wait"]
+  return if typeof(wait) == "list" { wait[0] } else { wait }
+}
+
+skill qty_resume(st) -> Any {
+  let wait = st["qty_wait"]
+  let st = put(put(put(put(st,"qty_wait",null),"argument_reason",null),"evidence_reason",null),"number_reason",null)
+  if typeof(wait) == "list" { return qty_stock_answer(st,wait[1],wait[2]) }
+  if st["qty_objective"] != null { return qty_goal(st,st["qty_objective"]) }
+  if st["qty_target"] != null { return qty_answer(st,st["qty_target"]) }
+  return null
+}

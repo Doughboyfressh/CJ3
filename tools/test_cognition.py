@@ -573,6 +573,154 @@ class Cognition(unittest.TestCase):
         call = self.state()["library"]["bill @a beams with @b struts"]["call"]
         self.assertEqual(call,["use",["weigh @a beams with @b struts"],10,49])
 
+    def test_goal_discovers_a_program_once_then_reuses_it_in_a_new_domain(self):
+        self.instrument(lambda a,b:(a+b)*b)
+        goal = "Find the fewest crates from 1 to 512 for at least 120 parcels"
+        self.chat("Use pack to estimate parcels")
+        self.assertIn("needs verification", self.chat("Learned quantities"))
+        journal = self.profile/"demonstrations.txt"
+        self.assertFalse(journal.exists())
+        result = self.chat(goal, "What do you need?", "seven", "Why?")
+        self.assertEqual(result.count("How many extras should I use?"), 2)
+        self.assertIn("11 crates, yielding 126 parcels", result)
+        self.assertIn("1 through 11 in order", result)
+        self.assertIn("pack 11 crates with 7 extras gives 126 parcels", result)
+        self.assertIn("examples in demonstrations.txt", result)
+        reads = journal.read_text().count("instrument|")
+        self.assertTrue(5 <= reads <= 8)
+        self.assertEqual(reads, result.count("Measured pair/packing"))
+        self.assertNotIn("pack 11 crates", journal.read_text())
+        before = journal.read_bytes()
+        self.assertIn("(verified)", self.chat("Learned quantities"))
+        self.assertEqual(self.chat("pack 11 crates with 7 extras"), "126\n")
+        transfer = self.chat("How many parcels from 7 extras and 11 crates?",
+                             "Assume 2 labels per 1 parcels",
+                             goal.replace("120 parcels","240 labels"), "Why?",
+                             "Remember that result")
+        self.assertIn("Estimated 126 parcels", transfer)
+        self.assertIn("11 crates, yielding 252 labels", transfer)
+        self.assertIn("126 parcels x (2 labels / 1 parcels)", transfer)
+        self.assertIn("252 labels", self.chat("Recall labels"))
+        self.assertNotIn("Measured", transfer)
+        self.assertEqual(before, journal.read_bytes())
+
+    def test_two_missing_programs_share_one_reading_budget(self):
+        self.instrument(lambda a,b:(a+b)*b)
+        scan = self.instrument(lambda a,b:a*b,"scan")
+        scan.write_text(scan.read_text().replace("pack @a crates with @b extras",
+                                                 "scan @a parcels with @b bands"))
+        plan = ("Assume 3 bands","Assume 7 extras",
+                "Find the fewest crates from 1 to 20 for at least 375 tickets")
+        result = self.chat("Use pack to estimate parcels","Use scan to estimate tickets",*plan)
+        self.assertIn("cannot establish a minimum",result)
+        self.assertIn("Measured pair/packing",result)
+        self.assertIn("Measured pair/scan",result)
+        journal = self.profile/"demonstrations.txt"
+        self.assertEqual(journal.read_text().count("instrument|"),8)
+        self.assertEqual(result.count("Measured"),8)
+        result = self.chat(*plan)
+        self.assertNotIn("Measured pair/packing",result)
+        self.assertIn("11 crates, yielding 378 tickets",result)
+        self.assertNotIn("scan 126 parcels",journal.read_text())
+
+    def test_new_examples_resume_only_the_matching_goal(self):
+        points = [(2,3),(3,4),(4,2),(5,3),(6,4)]
+        lessons = [f"Example: pack {a} crates with {b} extras => {(a+b)*b}" for a,b in points]
+        r = self.chat(lessons[0],"Use pack to estimate parcels","Assume 7 extras",
+                      "Find the fewest crates from 1 to 20 for at least 120 parcels",
+                      "What do you need?","Example: scan 4 items with 3 bands => 12",
+                      *lessons[1:],"Why?")
+        self.assertIn("I need observed examples for pack",r)
+        self.assertEqual(r.count("cannot establish a minimum"),4)
+        self.assertIn("11 crates, yielding 126 parcels",r)
+        self.assertIn("Checked 5 examples",r)
+
+    def test_inventory_caps_search_and_keeps_stocks_and_assumptions_separate(self):
+        self.instrument(lambda a,b:(a+b)*b)
+        goal = "Using our inventory, find the fewest crates from 1 to 20 for at least 120 parcels"
+        r = self.chat("Use pack to estimate parcels", "Assume 4 extras",
+                      "I have 9 extras", "I have 13 crates",
+                      "We have 10 crates", "We have 7 extras", "We expect 3 crates",
+                      goal, "They just arrived", goal, "Why?",
+                      "Using our inventory, how many parcels?",
+                      "Using my inventory, how many parcels?",
+                      "How many parcels from 11 crates?")
+        self.assertIn("No modeled setting up to 10 crates", r)
+        self.assertEqual(r.count("11 crates, yielding 126 parcels"), 1)
+        self.assertIn("10 on hand plus 3 received gives 13 crates", r)
+        self.assertIn("You reported 7 extras on hand.", r)
+        self.assertIn("Estimated 140 parcels from inventory", r)
+        self.assertIn("Estimated 198 parcels from inventory", r)
+        self.assertIn("Estimated 60 parcels from the assumptions", r)
+        self.assertIn("count of extras on hand", self.chat("We have 10 crates",goal))
+
+    def test_quantities_follow_two_discoveries_and_withdraw_a_stale_source(self):
+        table = self.instrument(lambda a,b:(a+b)*b)
+        self.chat("Use pack to estimate parcels", "pack 11 crates with 7 extras")
+        points = [(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)]
+        self.teach("scan {a} parcels with {b} bands",points,lambda a,b:a*b)
+        goal = "Find the fewest crates from 1 to 20 for at least 375 tickets"
+        turns = ("Assume 3 bands","Assume 7 extras",goal)
+        result = self.chat("Use scan to estimate tickets", *turns, "Why?")
+        self.assertIn("11 crates, yielding 378 tickets",result)
+        self.assertIn("scan 126 parcels with 3 bands gives 378 tickets",result)
+        table.unlink()
+        blocked = self.chat(*turns)
+        self.assertIn("cannot establish a minimum", blocked)
+        self.assertNotIn("378 tickets",blocked)
+        self.instrument(lambda a,b:(a+b)*a)
+        refreshed = self.chat(*turns, "Why?")
+        self.assertIn("Measured pair/packing", refreshed)
+        self.assertIn("9 crates, yielding 432 tickets",refreshed)
+
+    def test_unsafe_earlier_settings_and_late_conflicts_block_a_minimum(self):
+        self.instrument(lambda a,b:(a+b)*b)
+        self.chat("Use pack to estimate parcels", "pack 11 crates with 7 extras")
+        goal = "Find the fewest crates from 1 to 20 for at least 1 parcels"
+        r = self.chat("Assume 1 extras per 2 crates",goal)
+        self.assertIn("whole counts", r)
+        self.assertNotIn("smallest modeled",r)
+        r = self.chat("Assume 7 extras", "Assume 8 pins",
+                      "Assume 1 extras per 1 pins","Assume 2 labels per 1 parcels",
+                      goal.replace("parcels","labels"))
+        self.assertIn("conflicting values for labels", r)
+        self.assertNotIn("smallest modeled", r)
+        r = self.chat("Example: pack 10 crates with 6 extras => 0",
+                      "Assume 7 extras",goal)
+        self.assertIn("conflicting observations", r)
+        self.assertNotIn("smallest modeled",r)
+
+    def test_quantity_assignment_is_explicit_unambiguous_and_reversible(self):
+        self.instrument(lambda a,b:(a+b)*b)
+        self.chat("Example: pack 4 boxes with 2 inserts => 12")
+        self.assertIn("Specify the full pattern", self.chat("Use pack to estimate parcels"))
+        self.assertFalse((self.profile/"cognition.txt").exists())
+        r = self.chat("Use pack @a crates with @b extras to estimate parcels",
+                      "How many parcels?", "eleven", "seven")
+        self.assertIn("Estimated 126 parcels",r)
+        self.assertIn("Removed the estimate",self.chat("Forget estimate parcels"))
+        self.assertIn("No quantity programs",self.chat("Learned quantities"))
+        self.assertEqual(self.chat("pack 11 crates with 7 extras"),"126\n")
+
+    def test_plan_reuses_competing_models_and_preserves_unrelated_questions(self):
+        prompt = self.ambiguous_mix()
+        self.assertIn("candidate programs disagree",self.chat(prompt))
+        pending = self.state()["pending"]
+        self.instrument(lambda a,b:(a+b)*b)
+        goal = "Find the fewest crates from 1 to 20 for at least 120 parcels"
+        r = self.chat("Use pack to estimate parcels",goal,"7")
+        self.assertIn("First answer the outstanding observation",r)
+        self.assertEqual(self.state()["pending"],pending)
+        self.assertNotIn("instrument|",(self.profile/"demonstrations.txt").read_text())
+        self.chat("Cancel")
+        r = self.chat("Use mix to estimate batches","Assume 4 struts",
+                      "Find the fewest beams from 1 to 12 for at least 50 batches",
+                      "Example: mix 1 beams with 2 struts => 6","Last experiment")
+        self.assertIn("candidate programs disagree",r)
+        self.assertIn("9 beams, yielding 52 batches",r)
+        self.assertIn("Observed: 6.",r)
+        self.assertIsNone(self.state()["pending"])
+
     def test_autonomous_instrument_learning_and_reuse(self):
         self.instrument(lambda a,b:(a+b)*b)
         self.assertIn("pair/packing",self.chat("List instruments"))

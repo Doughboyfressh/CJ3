@@ -202,7 +202,7 @@ skill world_others(lib,goal) -> Any {
 # A later lesson can supply a second explanation for an earlier scaled
 # operation. Recheck that tier using at most one proposal per named source.
 # Remove the goal before graph resolution so no descendant can explain it.
-skill world_rivals(lib,goal,rows,xs) -> Any {
+skill world_alternatives(lib,goal,rows) -> Any {
   let saved = lib[goal]["tree"]
   let others = discovery_graph(world_others(lib,goal))
   if len(keys(others)) < 2 { return [saved] }
@@ -210,7 +210,12 @@ skill world_rivals(lib,goal,rows,xs) -> Any {
   let valid = slice(rows,len(rows)-2,len(rows))
   let search = feature_reuse(train,valid,others,0,len(keys(others)))
   let trees = search[0]
-  if not contains(trees,saved) { return [saved] }
+  return if contains(trees,saved) { trees } else { [saved] }
+}
+
+skill world_rivals(lib,goal,rows,xs) -> Any {
+  let saved = lib[goal]["tree"]
+  let trees = world_alternatives(lib,goal,rows)
   let answers = cog_outputs(trees,xs)
   if len(answers) < 2 or contains(answers,null) { return [saved] }
   return trees

@@ -273,6 +273,14 @@ skill world_rivals(lib,goal,rows,xs) -> Any {
   return trees
 }
 
+skill world_search(state,data,pattern,rows) -> Any {
+  # Rebuild without this task. This also excludes its descendants, which
+  # could otherwise "explain" the task by calling it through another name.
+  let others = world_others(state["library"],pattern)
+  let lib = cog_library(put(state,"library",others),data)
+  return cog_candidates(state,lib,rows)
+}
+
 # Run precisely the same bounded search as a new question, without asking,
 # measuring, learning or changing any pending question.
 skill world_compare(prompt) -> Any {
@@ -282,11 +290,7 @@ skill world_compare(prompt) -> Any {
   let data = read_file(chat_data("demonstrations.txt"))
   let rows = cog_rows(data,frame[0])
   if len(rows) < 5 or len(rows) > 128 { return "I need between 5 and 128 observations to compare models." }
-  # Rebuild without this task. This also excludes its descendants, which
-  # could otherwise "explain" the task by calling it through another name.
-  let others = world_others(state["library"],frame[0])
-  let lib = cog_library(put(state,"library",others),data)
-  let search = cog_candidates(state,lib,rows)
+  let search = world_search(state,data,frame[0],rows)
   let trees = search[0]
   if len(trees) == 0 { return "No verified program fits these observations within my current search limits." }
   let question = cog_question(trees,rows,frame[1],cog_fitting(search[2]))

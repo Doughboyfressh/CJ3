@@ -533,6 +533,37 @@ class Checkpoints(unittest.TestCase):
         return r.stdout
 
     @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_future_resumes_from_real_observations_and_rolls_back(self):
+        link_or_copy(ROOT/"tools",self.root/"tools")
+        lessons = [f"Example: grow {a} buds with {b} drops => {(a+b)*b}"
+                   for a,b in [(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)]]
+        query = "Compare futures: grow 3 buds with 1 to 4 drops | 2 steps | budget 5 | maximize"
+        first = "Example: grow 3 buds with 3 drops => 18"
+        second = "Example: grow 18 buds with 2 drops => 40"
+        journal = self.profile/"demonstrations.txt"
+        with self.store.session():
+            r = self.dialogue(*lessons,query,"Why?","Checkpoint Pi")
+            self.assertIn("Spend 4 first. Next 28. Final 29.",r)
+            self.assertIn("Inputs [3, 2] give states [3, 18, 40]. Total spent 5.",r)
+            before = journal.read_bytes()
+            self.assertEqual(before.count(b"answer|grow "),6)
+            other = self.dialogue("Example: grow 3 buds with 1 drops => 4")
+            self.assertNotIn("simulated branch",other)
+            r = self.dialogue(first,"Why?")
+            self.assertIn("That matched a simulated branch.",r)
+            self.assertIn("Simulated 1 step with budget 2.",r)
+            self.assertIn("Best first step: grow 18 buds with 2 drops.",r)
+            self.assertIn("Inputs [2] give states [18, 40].",r)
+            self.assertIn("The forecast is complete.",self.dialogue(second))
+            self.assertEqual(journal.read_bytes().count(b"answer|grow "),9)
+            self.dialogue("Rollback Pi")
+            self.assertEqual(journal.read_bytes(),before)
+            self.assertIn("Simulated 1 step with budget 2.",self.dialogue(first))
+            self.assertIn("Forecast cleared.",self.dialogue("Cancel forecast"))
+            self.assertNotIn("simulated branch",self.dialogue(second))
+            self.assertEqual(journal.read_bytes().count(b"answer|grow "),8)
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
     def test_curiosity_prioritizes_a_split_then_a_quantity_and_rolls_back(self):
         tables = self.curiosity_world()
         (tables/"aaa.pair").write_text("scan @a books with @b boxes\n1 2 2\n2 3 6\n3 4 12\n4 5 20\n5 6 30\n")

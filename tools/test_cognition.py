@@ -1,8 +1,10 @@
 """Native chat integration. No Python learner or synthetic tool results.
 Each test owns a profile and uses observations through the ordinary chat UI.
 """
+from itertools import product
 from pathlib import Path
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -1021,6 +1023,166 @@ class Cognition(unittest.TestCase):
         self.assertIn("9 beams, yielding 52 batches",r)
         self.assertIn("Observed: 6.",r)
         self.assertIsNone(self.state()["pending"])
+
+    def test_future_paths_match_exhaustive_sequences_in_both_directions(self):
+        # Use known laws and enumerate complete sequences independently of
+        # Pi's prefix search. The first optimum in product order wins ties.
+        for index,(u,k,v) in enumerate(product((1,2,3),(6,11),(1,2))):
+            self.fresh_profile(str(index))
+            def law(state,amount):
+                return u*state+17+k*amount-v*amount*amount
+            pattern = "grow {a} buds with {b} drops"
+            if index % 2:
+                pattern = "give {b} drops to {a} buds"
+            self.teach(pattern,seq.SOURCES,law)
+            question = "Compare futures: "+pattern.format(a=7,b="0 to 3")
+            for (steps,budget),goal in product([(3,4),(4,6)],["maximize","minimize"]):
+                with self.subTest(rule=(u,k,v),steps=steps,goal=goal):
+                    runs = []
+                    for actions in product(range(4),repeat=steps):
+                        if sum(actions) > budget:
+                            continue
+                        states = [7]
+                        for action in actions:
+                            states.append(law(states[-1],action))
+                        runs.append((list(actions),states))
+                    choose = max if goal == "maximize" else min
+                    expected = choose(runs,key=lambda run:run[1][-1])
+                    r = self.chat(f"{question} | {steps} steps | budget {budget} | {goal}","Why?")
+                    self.assertIn(f"Worst modeled final result: {expected[1][-1]}.",r)
+                    paths = re.findall(r"Inputs (\[.*?\]) give states (\[.*?\])",r)
+                    self.assertEqual([(json.loads(a),json.loads(s)) for a,s in paths],[expected])
+                    for first in range(4):
+                        value = choose(s[-1] for a,s in runs if a[0] == first)
+                        self.assertIn(f"Spend {first} first. Next {law(7,first)}. Final {value}.",r)
+
+    def future_rivals(self):
+        # Both source laws agree on the diagonal. Their first observations
+        # can either separate them or leave both possible.
+        def f(a,b): return a-6*b+b*b+16
+        def g(a,b): return a*b-5*b+16
+        for name,rule in [("alpha",f),("beta",g)]:
+            self.teach(name+" {a} cells with {b} feed",seq.SOURCES,rule)
+            self.assertEqual(self.chat(name+" 4 cells with 1 feed"),"15\n")
+        self.teach("mix {a} cells with {b} feed",[(i,i) for i in range(5)],f)
+        return (f,g),"Compare futures: mix 1 cells with 0 to 3 feed | 2 steps | budget 3 | maximize"
+
+    def test_future_decisions_use_only_readings_available_at_the_time(self):
+        rules,query = self.future_rivals()
+        fixed = max(min(f(f(1,a),b) for f in rules)
+                    for a,b in product(range(4),repeat=2) if a+b <= 3)
+        self.assertEqual(fixed,27)
+        r = self.chat(query,"Why?")
+        self.assertIn("Spend 0 first. Next 16 or 17. Final 33 to 49.",r)
+        self.assertIn("Inputs [0, 3] give states [1, 16, 49].",r)
+        self.assertIn("Inputs [0, 0] give states [1, 17, 33].",r)
+        # If both predict 12 we cannot choose different second actions
+        # based on a hidden law. Optimizing each in isolation would give 28.
+        self.assertEqual(min(max(f(12,b) for b in range(3)) for f in rules),28)
+        self.assertEqual(max(min(f(12,b) for f in rules) for b in range(3)),23)
+        self.assertIn("Spend 1 first. Next 12. Final 23.",r)
+        self.assertIn("Spend 2 first. Next 8 or 9. Final 19 to 25.",r)
+        self.assertIn("Spend 3 first. Next 4 or 8. Final 16 to 24.",r)
+        # Enumerate complete two-rule policies, disallowing distinct
+        # follow-ups when the first observation is indistinguishable.
+        f,g = rules
+        policies = []
+        for a,b,c in product(range(4),repeat=3):
+            x,y = f(1,a),g(1,a)
+            if a+max(b,c) <= 3 and (x != y or b == c):
+                policies.append((f(x,b),g(y,c)))
+        best_floor = max(map(min,policies))
+        best_ceiling = min(map(max,policies))
+        self.assertEqual((best_floor,best_ceiling),(33,20))
+        self.assertIn(f"Worst modeled final result: {best_floor}.",r)
+        r = self.chat(query.replace("maximize","minimize"))
+        self.assertIn("Best first step: mix 1 cells with 2 feed.",r)
+        self.assertIn(f"Worst modeled final result: {best_ceiling}.",r)
+
+    def test_future_replans_from_the_actual_reading_and_stops_if_refuted(self):
+        for observed,amount,result in [(16,3,49),(17,0,33),(99,None,None)]:
+            self.fresh_profile(str(observed))
+            _,query = self.future_rivals()
+            r = self.chat(query,"Example: mix 1 cells with 0 feed => "+str(observed),"Why?")
+            if amount is None:
+                self.assertIn("ruled out every simulated branch",r)
+                self.assertIn("No verified program",r)
+                self.assertEqual(r.count("Best first step"),1)
+            else:
+                self.assertIn("matched a simulated branch",r)
+                self.assertIn(f"Best first step: mix {observed} cells with {amount} feed.",r)
+                self.assertIn(f"Worst modeled final result: {result}.",r)
+                self.assertIn("1 program fitting 6 observations",r)
+            journal = (self.profile/"demonstrations.txt").read_text()
+            self.assertEqual(journal.count("answer|mix "),6)
+
+    def test_future_leaves_learning_instruments_and_pending_questions_alone(self):
+        _,query = self.future_rivals()
+        self.assertIn("candidate programs disagree",self.chat("mix 1 cells with 0 feed"))
+        ask = self.state()["pending"][0]
+        self.assertEqual(ask,"mix 0 cells with 2 feed")
+        table = self.root/"examples/native/measurements/mix.pair"
+        table.parent.mkdir(parents=True)
+        table.write_text("mix @a cells with @b feed\n0 2 8\n1 0 17\n")
+        def snapshot():
+            return {f.name:f.read_bytes() for f in self.profile.iterdir() if f.is_file()}
+        before = snapshot()
+        r = self.chat(query,"Why?","What do you need?")
+        self.assertIn("Worst modeled final result: 33.",r)
+        self.assertIn(ask,r)
+        self.assertEqual(before,snapshot())
+        table.unlink()
+        # A single explicit observation can answer both requests.
+        query = query.replace("1 cells with 0 to 3","0 cells with 2 to 2").replace("budget 3","budget 4")
+        r = self.chat(query,f"Example: {ask} => 8","Last experiment")
+        self.assertIn("17\nThat matched a simulated branch.",r)
+        self.assertIn("Best first step: mix 8 cells with 2 feed.",r)
+        self.assertIn("Observed: 8.",r)
+        self.assertIsNone(self.state()["pending"])
+        self.assertEqual((self.profile/"demonstrations.txt").read_text().count(ask),1)
+
+    def test_future_rechecks_the_sources_of_composed_rules(self):
+        self.chat(*seq.lesson())
+        query = "Compare futures: invoice 5 beams with 1 to 4 struts | 1 step | budget 4 | maximize"
+        self.assertIn("Worst modeled final result: 16907.",self.chat(query))
+        self.chat("Example: weigh 0 beams with 0 struts => 987")
+        self.assertIn("No verified program",self.chat(query))
+
+    def test_future_reserves_later_costs_and_rejects_stale_measurements(self):
+        table = self.instrument(lambda a,b:(a+b)*b)
+        self.assertIn("126",self.chat("pack 11 crates with 7 extras"))
+        query = "Compare futures: pack 2 crates with 2 to 4 extras | 2 steps | budget 5 | maximize"
+        r = self.chat(query,"Why?")
+        self.assertIn("Inputs [3, 2] give states [2, 15, 34].",r)
+        self.assertNotIn("Spend 4 first",r)
+        journal = self.profile/"demonstrations.txt"
+        before = journal.read_bytes()
+        table.write_text(table.read_text()+"\n")
+        self.assertIn("I need 5 to 128 observations",self.chat(query))
+        self.assertEqual(before,journal.read_bytes())
+
+    def test_future_bounds_apply_to_every_feasible_branch(self):
+        query = "Compare futures: grow 2 buds with 0 to 3 drops | 6 steps | budget 18 | maximize"
+        self.assertIn("observations",self.chat(query))
+        self.teach("grow {a} buds with {b} drops",seq.SOURCES,lambda a,b:a+7*b*b+3*b+4)
+        r = self.chat(query,"Why?")
+        self.assertIn("5460 model steps",r)
+        self.assertIn("Worst modeled final result: 458.",r)
+        self.assertIn("exceeds 8192",self.chat(query.replace("0 to 3","0 to 7")))
+        self.assertIn("minimum input",self.chat(query.replace("0 to 3","4 to 5")))
+        # A minimizing search must still refuse the out-of-range maximum.
+        bad = query.replace("2 buds","999940 buds").replace("maximize","minimize")
+        self.assertIn("No recommendation",self.chat(bad))
+        for part,replacement in [("0 to 3","0 to 8"),("0 to 3","3 to 1"),("0 to 3","3"),
+                                 ("2 buds","1 to 2 buds"),("6 steps","0 steps"),("6 steps","7 steps"),
+                                 ("budget 18","budget -1"),("maximize","other"),("0 to 3","-1 to 3")]:
+            self.assertIn("Use Compare futures",self.chat(query.replace(part,replacement)))
+        self.chat("Example: grow 0 buds with 0 drops => 0")
+        self.assertIn("No verified program",self.chat(query))
+        self.fresh_profile("too-many")
+        self.ambiguous_mix()
+        self.assertIn("model search reached its limit",self.chat(
+            "Compare futures: mix 1 beams with 1 to 3 struts | 2 steps | budget 4 | maximize"))
 
     def test_curiosity_generalizes_before_any_request_for_a_prediction(self):
         # The only teaching turns in each fresh profile are the same three

@@ -177,6 +177,47 @@ question can request a reading or use a matching local instrument.
 Pi rechecks the observations before saving a rule. Ask `Why?` after a
 revised prediction to see which example disproved the earlier rule.
 
+## Comparing possible futures
+
+Try this example in a fresh profile. Each round uses some drops and
+the resulting bud count becomes the starting count for the next round.
+
+```
+Example: grow 2 buds with 3 drops => 15
+Example: grow 3 buds with 4 drops => 28
+Example: grow 4 buds with 2 drops => 12
+Example: grow 5 buds with 3 drops => 24
+Example: grow 6 buds with 4 drops => 40
+Example: grow 7 buds with 2 drops => 18
+Compare futures: grow 3 buds with 1 to 4 drops | 2 steps | budget 5 | maximize
+Why?
+```
+
+Four drops would give the most buds immediately, 28. That leaves just
+one drop for the next round and gives a final count of 29. Pi recommends
+three drops followed by two. The count goes from 3 to 18 to **40**.
+`Why?` shows each predicted path and its cost.
+
+Pi takes no action and records no simulated result as evidence.
+If you observe 18 after the recommended first step, enter
+`Example: grow 3 buds with 3 drops => 18`. Pi checks the evidence again
+and compares the remaining choices with a budget of two. If you observe
+a different number, report that number instead. The new evidence can
+rule out every forecast. Use `Cancel forecast` to stop following the
+plan. With `./pi` you can also resume it after a restart.
+
+Put a range in either numeric position. The chosen number costs that
+many units. The other position holds the current state. Pi can leave
+budget unused. With competing rules, `maximize` chooses the best
+worst-case final result and `minimize` chooses the smallest possible
+upper bound. Later choices can differ only after the readings differ.
+Ties favor spending less now.
+
+Use 5 to 128 distinct observations, 1 to 6 steps and up to 8 consecutive
+choices. States, choices and budgets are integers from 0 to 1,000,000.
+Pi declines the comparison if it cannot check every affordable path
+within 8,192 model steps or if any transition falls outside that range.
+
 ## Reasoning about events in conversation
 
 Tell Pi `We have 18 screws. Seven more were promised. How many can we use now?`

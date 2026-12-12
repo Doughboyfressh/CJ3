@@ -10,6 +10,7 @@ import "learningprocedures.pi"
 import "dimensions.pi"
 import "learnedfeatures.pi"
 import "simulation.pi"
+import "futures.pi"
 import "pairedsolver.pi"
 import "solverlayers.pi"
 
@@ -304,6 +305,12 @@ skill cog_evolve(state,pattern,tree,rows,lib) -> Any {
 }
 
 skill cog_turn(st,text) -> Any {
+  let prefix = "compare futures: "
+  if slice(text,0,len(prefix)) == prefix { return future_turn(st,trim(slice(text,len(prefix),len(text)))) }
+  if text == "cancel forecast" {
+    if st["future"] == null { return ["There is no active forecast.",st,false] }
+    return ["Forecast cleared.",put(put(st,"future",null),"number_reason",null),false]
+  }
   if contains(["curiosity on","curiosity off","curiosity status"],text) {
     return [curiosity_control(text),st,false]
   }

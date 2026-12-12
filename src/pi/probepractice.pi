@@ -48,19 +48,73 @@ skill probe_exercises(first,n) -> Any {
 }
 
 skill probe_trial(tasks,body) -> Any {
-  return probe_trial_masks(tasks,body,null)
+  return probe_trial_masks(tasks,body,null,null)
 }
 
-skill probe_trial_masks(tasks,body,masks) -> Any {
+# During synthesis the masks already encode every observation and target
+# class. Walk the finished tree once per edge instead of materializing and
+# hashing a path for each row. Each internal node charges all its rows one
+# reading. The tree builder emits branches in first-remaining-row order.
+skill probe_count_tree(tree,masks,ids) -> Any {
+  let size = rt_probe_size(ids)
+  if tree == [] {
+    if rt_probe_and(ids,masks[1][rt_probe_first(ids)]) == ids { return [size,0] }
+    return [0,0]
+  }
+  let solved = 0
+  let reads = size
+  for edge in tree[1] {
+    let group = rt_probe_and(ids,masks[0][rt_probe_first(ids)][tree[0]])
+    let result = probe_count_tree(edge[1],masks,group)
+    solved += result[0]
+    reads += result[1]
+    let ids = ids-group
+  }
+  return [solved,reads]
+}
+
+# The expression grammar has two leaves and four extensions, hence
+# 2 + 8 + 32 + 128 = 170 distinct prefixes through depth three. Each
+# exercise owns a separate table indexed by prefix and surviving row set.
+skill probe_prefixes(body) -> Any {
+  let id = if body[0] == "pairs" { 0 } else { 1 }
+  let prefix = [id]
+  for i in range(1,len(body)) {
+    let id = 2+id*4
+    if body[i][0] == "sum" { id += 2 }
+    if body[i][1] == "count" { id += 1 }
+    let prefix = append(prefix,id)
+  }
+  return prefix
+}
+
+skill probe_train_plan(p,body,masks,memo,prefix) -> Any {
+  let rows = p["rows"]
+  let states = rt_probe_bit(len(rows))
+  let offsets = []
+  for id in prefix { let offsets = append(offsets,id*states) }
+  let work = arr(1)
+  let ctx = [masks,body,range(0,len(rows[0])),memo,false,work,null,null,offsets]
+  let tree = probe_mask_tree(ctx,rows,states-1,p["budget"],0)
+  return {"tree":tree,"work":aget(work,0)}
+}
+
+skill probe_trial_masks(tasks,body,masks,tables) -> Any {
   let solved = 0
   let reads = 0
   let work = 0
   let scores = []
+  let prefix = if masks == null { null } else { probe_prefixes(body) }
   for p in tasks {
     let m = mark()
-    let plan = if masks == null { probe_plan(p,body) } else { probe_mask_plan(p,body,masks[len(scores)],0) }
+    let plan = if masks == null { probe_plan(p,body) } else {
+      probe_train_plan(p,body,masks[len(scores)],tables[len(scores)],prefix)
+    }
     work += plan["work"]
-    let result = release(m,probe_score(p,plan["tree"]))
+    let result = if masks == null { probe_score(p,plan["tree"]) } else {
+      probe_count_tree(plan["tree"],masks[len(scores)],rt_probe_bit(len(p["rows"]))-1)
+    }
+    let result = release(m,result)
     solved += result[0]
     reads += result[1]
     let scores = append(scores,result)
@@ -94,10 +148,13 @@ skill probe_synthesize(tasks,limit) -> Any {
   let parent = probe_trial(tasks,[])
   let gap = probe_diagnose(tasks,parent)
   if gap["witness"] == null { return null }
-  # Reuse each world's partitions across all expressions. Disable both
-  # reductions during synthesis so saved work counts remain reproducible.
+  # Reuse partitions and exact prefix results within this synthesis only.
   let masks = []
-  for p in tasks { let masks = append(masks,probe_native_masks(p)) }
+  let tables = []
+  for p in tasks {
+    let masks = append(masks,probe_native_masks(p))
+    let tables = append(tables,arr(170*rt_probe_bit(len(p["rows"]))))
+  }
   let frontier = [["pairs"],["worlds"]]
   let best = parent
   let winner = []
@@ -113,7 +170,7 @@ skill probe_synthesize(tasks,limit) -> Any {
           let body = append(prefix,[fold,charge])
           let next = append(next,body)
           let m = mark()
-          let trial = release(m,probe_trial_masks(tasks,body,masks))
+          let trial = release(m,probe_trial_masks(tasks,body,masks,tables))
           tried += 1
           work += trial[2]
           if probe_better(trial,best) or (not probe_better(best,trial) and probe_size(body) < probe_size(winner)) {

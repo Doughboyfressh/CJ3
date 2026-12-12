@@ -10,17 +10,17 @@ skill swprobe_word(op,dst,a,b,imm) -> Any {
 # r1..r12 hold one entire column. Each row builds its own mask in r13,
 # highest bit first, then overwrites its input. r17 walks the column-major
 # buffer once. At most 59 instructions including HALT.
-skill swprobe_program(n,width) -> Any {
+skill swprobe_program_at(n,width,start) -> Any {
   let code = [swprobe_word(sw_op_li(),17,0,0,0),
               swprobe_word(sw_op_li(),18,0,0,1),
               swprobe_word(sw_op_li(),19,0,0,8),
               swprobe_word(sw_op_li(),20,0,0,width)]
-  let column = sw_code_base()+8*len(code)
+  let column = start+8*len(code)
   for i in range(0,n) {
     let code = append(code,swprobe_word(sw_op_load(),i+1,17,0,8*i))
   }
   let code = append(code,swprobe_word(sw_op_li(),21,0,0,n))
-  let row = sw_code_base()+8*len(code)
+  let row = start+8*len(code)
   let code = append(code,swprobe_word(sw_op_load(),15,17,0,0))
   let code = append(code,swprobe_word(sw_op_seq(),13,15,n,0))
   for k in reverse(range(1,n)) {
@@ -37,11 +37,13 @@ skill swprobe_program(n,width) -> Any {
   return append(code,swprobe_word(sw_op_halt(),0,0,0,0))
 }
 
+skill swprobe_program(n,width) -> Any { return swprobe_program_at(n,width,sw_code_base()) }
+
 # Candidate. Emit straight into the private code region to avoid building
 # and copying a list of instructions per shape. pc and register numbers are
 # raw machine words, op is a tagged ISA constant.
-skill rt_swprobe_emit(ram,pc,op,dst,a,b,imm) -> Any {
-  if pc < 0 or pc > 69624 { return 69633 }
+skill rt_swprobe_emit(ram,last,pc,op,dst,a,b,imm) -> Any {
+  if pc < 0 or pc > last { return last+16 }
   do poke(ram+pc,rt_untag(op)+256*dst+65536*a+16777216*b+4294967296*imm)
   return pc+8
 }
@@ -52,97 +54,163 @@ skill rt_swprobe_emit(ram,pc,op,dst,a,b,imm) -> Any {
 # Each matching pair sees each other directly, so every class is complete.
 # Up to 308 words, reused for all columns in this launch.
 skill rt_swprobe_pairs(ram,start,n,width) -> Any {
-  let pc = rt_swprobe_emit(ram,start,sw_op_li(),28,0,0,1)
-  let pc = rt_swprobe_emit(ram,pc,sw_op_li(),29,0,0,0)
-  let pc = rt_swprobe_emit(ram,pc,sw_op_li(),30,0,0,8*n)
-  let pc = rt_swprobe_emit(ram,pc,sw_op_li(),31,0,0,width)
+  let last = start+8*307
+  let pc = rt_swprobe_emit(ram,last,start,sw_op_li(),28,0,0,1)
+  let pc = rt_swprobe_emit(ram,last,pc,sw_op_li(),29,0,0,0)
+  let pc = rt_swprobe_emit(ram,last,pc,sw_op_li(),30,0,0,8*n)
+  let pc = rt_swprobe_emit(ram,last,pc,sw_op_li(),31,0,0,width)
   let column = pc
   for i in range(0,n) {
-    let pc = rt_swprobe_emit(ram,pc,sw_op_load(),1+i,29,0,8*i)
-    let pc = rt_swprobe_emit(ram,pc,sw_op_li(),13+i,0,0,shl(1,i))
+    let pc = rt_swprobe_emit(ram,last,pc,sw_op_load(),1+i,29,0,8*i)
+    let pc = rt_swprobe_emit(ram,last,pc,sw_op_li(),13+i,0,0,shl(1,i))
   }
   for i in range(0,n) {
     for j in range(i+1,n) {
-      let pc = rt_swprobe_emit(ram,pc,sw_op_seq(),25,1+i,1+j,0)
-      let pc = rt_swprobe_emit(ram,pc,sw_op_jz(),0,25,0,pc+24)
-      let pc = rt_swprobe_emit(ram,pc,sw_op_or(),13+i,13+i,13+j,0)
-      let pc = rt_swprobe_emit(ram,pc,sw_op_mov(),13+j,13+i,0,0)
+      let pc = rt_swprobe_emit(ram,last,pc,sw_op_seq(),25,1+i,1+j,0)
+      let pc = rt_swprobe_emit(ram,last,pc,sw_op_jz(),0,25,0,pc+24)
+      let pc = rt_swprobe_emit(ram,last,pc,sw_op_or(),13+i,13+i,13+j,0)
+      let pc = rt_swprobe_emit(ram,last,pc,sw_op_mov(),13+j,13+i,0,0)
     }
   }
   for i in range(0,n) {
-    let pc = rt_swprobe_emit(ram,pc,sw_op_store(),0,29,13+i,8*i)
+    let pc = rt_swprobe_emit(ram,last,pc,sw_op_store(),0,29,13+i,8*i)
   }
-  let pc = rt_swprobe_emit(ram,pc,sw_op_add(),29,29,30,0)
-  let pc = rt_swprobe_emit(ram,pc,sw_op_sub(),31,31,28,0)
-  let pc = rt_swprobe_emit(ram,pc,sw_op_jnz(),0,31,0,column)
-  return rt_swprobe_emit(ram,pc,sw_op_halt(),0,0,0,0)
+  let pc = rt_swprobe_emit(ram,last,pc,sw_op_add(),29,29,30,0)
+  let pc = rt_swprobe_emit(ram,last,pc,sw_op_sub(),31,31,28,0)
+  let pc = rt_swprobe_emit(ram,last,pc,sw_op_jnz(),0,31,0,column)
+  return rt_swprobe_emit(ram,last,pc,sw_op_halt(),0,0,0,0)
 }
 
-# Use the actual vCPU with a private low-memory window. No global vRAM,
-# vSSD, process slots, code or argument pages are borrowed. Restore both
-# executor diagnostics even on instruction-budget exhaustion.
-skill rt_swprobe_exec(cells,nt,wt,limit,candidate) -> Any {
+# A worker owns one opaque, pointer-free byte buffer. Its private header
+# uses the text layout for region copying, but a normal Pi string cannot
+# supply executable bytes. Allocate it before opening per-request regions.
+# The first 4096 bytes hold the 108 data words, partition, registers,
+# result, 192 end offsets and two counters. Each of the 12*8 shapes has
+# one 59-word reference slot and one 308-word symmetric slot, disjoint
+# from every other slot. Absolute branch targets are local to each slot.
+skill rt_swprobe_bytes() -> Any { return 4096+96*(59+308)*8 }
+
+skill rt_swprobe_pool() -> Any {
+  let bytes = rt_swprobe_bytes()
+  let pool = rt_obj(257,bytes,bytes)
+  do rt_sw_zero(pool+16,bytes)
+  return pool
+}
+
+skill swprobe_pool() -> Any { return rt_swprobe_pool() }
+
+# Marshal directly from validated rows to the guest's column-major window.
+# Only the returned row-major masks leave the workspace, with no temporary
+# array of tagged cells or repeated growth of each output list.
+skill rt_swprobe_result(ram,n,width,steps) -> Any {
+  let result = rt_list_new(3)
+  let masks = rt_list_new(n)
+  let targets = rt_list_new(n)
+  for i in range(0,n) {
+    let row = rt_list_new(width-1)
+    for j in range(0,width-1) {
+      do poke(row+16+8*j,rt_tag(peek(ram+8*(j*n+i))))
+    }
+    do poke(masks+16+8*i,row)
+    do poke(targets+16+8*i,rt_tag(peek(ram+8*((width-1)*n+i))))
+  }
+  do poke(result+16,masks)
+  do poke(result+24,targets)
+  do poke(result+32,rt_tag(steps))
+  return result
+}
+
+# Use the actual vCPU with a private low-memory window. Both cached and
+# standalone executions have exactly the same budget and data bounds.
+skill rt_swprobe_exec(rows,targets,nt,wt,limit,candidate,pool) -> Any {
   let n = rt_untag(nt)
   let width = rt_untag(wt)
-  if n < 1 or n > 12 or width < 2 or width > 9 { return 0 }
-  if rt_kind(cells) != 8 or peek(cells+8) != n*width { return 0 }
-  let start = rt_untag(sw_code_base())
-  if start < 8*n*width or start > 69632-308*8 { return 0 }
-  let ram = rt_alloc(69632)
-  if rt_untag(candidate) == 1 {
-    let end = rt_swprobe_pairs(ram,start,n,width)
-    if end > 69632 { return 0 }
-  } else {
-    let program = swprobe_program(nt,wt)
-    let end = start+8*peek(program+8)
-    if end > 69632 { return 0 }
-    for i in range(0,peek(program+8)) { do poke(ram+start+8*i,rt_untag(peek(program+16+8*i))) }
+  let mode = rt_untag(candidate)
+  if n < 1 or n > 12 or width < 2 or width > 9 or mode < 0 or mode > 1 { return 0 }
+  if rt_kind(rows) != 2 or peek(rows+8) != n or rt_kind(targets) != 2 or peek(targets+8) != n { return 0 }
+  for i in range(0,n) {
+    let row = peek(rows+16+8*i)
+    if rt_kind(row) != 2 or peek(row+8) != width-1 { return 0 }
   }
-  let part = rt_alloc(64)
-  let regs = rt_alloc(256)
-  let out = rt_alloc(32)
-  for i in range(0,32) { do poke(regs+8*i,0) }
-  for i in range(0,8) { do poke(part+8*i,0) }
+  let start = rt_untag(sw_code_base())
+  if start != 4096 { return 0 }
+  let capacity = 59
+  if mode == 1 { let capacity = 308 }
+  let end = 0
+  let slot = 0
+  if pool == 0 {
+    let ram = rt_alloc(start+8*capacity)
+    do rt_sw_zero(ram+864,352)
+  } else {
+    if rt_kind(pool) != 1 or peek(pool) != 257 or peek(pool+8) != rt_swprobe_bytes() { return 0 }
+    let ram = pool+16
+    let shape = (n-1)*8+width-2
+    let slot = ram+1216+8*(shape+96*mode)
+    let start = start+8*(mode*96*59+shape*capacity)
+    let end = peek(slot)
+  }
+  if end == 0 {
+    if mode == 1 {
+      let end = rt_swprobe_pairs(ram,start,n,width)
+    } else {
+      let program = swprobe_program_at(nt,wt,rt_tag(start))
+      if peek(program+8) > capacity { return 0 }
+      let end = start+8*peek(program+8)
+      for i in range(0,peek(program+8)) { do poke(ram+start+8*i,rt_untag(peek(program+16+8*i))) }
+    }
+    if end <= start or end > start+8*capacity { return 0 }
+    if slot != 0 {
+      do poke(slot,end)
+      do poke(ram+2752,peek(ram+2752)+1)
+    }
+  } else {
+    if end <= start or end > start+8*capacity { return 0 }
+    do poke(ram+2760,peek(ram+2760)+1)
+  }
+  let part = ram+864
+  let regs = part+64
+  let out = regs+256
   do poke(part,start)
   do poke(part+8,end)
   do poke(part+24,8*n*width)
-  for i in range(0,n*width) { do poke(ram+8*i,rt_untag(peek(cells+16+8*i))) }
+  for i in range(0,n) {
+    let row = peek(rows+16+8*i)
+    for j in range(0,width-1) {
+      do poke(ram+8*(j*n+i),rt_untag(peek(row+16+8*j)))
+    }
+    do poke(ram+8*((width-1)*n+i),rt_untag(peek(targets+16+8*i)))
+  }
   let steps = peek(gaddr(10))
   let halt = peek(gaddr(11))
   let status = rt_sw_exec_loop(rt_tag(regs),rt_tag(ram),limit,rt_tag(start),rt_tag(0),rt_tag(part),rt_tag(out))
   do poke(gaddr(10),steps)
   do poke(gaddr(11),halt)
-  if rt_untag(status) != 0 { return 0 }
-  for i in range(0,n*width) { do poke(cells+16+8*i,rt_tag(peek(ram+8*i))) }
-  return rt_tag(peek(out+24))
+  let result = 0
+  if rt_untag(status) == 0 {
+    let result = rt_swprobe_result(ram,n,width,peek(out+24))
+  }
+  # Never carry a guest value into the next request, even on preemption.
+  if pool != 0 {
+    do rt_sw_zero(ram,n*width*8)
+    do rt_sw_zero(part,352)
+  }
+  return result
 }
 
-skill swprobe_launch(p,limit,candidate) -> Any {
+skill swprobe_pooled(p,limit,candidate,pool) -> Any {
   if not probe_valid(p) or typeof(limit) != "int" or limit < 1 or limit > 4352 { return null }
+  if candidate != 0 and candidate != 1 { return null }
   let rows = p["rows"]
   let n = len(rows)
   let width = len(rows[0])
   let m = mark()
-  let cells = arr(n*(width+1))
-  for i in range(0,n) {
-    for j in range(0,width) { do aset(cells,j*n+i,rows[i][j]) }
-    do aset(cells,width*n+i,p["targets"][i])
-  }
-  let steps = rt_swprobe_exec(cells,n,width+1,limit,candidate)
-  if steps == null { return release(m,null) }
-  let masks = []
-  let targets = []
-  for i in range(0,n) {
-    let row = []
-    for j in range(0,width) { let row = append(row,aget(cells,j*n+i)) }
-    let masks = append(masks,row)
-    let targets = append(targets,aget(cells,width*n+i))
-  }
-  return release(m,[masks,targets,steps])
+  return release(m,rt_swprobe_exec(rows,p["targets"],n,width+1,limit,candidate,pool))
 }
 
 # The largest valid shape retires 4 + 9*(3*12*12 + 4*12 + 3) instructions
 # before HALT. Reserve one more fetch to observe successful termination.
+skill swprobe_launch(p,limit,candidate) -> Any { return swprobe_pooled(p,limit,candidate,null) }
+skill swprobe_cached(p,pool) -> Any { return swprobe_pooled(p,4352,1,pool) }
 skill swprobe_bounded(p,limit) -> Any { return swprobe_launch(p,limit,0) }
 skill swprobe_candidate(p) -> Any { return swprobe_launch(p,4352,1) }
 skill swprobe_masks(p) -> Any { return swprobe_bounded(p,4352) }

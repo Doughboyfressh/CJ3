@@ -167,6 +167,9 @@ fi
   python3 tools/test_softwell_archive.py
   python3 tools/test_softwell_tuning.py "$profile/chat" "$profile/probecheck"
   python3 tools/test_softwell_batch.py "$profile/chat" "$profile/probecheck"
+  python3 tools/test_softwell_pool.py "$profile/chat" "$profile/probecheck"
+  python3 tools/test_softwell_schedule.py
+  python3 tools/test_softwell_transfer.py "$profile/chat" "$profile/probecheck"
   python3 tools/benchmark_calibration.py "$profile/chat" --demo >/dev/null
   python3 tools/benchmark_calibration.py "$profile/chat" --rounds 2 --seed 1836914662
   python3 tools/test_joint_rotas.py "$profile/chat"

@@ -66,3 +66,100 @@ skill probe_tune(body) -> Any {
     "validation_before":check[0],"validation_after":check[1][chosen-1],"validation_checks":len(tests),
     "kernel":"symmetric","original_steps":scores[3]+check[3],"steps":scores[2]+check[2]}
 }
+
+# Generate a program from leaves to root. Each level can inherit the full
+# interpreter, omit known measurements, resolve certain children directly,
+# or compose both rewrites. Keep the unchanged program as a control.
+skill probe_programs(depth) -> Any {
+  let frontier = [[]]
+  for i in range(0,depth) {
+    let next = []
+    for prefix in frontier {
+      for op in [0,1,2,3] { let next = append(next,append(prefix,op)) }
+    }
+    let frontier = next
+  }
+  return frontier
+}
+
+# Materialize each independent reference and its masks only once. The
+# incumbent is the already tuned planner, not the slower greedy policy.
+skill probe_lesson_set(tasks,parent) -> Any {
+  let lessons = []
+  for p in tasks {
+    let m = mark()
+    let body = parent["body"]
+    let masks = swprobe_candidate(p)
+    let native = probe_native_masks(p)
+    if masks == null or masks[0] != native[0] or masks[1] != native[1] { return release(m,null) }
+    let reference = probe_plan(p,body)
+    let calls = arr(1)
+    let incumbent = probe_program_plan(p,body,masks,parent["flags"],null,calls)
+    if incumbent["tree"] != reference["tree"] or incumbent["work"] > reference["work"] { return release(m,null) }
+    let example = release(m,[masks,incumbent,aget(calls,0)])
+    let lessons = append(lessons,[p,example[0],example[1],example[2]])
+  }
+  return lessons
+}
+
+skill probe_improvement(incumbent,calls,trial,visits) -> Any {
+  return trial != null and trial["tree"] == incumbent["tree"] and trial["work"] <= incumbent["work"] and visits <= calls
+}
+
+# Column tests and forecast calls are separate deterministic counters.
+# A reduction in one cannot buy an increase in the other on any example.
+skill probe_program_trial(lessons,parent,program) -> Any {
+  if lessons == null { return null }
+  let columns = 0
+  let visits = 0
+  for example in lessons {
+    let m = mark()
+    let counter = arr(1)
+    let trial = probe_program_plan(example[0],parent["body"],example[1],parent["flags"],program,counter)
+    let calls = aget(counter,0)
+    if not probe_improvement(example[2],example[3],trial,calls) { return release(m,null) }
+    columns += trial["work"]
+    visits += calls
+    do release(m,null)
+  }
+  return [columns,visits]
+}
+
+skill probe_strictly_faster(scores,prior) -> Any {
+  return scores != null and scores[0] < prior[0] and scores[1] < prior[1]
+}
+
+# Freeze one winner before exposing the validation set. If either stage
+# fails, retain the exact previous record and its execution path.
+skill probe_evolve(parent) -> Any {
+  if parent == null { return null }
+  let region = mark()
+  return release(region,probe_schedule_search(parent))
+}
+
+skill probe_schedule_search(parent) -> Any {
+  let train = probe_lesson_set(probe_exercises(401,16),parent)
+  if train == null { return parent }
+  let candidates = probe_programs(len(parent["body"])-1)
+  let before = probe_program_trial(train,parent,null)
+  let best = before
+  let winner = null
+  for program in candidates {
+    let scores = probe_program_trial(train,parent,program)
+    if probe_strictly_faster(scores,before) {
+      if scores[0] < best[0] or (scores[0] == best[0] and scores[1] < best[1]) {
+        let winner = program
+        let best = scores
+      }
+    }
+  }
+  if winner == null { return parent }
+  let validation = probe_lesson_set(probe_exercises(501,8),parent)
+  if validation == null { return parent }
+  let previous = probe_program_trial(validation,parent,null)
+  let checked = probe_program_trial(validation,parent,winner)
+  if not probe_strictly_faster(checked,previous) { return parent }
+  let evidence = {"program":winner,"tested":len(candidates),"before":before,"after":best,
+    "validation_before":previous,"validation_after":checked}
+  return put(put(parent,"version",2),"schedule",evidence)
+}

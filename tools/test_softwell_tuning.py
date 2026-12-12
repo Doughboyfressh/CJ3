@@ -26,6 +26,10 @@ def rehash(record, key, value):
     packed = json.loads(record.splitlines()[2])
     item = next(v for k, v in packed[1] if unpack(k) == key)
     item[:] = ["v", value]
+    return signed(packed)
+
+
+def signed(packed):
     raw = json.dumps(packed, separators=(",", ":"))
     digest = list(struct.unpack(">8I", hashlib.sha256(raw.encode()).digest()))
     return f"pi-state-1\n{digest}\n{raw}".encode()
@@ -57,6 +61,14 @@ class SoftwellTuning(unittest.TestCase):
 
     def test_replay_all_frozen_trees(self):
         evidence = unpack(json.loads(self.execution.read_bytes().splitlines()[2]))
+        self.assertEqual(evidence["version"], 2)
+        schedule = evidence["schedule"]
+        self.assertEqual(schedule["tested"], 64)
+        self.assertEqual(len(schedule["program"]), 3)
+        self.assertTrue(all(0 <= op <= 3 for op in schedule["program"]))
+        for prefix in ("", "validation_"):
+            for old, new in zip(schedule[prefix + "before"], schedule[prefix + "after"]):
+                self.assertLess(new, old)
         self.assertEqual(evidence["mode"], 2)
         self.assertLess(evidence["after"], evidence["before"])
         self.assertLess(evidence["validation_after"], evidence["validation_before"])
@@ -77,6 +89,35 @@ class SoftwellTuning(unittest.TestCase):
         before, after = (sum(p["work"] for p in ps) for ps in (reference, optimized))
         self.assertLess(after, before)
         print("Softwell column checks on 288 identical decision trees", before, after, flush=True)
+
+    def test_verified_v1_can_run_and_upgrade_without_relearning(self):
+        current = self.execution.read_bytes()
+        previous = json.loads(rehash(current, "version", 1).splitlines()[2])
+        previous[1] = [item for item in previous[1] if unpack(item[0]) != "schedule"]
+        self.execution.write_bytes(signed(previous))
+        search = self.search.read_bytes()
+        tasks = frozen()
+        old = self.plans(tasks)
+        reply, _ = invoke(self.root, CHAT, "ask", "Optimize Softwell")
+        self.assertIn("64 generated schedules", reply)
+        self.assertEqual(self.execution.read_bytes(), current)
+        self.assertEqual(self.search.read_bytes(), search)
+        new = self.plans(tasks)
+        for a, b in zip(old, new):
+            self.assertEqual(a["tree"], b["tree"])
+            self.assertLessEqual(b["work"], a["work"])
+        self.assertLess(sum(p["work"] for p in new), sum(p["work"] for p in old))
+
+    def test_rehashed_schedule_must_match_replayed_search(self):
+        packed = json.loads(self.execution.read_bytes().splitlines()[2])
+        schedule = next(v for k, v in packed[1] if unpack(k) == "schedule")
+        program = next(v for k, v in schedule[1] if unpack(k) == "program")
+        program[1][0] = ["v", 0]
+        forged = signed(packed)
+        self.assertNotEqual(forged, self.execution.read_bytes())
+        self.execution.write_bytes(forged)
+        self.assertEqual(self.plans([EXAMPLE]), [None])
+        self.assertEqual(self.execution.read_bytes(), forged)
 
     def test_mode_requires_both_records_and_valid_requests(self):
         bad = [None, {}, dict(EXAMPLE, budget=4), dict(EXAMPLE, targets=[5])]

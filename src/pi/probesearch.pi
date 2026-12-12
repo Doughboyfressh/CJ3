@@ -15,7 +15,8 @@ skill probe_gain(before,after) -> Any {
 }
 
 skill probe_research() -> Any {
-  let proposal = probe_synthesize(probe_exercises(1,16),168)
+  let region = mark()
+  let proposal = release(region,probe_synthesize(probe_exercises(1,16),168))
   if proposal == null or not probe_gain(proposal["before"],proposal["after"]) { return null }
   # Commit to one body before generating the checks. No retry on failure.
   let tests = probe_exercises(101,8)
@@ -46,6 +47,13 @@ skill probe_policy() -> Any {
   return saved["body"]
 }
 
+# Neither the workspace nor the counters are serialized. A restart,
+# policy change or checkpoint restore gets a fresh session.
+skill probe_session(files,search,execution) -> Any {
+  let pool = if execution == null { null } else { swprobe_pool() }
+  return {"files":files,"search":search,"execution":execution,"pool":pool,"guard":arr(2)}
+}
+
 skill probe_load(cache) -> Any {
   let files = probe_sources()
   if cache != null and cache["files"] == files { return cache }
@@ -55,39 +63,75 @@ skill probe_load(cache) -> Any {
   if files[1] != null {
     if search == [] or len(files[1]) > 32768 { return null }
     let execution = probe_tune(search["body"])
-    if execution == null or checkpoint_text(execution) != files[1] { return null }
+    if execution == null { return null }
+    # Version 1 remains usable. Replay the expanded search for v2.
+    if checkpoint_text(execution) != files[1] {
+      let execution = probe_evolve(execution)
+      if checkpoint_text(execution) != files[1] { return null }
+    }
   }
   if files != probe_sources() { return null }
-  return {"files":files,"search":search,"execution":execution}
+  return probe_session(files,search,execution)
 }
 
 skill probe_forget(st) -> Any {
   return put(put(st,"probe_cache",null),"probe_game",null)
 }
 
-# Install a newly verified record only if its inputs are still current.
-# Never replace an existing record. A failed write cannot populate the cache.
+# Install a verified record only if its inputs are still current. The only
+# permitted upgrade replaces a replayed v1 execution record with its v2 child.
+# A failed write cannot populate the cache.
 skill probe_admit(cache,record,execution) -> Any {
   if record == null or cache["files"] != probe_sources() { return null }
   let path = probe_path()
   let data = checkpoint_text(record)
   let files = [data,null]
   if execution {
-    if cache["search"] == [] or cache["execution"] != null { return null }
+    if cache["search"] == [] { return null }
+    if cache["execution"] != null {
+      if cache["execution"]["version"] != 1 or record["version"] != 2 or record["body"] != cache["execution"]["body"] { return null }
+    }
     let path = probe_execution_path()
     let files = [cache["files"][0],data]
   } else if cache["search"] != [] { return null }
   if len(data) > 32768 or not checkpoint_write(path,record) or probe_sources() != files { return null }
-  if execution { return {"files":files,"search":cache["search"],"execution":record} }
-  return {"files":files,"search":record,"execution":null}
+  if execution { return probe_session(files,cache["search"],record) }
+  return probe_session(files,record,null)
 }
 
-skill probe_run(p,cache) -> Any {
+# Reject a failed check before publishing the plan. Retain the original
+# planner for this session without changing the user's files.
+skill probe_shadow(guard,reference,incumbent,calls,trial,visits) -> Any {
+  if trial == null or trial["tree"] != reference["tree"] or trial["work"] > reference["work"] or not probe_improvement(incumbent,calls,trial,visits) {
+    do aset(guard,1,1)
+    return reference
+  }
+  return trial
+}
+
+skill probe_run(p,cache,interactive) -> Any {
   let saved = cache["search"]
   if saved == [] { return probe_plan(p,[]) }
   let opt = cache["execution"]
-  if opt == null { return probe_plan(p,saved["body"]) }
-  return probe_variant(p,saved["body"],opt["mode"],opt["flags"])
+  let body = saved["body"]
+  let guard = cache["guard"]
+  if opt == null or aget(guard,1) != 0 { return probe_plan(p,body) }
+  let masks = swprobe_cached(p,cache["pool"])
+  if masks == null {
+    do aset(guard,1,1)
+    return probe_plan(p,body)
+  }
+  let program = if opt["version"] == 2 { opt["schedule"]["program"] } else { null }
+  # Check every interactive plan. Each worker checks its first request
+  # and every 64 requests thereafter, outside reported plan work.
+  let audit = interactive or aget(guard,0) == 0
+  do aset(guard,0,(aget(guard,0)+1)%64)
+  if not audit { return probe_program_plan(p,body,masks,opt["flags"],program,null) }
+  let first = arr(1)
+  let second = arr(1)
+  let incumbent = probe_program_plan(p,body,masks,opt["flags"],null,first)
+  let trial = probe_program_plan(p,body,masks,opt["flags"],program,second)
+  return probe_shadow(guard,probe_plan(p,body),incumbent,aget(first,0),trial,aget(second,0))
 }
 
 skill probe_summary(record) -> Any {
@@ -118,10 +162,12 @@ skill probe_audit(body) -> Any {
 skill probe_decide(st,p) -> Any {
   let cache = probe_load(st["probe_cache"])
   if cache == null { return null }
-  let plan = probe_run(p,cache)
+  let plan = probe_run(p,cache,true)
   if plan == null { return null }
   let why = "Using the verified probe strategy."
-  if cache["execution"] != null { let why = "Using the verified Softwell optimization." }
+  if cache["execution"] != null {
+    let why = if aget(cache["guard"],1) == 0 { "Using the verified Softwell optimization." } else { "Softwell verification failed. Reverted to the original planner for this session." }
+  }
   if cache["search"] == [] {
     let why = "Using the greedy baseline."
     let score = probe_score(p,plan["tree"])
@@ -146,10 +192,15 @@ skill probe_decide(st,p) -> Any {
 
 skill probe_execution_report(opt) -> Any {
   if opt == null { return "No Softwell optimization." }
-  return "Promoted Softwell optimization. Practice column checks fell from " ++ str(opt["before"]) ++ " to "
+  let report = "Promoted Softwell optimization. Practice column checks fell from " ++ str(opt["before"]) ++ " to "
     ++ str(opt["after"]) ++ " and validation checks from " ++ str(opt["validation_before"]) ++ " to "
     ++ str(opt["validation_after"]) ++ ". The symmetric kernel reduced virtual instructions from "
     ++ str(opt["original_steps"]) ++ " to " ++ str(opt["steps"]) ++ "."
+  if opt["version"] != 2 { return report }
+  let s = opt["schedule"]
+  return report ++ " Tested " ++ str(s["tested"]) ++ " generated schedules. Selected " ++ json_text(s["program"])
+    ++ ". On separate tasks, column checks fell from " ++ str(s["validation_before"][0]) ++ " to " ++ str(s["validation_after"][0])
+    ++ " and forecast calls from " ++ str(s["validation_before"][1]) ++ " to " ++ str(s["validation_after"][1]) ++ "."
 }
 
 skill probe_remove(path) -> Any {
@@ -175,6 +226,9 @@ skill probe_turn(st,text) -> Any {
   }
   if cache != st["probe_cache"] { let st = put(probe_forget(st),"probe_cache",cache) }
   let saved = cache["search"]
+  if aget(cache["guard"],1) != 0 and contains(["softwell optimization status","optimize softwell"],text) {
+    return ["Softwell verification failed. Reverted to the original planner for this session.",st,false]
+  }
   if text == "softwell optimization status" { return [probe_execution_report(cache["execution"]),st,false] }
   if text == "audit probes" {
     let body = if saved == [] { [] } else { saved["body"] }
@@ -188,11 +242,15 @@ skill probe_turn(st,text) -> Any {
     let st = put(probe_forget(st),"probe_cache",cache)
   }
   if text == "optimize softwell" {
-    if cache["execution"] == null {
-      let opt = probe_tune(saved["body"])
-      let cache = probe_admit(cache,opt,true)
-      if cache == null { return ["The probe strategy is saved. I could not verify and save a Softwell optimization.",probe_forget(st),false] }
-      let st = put(probe_forget(st),"probe_cache",cache)
+    let prior = cache["execution"]
+    if prior == null or prior["version"] == 1 {
+      let parent = if prior == null { probe_tune(saved["body"]) } else { prior }
+      let opt = probe_evolve(parent)
+      if prior == null or opt != prior {
+        let cache = probe_admit(cache,opt,true)
+        if cache == null { return ["The probe strategy is saved. I could not verify and save a Softwell optimization.",probe_forget(st),false] }
+        let st = put(probe_forget(st),"probe_cache",cache)
+      }
     }
     return [probe_execution_report(cache["execution"]),put(st,"number_reason",probe_summary(saved)),false]
   }

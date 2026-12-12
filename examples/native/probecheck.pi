@@ -1,22 +1,121 @@
 # Read-only adapter. No case identities, grading interface or training inputs.
 import "chatentry.pi"
 
+# Private worker pipes can return less than a buffer. The Linux ReadFile
+# wrapper waits for its whole request, so issue a single pipe read there.
+skill rt_probe_read(buffer) -> Any {
+  if ostarget() {
+    let got = lsys(0,0,buffer,4096)
+    while got == 0-4 { let got = lsys(0,0,buffer,4096) }
+    return got
+  }
+  do poke(gaddr(2),0)
+  if wcall("ReadFile",wcall("GetStdHandle",0-10),buffer,4096,gaddr(2),0) == 0 { return 0 }
+  return peek(gaddr(2))
+}
+
+# Two cursor words followed by 4096 bytes. Consume oversize records through
+# the next LF. A final partial frame is invalid, even with all fields present.
+skill rt_probe_stream() -> Any {
+  let stream = rt_text_new(4112)
+  do poke(stream+16,0)
+  do poke(stream+24,0)
+  return stream
+}
+
+skill rt_probe_frame(stream) -> Any {
+  let pos = peek(stream+16)
+  let end = peek(stream+24)
+  let line = rt_text_new(1024)
+  let n = 0
+  while true {
+    if pos == end {
+      let pos = 0
+      let end = rt_probe_read(stream+32)
+      if end <= 0 {
+        if n == 0 { do rt_exit(rt_tag(0)) }
+        do poke(stream+16,0)
+        do poke(stream+24,0)
+        return 0
+      }
+    }
+    let c = peekb(stream+32+pos)
+    let pos = pos+1
+    if c == 10 {
+      do poke(stream+16,pos)
+      do poke(stream+24,end)
+      if n > 1024 { return 0 }
+      if n > 0 and peekb(line+15+n) == 13 { let n = n-1 }
+      do poke(line+8,n)
+      return line
+    }
+    if n < 1024 { do pokeb(line+16+n,c) }
+    if n <= 1024 { let n = n+1 }
+  }
+}
+
+# ASCII decimal fields: row count, width, budget, row-major cells, targets.
+# The largest problem has 111 fields. Never allocate from unchecked sizes.
+skill rt_probe_numbers(line) -> Any {
+  if line == 0 { return 0 }
+  let fields = rt_list_new(111)
+  let count = 0
+  let value = 0
+  let digits = 0
+  for i in range(0,peek(line+8)+1) {
+    let c = 32
+    if i < peek(line+8) { let c = peekb(line+16+i) }
+    if c == 32 {
+      if digits == 0 or count >= 111 { return 0 }
+      do poke(fields+16+8*count,rt_tag(value))
+      let count = count+1
+      let value = 0
+      let digits = 0
+    } else {
+      if c < 48 or c > 57 or digits == 7 or (digits > 0 and value == 0) { return 0 }
+      let value = 10*value+c-48
+      if value > 1000000 { return 0 }
+      let digits = digits+1
+    }
+  }
+  do poke(fields+8,count)
+  return fields
+}
+
+skill worker_problem(stream) -> Any {
+  let f = rt_probe_numbers(rt_probe_frame(stream))
+  if f == null or len(f) < 3 { return null }
+  let n = f[0]
+  let w = f[1]
+  let k = f[2]
+  if n < 1 or n > 12 or w < 1 or w > 8 or k < 1 or k > 3 or len(f) != 3+n*(w+1) { return null }
+  let rows = []
+  for i in range(0,n) { let rows = append(rows,slice(f,3+i*w,3+(i+1)*w)) }
+  return {"rows":rows,"targets":slice(f,3+n*w,len(f)),"budget":k}
+}
+
 skill main() -> Any {
-  let softwell = arg(1) == "softwell"
-  if not softwell and arg(1) != "plan" { return "Usage: probecheck plan|softwell" }
+  let worker = arg(1) == "worker"
+  let softwell = worker or arg(1) == "softwell"
+  if not softwell and arg(1) != "plan" { return "Usage: probecheck plan|softwell|worker" }
+  let stream = if worker { rt_probe_stream() } else { null }
   let cache = null
   let body = null
   if softwell { let cache = probe_load(null) }
   else { let body = probe_policy() }
   while true {
     let m = mark()
-    let line = input()
-    if line == null { do exit(0) }
-    let problem = probe_parse(line)
+    let problem = null
+    if worker { let problem = worker_problem(stream) }
+    else {
+      let line = input()
+      if line == null { do exit(0) }
+      let problem = probe_parse(line)
+    }
     let plan = null
     if not softwell { let plan = probe_plan(problem,body) }
     else if problem != null and cache != null and cache["execution"] != null and cache["files"] == probe_sources() {
-      let plan = probe_run(problem,cache)
+      let plan = probe_run(problem,cache,false)
     }
     do print(json_text(plan))
     do release(m,null)

@@ -132,6 +132,7 @@ skill probe_better(a,b) -> Any {
 # return ordinary Pi integers. Only nonempty sets need a first row.
 skill rt_probe_and(a,b) -> Any { return rt_tag(band(rt_untag(a),rt_untag(b))) }
 skill rt_probe_bit(i) -> Any { return rt_tag(shl(1,rt_untag(i))) }
+skill rt_probe_add(bits,i) -> Any { return rt_tag(bor(rt_untag(bits),shl(1,rt_untag(i)))) }
 skill rt_probe_first(ids) -> Any {
   let bits = rt_untag(ids)
   let i = 0
@@ -182,17 +183,37 @@ skill probe_mask_loss(targets,ids,leaf) -> Any {
   return pairs
 }
 
-# Cache only integers and only within one plan. The key is (row set,
-# expression level). Effort is at most 12*3 and column+1 at most 8, so
+# Live plans cache integer decisions by (row set, expression level).
+# Effort is at most 12*3 and column+1 at most 8, so
 # 400*loss + 10*effort + (column+1) orders decisions lexicographically,
 # including the reference planner's preference for stopping on a tie.
-skill probe_mask_forecast(ctx,ids,level) -> Any {
+# A measured column is constant in every descendant. Omitting it cannot
+# change a score or a tie, so (ids,level) remains a sufficient memo key.
+# Count actual recursive entries in training, without changing guest work.
+skill probe_mask_forecast(ctx,ids,level,known) -> Any {
+  if ctx[7] != null { do aset(ctx[7],0,aget(ctx[7],0)+1) }
   if rt_probe_and(ids,ids-1) == 0 { return 0 }
   let memo = ctx[3]
   let key = 4*ids+level
+  let start = 0
   if memo != null {
-    let hit = aget(memo,key)
-    if hit != 0 { return hit-1 }
+    # During training, different programs share prefixes. A cache entry
+    # carries both the decision and its uncached column count so that
+    # legacy policy evidence still replays exactly. Live counters always
+    # measure actual column tests, even when their local memo hits.
+    # At most 66 conflicting pairs put best+1 below 32768.
+    if ctx[8] != null {
+      let key = ctx[8][level]+ids
+      let start = aget(ctx[5],0)
+      let hit = aget(memo,key)
+      if hit != 0 {
+        do aset(ctx[5],0,start+hit//32768)
+        return hit%32768-1
+      }
+    } else {
+      let hit = aget(memo,key)
+      if hit != 0 { return hit-1 }
+    }
   }
   let body = ctx[1]
   let masks = ctx[0]
@@ -204,11 +225,20 @@ skill probe_mask_forecast(ctx,ids,level) -> Any {
     let bounded = ctx[4]
     let rows = masks[0]
     let tested = 0
+    let program = ctx[6]
+    let op = if program == null { 0 } else { program[level-1] }
+    let omit = op%2 == 1 and known != 0
+    let inline = op >= 2
+    let terminal = inline and level == 1 and body[0] == "worlds"
+    let targets = masks[1]
+    let track = program != null and level > 1
     for col in ctx[2] {
       # Future losses and costs are nonnegative. Neither later columns nor
       # unfinished branches can win once this lower bound reaches best.
       if bounded and base*10+col+1 >= best { break }
+      if omit and rt_probe_and(known,rt_probe_bit(col)) != 0 { continue }
       tested += 1
+      let descendants = if track { rt_probe_add(known,col) } else { known }
       let remaining = ids
       let loss = 0
       let effort = base
@@ -216,11 +246,19 @@ skill probe_mask_forecast(ctx,ids,level) -> Any {
         let i = rt_probe_first(remaining)
         let group = rt_probe_and(remaining,rows[i][col])
         if group == ids { break }
-        let child = probe_mask_forecast(ctx,group,level-1)
-        if use_sum { loss += child//400 }
-        else { let loss = max(loss,child//400) }
-        effort += (child//10)%40
+        # A unanimous child has zero cost even with budget left. For the
+        # worlds objective, any other terminal group loses its entire size.
         let remaining = remaining-group
+        if inline and rt_probe_and(targets[i],group) == group { continue }
+        if terminal {
+          let cost = rt_probe_size(group)
+          if use_sum { loss += cost } else { let loss = max(loss,cost) }
+        } else {
+          let child = probe_mask_forecast(ctx,group,level-1,descendants)
+          if use_sum { loss += child//400 }
+          else { let loss = max(loss,child//400) }
+          effort += (child//10)%40
+        }
         if bounded and 400*loss+10*effort+col+1 >= best { break }
       }
       if remaining == 0 {
@@ -230,20 +268,25 @@ skill probe_mask_forecast(ctx,ids,level) -> Any {
     }
     do aset(ctx[5],0,aget(ctx[5],0)+tested)
   }
-  if memo != null { do aset(memo,key,best+1) }
+  if memo != null {
+    let entry = best+1
+    if ctx[8] != null { let entry = entry+32768*(aget(ctx[5],0)-start) }
+    do aset(memo,key,entry)
+  }
   return best
 }
 
-skill probe_mask_tree(ctx,rows,ids,left) -> Any {
+skill probe_mask_tree(ctx,rows,ids,left,known) -> Any {
   if left == 0 { return [] }
   let level = min(left,len(ctx[1])-1)
-  let col = probe_mask_forecast(ctx,ids,level)%10-1
+  let col = probe_mask_forecast(ctx,ids,level,known)%10-1
   if col < 0 { return [] }
   let edges = []
+  if ctx[6] != null { let known = known+rt_probe_bit(col) }
   while ids > 0 {
     let i = rt_probe_first(ids)
     let group = rt_probe_and(ids,ctx[0][0][i][col])
-    let edges = append(edges,[rows[i][col],probe_mask_tree(ctx,rows,group,left-1)])
+    let edges = append(edges,[rows[i][col],probe_mask_tree(ctx,rows,group,left-1,known)])
     let ids = ids-group
   }
   return [col,edges]
@@ -251,12 +294,16 @@ skill probe_mask_tree(ctx,rows,ids,left) -> Any {
 
 # Bit 0 reuses completed scores. Bit 1 bounds unfinished alternatives.
 skill probe_mask_plan(p,body,masks,flags) -> Any {
+  return probe_program_plan(p,body,masks,flags,null,null)
+}
+
+skill probe_program_plan(p,body,masks,flags,program,calls) -> Any {
   if body == [] { let body = ["pairs",["sum","free"]] }
   let rows = p["rows"]
   let states = rt_probe_bit(len(rows))
   let memo = if flags%2 == 1 { arr(4*states) } else { null }
   let work = arr(1)
-  let ctx = [masks,body,range(0,len(rows[0])),memo,flags >= 2,work]
-  let tree = probe_mask_tree(ctx,rows,states-1,p["budget"])
+  let ctx = [masks,body,range(0,len(rows[0])),memo,flags >= 2,work,program,calls,null]
+  let tree = probe_mask_tree(ctx,rows,states-1,p["budget"],0)
   return {"tree":tree,"work":aget(work,0)}
 }

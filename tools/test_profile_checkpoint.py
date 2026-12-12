@@ -533,6 +533,23 @@ class Checkpoints(unittest.TestCase):
         return r.stdout
 
     @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_rollback_removes_transition_rewrite_and_its_target(self):
+        self.curiosity_world()
+        query = "Imagine: Predict cost for weaver | weft warp weft"
+        with self.store.session():
+            self.dialogue("Study transitions for loom", "Study transitions for dryer", "Checkpoint Pi")
+            r = self.dialogue("Study transitions for furnace", "Transition grammar", "Study transitions for weaver")
+            self.assertIn("Reproduced furnace", r)
+            self.assertIn("Estimated cost 27 minutes.", self.dialogue(query))
+            self.dialogue("Rollback Pi")
+            r = self.dialogue("Transition grammar", query)
+            self.assertIn("No active transition rewrite", r)
+            self.assertIn("need a verified", r)
+            for name in ("furnace", "weaver"):
+                self.assertFalse((self.profile/f"cost_{name}.state").exists())
+            self.assertIn("Reproduced furnace", self.dialogue("Study transitions for furnace", "Transition grammar"))
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
     def test_measurement_operator_checkpoint_restores_parent_and_pending_checks(self):
         self.curiosity_world()
         pending = self.profile/"cost_press.state"

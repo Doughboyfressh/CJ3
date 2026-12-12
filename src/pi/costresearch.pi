@@ -31,11 +31,13 @@ skill meter_open(subject) -> Any {
   if len(events) < 2 or len(events) > 6 { return null }
   if unit == null or len(lines) > 65 { return null }
   let data = {}
+  let extended = false
   for line in slice(lines,1,len(lines)) {
     let words = split(line)
-    if len(words) < 2 or len(words) > 7 { return null }
+    if len(words) < 2 or len(words) > edge_depth()+1 { return null }
     let y = hm_number(words[0])
-    if y == null or y < 0 or y > 6000000 { return null }
+    if y == null or y < 0 or y > max(6,len(words)-1)*1000000 { return null }
+    if len(words) > 7 { let extended = true }
     let trace = slice(words,1,len(words))
     for e in trace { if not hm_word(e) or not contains(events,e) { return null } }
     let key = join(trace," ")
@@ -44,7 +46,7 @@ skill meter_open(subject) -> Any {
   }
   for e in events { if data[e] == null or data[e] > 1000000 { return null } }
   let stamp = rt_sw_sha256_hex(raw ++ "\n[bench]\n" ++ source)
-  return {"name":name,"unit":unit,"events":events,"jobs":jobs,"keys":sort(keys(data)),"stamp":stamp,
+  return {"name":name,"unit":unit,"events":events,"jobs":jobs,"extended":extended,"keys":sort(keys(data)),"stamp":stamp,
           "file":chat_data("cost_" ++ name ++ ".state"),"source":path,"data":data,"read":instrument_measure}
 }
 
@@ -116,7 +118,11 @@ skill meter_atoms(tool) -> Any {
     if t[0] == "transition" {
       let known = false
       for op in operators { if t[1] == op[1] { let known = true } }
-      if not known and len(operators) < 3 { let operators = append(operators,[name,t[1]]) }
+      if not known and len(operators) < 8 {
+        let teacher = [name,t[1]]
+        if record["derived"] == true { let teacher = append(teacher,"derived") }
+        let operators = append(operators,teacher)
+      }
       continue
     }
     if cost_size(t,false) < 2 or cost_size(t,false) > 16 or contains(atoms,t) { continue }
@@ -128,7 +134,7 @@ skill meter_atoms(tool) -> Any {
       let atoms = append(atoms,t)
     }
     let sources = append(sources,name)
-    if len(sources) == 6 and len(operators) == 3 { break }
+    if len(sources) == 6 and len(operators) == 8 { break }
   }
   return [atoms,sources,parents,operators]
 }
@@ -202,7 +208,7 @@ skill meter_trial(tool,record,budget,limit,fast,memory,imports) -> Any {
   let pair = null
   let teachers = if len(imports) > 3 { imports[3] } else { [] }
   if memory {
-    let directed = record["transition"] == true
+    let directed = record["transition"] == true or tool["extended"]
     let pair = if directed { null } else { edge_probe(tool,seen) }
     if pair != null {
       for key in pair {
@@ -346,7 +352,9 @@ skill meter_explain(tool,record) -> Any {
   for event in tool["events"] { let parts = append(parts,event ++ " " ++ str(record["observed"][event])) }
   if record["tree"][0] == "transition" {
     let origin = "Generated here"
-    if len(record["sources"]) > 0 {
+    if record["grammar"] != null {
+      let origin = "Learned rewrite from " ++ join(record["sources"],", ")
+    } else if len(record["sources"]) > 0 {
       let verb = if record["adapted"] { "Adapted from " } else { "Reused from " }
       let origin = verb ++ record["sources"][0]
     }
@@ -479,6 +487,10 @@ skill meter_turn(st,text) -> Any {
   if imagine { let text = slice(text,9,len(text)) }
   if slice(text,0,14) == "schedule jobs " {
     return [meter_schedule(slice(text,14,len(text))),put(st,"number_reason",null),false]
+  }
+  if text == "transition grammar" {
+    let teachers = meter_atoms({"name":""})[3]
+    return [edge_grammar_report(teachers),put(st,"number_reason",null),false]
   }
   let directed = slice(text,0,22) == "study transitions for "
   let study = directed or slice(text,0,16) == "study costs for "

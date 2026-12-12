@@ -26,8 +26,8 @@ candidates must pass the new task's evidence and independent verifier.
 | 3. Executable knowledge | Pi can combine results or pass one learned result into either input of another skill. Chat, nightly learning and memory restore check both sources. Supported nightly words return to chat as candidates. | Up to four levels of named calls on two integer inputs. Sequences require examples of the combined task. |
 | 4. Autonomous curiosity | Pi can complete a lesson before a question arrives. Before sleep it chooses a topic, separates competing rules or challenges a saved prediction. | One local simulated pair table per experiment, at most eight readings. No experiments run while Pi is closed. |
 | 5. Internal universe | Pi can compare several decisions under a shared budget, adapt later choices to observed results and replan after a real example. Chat also simulates changes to inputs and intermediate results. | A two-input rule, one integer state, up to six steps and 8,192 simulated model steps. Results depend on the available models and the assumed feedback from one step to the next. |
-| 6. Algorithm invention | Pi can synthesize inverses, a two-row solver, a decision program for competing rates and measurement procedures for directed transitions. Each new procedure must pass independent checks and preserve earlier successes. | The grammar, search strategy and selection tasks are supplied. The two rates share a pair of features and always return the lower or always the higher value. |
-| 7. Recursive self-improvement | A solver can add a feature to its inputs or learn how to pass part of a problem to its predecessor. A verified three-rate lesson can teach the next solver to recover four competing rates. Each promotion must preserve earlier successes and improve coverage per candidate. | Each family can add two levels. The search grammar, admission rules and evaluator remain fixed. |
+| 6. Algorithm invention | Pi can synthesize inverses, a two-row solver, a decision program for competing rates and measurement procedures for directed transitions. It can [learn a rewrite](#learning-a-transition-grammar) that generates new measurement procedures. | The transition model, representation and tests are supplied. The two rates share a pair of features and always return the lower or always the higher value. |
+| 7. Recursive self-improvement | A solver can add a feature to its inputs or learn how to pass part of a problem to its predecessor. A verified three-rate lesson can teach the next solver to recover four competing rates. Each promotion must preserve earlier successes and improve coverage per candidate. | Each rate family can add two levels. For transitions, Pi learns changes to runs and coefficients within a fixed rule family. Admission rules and evaluators remain fixed. |
 | 8. Unified cognition | Chat, inventory and action planning share verified programs. Pi can learn history-dependent charges, transfer a program to another device, check the effect and resume after restart. Host and Softwell share a complete logical-state checkpoint format. Managed chat commits the profile as one generation, including saved machine images, and restores it through one recovery transaction. | Physical storage backends remain distinct. Arbitrary running machine processes, source-code changes, and external effects are outside profile rollback; broad cross-domain transfer remains unfinished. |
 
 These are bounded engineering mechanisms. The eight research goals are not
@@ -1027,7 +1027,7 @@ measurements, or on an explicit request to study transitions.
 
 The [synthesizer](src/pi/edgeoperators.pi) receives control names, the
 available settings, the names of previously measured settings and up to
-three verified procedures. It cannot see the meter values. It uses a
+eight verified procedures. It cannot see the meter values. It uses a
 supplied model with an initial charge and a separate charge for each
 ordered pair of consecutive controls. It must generate both the list
 of experiments to perform and the arithmetic for turning their readings
@@ -1035,7 +1035,7 @@ into a table of charges.
 
 For two slots a and b, each experiment contributes a count for the
 initial control and counts for aa, ab, ba and bb. Pi enumerates sums of
-up to seven available patterns of one to five steps. It groups sums that
+up to fifteen available patterns of one to nine steps. It groups sums that
 agree on all counts except ab. Subtracting two members cancels those
 other charges. The difference in ab counts supplies the divisor. Slots
 must work for all ordered pairs, including the same control twice.
@@ -1110,6 +1110,78 @@ fresh process without changing its target journal. With prior lessons,
 800 predictions matched, 160 were declined and none were incorrect.
 These are synthetic tests with a fixed model and operator grammar.
 They do not cover arbitrary history dependence or the locked benchmark.
+
+### Learning a transition grammar
+
+In the [weaver example](docs/chat.md#learning-a-transition-grammar),
+Pi learns a way to edit a whole formula from a progression of shorter
+ones. With the same teachers, a search limited to direct reuse, single
+edits and enumeration exhausts 8,192 proposals. The learned rule reaches
+the eight-step formula in ten proposals, including three applications.
+It takes eight readings on the new instrument.
+
+The [learner](src/pi/edgegrammar.pi) sorts the distinct probes on each
+side of the subtraction and records their runs of identical symbols.
+For example, `abbb` has shape `ab` and lengths 1 and 3. Pi collects
+the divisor, each probe's multiplicity and its run lengths in a vector.
+For two formulas with matching shapes and increasing maximum length,
+Pi computes the integer change between vectors. Repeating that change
+must reproduce the full vector for a third verified formula from another
+device. A different valid solution on the third device can prevent
+admission.
+
+After trying direct reuse, Pi can apply this edit repeatedly until the
+target supplies the necessary settings. Each step must increase the
+maximum length, preserve the shape and pass the arithmetic verifier.
+Pi never records readings for skipped steps. It fits the resulting
+formula locally and reserves two fresh checks as above. If no rule
+applies, ordinary edits and enumeration share what remains of the budget.
+The search charges a proposal for each direct attempt, teaching pair,
+replay comparison and rewrite application.
+
+`Transition grammar` rebuilds the rules from current, reverified profile
+records. A derived formula and its descendants can supply concrete
+procedures, but are excluded from induction. Withdrawing a source or
+restoring a checkpoint changes the available rules. A target with its
+own verified evidence remains usable without its teachers.
+
+**Matched comparison.** Run the [evaluator](tools/benchmark_grammar.py)
+with the native executables built above.
+
+```sh
+python3 tools/benchmark_grammar.py out/chat out/procedurecheck --seed 3774444887
+python3 tools/benchmark_grammar.py out/chat out/procedurecheck --seed 3774444887 --cap 128
+```
+
+The evaluator trains three devices before creating each target. It
+varies the names, initial prices, directed charges, row order and
+additional closed walks. Each row below covers four trials at each
+of lengths seven, eight and nine. Both searches get the same lessons,
+settings, nine-step probe limit, fifteen terms per side and twelve
+readings. The `fixed` diagnostic disables only rule induction. A success
+requires agreement on all four directed charges.
+
+| Target pattern | Fixed, 128 | Learned, 128 | Fixed, 8,192 | Learned, 8,192 |
+| --- | ---: | ---: | ---: | ---: |
+| One a, increasing b run | 0 | 12 | 0 | 12 |
+| Increasing a run, one b | 0 | 12 | 12 | 12 |
+| Increasing a run, two b | 0 | 12 | 12 | 12 |
+| Two a, increasing b run | 0 | 10 | 4 | 10 |
+| Closed walks only | 0 | 0 | 0 | 0 |
+| **Complete tables out of 60** | **0** | **46** | **28** | **46** |
+
+The 14 declines with induction include 12 underdetermined targets
+and two trials without a matching rule. One of those had an unfinished
+lesson. After ordinary chat training at 8,192 proposals, a new process
+answered 920 unseen questions correctly, declined 280 and returned no
+wrong totals. Each target journal stayed unchanged during questioning.
+
+The gain is in coverage at equal proposal counts. Median diagnostic
+process time at 8,192 was about 68 ms with induction and 44 ms with the
+fixed search on one Linux host. This includes rechecking teachers and
+excludes training them. The synthetic families use adjacent charges
+and regular edits. Performance under equal time budgets and transfer to
+other kinds of mathematics remain open questions.
 
 ## Verified memory across restart
 

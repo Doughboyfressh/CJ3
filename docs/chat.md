@@ -7,6 +7,7 @@
 [Cost research](#learning-costs-from-action-history) ·
 [Scheduling](#scheduling-jobs-with-learned-memory) ·
 [Measurement operators](#learning-a-measurement-operator) ·
+[Transition grammar](#learning-a-transition-grammar) ·
 [Reasoning](#reasoning-about-events-in-conversation) ·
 [Commands](#other-capabilities-in-chat) ·
 [Prediction](#evolving-the-prediction-unit)
@@ -401,7 +402,10 @@ checkpoints include meter readings and programs.
 A [meter file](../examples/native/benches/cargo-lift.meter) sits beside
 the matching `.bench` file. Its first line names the unit. Each remaining
 line contains a nonnegative integer total followed by one to six control
-names. Supply a separate reading for every control. Use two to six
+names for ordinary cost research. Including a seven- to nine-step reading
+selects the [transition model](#learning-a-measurement-operator) for
+that table. Prediction and scheduling requests still take up to six
+controls. Supply a separate reading for every control. Use two to six
 lowercase alphabetic controls and up to 64 distinct sequences. Pi needs
 at least five longer sequences, including two fresh challenges. A study
 can take up to 12 readings and test up to 8,192 expressions. The separate
@@ -513,6 +517,48 @@ ends with `13 + 19 + 17 = 49 minutes`. The model assumes a separate
 initial price followed by charges that depend only on adjacent controls.
 A later study can withdraw the model if a fresh reading disagrees.
 For longer memory effects, see [cost research](#learning-costs-from-action-history).
+
+## Learning a transition grammar
+
+Run `./pi < examples/transition-grammar.in` in a fresh profile or try
+the [conversation](../examples/transition-grammar.in) one turn at a time.
+
+```text
+Study transitions for loom
+Study transitions for dryer
+Transition grammar
+Study transitions for furnace
+Transition grammar
+Study transitions for weaver
+Predict cost for weaver | weft warp weft
+Why?
+Schedule jobs weaver | weft warp weft
+```
+
+After the first two lessons, Pi has a possible edit. It waits for
+the edit to reproduce the furnace formula before using it. Ask
+`Transition grammar` again to compare that verified formula with the
+next one Pi would try. This edit lengthens the runs of `b` and
+increases the term counts and divisor together.
+
+The [weaver](../examples/native/benches/weaver.jobs) offers eight-step
+measurements. Pi applies the edit three times to the five-step furnace
+formula. It checks the arithmetic at every step. Only the last formula
+needs new measurements.
+
+```text
+Charge for b after a = ((7*M(abbbbbbb) + 6*M(b)) - (7*M(a) + 6*M(bbbbbbbb))) / 7
+```
+
+For `warp weft`, the charge is `(7×61 + 6×14 − 7×8 − 6×63) / 7 = 11`
+minutes. After two fresh checks, Pi can price `weft warp weft` at
+**27 minutes** and find a cheaper order, **23 minutes** for
+`weft weft warp`. The weaver keeps its own verified prices after restart.
+
+Pi rebuilds the rules from verified lessons in the current profile.
+Changing a source table or rolling back a lesson can remove a rule.
+If you studied the weaver too early, try `Research costs` after learning
+the missing lesson. See [how Pi tests a rewrite](../ARCHITECTURE_PROGRESS.md#learning-a-transition-grammar).
 
 ## Reasoning about events in conversation
 

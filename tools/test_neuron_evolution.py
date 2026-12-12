@@ -226,6 +226,54 @@ class NeuronEvolution(unittest.TestCase):
         self.assertIn("Plan learning 1/32", result)
         self.assertTrue(result.endswith(self.chat("Neuron evolution")))
 
+    def test_learned_memory_update_transfers_across_sources(self):
+        # The parity of the complete stock history predicts a math error.
+        # Three independent updates between labels defeat a two-lag lookup.
+        rng = random.Random(0)
+        state = 0
+        rows = []
+        for _ in range(96):
+            for _ in range(3):
+                bit = rng.randrange(2)
+                rows.append(f"@stock\n{bit}\n")
+                state ^= bit
+            rows.append(f"@math\n{state}\n")
+        report = self.replay("".join(rows))
+        self.assertIn("Math active using stock memory, update [0, 1, 1, 0]",report)
+        loss = re.search(r"After promotion on 32 observations, MSE in millionths (\d+) vs shared (\d+)",report)
+        self.assertIsNotNone(loss)
+        self.assertLess(int(loss[1]),int(loss[2])//10)
+        self.assertEqual(report,self.chat("Neuron evolution"))
+        # Advancing the learned memory changes a real question. A second
+        # flip restores the first decision without changing the answer.
+        steps = [f"Example: pack {a} crates with {b} extras => {(a+b)*b}"
+                 for a,b in [(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)]]
+        self.chat(*steps)
+        ask = "pack 11 crates with 7 extras"
+        for flip in [0,1,0]:
+            result = self.chat(ask)
+            self.assertTrue(result.startswith("126\n"))
+            self.assertEqual("Can you check" in result,bool(state ^ flip))
+            self.assertNotIn("Can you check",self.chat("Neuron trial off",ask))
+            with self.log.open("ab") as f:
+                f.write(b"@stock\n1\n")
+
+    def test_live_inventory_check_and_math_observations(self):
+        self.replay("@stock\n1\n@stock\n0\n"*32)
+        reply = self.chat("I have 20 apples", "2 apples were sold", "I have 18 apples",
+                          "3 apples were sold", "I have 15 apples", "4 apples were sold",
+                          "I have 11 apples", "Neuron evolution")
+        self.assertIn("11 apples available. Can you check",reply)
+        self.assertTrue(self.log.read_bytes().endswith(b"@stock\n0\n"))
+        prior = self.log.read_bytes()
+        steps = [f"Example: pack {a} crates with {b} extras => {(a+b)*b}"
+                 for a,b in [(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)]]
+        self.chat(*steps, "pack 2 crates with 3 extras", steps[0], "Imagine: pack 9 crates with 3 extras")
+        self.assertEqual(self.log.read_bytes(),prior)
+        self.chat("pack 11 crates with 7 extras", "Example: pack 11 crates with 7 extras => 126")
+        self.assertEqual(self.log.read_bytes(),prior+b"@math\n0\n")
+        self.assertIn("Math learning 1/32",self.chat("Neuron evolution"))
+
     def test_legacy_and_truncated_log(self):
         self.replay("1\n@curve\nbad\n1\n0\n@plan")
         self.assertIn("Shared surprise estimate: 552/1024.", self.chat("Neuron status"))

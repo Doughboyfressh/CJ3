@@ -158,7 +158,7 @@ skill chat_demonstration(st,text) -> Any {
     if not rt_append_file(path,"\n" ++ join([kind,prompt,code,answer,"end"],"|") ++ "\n") { return ["Could not save the demonstration.",st,false] }
     let predicted = st["cog_prediction"]
     if predicted != null and predicted[0] == frame[0] and predicted[1] == frame[1] {
-      let st = neuron_observe(st,if str(predicted[2]) == answer { 0 } else { 1 })
+      let st = neuron_feedback(st,"math",if str(predicted[2]) == answer { 0 } else { 1 })
       let st = put(st,"cog_prediction",null)
     }
     return ["Recorded the example with result " ++ answer ++ ".",st,false]

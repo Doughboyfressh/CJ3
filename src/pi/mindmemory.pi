@@ -114,7 +114,7 @@ skill memory_restore(records,lib,tasks,pre) -> Any {
         let entry = state["library"][pattern]
         let rows = discovery_rows(data,pattern)
         let ok = d == "lists" and entry != null and len(rows) >= 5 and len(rows) <= 128
-        if ok { let ok = discovery_tree_ok(entry["mind"],0) }
+        if ok { let ok = discovery_tree_ok(entry["mind"],0) and discovery_supported(entry,rows,state,data,pre) }
         if ok {
           let identity = ser(entry["mind"])
           let ok = not contains(identities,identity) and verify(rec[1],rows,lib,pre)

@@ -117,6 +117,32 @@ class MindMemory(unittest.TestCase):
         with (profile/"demonstrations.txt").open("a") as f:f.write("\nanswer|pack 2 crates with 3 extras||999|end\n")
         self.assertEqual(self.run_check("host",self.records)["memory_restored"],0)
 
+    def test_transfer_requires_original_distinction_on_restore(self):
+        profile=self.root/".pi-profile"
+        profile.mkdir()
+        (profile/"active").write_text("1\n")
+        rows=[(1,4),(2,7),(5,3),(1,9),(2,10),(5,6),(3,1),(3,8)]
+        turns=[f"Example: charge {a} crates with {b} extras => {3*a+7 if a+b < 10 else 2*a+11}" for a,b in rows]
+        turns.append("charge 7 crates with 9 extras")
+        few=[(1,4),(6,3),(1,11),(6,8),(3,2),(3,10)]
+        turns += [f"Example: cool {a} units for {b} minutes => {5*a+13 if a+b < 10 else 7*a+2}" for a,b in few]
+        turns.append("cool 7 units for 9 minutes")
+        subprocess.run([CHAT],input="\n".join(turns)+"\n",cwd=self.root,text=True,capture_output=True,check=True,timeout=45)
+        state=json.loads((profile/"cognition.txt").read_text().strip().splitlines()[-1][:-4])
+        name="cool @a units for @b minutes"
+        entry=state["library"][name]
+        self.assertEqual(entry["method"],"transferred distinction")
+        self.store([["chat:"+name,entry["mind"],"lists",1,1,0,0]])
+        image=self.root/"memory.swssd"
+        self.assertGreater(self.run_check("seed",self.records,image)["saved"],0)
+        for mode,path in [("host",self.records),("softwell",image)]:
+            self.assertEqual(self.run_check(mode,path)["memory_restored"],1)
+        # Correct only the source. The dependent episode still fits all its own rows.
+        with (profile/"demonstrations.txt").open("a") as f:
+            f.write("\nanswer|charge 1 crates with 4 extras||777|end\n")
+        for mode,path in [("host",self.records),("softwell",image)]:
+            self.assertEqual(self.run_check(mode,path)["memory_restored"],0)
+
     def test_checkpoint_replace_and_failed_commit_preserve_target(self):
         target=self.root/"checkpoint.txt";target.write_text("old checkpoint\n")
         (self.root/"checkpoint.txt.next-interrupted").write_text("partial")

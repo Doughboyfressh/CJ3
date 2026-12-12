@@ -1,8 +1,8 @@
 # Integrated architecture continuation
 
 Resumed from `d0fa584` on `pi/adaptive-prediction`. The previous chat's
-unpublished continuation was unavailable. The standalone representation
-experiment in `c945253` remains an initial research fixture.
+unpublished continuation was unavailable. The representation experiment
+from `c945253` now shares its affine fitting code with ordinary numeric chat.
 
 `src/pi/cognition.pi` now participates in ordinary native chat through
 `demonstrations.pi` and `chatlessons.pi`. It uses the existing demonstration
@@ -21,8 +21,8 @@ candidates must pass the new task's evidence and independent verifier.
 
 | Stage | Integrated mechanism | Remaining requirement |
 | --- | --- | --- |
-| 1. Evolving neurons | Existing shared/specialized Softwell predictor receives actual discovered-program prediction feedback. | General neuron function/rule/connection invention is unproven. Adaptive routing retains its session trial. |
-| 2. Expandable mathematics | Pi generates comparison predicates and conditional specialist bodies when flat/composed rules fail. | Finite predicate search is not arbitrary concept or mathematics invention. |
+| 1. Evolving neurons | Curve, planning, math and stock checks can learn connections to recent errors or a one-bit memory updated by a verified binary function. | General neuron function/rule/connection invention is unproven. Adaptive routing retains its session trial. |
+| 2. Expandable mathematics | Pi can transfer a verified threshold between tasks while learning fresh response functions on each side. | Finite predicate search is not arbitrary concept or mathematics invention. |
 | 3. Executable knowledge | Discoveries compile to Mind trees, pass verification, persist, and enter nightly word learning through its actual effort gate. Supported nightly words return to chat as compositional candidates. | Transfer is restricted to the supported two-input integer grammar; broad skill composition remains open. |
 | 4. Autonomous curiosity | Ordinary unresolved questions select and read compatible local simulated instruments, journal observations, and resume the request automatically. Without a unique tool, Pi can ask for a distinguishing observation. | Instrument schemas are exact, local, and bounded; open-ended experiment design remains open. |
 | 5. Internal universe | Competing programs simulate outputs to select observations; Imagine executes a verified program without creating evidence. | This is a bounded numeric world, not general causal simulation. |
@@ -94,13 +94,21 @@ Limits: 128 distinct examples per task, 32 retained programs, eight replay
 guards, and 16 candidate explanations. Failed search abstains.
 The inverse extension can derive a new integer constant instead of requiring
 it to occur in the original small constant set. A discovery request has a
-shared cap of 8192 candidates across forward and inverse search. Incomplete
+shared cap of 8192 candidates across forward search, inverse search and
+numeric fitting. Incomplete
 tiers abstain instead of treating a truncated set of explanations as complete.
 Nightly reuse admits at most 32 supported bodies to the candidate pool, with
 bounded depth and size; cyclic and unsupported words are ignored.
 
-At least five examples are required. Selection reserves the last two;
-conditional branches each require two training cases and a validation case.
+At least five examples are required. Selection reserves the last two.
+The [numeric fitter](src/pi/dimensions.pi) first tries an integer slope and
+intercept. It can split on either input, their sum, difference or product.
+A new boundary requires adjacent training values, three distinct inputs per
+side and a reserved observation on each side. Pi can extend the reserved
+suffix to cover both sides. A verified boundary from another task lowers
+the training requirement to two distinct inputs per side. A correction that
+invalidates the source also withdraws dependent interpretations in chat,
+nightly import and memory restore.
 Validation participates in selection: it is not an untouched final benchmark.
 Mind's existing independent `verify` checks the compiled trees. The external
 integration tests supply new final inputs only after training.

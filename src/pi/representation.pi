@@ -1,4 +1,4 @@
-# Bounded representation experiment. Rows are [x, binary features, observed y].
+# Shared affine specialist fitting. Rows are [x, binary features, observed y].
 # Models are [feature index (-1 for none), affine rules [slope, intercept]].
 # The candidate language is deliberately finite; this does not invent mathematics.
 skill rep_predict(model, row) -> Any {
@@ -20,7 +20,32 @@ skill rep_correct(model, rows) -> Any {
   return n
 }
 
+# Two distinct samples determine the integer slope and intercept. Check
+# every remaining row, including conflicting answers at the same input.
+skill rep_line(samples, max_slope, max_bias) -> Any {
+  if len(samples) < 2 { return null }
+  let first = samples[0]
+  let slope = null
+  for row in samples {
+    let dx = row[0]-first[0]
+    if dx == 0 { continue }
+    let dy = row[2]-first[2]
+    if dy % dx != 0 { return null }
+    let slope = dy // dx
+    break
+  }
+  if slope == null or abs(slope) > max_slope { return null }
+  let bias = first[2]-slope*first[0]
+  if abs(bias) > max_bias { return null }
+  for row in samples { if slope*row[0]+bias != row[2] { return null } }
+  return [slope,bias]
+}
+
 skill rep_fit(rows, feature) -> Any {
+  return rep_fit_bounds(rows,feature,2,4,8)
+}
+
+skill rep_fit_bounds(rows, feature, support, max_slope, max_bias) -> Any {
   let rules = []
   let groups = if feature < 0 { 1 } else { 2 }
   for group in range(0,groups) {
@@ -38,16 +63,8 @@ skill rep_fit(rows, feature) -> Any {
         if not contains(xs,row[0]) { let xs = append(xs,row[0]) }
       }
     }
-    # Two distinct inputs identify an affine rule; one sample cannot.
-    if len(xs) < 2 { return null }
-    let found = null
-    for a in range(0-4,5) {
-      for b in range(0-8,9) {
-        let good = true
-        for row in samples { if a*row[0]+b != row[2] { let good = false } }
-        if good { let found = [a,b] }
-      }
-    }
+    if len(xs) < support { return null }
+    let found = rep_line(samples,max_slope,max_bias)
     if found == null { return null }
     let rules = append(rules,found)
   }

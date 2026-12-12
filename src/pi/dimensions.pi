@@ -1,0 +1,142 @@
+# Learn a numeric distinction directly from paired observations. Only
+# the predicate transfers. Each new task must fit its own response rules.
+import "representation.pi"
+
+skill dim_response(axis,line) -> Any {
+  let body = ["v",axis]
+  if line[0] == 0 { return ["k",line[1]] }
+  if line[0] != 1 { let body = ["*",["k",line[0]],body] }
+  if line[1] != 0 { let body = ["+",body,["k",line[1]]] }
+  return body
+}
+
+# Require adjacent training values on either side of a new threshold.
+# Without that evidence, choosing an integer inside a gap is arbitrary.
+skill dim_generate(train) -> Any {
+  let a = ["v",0]
+  let b = ["v",1]
+  let tests = []
+  for axis in [a,b,["+",a,b],["-",a,b],["*",a,b]] {
+    let seen = {}
+    for row in train {
+      let v = cog_eval(axis,row[0],0)
+      if v != null and abs(v) <= 1000000 { let seen = put(seen,v,true) }
+    }
+    for k in sort(keys(seen)) {
+      if seen[k-1] { let tests = append(tests,["<",axis,["k",k]]) }
+    }
+  }
+  return tests
+}
+
+# Read distinctions only from currently verified source programs. A copy
+# of a transferred program cannot serve as fresh evidence for its source.
+skill dim_retained(lib) -> Any {
+  let tests = []
+  for name in sort(keys(lib)) {
+    let entry = lib[name]
+    if entry["method"] != "learned distinction" { continue }
+    let t = entry["tree"]
+    if t[0] == "if" and not contains(tests,t[1]) { let tests = append(tests,t[1]) }
+  }
+  return tests
+}
+
+# Search just beside known examples as well as on the small shared grid.
+# Two distinct boundaries can agree on the whole grid when inputs are large.
+skill dim_question(trees,rows) -> Any {
+  for row in rows {
+    let x = row[0]
+    for delta in [[1,0],[0,1],[-1,0],[0,-1]] {
+      let point = [x[0]+delta[0],x[1]+delta[1]]
+      if point[0] < 0 or point[1] < 0 { continue }
+      let answers = cog_outputs(trees,point)
+      if len(answers) > 1 and not contains(answers,null) { return point }
+    }
+  }
+  return null
+}
+
+skill dim_fit(train,valid,axis,pred,support) -> Any {
+  let feature = -1
+  if pred != null {
+    let feature = 0
+    let a = cog_eval(pred,valid[0][0],0)
+    let b = cog_eval(pred,valid[1][0],0)
+    if a == null or b == null { return null }
+    # A follow-up observation may land on the same side as the previous
+    # one. Extend the reserved suffix until both sides are represented.
+    if a == b {
+      let end = len(train)
+      while end > 2*support {
+        let end = end-1
+        let a = cog_eval(pred,train[end][0],0)
+        if a == null { return null }
+        if a != b { break }
+      }
+      if a == b { return null }
+      let train = slice(train,0,end)
+      # A new threshold must still be derivable from the reduced prefix.
+      if support == 3 {
+        let below = false
+        let above = false
+        for row in train {
+          let value = cog_eval(pred[1],row[0],0)
+          if value == pred[2][1]-1 { let below = true }
+          if value == pred[2][1] { let above = true }
+        }
+        if not below or not above { return null }
+      }
+    }
+  }
+  let samples = []
+  for row in train {
+    let value = row[0][axis]
+    if abs(value) > 1000000 { return null }
+    let bits = []
+    if pred != null { let bits = [cog_eval(pred,row[0],0)] }
+    let samples = append(samples,[value,bits,row[1]])
+  }
+  let model = rep_fit_bounds(samples,feature,support,1000000,1000000)
+  if model == null { return null }
+  let body = dim_response(axis,model[1][0])
+  if pred == null { return body }
+  let other = dim_response(axis,model[1][1])
+  if body == other { return null }
+  return ["if",pred,other,body]
+}
+
+# The last two answers are reserved for selection. Prefer a single rule,
+# then a previously established distinction, then a newly discovered one.
+# Charge each fit against the same candidate budget as the original search.
+skill dim_search(rows,lib,used,cap) -> Any {
+  if len(rows) < 5 or len(rows) > 128 { return [[],used,"insufficient data"] }
+  let train = slice(rows,0,len(rows)-2)
+  let valid = slice(rows,len(rows)-2,len(rows))
+  for method in ["affine response","transferred distinction","learned distinction"] {
+    let tests = [null]
+    let support = 2
+    if method == "transferred distinction" {
+      if len(train) < 4 { continue }
+      let tests = dim_retained(lib)
+    }
+    if method == "learned distinction" {
+      if len(train) < 6 { continue }
+      let support = 3
+      let tests = dim_generate(train)
+    }
+    let found = []
+    for pred in tests { for axis in [0,1] {
+      if used >= cap { return [[],used,"budget exhausted"] }
+      used += 1
+      let mark_fit = mark()
+      let t = release(mark_fit,dim_fit(train,valid,axis,pred,support))
+      if t != null and cog_fit(t,train) and cog_fit(t,valid) and not contains(found,t) {
+        if len(found) >= 16 { return [[],used,"too many explanations"] }
+        let found = append(found,t)
+      }
+    } }
+    if len(found) > 0 { return [found,used,method] }
+  }
+  return [[],used,"no distinction"]
+}

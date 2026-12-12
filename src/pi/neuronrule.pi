@@ -1,12 +1,60 @@
 # Learn the connections and response of a prediction-error unit from actual
-# feedback. The four inputs are the last two bits from each tagged source.
+# feedback. Each tagged source contributes its last two observations.
 # Never substitute an agreement for missing history.
 import "cognition.pi"
 
+# All estimates and their histories share a single Softwell page.
+skill neuron_sources() -> Any { return ["curve","plan","math","stock"] }
+
+# Synthesize binary memory updates U(previous state, observed error).
+# Both states must be reachable and both arguments must matter. This
+# leaves six of the sixteen possible truth tables. The initial state is 0.
+skill neuron_updates() -> Any {
+  let tables = []
+  for zero in [[0,1],[1,0],[1,1]] {
+    for one in [[0,0],[0,1],[1,0]] {
+      if zero == one or (zero[0] == zero[1] and one[0] == one[1]) { continue }
+      let tables = append(tables,zero ++ one)
+    }
+  }
+  return tables
+}
+
+# The estimates precede two direct lags per source, then one state bit
+# per (source, update). Store all cells on the same Softwell page.
+skill neuron_cells() -> Any { return len(neuron_sources())*(2+len(neuron_updates())) }
+skill neuron_address(index) -> Any { return 8*(1+len(neuron_sources())+index) }
+
 skill neuron_history(slot) -> Any {
   let bits = []
-  for offset in [24,32,40,48] { let bits = append(bits,int(rt_sw_ssd_real(slot,offset))) }
+  let base = neuron_address(0)
+  for i in range(0,neuron_cells()) {
+    let bits = append(bits,int(rt_sw_ssd_real(slot,base+8*i)))
+  }
   return bits
+}
+
+# Run only after scoring. All proposed transitions have causal histories
+# for training. A selected transition executes as a verified Mind program.
+skill neuron_advance(slot,rules,bits,source,error) -> Any {
+  do rt_sw_ssd_put(slot,neuron_address(2*source+1),bits[2*source])
+  do rt_sw_ssd_put(slot,neuron_address(2*source),error)
+  let tables = neuron_updates()
+  let start = 2*len(neuron_sources()) + source*len(tables)
+  for i in range(0,len(tables)) {
+    let index = start+i
+    let prior = max(0,bits[index])
+    let value = tables[i][2*prior+error]
+    for name in keys(rules) {
+      let rule = rules[name]["rule"]
+      if rule != null and rule["update"] != null and rule["links"][0] == index {
+        let value = sev(rule["update"],null,[prior,error],null,[])
+        break
+      }
+    }
+    do rt_sw_ssd_put(slot,neuron_address(index),value)
+  }
+  return 0
 }
 
 skill neuron_scores() -> Any {
@@ -61,18 +109,9 @@ skill neuron_branch(index,low,high) -> Any {
   return ["if",["=",["v",index],["k",1]],high,low]
 }
 
-# At most four single inputs and six pairs. Generate a Mind expression
-# for the winner and independently check its entire two-bit domain.
-skill neuron_propose(rows) -> Any {
-  let best = null
-  for i in range(0,4) {
-    for j in range(i,4) {
-      let fit = neuron_fit(rows,i,j)
-      if fit != null and (best == null or fit[0] < best[0]) { let best = fit }
-    }
-  }
-  if best == null or best[0] >= len(rows)*196608 { return null }
-  let y = best[2]
+# Both the learned response and the update law must agree with the
+# independent verifier and the native evaluator on their full input domain.
+skill neuron_compile(y) -> Any {
   let tree = neuron_branch(0,["k",y[0]],["k",y[1]])
   if len(y) == 4 {
     let low = neuron_branch(1,["k",y[0]],["k",y[1]])
@@ -87,7 +126,40 @@ skill neuron_propose(rows) -> Any {
   if not cog_verified(tree,cases) { return null }
   let program = cog_mind(tree)
   for r in cases { if sev(program,null,r[0],null,[]) != r[1] { return null } }
-  return {"links":best[1],"outputs":y,"program":program}
+  return program
+}
+
+# Evaluate direct inputs and pairs first. Recurrent alternatives compete
+# as single connections and pay a complexity penalty of 1/128 per example.
+skill neuron_propose(rows) -> Any {
+  let best = null
+  let latest = rows[len(rows)-1][0]
+  let direct = 2*len(neuron_sources())
+  for i in range(0,len(latest)) {
+    if latest[i] < 0 { continue }
+    let stop = if i < direct { direct } else { i+1 }
+    for j in range(i,stop) {
+      if latest[j] < 0 { continue }
+      let fit = neuron_fit(rows,i,j)
+      if fit == null { continue }
+      if i >= direct { fit[0] = fit[0]+8192*len(rows) }
+      if best == null or fit[0] < best[0] { let best = fit }
+    }
+  }
+  if best == null or best[0] >= len(rows)*196608 { return null }
+  let program = neuron_compile(best[2])
+  if program == null { return null }
+  let rule = {"links":best[1],"outputs":best[2],"program":program}
+  if best[1][0] >= direct {
+    let tables = neuron_updates()
+    let index = best[1][0]-direct
+    let table = tables[index%len(tables)]
+    let update = neuron_compile(table)
+    if update == null { return null }
+    let rule = put(put(rule,"table",table),"update",update)
+    let rule = put(rule,"source",neuron_sources()[index//len(tables)])
+  }
+  return rule
 }
 
 skill neuron_predict(rule,bits) -> Any {
@@ -99,7 +171,7 @@ skill neuron_predict(rule,bits) -> Any {
 # Collect 32 training rows, freeze one candidate, then score future
 # observations before writing their bits. The original predictors keep
 # training even when the new program is active.
-skill neuron_learn(s,bits,error,parent,local,adaptive) -> Any {
+skill neuron_learn(s,bits,error,parent,local,adaptive,already_checking) -> Any {
   let rule = s["rule"]
   if rule == null {
     let rows = append(s["rows"],[bits,error])
@@ -121,7 +193,7 @@ skill neuron_learn(s,bits,error,parent,local,adaptive) -> Any {
   # threshold. A good overall forecast alone need not improve these checks.
   let b = s["block"]
   let extra = b["extra"]
-  if y > 512 and parent <= 512 { let extra = extra + 2*error - 1 }
+  if y > 512 and not already_checking { let extra = extra + 2*error - 1 }
   let b = {"n":b["n"]+1,"loss":b["loss"]+loss,"shared":b["shared"]+shared,
            "local":b["local"]+local,"adaptive":b["adaptive"]+adaptive,
            "high":b["high"]+(y > 512),"extra":extra,"correct":b["correct"]+((y > 512) == error)}
@@ -146,10 +218,16 @@ skill neuron_rule_report(s,domain) -> Any {
   let rule = s["rule"]
   let summary = domain ++ " learning " ++ str(len(s["rows"])) ++ "/32"
   if rule != null {
-    let names = ["last curve","previous curve","last plan","previous plan"]
+    let names = []
+    for name in neuron_sources() { let names = names ++ ["last " ++ name,"previous " ++ name] }
     let links = rule["links"]
-    let inputs = names[links[0]]
-    if links[0] != links[1] { let inputs = inputs ++ " and " ++ names[links[1]] }
+    let inputs = ""
+    if rule["update"] != null {
+      let inputs = rule["source"] ++ " memory, update " ++ str(rule["table"])
+    } else {
+      let inputs = names[links[0]]
+      if links[0] != links[1] { let inputs = inputs ++ " and " ++ names[links[1]] }
+    }
     let stage = if s["passed"] == 2 { "active" } else { "validating " ++ str(16*s["passed"]+s["block"]["n"]) ++ "/32" }
     let summary = domain ++ " " ++ stage ++ " using " ++ inputs ++ ", outputs " ++ str(rule["outputs"]) ++ "/1024"
   }

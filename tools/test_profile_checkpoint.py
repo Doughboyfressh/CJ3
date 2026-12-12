@@ -533,6 +533,23 @@ class Checkpoints(unittest.TestCase):
         return r.stdout
 
     @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_measurement_operator_checkpoint_restores_parent_and_pending_checks(self):
+        self.curiosity_world()
+        pending = self.profile/"cost_press.state"
+        operator = self.profile/"cost_loom.state"
+        query = "Schedule jobs press | print fold cut print"
+        with self.store.session():
+            self.dialogue("Study costs for loom", "Study transitions for press", "Checkpoint Pi")
+            before = [p.read_bytes() for p in (operator, pending)]
+            self.assertIn("two fresh challenges", self.dialogue("Research costs"))
+            self.assertIn("Estimated 15 minutes", self.dialogue(query))
+            self.dialogue("Rollback Pi")
+            self.assertEqual(before, [p.read_bytes() for p in (operator, pending)])
+            self.assertIn("first", self.dialogue(query))
+            self.assertIn("Reusing the measurement operator from loom", self.dialogue("Research costs"))
+            self.assertIn("Estimated 15 minutes", self.dialogue(query))
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
     def test_meter_research_resumes_stalled_problems_before_sleep_and_rolls_back(self):
         self.curiosity_world()
         pump = self.profile/"cost_pump.state"

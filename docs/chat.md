@@ -6,6 +6,7 @@
 [Action costs](#choosing-actions-by-estimated-cost) ·
 [Cost research](#learning-costs-from-action-history) ·
 [Scheduling](#scheduling-jobs-with-learned-memory) ·
+[Measurement operators](#learning-a-measurement-operator) ·
 [Reasoning](#reasoning-about-events-in-conversation) ·
 [Commands](#other-capabilities-in-chat) ·
 [Prediction](#evolving-the-prediction-unit)
@@ -448,10 +449,70 @@ and long traces, changes and repetitions.
 
 In the learned expression, `past(k)` reads the isolated duration k jobs
 back. `change(k)` and `repeat(k)` return one for different and equal
-readings respectively. Each returns zero for missing history. Jobs
-with identical isolated durations are indistinguishable to these tests.
+readings respectively. Each returns zero for missing history. These comparisons
+use durations alone. The [transition model](#learning-a-measurement-operator)
+can distinguish jobs with equal durations.
 A subsequent `Study costs for workshop` can withdraw an earlier rule on
 conflicting evidence. Earlier lessons remain available.
+
+## Learning a measurement operator
+
+Try [the full conversation](../examples/learn-transitions.in) in a fresh
+profile with `./pi < examples/learn-transitions.in`. Start with the loom.
+
+```text
+Plan goal 1 for loom | minimize joules | 2 steps
+Why?
+Predict cost for loom | spin weave
+```
+
+Both controls use 10 joules in isolation. Three spins use 20 joules.
+One spin and two weaves use 36. The sequence of isolated readings is
+identical in both experiments. Pi now tests whether the name of the
+previous control explains the difference.
+
+The [loom meter](../examples/native/benches/loom.meter) offers no two-step
+measurements. Pi generates a procedure to recover the charge for each
+ordered pair from longer sequences. In the formula it prints, `M(abb)`
+means the total for one `a` followed by two `b` controls.
+
+```text
+Charge for b after a = ((M(b) + 2*M(abb)) - (2*M(a) + M(bbb))) / 2
+```
+
+For `weave spin`, this gives `(10 + 2*18 - 2*10 - 20) / 2 = 3` joules
+for the spin. The initial weave adds 10, so Pi estimates **13 joules**.
+Reversing the order gives **29 joules**. Pi checks the two-step goal
+separately on the loom simulator.
+
+Use `Study transitions for NAME` to try this model directly on a new
+device or job table, including one with different isolated prices.
+
+```text
+Study transitions for press
+Research costs
+Schedule jobs press | print fold cut print
+```
+
+The press uses the loom's formula with its own timing measurements.
+The first study uses all 12 readings to fit the three-job table.
+`Research costs` finishes the two independent checks in this fresh
+profile. To resume a specific task, repeat its study command. Pi
+estimates 15 minutes for `print cut fold print` across 12 possible orders.
+
+```text
+Study transitions for dryer
+Study transitions for furnace
+Predict cost for furnace | bake warm bake
+Why?
+```
+
+The dryer offers four-step probes and the furnace offers five-step
+probes. Pi can edit an earlier formula and test it again. The example
+ends with `13 + 19 + 17 = 49 minutes`. The model assumes a separate
+initial price followed by charges that depend only on adjacent controls.
+A later study can withdraw the model if a fresh reading disagrees.
+For longer memory effects, see [cost research](#learning-costs-from-action-history).
 
 ## Reasoning about events in conversation
 

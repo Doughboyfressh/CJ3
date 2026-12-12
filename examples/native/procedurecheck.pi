@@ -101,11 +101,18 @@ skill check_costs() -> Any {
   let tool = meter_open(arg(2))
   let mode = arg(3)
   let cap = hm_number(arg(4))
-  if tool == null or not contains(["fast","reference","stateless"],mode) { return "null" }
+  if tool == null or not contains(["fast","reference","stateless","transitions","transfer"],mode) { return "null" }
   if cap == null or cap < 1 or cap > 8192 { return "null" }
-  let r = meter_trial(tool,meter_new(tool),12,cap,mode != "reference",mode != "stateless",[[],[]])
+  let initial = meter_new(tool)
+  let imports = [[],[]]
+  if mode == "transfer" { let imports = meter_atoms(tool) }
+  if mode == "transitions" or mode == "transfer" { let initial = put(initial,"transition",true) }
+  let r = meter_trial(tool,initial,12,cap,mode != "reference",mode != "stateless",imports)
   let record = r[0]
-  let formula = if record["tree"] == null { null } else { cost_formula(record["tree"]) }
+  let formula = null
+  if record["tree"] != null {
+    let formula = if record["tree"][0] == "transition" { edge_formula(record["tree"][1]) } else { cost_formula(record["tree"]) }
+  }
   return json_text({"record":record,"samples":r[2],"formula":formula})
 }
 

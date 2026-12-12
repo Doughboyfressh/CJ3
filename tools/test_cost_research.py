@@ -1,6 +1,8 @@
 """Native meter research with isolated profiles and public chat commands."""
 from itertools import product
+import hashlib
 import json
+import struct
 from pathlib import Path
 import shutil
 import subprocess
@@ -198,6 +200,129 @@ class CostResearch(unittest.TestCase):
         self.assertIn("two fresh challenges", self.chat("Study costs for ambiguous"))
         self.assertIn("Estimated cost 42 credits.", self.chat(
             "Imagine: Predict cost for ambiguous | amber amber amber"))
+
+    def test_equal_isolated_readings_trigger_a_directional_measurement_operator(self):
+        run = self.search("loom")
+        self.assertEqual(run, self.search("loom", "reference"))
+        model = run["record"]
+        self.assertEqual(model["tree"][2], {"spin spin": 5, "spin weave": 19,
+                                            "weave spin": 3, "weave weave": 7})
+        self.assertEqual(model["checks"], [s[0] for s in run["samples"][-2:]])
+        self.assertEqual([s[1] for s in run["samples"][-2:]], [[58], [42]])
+        self.assertFalse(any(len(key.split()) == 2 for key in model["observed"]))
+        self.assertIsNone(self.search("loom", cap=model["tried"]-1)["formula"])
+        self.assertEqual(run, self.search("loom", cap=model["tried"]))
+        goal = "Plan goal 1 for loom | minimize joules | 2 steps"
+        r = self.chat(goal, "Why?")
+        self.assertIn("Identical isolated readings", r)
+        self.assertIn("plan weave spin", r)
+        self.assertIn("10 + 3 = 13 joules.", r)
+        state = self.profile/"cost_loom.state"
+        before = state.read_bytes()
+        r = self.chat("Imagine: "+goal, "Imagine: Predict cost for loom | spin weave")
+        self.assertIn("13 joules.", r)
+        self.assertIn("29 joules.", r)
+        self.assertEqual(before, state.read_bytes())
+
+    def test_transfer_resumes_checks_without_reusing_teacher_prices(self):
+        self.chat("Study costs for loom")
+        r = self.chat("Study transitions for press")
+        self.assertIn("Reusing the measurement operator from loom", r)
+        self.assertIn("More readings needed", r)
+        self.assertEqual(r.count("Measured "), 12)
+        query = "Schedule jobs press | print fold cut print"
+        self.assertIn("first", self.chat(query))
+        r = self.chat("Research costs")
+        self.assertIn("Cost research on press", r)
+        self.assertIn("two fresh challenges", r)
+        self.assertNotIn("Measured ", r)
+        (self.profile/"cost_loom.state").unlink()
+        self.assertIn("Schedule print cut fold print. Estimated 15 minutes across 12 orders.",
+                      self.chat(query))
+        self.assertIn("Estimated cost 59 minutes.", self.chat(
+            "Imagine: Predict cost for press | print fold cut print"))
+
+    def test_edits_compose_across_generations_with_identical_target_caps(self):
+        for name in ("dryer", "furnace"):
+            self.assertIsNone(self.search(name, "transitions", 128)["formula"])
+            self.assertIsNotNone(self.search(name, "transitions")["formula"])
+        self.chat("Study costs for loom")
+        self.assertIsNone(self.search("furnace", "transfer", 128)["formula"])
+        for teacher, target in (("loom", "dryer"), ("dryer", "furnace")):
+            warm = self.search(target, "transfer", 128)["record"]
+            self.assertEqual(warm["sources"], [teacher])
+            self.assertTrue(warm["adapted"])
+            self.assertLessEqual(warm["tried"], 128)
+            self.assertEqual(warm["tree"][2], self.search(target, "transitions")["record"]["tree"][2])
+            self.assertIn("Adapted from "+teacher, self.chat("Study transitions for "+target))
+        self.assertIn("Estimated cost 49 minutes.", self.chat(
+            "Imagine: Predict cost for furnace | bake warm bake"))
+
+    def test_dense_settings_need_the_prior_operator_at_the_full_budget(self):
+        rows = ["minutes warm bake", "7 warm", "13 bake"]
+        for path in product((0, 1), repeat=5):
+            price = (7, 13)[path[0]] + sum(((2, 17), (19, 5))[a][b]
+                                           for a, b in zip(path, path[1:]))
+            rows.append(str(price) + " " + " ".join(("warm", "bake")[i] for i in path))
+        (self.tables/"dense.jobs").write_text("\n".join(rows)+"\n")
+        cold = self.search("dense", "transitions")["record"]
+        self.assertEqual(cold["tried"], 8192)
+        self.assertIsNone(cold["tree"])
+        self.chat("Study costs for loom", "Study transitions for dryer")
+        warm = self.search("dense", "transfer")["record"]
+        self.assertEqual(warm["tree"][2], {"warm warm": 2, "warm bake": 17,
+                                          "bake warm": 19, "bake bake": 5})
+        self.assertTrue(warm["adapted"])
+        self.assertLess(warm["tried"], cold["tried"])
+        self.assertIn("two fresh challenges", self.chat("Study transitions for dense"))
+        self.assertIn("Estimated cost 49 minutes.", self.chat(
+            "Imagine: Predict cost for dense | bake warm bake"))
+
+    def test_operator_rejects_fractional_charges_underdetermination_and_conflicts(self):
+        meter = self.tables/"loom.meter"
+        text = meter.read_text()
+        meter.write_text(text.replace("20 spin spin spin", "21 spin spin spin"))
+        self.assertIn("contradict", self.chat("Study transitions for loom"))
+        # Returning to the same event cannot separate the two directions.
+        meter.write_text(text.replace("36 spin weave weave", "32 spin weave spin")
+                         .replace("18 weave spin spin", "32 weave spin weave"))
+        self.assertIsNone(self.search("loom", "transitions")["formula"])
+        meter.write_text(text.replace("58 spin weave spin weave weave", "99 spin weave spin weave weave"))
+        self.assertIn("contradict", self.chat("Study costs for loom"))
+        self.assertIn("need a verified", self.chat("Imagine: Predict cost for loom | weave spin"))
+        self.assertIsNone(self.search("dryer", "transfer", 128)["formula"])
+
+    def test_unread_change_preserves_the_operator_until_a_real_challenge(self):
+        original = self.search("loom")
+        meter = self.tables/"loom.meter"
+        meter.write_text(meter.read_text().replace("42 weave weave spin weave spin",
+                                                   "999 weave weave spin weave spin"))
+        changed = self.search("loom")
+        self.assertEqual(original["samples"], changed["samples"])
+        self.assertEqual(original["record"]["tree"], changed["record"]["tree"])
+        self.chat("Study costs for loom")
+        self.assertIsNotNone(self.search("dryer", "transfer", 128)["formula"])
+        r = self.chat("Study costs for loom")
+        self.assertIn("Predicted 42, measured 999", r)
+        self.assertIn("withdrew", r)
+        self.assertIsNone(self.search("dryer", "transfer", 128)["formula"])
+
+    def test_replay_checks_the_operator_even_when_an_altered_leaf_has_the_same_price(self):
+        self.chat("Study costs for loom")
+        state = self.profile/"cost_loom.state"
+        header, digest, payload = state.read_text().splitlines()
+        data = json.loads(payload)
+        tree = next(v for k, v in data[1] if bytes(k[1]) == b"tree")
+        leaf = tree[1][1][1][0][1][0]
+        self.assertEqual(leaf, ["t", [ord("b")]])
+        # Both labels cost 10. Substituting a for b leaves all fitted
+        # prices unchanged here but breaks the general arithmetic identity.
+        leaf[1] = [ord("a")]
+        payload = json.dumps(data, separators=(",", ":"))
+        digest = list(struct.unpack(">8I", hashlib.sha256(payload.encode()).digest()))
+        state.write_bytes(f"{header}\n{digest}\n{payload}".encode())
+        self.assertIn("need a verified", self.chat("Imagine: Predict cost for loom | weave spin"))
+        self.assertIsNone(self.search("dryer", "transfer", 128)["formula"])
 
     def test_refuses_bad_requests_before_experimenting(self):
         invalid = [self.goal.replace("joules","credits"),self.goal.replace("2 steps","6 steps"),

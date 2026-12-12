@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import sequence_lessons as seq
 import unittest
 
 CHAT = Path(sys.argv.pop(1) if len(sys.argv) > 1 else "out/chat").resolve()
@@ -511,6 +512,129 @@ class Cognition(unittest.TestCase):
                 f.write("\n"+json.dumps(changed)+"|end\n")
             self.assertIn("Verified demonstration programs: 1",self.chat("Cognition status"))
             self.assertIn("need a verified",self.chat("Imagine: budget 11 crates with 7 shifts"))
+
+    def test_sequence_explanations_simulation_and_inventory_use_actual_arguments(self):
+        prompt = seq.INVOICE.format(a=5,b=4)
+        self.teach(seq.INVOICE,seq.FEW,seq.invoice)
+        self.assertIn("No verified program",self.chat(prompt))
+        self.chat(*seq.sources())
+        journal = self.profile/"demonstrations.txt"
+        history = journal.read_bytes()
+        snapshot = self.state()
+        preview = self.chat("Compare models: "+prompt)
+        self.assertIn("Prediction 16907",preview)
+        self.assertIn("then [rate @result grams with @b struts]",preview)
+        self.assertEqual(self.state(),snapshot)
+        r = self.chat(prompt,"Why?")
+        self.assertTrue(r.startswith("16907\n"))
+        self.assertIn("weigh 5 beams with 4 struts = 126",r)
+        self.assertIn("rate 126 grams with 4 struts = 16907",r)
+        self.assertIn("Simulated prediction: 263.",self.chat(
+            "Imagine: "+prompt+" | set weigh = 12"))
+        self.assertIn("Simulated prediction: 132.",self.chat(
+            "Imagine: "+prompt+" | set weigh = 8 | set @b = 3"))
+        self.assertIn("Simulated prediction: 23.",self.chat(
+            "Imagine: "+prompt+" | set rate = 23"))
+        self.chat("Use invoice to estimate credits")
+        goal = "Using our inventory, find the fewest beams from 1 to 8 for at least 16000 credits"
+        r = self.chat("We have 8 beams","We have 4 struts",goal,"Why?")
+        self.assertIn("5 beams, yielding 16907 credits",r)
+        self.assertIn("rate 126 grams with 4 struts = 16907",r)
+        self.assertEqual(journal.read_bytes(),history)
+        self.chat("Example: rate 1 grams with 1 struts => 99")
+        self.assertIn("need a verified",self.chat("Imagine: "+prompt))
+        self.assertIn("cannot establish a minimum",self.chat(
+            "We have 8 beams","We have 4 struts",goal))
+
+    def test_sequence_can_feed_a_third_skill_and_share_a_source_at_different_inputs(self):
+        self.chat(*seq.lesson())
+        def tax(a,b): return 7*a+3*b*b+13
+        self.teach("tax {a} credits with {b} struts",seq.SOURCES,tax)
+        self.assertEqual(self.chat("tax 10 credits with 9 struts"),"326\n")
+        self.teach("bill {a} beams with {b} struts",seq.FEW,lambda a,b:tax(seq.invoice(a,b),b))
+        goal = "bill 5 beams with 4 struts"
+        r = self.chat(goal,"Why?")
+        self.assertTrue(r.startswith("118410\n"))
+        self.assertIn("tax 16907 credits with 4 struts = 118410",r)
+        self.assertIn("Simulated prediction: 1902.",self.chat("Imagine: "+goal+" | set weigh = 12"))
+        # The rate operation is invoked twice on different arguments.
+        self.teach("cost {a} beams with {b} struts",seq.FEW,
+                   lambda a,b:seq.invoice(a,b)+seq.rate(a,b))
+        cost = "cost 5 beams with 4 struts"
+        r = self.chat(cost,"Why?")
+        self.assertIn("rate 5 grams with 4 struts = 88",r)
+        self.assertIn("rate 126 grams with 4 struts = 16907",r)
+        self.assertIn("Simulated prediction: 351.",self.chat("Imagine: "+cost+" | set weigh = 12"))
+        self.chat("Example: weigh 1 beams with 1 struts => 99")
+        for name in (goal,cost):
+            self.assertIn("need a verified",self.chat("Imagine: "+name))
+        self.assertIn("Named operations: 2",self.chat("Cognition status"))
+
+    def test_new_source_reopens_a_sequence_until_a_real_measurement_decides(self):
+        rows = [(1,2),(2,3),(1,4),(4,3),(1,5)]
+        prompt = seq.INVOICE.format(a=5,b=4)
+        self.chat(*seq.sources(),*seq.examples(seq.INVOICE,rows,seq.invoice))
+        self.assertEqual(self.chat(prompt),"16907\n")
+        # These five examples have either a=1 or b=3.
+        self.teach("mass {a} beams with {b} struts",seq.SOURCES,
+                   lambda a,b:seq.weight(a,b)+(a-1)*(b-3))
+        self.assertEqual(self.chat("mass 5 beams with 4 struts"),"130\n")
+        self.assertIn("need a verified",self.chat("Imagine: "+prompt))
+        preview = self.chat("Compare models: "+prompt)
+        self.assertIn("Prediction 17963",preview)
+        self.assertIn("Prediction 16907",preview)
+        self.assertIn("candidate programs disagree",self.chat(prompt))
+        question = self.state()["pending"][0]
+        self.assertIn("Proposed test: "+question,preview)
+        _,a,_,_,b,_ = question.split()
+        reading = seq.invoice(int(a),int(b))
+        self.assertEqual(self.chat("Discovery answer: "+str(reading)),"16907\n")
+        self.assertEqual(self.chat(prompt),"16907\n")
+        self.assertIsNone(self.state()["pending"])
+
+    def test_sequence_needs_both_sources_and_a_complete_valid_route(self):
+        self.chat(*seq.lesson())
+        original = self.state()
+        name = seq.INVOICE.format(a="@a",b="@b")
+        first,second = original["library"][name]["call"][1]
+        for call in (["then",[first,second],0,[1,0]],["then",[first,second],1,[0,1]],
+                     ["then",[second,first],0,[0,1]],["then",[name,second],0,[0,1]],
+                     ["then",[first,second],0,[-1,0]],["then",[first,second],0,[]],
+                     ["then",[first,second],0,1],["then",[first,second],"x",[0,1]]):
+            damaged = json.loads(json.dumps(original))
+            damaged["library"][name]["call"] = call
+            with (self.profile/"cognition.txt").open("a") as file:
+                file.write("\n"+json.dumps(damaged)+"|end\n")
+            self.assertIn("Named operations: 2",self.chat("Cognition status"))
+            self.assertIn("need a verified",self.chat("Imagine: invoice 5 beams with 4 struts"))
+
+    def test_sequence_composes_a_cycle_in_both_directions(self):
+        self.teach(seq.WEIGH,seq.SOURCES,seq.weight)
+        self.chat(seq.WEIGH.format(a=5,b=4))
+        self.cycle_source()
+        def rotate(a,b): return [17,4,13,8,21][(a+2*b)%5]
+        points = seq.FEW+[(0,0),(2,5)]
+        self.teach("label {a} boxes with {b} shifts",points,lambda a,b:seq.weight(rotate(a,b),b))
+        self.assertEqual(self.chat("label 5 boxes with 4 shifts"),"267\n")
+        self.teach("sort {a} boxes with {b} shifts",points,lambda a,b:rotate(seq.weight(a,b),b))
+        goal = "sort 5 boxes with 4 shifts"
+        r = self.chat(goal,"Why?")
+        self.assertTrue(r.startswith("21\n"))
+        self.assertIn("These inputs give position 4",r)
+        self.assertIn("rotate 126 trays with 4 steps = 21",r)
+        self.assertIn("Simulated prediction: 4.",self.chat("Imagine: "+goal+" | set weigh = 3"))
+        self.assertIn("cannot simulate",self.chat("Imagine: "+goal+" | set weigh = -3"))
+
+    def test_sequence_handles_reversed_inputs_and_rejects_a_wrong_holdout(self):
+        self.chat(*seq.sources())
+        def charge(a,b): return seq.rate(b,seq.weight(b,a))
+        self.teach("charge {a} beams with {b} struts",seq.FEW,charge)
+        r = self.chat("charge 5 beams with 4 struts","Why?")
+        self.assertTrue(r.startswith(str(charge(5,4))+"\n"))
+        self.assertIn("weigh 4 beams with 5 struts = 100",r)
+        self.assertIn("rate 4 grams with 100 struts = 1127",r)
+        self.teach(seq.INVOICE,seq.FEW,lambda a,b:seq.invoice(a,b)+int((a,b)==seq.FEW[-1]))
+        self.assertIn("No verified program",self.chat(seq.INVOICE.format(a=5,b=4)))
 
     def test_retained_program_composition(self):
         p = "pack {a} crates with {b} extras"

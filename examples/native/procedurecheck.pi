@@ -54,6 +54,14 @@ skill check_layers() -> Any {
 }
 
 skill main() -> Any {
+  if arg(1) == "sequence" {
+    let data = read_file(chat_data("demonstrations.txt"))
+    let lib = cog_library(cog_load(),data)
+    let rows = discovery_rows(data,arg(2))
+    let count = hm_number(arg(3))
+    if count == null or len(rows) < 5 { return "null" }
+    return json_text(sequence_search(rows,lib,0,count,discovery_levels()))
+  }
   if arg(1) == "layers" { return check_layers() }
   if arg(1) == "paired" { return check_paired() }
   let rows = []

@@ -2,6 +2,7 @@ import "demoframe.pi"
 import "chatprofile.pi"
 import "json.pi"
 import "cycles.pi"
+import "sequences.pi"
 
 # Losing a training, validation or deciding observation forces a refit.
 # Even five or more surviving rows can leave several programs tied.
@@ -38,7 +39,7 @@ skill cog_eval(t,x,depth) -> Any {
   if op == "+" { return a+b }
   if op == "-" { return a-b }
   if op == "*" { return a*b }
-  if op == "%" { return if b > 0 { a % b } else { null } }
+  if op == "%" { return if a >= 0 and b > 0 { a % b } else { null } }
   if op == "//" { return if b != 0 and a % b == 0 { a // b } else { null } }
   if op == "<" { return if a < b { 1 } else { 0 } }
   if op == "=" { return if a == b { 1 } else { 0 } }
@@ -97,17 +98,32 @@ skill discovery_named(entry) -> Any {
   return cycle_method(entry["method"]) or contains(["learned polynomial","operation composition","operation threshold"],entry["method"])
 }
 
+# Resolve aliases in favor of the shallowest currently verified source.
+skill feature_names(lib) -> Any {
+  let names = []
+  let bodies = []
+  let ordered = sort(keys(lib))
+  for depth in range(0,discovery_levels()+1) {
+    for name in ordered {
+      let entry = lib[name]
+      if not discovery_named(entry) or entry["depth"] != depth or contains(bodies,entry["mind"]) { continue }
+      let bodies = append(bodies,entry["mind"])
+      let names = append(names,name)
+    }
+  }
+  return names
+}
+
 # Resolve a named call into the same Mind tree used by chat, memory and
 # nightly learning. Keep the names as well as the compiled expression.
 skill discovery_call(call,lib) -> Any {
   if typeof(call) != "list" or len(call) != 4 or typeof(call[1]) != "list" { return null }
   let op = call[0]
   let names = call[1]
-  if not contains(["use","+","-","*","<"],op) { return null }
+  if not contains(["use","+","-","*","<","then"],op) { return null }
   let arity = if op == "use" or op == "<" { 1 } else { 2 }
   if len(names) != arity { return null }
   if arity == 2 and names[0] == names[1] and op != "*" { return null }
-  for i in [2,3] { if typeof(call[i]) != "int" or abs(call[i]) > 1000000 { return null } }
   let args = []
   for name in names {
     if typeof(name) != "text" { return null }
@@ -116,6 +132,8 @@ skill discovery_call(call,lib) -> Any {
     if not discovery_tree_ok(source["mind"],0) { return null }
     let args = append(args,source["mind"])
   }
+  if op == "then" { return sequence_body(call,args) }
+  for i in [2,3] { if typeof(call[i]) != "int" or abs(call[i]) > 1000000 { return null } }
   if op == "<" { return if call[3] == 0 { O("<",[args[0],Q(call[2])]) } else { null } }
   if call[2] == 0 { return null }
   let t = if arity == 1 { args[0] } else { O(op,args) }
@@ -174,6 +192,7 @@ skill discovery_operations(state,data,pre) -> Any {
   # programs, so a change to a source output is never a simulated input.
   for stage in range(0,discovery_levels()+2) {
     let depth = max(0,stage-1)
+    let lower = live
     for name in keys(graph) {
       let e = graph[name]
       if e["depth"] != depth or (stage == 1) != (e["method"] == "transferred cycle") { continue }
@@ -186,6 +205,14 @@ skill discovery_operations(state,data,pre) -> Any {
       let rows = discovery_rows(data,name)
       if len(rows) > 128 or not discovery_evidence(e,rows) or not cog_fit(e["tree"],rows) { continue }
       if stage == 1 and cycle_disputed(e,rows,live) { continue }
+      # A later lesson may fit the same observations through another
+      # sequence. Reopen the question and suspend its descendants.
+      if depth > 0 and e["call"][0] == "then" {
+        let m = mark()
+        let fits = sequence_search(rows,lower,0,8192,depth)
+        let unique = release(m,len(fits[0]) == 1 and fits[0][0] == e["tree"])
+        if not unique { continue }
+      }
       if pre == null { let pre = prelude() }
       if verify(e["mind"],rows,[],pre) { let live = put(live,name,put(e,"examples",rows)) }
     }

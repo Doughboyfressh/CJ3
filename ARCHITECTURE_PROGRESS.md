@@ -23,7 +23,7 @@ candidates must pass the new task's evidence and independent verifier.
 | --- | --- | --- |
 | 1. Evolving neurons | Curve, planning, math and stock checks can learn a hidden function or a selector across three feedback sources, including a recurrent connection. Each input must improve held-out predictions. | General neuron function/rule/connection invention is unproven. Adaptive routing retains its session trial. |
 | 2. Expandable mathematics | Pi can reuse polynomial outputs, learn thresholds and discover repeating coordinates. A second task can reuse a coordinate with different outputs. | Two integer inputs, polynomial degree up to three and periods from two to eight. New cycles need distinct outputs for each position. |
-| 3. Executable knowledge | Pi can reuse verified compositions and threshold rules. Chat, nightly learning and memory restore check every dependency. Supported nightly words return to chat as candidates. | Named operations can have up to four levels of calls. Broader skill composition remains open. |
+| 3. Executable knowledge | Pi can combine results or pass one learned result into either input of another skill. Chat, nightly learning and memory restore check both sources. Supported nightly words return to chat as candidates. | Up to four levels of named calls on two integer inputs. Sequences require examples of the combined task. |
 | 4. Autonomous curiosity | Pi selects independent measurements, tests competing explanations and traces missing evidence back to earlier operations. | Automatic measurements require an unambiguous local simulated instrument and share eight reads per request. |
 | 5. Internal universe | Chat simulates input and intermediate changes through verified operations. Competing models forecast test readings before Pi asks or measures. A counterexample can replace a rule and appear in its explanation. | Simulations cover two integer inputs and learned dependencies. Causality beyond the supplied calculation remains untested. |
 | 6. Algorithm invention | Pi uses a generated arithmetic inverse to synthesize a two-row procedure for learning both coefficients of a new rule. Its promotion requires more correct tasks per candidate, no loss of solved tasks, and independent checks. | The expression grammar, feature set and selection tasks are supplied. The new procedure handles two integer coefficients on two features. |
@@ -274,6 +274,76 @@ the dependent operation and can ask for a distinguishing reading. A
 correction such as `Example: rotate 1 trays with 1 steps => 0` withdraws
 both operations. Chat, nightly learning and both memory backends recheck
 the same source evidence.
+
+## Learning a sequence of operations
+
+In a fresh `./pi` profile, teach a weight rule and a price rule. Then
+give five invoices. The examples supply totals without specifying how
+to connect the two rules.
+
+```
+Example: weigh 0 beams with 0 struts => 7
+Example: weigh 1 beams with 0 struts => 10
+Example: weigh 0 beams with 1 struts => 8
+Example: weigh 1 beams with 1 struts => 13
+Example: weigh 2 beams with 0 struts => 19
+Example: weigh 0 beams with 2 struts => 9
+Example: weigh 4 beams with 3 struts => 82
+Example: weigh 3 beams with 5 struts => 69
+weigh 5 beams with 4 struts
+Example: rate 0 grams with 0 struts => 11
+Example: rate 1 grams with 0 struts => 12
+Example: rate 0 grams with 1 struts => 14
+Example: rate 1 grams with 1 struts => 17
+Example: rate 2 grams with 0 struts => 15
+Example: rate 0 grams with 2 struts => 17
+Example: rate 4 grams with 3 struts => 60
+Example: rate 3 grams with 5 struts => 65
+rate 8 grams with 7 struts
+Example: invoice 1 beams with 2 struts => 337
+Example: invoice 2 beams with 3 struts => 1380
+Example: invoice 3 beams with 1 struts => 1777
+Example: invoice 4 beams with 3 struts => 7236
+Example: invoice 1 beams with 5 struts => 901
+invoice 5 beams with 4 struts
+Why?
+Imagine: invoice 5 beams with 4 struts | set weigh = 12
+```
+
+Pi predicts **16,907**. It passes the weight of 126 into the first
+input of the rate rule and keeps the four struts as the second input.
+Setting the weight to 12 in simulation gives 263. Restart and try this
+inventory question using the newly learned operation.
+
+```
+Use invoice to estimate credits
+We have 8 beams
+We have 4 struts
+Using our inventory, find the fewest beams from 1 to 8 for at least 16000 credits
+Why?
+```
+
+The smallest setting is five beams. Correcting a source observation
+withdraws the invoice and any operations that rely on it. If a later
+lesson introduces a competing sequence, Pi can request a reading
+that distinguishes the two.
+
+The [sequence search](src/pi/sequences.pi) tries both orders of two
+distinct named operations. For each order, it tries both arrangements
+of the first inputs, either destination slot for the result, and either
+original input for the remaining slot. Each mapping costs one candidate
+from the shared 8,192 limit. Pi searches shallow calls first and must
+finish comparing all candidates at a depth before choosing. The
+intermediate value must affect a training prediction. The final two
+observations are reserved for validation.
+
+Pi compiles the chosen sequence into a Mind expression of at most
+512 nodes and depth 16. The saved recipe keeps the argument order and
+source names so Pi can reconstruct it and check the live evidence.
+The [transfer test](tools/test_learning_procedures.py) varies the two
+source formulas across 12 pairs and checks three new inputs per pair
+in each destination slot. These 72 cases test a specific family of
+numeric tasks. Transfer to other kinds of tasks remains open.
 
 ## Evidence and bounds
 

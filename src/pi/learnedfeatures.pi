@@ -96,28 +96,18 @@ skill feature_polynomial(train,terms) -> Any {
   return parts[0]
 }
 
-# Resolve aliases in favor of the shallowest currently verified source.
-skill feature_names(lib) -> Any {
-  let names = []
-  let bodies = []
-  let ordered = sort(keys(lib))
-  for depth in range(0,discovery_levels()+1) {
-    for name in ordered {
-      let entry = lib[name]
-      if not discovery_named(entry) or entry["depth"] != depth or contains(bodies,entry["mind"]) { continue }
-      let bodies = append(bodies,entry["mind"])
-      let names = append(names,name)
-    }
-  }
-  return names
-}
-
 # Refer to existing operations by their chat patterns instead of expanding
 # two large polynomials in every explanation.
 skill feature_formula(body,call) -> Any {
   let text = show(body)
   if call != null {
     let x = "[" ++ call[1][0] ++ "]"
+    if call[0] == "then" {
+      let inputs = ["@a","@b"]
+      let inner = demo_fill(call[1][0],sequence_first(call,inputs))
+      let outer = demo_fill(call[1][1],sequence_second(call,inputs,"@result"))
+      return "[" ++ inner ++ "] -> @result, then [" ++ outer ++ "]"
+    }
     if call[0] == "<" {
       let text = "if " ++ x ++ " < " ++ str(call[2]) ++ " then " ++ show(body[2][1]) ++ " else " ++ show(body[2][2])
     } else {
@@ -134,15 +124,17 @@ skill feature_formula(body,call) -> Any {
 # Intermediate values explain this prediction. They never enter the journal.
 skill feature_explain(lib,goal,xs) -> Any {
   let lines = []
-  let order = discovery_ancestry(lib,goal)
-  let values = world_trace(lib,order,xs,{})
-  if values == null { return "I could not verify the intermediate results." }
-  for name in order {
-    let y = values[name]
+  let steps = world_trace(lib,goal,xs,{})
+  if steps == null { return "I could not verify the intermediate results." }
+  let seen = []
+  for step in steps {
+    if contains(seen,step) { continue }
+    let seen = append(seen,step)
+    let name = step[0]
     if cycle_method(lib[name]["method"]) {
-      let lines = append(lines,cycle_explain(lib[name],xs) ++ ".")
+      let lines = append(lines,cycle_explain(lib[name],step[1]) ++ ".")
     }
-    let lines = append(lines,demo_fill(name,xs) ++ " = " ++ str(y))
+    let lines = append(lines,demo_fill(name,step[1]) ++ " = " ++ str(step[2]))
   }
   return join(lines,"\n")
 }

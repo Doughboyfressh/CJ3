@@ -44,6 +44,32 @@ Pi can recheck earlier readings within that same limit. A contradiction
 stops the recheck. See [the architecture checkpoint](../ARCHITECTURE_PROGRESS.md)
 for the file format and measured limits.
 
+### Automatic experiments
+
+With a fresh profile, give Pi these three observations and pause.
+
+```text
+Example: pack 2 crates with 3 extras => 15
+Example: pack 3 crates with 4 extras => 28
+Example: pack 4 crates with 2 extras => 12
+```
+
+Pi chooses two more settings from the packing table and reports the
+readings. Restart and try `Imagine: pack 11 crates with 7 extras`.
+The simulation returns **126** using the rule Pi already learned.
+`What did you learn?` shows why Pi picked the topic and which table
+supplied the readings.
+
+Automatic experiments are on by default in `./pi`. A new integer example
+can trigger an experiment once the topic has three distinct observations
+and one matching local table. Before `Sleep` or `Live a day`, Pi can choose
+its own topic, including a table you have never asked about. It can also
+check a saved rule against an unused setting.
+
+Use `Curiosity status`, `Curiosity off` or `Curiosity on`. The setting
+survives restarts. With curiosity off, a direct question can still use
+the normal measurement budget. See [how Pi chooses an experiment](../ARCHITECTURE_PROGRESS.md#autonomous-experiments).
+
 ## Learning from numeric demonstrations
 
 Give Pi a new wording and an observed answer in chat:

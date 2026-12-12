@@ -1,0 +1,176 @@
+# A new numeric lesson can start an experiment on that topic. Before a
+# night, choose a topic across the local tables. Neither path issues a
+# synthetic chat question or changes the user's outstanding prediction.
+skill curiosity_control(text) -> Any {
+  if not profile_active() { return "Start Pi with ./pi to use automatic curiosity." }
+  let state = cog_load()
+  if text != "curiosity status" {
+    let state = put(state,"curiosity",text == "curiosity on")
+    if not cog_save(state) { return "Could not save the curiosity setting." }
+  }
+  if state["curiosity"] == false { return "Curiosity off. I can still measure when you ask a question." }
+  return "Curiosity on. I can explore one local pair table after examples or before sleep, with up to eight readings. Ask 'What did you learn?' for the record."
+}
+
+# Planning sees available inputs and recorded evidence only. Prefer a
+# setting that splits rival programs. Otherwise add an independent row,
+# fill a gap in a cycle, or test a prediction against an unused setting.
+skill curiosity_plan(settings,rows,trees,method,measured) -> Any {
+  let inputs = []
+  for row in rows {
+    if contains(inputs,row[0]) { return null }
+    let inputs = append(inputs,row[0])
+  }
+  let key = null
+  if len(trees) > 1 {
+    let key = pair_select(settings,trees,inputs,null)
+    if key != null {
+      if len(rows) >= 128 { return null }
+      return [key,"separate"]
+    }
+    let fitting = cog_fitting(method)
+    if fitting or cog_question(trees,rows,null,false) != null { return null }
+  }
+  if measured and len(trees) > 0 { return [null,"admit"] }
+  if len(rows) >= 128 { return null }
+  if len(trees) == 0 { let key = pair_cycle_probe(settings,inputs,rows) }
+  if key == null { let key = pair_select(settings,[],inputs,null) }
+  if key == null { return null }
+  return [key,if len(trees) == 0 { "extend" } else { "test" }]
+}
+
+skill curiosity_topic(state,lib,pattern,settings,rows,assigned) -> Any {
+  let trees = []
+  let method = null
+  let entry = lib[pattern]
+  if entry != null {
+    let trees = [entry["tree"]]
+    let method = entry["method"]
+    if entry["call"] != null and entry["call"][0] == "use" {
+      let trees = world_alternatives(lib,pattern,rows)
+    }
+  } else {
+    if len(keys(lib)) >= 32 { return null }
+    if len(rows) >= 5 {
+      let search = cog_candidates(state,lib,rows)
+      let trees = search[0]
+      let method = search[2]
+    }
+  }
+  let plan = curiosity_plan(settings,rows,trees,method,false)
+  if plan == null { return null }
+  # Break equal priorities by stable instrument order. A disagreement
+  # outranks a missing quantity rule, then an unfinished or new lesson.
+  let rank = if len(rows) > 0 { 2 } else { 1 }
+  if assigned { let rank = 3 }
+  if entry != null { let rank = 0 }
+  if plan[1] == "separate" { let rank = 4 }
+  return {"rank":rank,"plan":plan,"trees":trees,"rows":rows}
+}
+
+# Compare forecasts with the independent evaluator before opening a
+# setting. No hypothetical value is ever passed to the journal writer.
+skill curiosity_forecast(trees,rows,point) -> Any {
+  let values = []
+  if len(trees) == 0 { return values }
+  let forecasts = world_forecasts(trees,null,point,rows)
+  if forecasts == null { return null }
+  for pair in forecasts[0] { let values = append(values,pair[0]) }
+  return values
+}
+
+skill curiosity_experiment(state,topic) -> Any {
+  let tool = topic["tool"]
+  let rows = topic["rows"]
+  let plan = topic["plan"]
+  let trees = topic["trees"]
+  let name = tool["input"]
+  let reasons = ["Check a saved rule.","Explore a new table.","Complete a lesson.","Find a missing quantity rule.","Distinguish competing rules."]
+  do pi_report_append("Curiosity: " ++ name ++ ". " ++ reasons[topic["rank"]] ++ "\n")
+  let messages = []
+  let outcome = "I still need more evidence."
+  for i in range(0,8) {
+    let cells = split(plan[0])
+    let point = [hm_number(cells[0]),hm_number(cells[1])]
+    let forecasts = curiosity_forecast(trees,rows,point)
+    if forecasts == null { let outcome = "I could not verify the predictions." break }
+    if not discovery_source_current(tool["stamp"]) { let outcome = "The instrument changed." break }
+    let why = "Seeking a new constraint."
+    if plan[1] == "separate" { let why = "Separating competing rules." }
+    if plan[1] == "test" { let why = "Checking a prediction." }
+    if len(forecasts) > 0 { let why = why ++ " Predicted " ++ str(forecasts) ++ "." }
+    let result = pair_read(tool,plan[0],"Curiosity. " ++ why)
+    if result == null { let outcome = "I could not save the reading." break }
+    let messages = append(messages,result[0])
+    let data = read_file(chat_data("demonstrations.txt"))
+    let next = discovery_rows(data,name)
+    if next != append(rows,[point,result[1]]) { let outcome = "The evidence changed during the experiment." break }
+    let rows = next
+    if len(forecasts) > 0 and not contains(forecasts,result[1]) {
+      let miss = "The reading ruled out every prediction " ++ str(forecasts) ++ "."
+      do pi_report_append(miss ++ "\n")
+      let messages = append(messages,miss)
+    }
+    if len(rows) < 5 {
+      let plan = curiosity_plan(tool["settings"],rows,[],null,true)
+      if plan == null { break }
+      continue
+    }
+    let lib = cog_library(state,data)
+    if lib[name] != null {
+      let outcome = "The saved rule still fits."
+      break
+    }
+    let search = cog_candidates(state,lib,rows)
+    let trees = search[0]
+    let plan = curiosity_plan(tool["settings"],rows,trees,search[2],true)
+    if plan == null { break }
+    if plan[1] == "admit" {
+      if not cog_verified(trees[0],rows) { let outcome = "The independent verifier rejected the rule." break }
+      let saved = cog_admit(state,lib,data,name,rows,search)
+      let outcome = if saved[0] == null { saved[1] } else { "I verified a rule from " ++ str(len(rows)) ++ " observations." }
+      break
+    }
+    if i == 7 { let outcome = "I reached the eight-reading limit without verifying a rule." }
+  }
+  let summary = "Curiosity: " ++ name ++ ". " ++ outcome
+  do pi_report_append(summary ++ "\n")
+  return join(append(messages,summary),"\n")
+}
+
+skill curiosity_run(st,focus,before) -> Any {
+  if not profile_active() or chat_checkpoint_busy(st) { return "" }
+  for key in ["qty_wait","qty_pending_unit","demo_probe","lesson_probe","goal_request","prob_pending","sharing_question","stock_probe"] {
+    if st[key] != null { return "" }
+  }
+  let state = cog_load()
+  if state["curiosity"] == false or state["pending"] != null { return "" }
+  let tools = pair_inventory()
+  if len(tools) == 0 { return "" }
+  let data = read_file(chat_data("demonstrations.txt"))
+  let lib = null
+  let assigned = qty_bindings(state)
+  let best = null
+  let checked = 0
+  for tool in tools {
+    let name = tool["input"]
+    if focus != null and focus != name { continue }
+    if pair_unique(tools,name) == null { continue }
+    if checked >= 32 { break }
+    checked += 1
+    let rows = discovery_rows(data,name)
+    if len(rows) >= 128 { continue }
+    if focus != null and (len(rows) < 3 or len(rows) <= len(discovery_rows(before,name))) { continue }
+    if lib == null { let lib = cog_library(state,data) }
+    if focus != null and lib[name] != null { continue }
+    let bound = false
+    for unit in keys(assigned) { if assigned[unit][0] == name { let bound = true } }
+    let m = mark()
+    let topic = release(m,curiosity_topic(state,lib,name,tool["settings"],rows,bound))
+    if topic != null and (best == null or topic["rank"] > best["rank"]) {
+      let best = put(topic,"tool",tool)
+    }
+  }
+  if best == null { return "" }
+  return curiosity_experiment(state,best)
+}

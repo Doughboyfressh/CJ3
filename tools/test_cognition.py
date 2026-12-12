@@ -16,9 +16,12 @@ class Cognition(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.fresh_profile(".")
+
+    def fresh_profile(self, name):
+        self.root = Path(self.tmp.name) / name
         self.profile = self.root / ".pi-profile"
-        self.profile.mkdir()
+        self.profile.mkdir(parents=True)
         (self.profile / "active").write_text("1\n")
 
     def chat(self, *lines):
@@ -1018,6 +1021,145 @@ class Cognition(unittest.TestCase):
         self.assertIn("9 beams, yielding 52 batches",r)
         self.assertIn("Observed: 6.",r)
         self.assertIsNone(self.state()["pending"])
+
+    def test_curiosity_generalizes_before_any_request_for_a_prediction(self):
+        # The only teaching turns in each fresh profile are the same three
+        # examples. Simulation cannot acquire evidence or fit a new rule.
+        points = [(a,b) for a in range(7) for b in range(7)]
+        held = [(8,9),(11,7),(13,8)]
+        for u in (2,3,5):
+            for v in (1,2,3,4):
+                def law(a,b): return u*a*a+v*a*b+2*b+7
+                for enabled in (False,True):
+                    with self.subTest(u=u,v=v,enabled=enabled):
+                        self.fresh_profile(f"loom-{u}-{v}-{enabled}")
+                        self.chain_table("loom",points,law)
+                        if not enabled: self.chat("Curiosity off")
+                        result = self.teach("loom {a} beams with {b} struts",seq.SOURCES[:3],law)
+                        journal = self.profile/"demonstrations.txt"
+                        before = journal.read_bytes()
+                        self.assertEqual(before.count(b"instrument|"),5 if enabled else 0)
+                        self.assertEqual(result.count("Measured"),5 if enabled else 0)
+                        queries = [f"Imagine: loom {a} beams with {b} struts" for a,b in held]
+                        answers = self.chat(*queries).splitlines()
+                        self.assertEqual(len(answers),len(held))
+                        for (a,b),answer in zip(held,answers):
+                            if enabled: self.assertIn(f"Simulated prediction: {law(a,b)}.",answer)
+                            else: self.assertIn("need a verified",answer)
+                        self.assertEqual(journal.read_bytes(),before)
+
+    def test_curiosity_finishes_a_lesson_without_a_question_and_transfers_it(self):
+        table = self.chain_table("weigh",[(a,b) for a in range(7) for b in range(7)],seq.weight)
+        lessons = seq.examples(seq.WEIGH,seq.SOURCES[:3],seq.weight)
+        self.assertNotIn("Measured",self.chat(*lessons[:2]))
+        result = self.chat(lessons[2])
+        self.assertEqual(result.count("Measured pair/weigh"),5)
+        self.assertIn("verified a rule from 8 observations",result)
+        name = seq.WEIGH.format(a="@a",b="@b")
+        entry = self.state()["library"][name]
+        self.assertEqual(entry["method"],"learned polynomial")
+        self.assertEqual(len({tuple(xs) for xs,y in entry["examples"]}),8)
+        self.assertIsNone(self.state()["pending"])
+        journal = self.profile/"demonstrations.txt"
+        before = journal.read_bytes()
+        self.assertEqual(before.count(b"instrument|"),5)
+        self.assertNotIn(b"weigh 9 beams",before)
+        self.assertIn("Simulated prediction: 326.",self.chat("Imagine: weigh 9 beams with 4 struts"))
+        self.assertEqual(self.chat("weigh 9 beams with 4 struts"),"326\n")
+        self.assertEqual(journal.read_bytes(),before)
+        self.assertFalse((self.profile/"chat_neuron.log").exists())
+        self.teach(seq.RATE,seq.SOURCES,seq.rate)
+        self.chat("rate 8 grams with 7 struts")
+        self.teach(seq.INVOICE,seq.FEW,seq.invoice)
+        self.assertEqual(self.chat("invoice 5 beams with 4 struts"),"16907\n")
+        table.write_text(table.read_text()+"\n")
+        self.assertIn("need a verified",self.chat("Imagine: invoice 5 beams with 4 struts"))
+
+    def test_curiosity_selects_the_same_test_before_seeing_either_answer(self):
+        # Identical settings and prior observations, different hidden labels.
+        # A diagonal reading cannot distinguish the two explanations.
+        for result,expected in [(6,52),(3,117)]:
+            with self.subTest(reading=result):
+                self.fresh_profile(f"split-{result}")
+                self.chat("Curiosity off")
+                self.ambiguous_mix()
+                self.chain_table("mix",[(0,0),(1,2),(8,8)],
+                                 lambda a,b:result if a!=b else 2*a*a)
+                self.chat("Curiosity on")
+                r = self.chat("Example: mix 7 beams with 7 struts => 98")
+                self.assertEqual(r.count("Measured"),1)
+                self.assertIn(f"Measured pair/mix at 1 2: {result}.",r)
+                log = self.chat("What did you learn?")
+                self.assertIn("Separating competing rules.",log)
+                predictions = json.loads(log.split("Predicted ")[1].split(". Source")[0])
+                self.assertEqual(set(predictions),{2,3,4,6,8})
+                self.assertEqual(self.chat("mix 9 beams with 4 struts"),f"{expected}\n")
+                self.assertIsNone(self.state()["pending"])
+
+    def test_curiosity_skips_an_instrument_that_cannot_separate_the_models(self):
+        self.ambiguous_mix()
+        self.chain_table("mix",[(0,0),(8,8)],lambda a,b:(a+b)*b)
+        result = self.chat("Example: mix 7 beams with 7 struts => 98","Cognition status")
+        self.assertNotIn("Measured",result)
+        self.assertIn("Verified demonstration programs: 0",result)
+        self.assertIn("Pending observation: 0",result)
+        self.assertIn("candidate programs disagree",self.chat("mix 9 beams with 4 struts"))
+
+    def test_curiosity_preserves_prior_comparison_and_pending_question(self):
+        prompt = self.ambiguous_mix()
+        self.assertIn("candidate programs disagree",self.chat(prompt))
+        pending = self.state()["pending"]
+        self.chain_table("weigh",seq.SOURCES,seq.weight)
+        self.assertNotIn("Measured",self.chat(*seq.examples(seq.WEIGH,seq.SOURCES[:3],seq.weight)))
+        self.assertEqual(pending,self.state()["pending"])
+        self.assertEqual(self.chat("Discovery answer: 6"),"52\n")
+        report = self.chat("Last experiment")
+        self.assertIn("Observed: 6.",report)
+        self.assertIn("Curiosity:",self.chat(*seq.examples(seq.WEIGH,[(1,1)],seq.weight)))
+        self.assertEqual(self.chat("Last experiment"),report)
+        self.assertIsNone(self.state()["pending"])
+
+    def test_curiosity_defers_after_eight_reads_and_resumes_without_duplicates(self):
+        def cubic(a,b): return 2*a**3+4*b**3+a*b+37
+        self.chain_table("weigh",[(a,b) for a in range(7) for b in range(7)],cubic)
+        lessons = seq.examples(seq.WEIGH,seq.SOURCES[:3],cubic)
+        r = self.chat(*lessons)
+        self.assertEqual(r.count("Measured pair/weigh"),8)
+        self.assertIn("eight-reading limit",r)
+        self.assertIn("need a verified",self.chat("Imagine: weigh 9 beams with 4 struts"))
+        self.assertNotIn("Measured",self.chat(lessons[-1]))
+        r = self.chat(*seq.examples(seq.WEIGH,[(8,9)],cubic))
+        self.assertEqual(r.count("Measured pair/weigh"),1)
+        self.assertIn("verified a rule",r)
+        self.assertEqual(self.chat("weigh 9 beams with 4 struts"),f"{cubic(9,4)}\n")
+        lines = (self.profile/"demonstrations.txt").read_text().splitlines()
+        readings = [line.split("|")[1] for line in lines if line.startswith("instrument|")]
+        self.assertEqual(len(set(readings)),9)
+
+    def test_curiosity_never_guesses_between_sources_or_over_conflicting_evidence(self):
+        self.chain_table("weigh",seq.SOURCES,seq.weight)
+        copy = self.root/"examples/native/measurements/duplicate.pair"
+        copy.write_bytes(copy.with_name("weigh.pair").read_bytes())
+        self.assertNotIn("Measured",self.chat(*seq.examples(seq.WEIGH,seq.SOURCES[:3],seq.weight)))
+        copy.unlink()
+        self.assertNotIn("Measured",self.chat("Example: weigh 1 beams with 0 struts => 999"))
+        self.assertNotIn("instrument|",(self.profile/"demonstrations.txt").read_text())
+        self.assertIn("conflicting observations",self.chat("weigh 9 beams with 4 struts"))
+
+    def test_curiosity_switch_survives_restart_and_leaves_explicit_requests_available(self):
+        self.instrument(lambda a,b:(a+b)*b)
+        self.assertIn("Curiosity on",self.chat("Curiosity status"))
+        self.assertIn("Curiosity off",self.chat("Curiosity off"))
+        self.assertIn("Curiosity off",self.chat("Curiosity status"))
+        r = self.chat("Example: pack 2 crates with 3 extras => 15",
+                      "Example: pack 3 crates with 4 extras => 28",
+                      "Example: pack 4 crates with 2 extras => 12")
+        self.assertNotIn("Measured",r)
+        self.assertNotIn("instrument|",(self.profile/"demonstrations.txt").read_text())
+        self.assertIn("Measured pair/packing",self.chat("pack 11 crates with 7 extras"))
+        self.assertIn("Curiosity off",self.chat("Curiosity status"))
+        self.chat("Curiosity on")
+        self.assertIn("Curiosity on",self.chat("Curiosity status"))
 
     def test_autonomous_instrument_learning_and_reuse(self):
         self.instrument(lambda a,b:(a+b)*b)

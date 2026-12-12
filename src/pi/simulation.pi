@@ -179,10 +179,15 @@ skill world_forecasts(trees,frame,point,rows) -> Any {
   for i in range(0,len(trees)) {
     let tree = trees[i]
     let y = cog_eval(tree,point,0)
-    let z = cog_eval(tree,frame[1],0)
-    if y == null or z == null or not cog_verified_with(tree,rows,pre) { return null }
+    if y == null or not cog_verified_with(tree,rows,pre) { return null }
     let body = cog_mind(tree)
-    if sev(body,null,point,null,[]) != y or sev(body,null,frame[1],null,[]) != z { return null }
+    if sev(body,null,point,null,[]) != y { return null }
+    # Self-directed experiments have a test point but no user target.
+    let z = null
+    if frame != null {
+      let z = cog_eval(tree,frame[1],0)
+      if z == null or sev(body,null,frame[1],null,[]) != z { return null }
+    }
     if not contains(pairs,[y,z]) {
       let pairs = append(pairs,[y,z])
       let indices = append(indices,i)

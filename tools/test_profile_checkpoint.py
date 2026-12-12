@@ -516,6 +516,70 @@ class Checkpoints(unittest.TestCase):
             self.assertEqual(saved["curve_cache"][2][0], [0, 10])
             self.assertEqual(saved["neuron_curve_prediction"][1], "6")
 
+    def curiosity_world(self):
+        for name in ["tools","src"]:
+            link_or_copy(ROOT/name,self.root/name)
+        shutil.copytree(ROOT/"examples",self.root/"examples")
+        test_compiler(self.root/"out")
+        (self.profile/"pi.genome").write_text(
+            "days 1\nattempts 1\ncap 40\nshards 1\ndreams 0\nnightwords 0\n")
+        return self.root/"examples/native/measurements"
+
+    def dialogue(self,*turns):
+        r = subprocess.run([CHAT],cwd=self.root,input="\n".join(turns)+"\n",
+                           text=True,capture_output=True,timeout=120,check=True)
+        self.assertNotIn("Checkpoint unavailable",r.stdout)
+        self.assertNotIn("failed (exit",r.stdout)
+        return r.stdout
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_curiosity_prioritizes_a_split_then_a_quantity_and_rolls_back(self):
+        tables = self.curiosity_world()
+        (tables/"aaa.pair").write_text("scan @a books with @b boxes\n1 2 2\n2 3 6\n3 4 12\n4 5 20\n5 6 30\n")
+        (tables/"zzz.pair").write_text("mix @a bags with @b bins\n0 0 0\n1 2 6\n8 8 128\n")
+        lessons = [f"Example: mix {i} bags with {i} bins => {2*i*i}" for i in range(1,7)]
+        journal = self.profile/"demonstrations.txt"
+        with self.store.session():
+            r = self.dialogue("Curiosity off",*lessons,"Use pack to estimate parcels","Checkpoint Pi")
+            self.assertNotIn("Measured",r)
+            before = journal.read_bytes()
+            first = self.dialogue("Curiosity on","Sleep")
+            self.assertEqual(first.count("Measured pair/"),1)
+            self.assertIn("Measured pair/zzz at 1 2: 6.",first)
+            state = native_value((self.profile/"pi_mind.state").read_text())["state"]
+            self.assertIn("chat:mix @a bags with @b bins",state["episodes"])
+            self.assertIn("Simulated prediction: 52.",self.dialogue("Imagine: mix 9 bags with 4 bins"))
+            second = self.dialogue("Live a day")
+            self.assertIn("Measured pair/packing",second)
+            self.assertNotIn("Measured pair/aaa",second)
+            self.assertNotIn("Measured pair/zzz",second)
+            self.assertIn("(verified)",self.dialogue("Learned quantities"))
+            restored = self.dialogue("Rollback Pi","Curiosity status","Cognition status")
+            self.assertIn("Curiosity off",restored)
+            self.assertIn("Verified demonstration programs: 0",restored)
+            self.assertEqual(journal.read_bytes(),before)
+            self.assertFalse((self.profile/"pi_mind.state").exists())
+            self.assertNotIn("Measured",self.dialogue("Sleep"))
+            self.assertEqual(journal.read_bytes(),before)
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_curiosity_challenges_a_saved_rule_and_withdraws_its_descendant(self):
+        import sequence_lessons as seq
+        tables = self.curiosity_world()
+        (tables/"packing.pair").unlink()
+        with self.store.session():
+            self.assertIn("16907",self.dialogue(*seq.lesson()))
+            (tables/"scale.pair").write_text("weigh @a beams with @b struts\n5 4 999\n")
+            r = self.dialogue("Sleep")
+            self.assertIn("Measured pair/scale at 5 4: 999.",r)
+            self.assertIn("ruled out every prediction [126]",r)
+            self.assertIn("need a verified",self.dialogue("Imagine: invoice 5 beams with 4 struts"))
+            memory = native_value((self.profile/"pi_mind.state").read_text())["state"]["episodes"]
+            self.assertNotIn("chat:weigh @a beams with @b struts",memory)
+            self.assertNotIn("chat:invoice @a beams with @b struts",memory)
+            self.assertIn("chat:rate @a grams with @b struts",memory)
+            self.assertNotIn("Measured",self.dialogue("Sleep"))
+
     @unittest.skipUnless(CHAT, "native chat not supplied")
     def test_managed_sleep_job_is_joined_and_resumes_on_the_next_day(self):
         for name in ["tools", "src", "examples"]:
@@ -526,6 +590,8 @@ class Checkpoints(unittest.TestCase):
             first = subprocess.run([CHAT], cwd=self.root, input="Sleep\nCheckpoint Pi\n", text=True, capture_output=True, timeout=120)
             self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
             self.assertIn("available after it finishes", first.stdout)
+            self.assertIn("Measured pair/packing",first.stdout)
+            self.assertIn("Simulated prediction: 126.",self.dialogue("Imagine: pack 11 crates with 7 extras"))
             self.assertIn("done", first.stdout)
             state = native_value((self.profile / "pi_mind.state").read_text())
             self.assertEqual(state["day"], 2)

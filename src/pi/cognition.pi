@@ -5,6 +5,7 @@ import "json.pi"
 import "chatprofile.pi"
 import "mindcore.pi"
 import "pairinstruments.pi"
+import "curiosity.pi"
 import "learningprocedures.pi"
 import "dimensions.pi"
 import "learnedfeatures.pi"
@@ -254,7 +255,7 @@ skill cog_fitting(method) -> Any {
 skill cog_question(trees,rows,target,fitting) -> Any {
   if len(trees) < 2 { return null }
   let best = null
-  let targets = world_predictions(trees,target)
+  let targets = if target == null { null } else { world_predictions(trees,target) }
   let score = 0
   for a in [0,1,2,3,5,8,13] { for b in [0,1,2,3,5,8] {
     let known = false
@@ -267,7 +268,7 @@ skill cog_question(trees,rows,target,fitting) -> Any {
     }
   } }
   # Boundaries outside the compact grid can still disagree.
-  if best == null and len(cog_outputs(trees,target)) > 1 { return target }
+  if best == null and target != null and len(cog_outputs(trees,target)) > 1 { return target }
   if best == null and fitting { return dim_question(trees,rows) }
   return best
 }
@@ -303,6 +304,9 @@ skill cog_evolve(state,pattern,tree,rows,lib) -> Any {
 }
 
 skill cog_turn(st,text) -> Any {
+  if contains(["curiosity on","curiosity off","curiosity status"],text) {
+    return [curiosity_control(text),st,false]
+  }
   let procedure = solver_turn(st,text)
   if procedure != null { return procedure }
   if slice(text,0,9) == "imagine: " { return [world_imagine(slice(text,9,len(text))),st,false] }
@@ -360,6 +364,67 @@ skill cog_resume(st,state,y) -> Any {
   return reply
 }
 
+# Chat and autonomous experiments share the same evidence, dependency
+# checks and solver promotion. Call only after resolving competing fits.
+skill cog_admit(state,lib,data,pattern,rows,search) -> Any {
+  let tree = search[0][0]
+  let effort = search[1]
+  let method = search[2]
+  let degree = null
+  let cycle = null
+  let fit = null
+  let call = null
+  if len(search) > 3 {
+    if method == "learned polynomial" { let degree = search[3][0] }
+    else if cycle_method(method) { let cycle = search[3][0] }
+    else if layer_method_fit(method) { let fit = search[3][0] }
+    else { let call = search[3][0] }
+  }
+  if len(keys(lib)) >= 32 { return [null,"The current discovery library has reached its 32-program limit."] }
+  let entry = {"tree":tree,"mind":cog_mind(tree),"examples":rows,"effort":effort,"source":"demonstrations.txt","validation":2,"method":method,"solver_generation":solver_state(state)["generation"]}
+  if fit != null { let entry = put(entry,"fit",fit) }
+  if cycle != null {
+    let entry = put(put(entry,"axis",cycle[0]),"levels",cycle[1])
+    let entry = put(put(entry,"basis",cycle[2]),"depth",0)
+    if not cycle_bound(entry,lib) or not discovery_evidence(entry,rows) {
+      return [null,"I could not verify the repeating coordinate."]
+    }
+  }
+  if degree != null { let entry = put(put(entry,"degree",degree),"depth",0) }
+  if call != null {
+    let entry = put(entry,"call",call)
+    let entry = put(entry,"depth",discovery_depth(call,lib))
+    if entry["depth"] > discovery_levels() or not discovery_binding(entry,lib) {
+      return [null,"I could not verify the source operations for this program."]
+    }
+  }
+  if method == "transferred distinction" {
+    for name in sort(keys(lib)) {
+      let source = lib[name]
+      if source["method"] == "learned distinction" and source["tree"][1] == tree[1] {
+        let entry = put(entry,"basis",name)
+        break
+      }
+    }
+  }
+  let revision = world_revision(state["library"][pattern],rows)
+  if revision != null { let entry = put(entry,"revision",revision) }
+  let lib = put(lib,pattern,entry)
+  let state = put(state,"library",cog_snapshot(state,lib,data))
+  let state = cog_evolve(state,pattern,tree,rows,lib)
+  let oldsolver = solver_state(state)["generation"]
+  let state = solver_evolve(state,tree,rows,lib)
+  if method == "generated inverse routines" and solver_state(state)["generation"] == oldsolver {
+    let state = paired_evolve(state,lib)
+  }
+  if not cog_save(state) { return [null,"Verified a program, but could not save it."] }
+  if solver_state(state)["generation"] > oldsolver {
+    do pi_report_append("cognition: " ++ solver_report(state) ++ "\n")
+  }
+  do pi_report_append("cognition: verified " ++ pattern ++ " as " ++ show(cog_mind(tree)) ++ " from " ++ str(len(rows)) ++ " recorded examples; replay generation " ++ str(state["generation"]) ++ ".\n")
+  return [lib,null]
+}
+
 skill cog_answer(st,prompt,frame) -> Any {
   return cog_answer_budget(st,prompt,frame,8)
 }
@@ -404,12 +469,9 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   if lib == null { let lib = cog_library(state,data) }
   let cached = lib[frame[0]]
   let trees = []
-  let effort = 0
+  let search = null
   let method = "forward enumeration"
   let call = null
-  let degree = null
-  let cycle = null
-  let fit = null
   if cached != null {
     let trees = [cached["tree"]]
     let call = cached["call"]
@@ -443,14 +505,7 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
         if len(search[0]) > 0 { do pi_report_append("cognition: " ++ solver_report(state) ++ "\n") }
       }
     }
-    if len(search[0]) > 0 and len(search) > 3 {
-      if search[2] == "learned polynomial" { let degree = search[3][0] }
-      else if cycle_method(search[2]) { let cycle = search[3][0] }
-      else if layer_method_fit(search[2]) { let fit = search[3][0] }
-      else { let call = search[3][0] }
-    }
     let trees = search[0]
-    let effort = search[1]
     let method = search[2]
   }
   if len(trees) == 0 {
@@ -488,48 +543,10 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   if value != cog_eval(tree,frame[1],0) { return ["The proposal and Mind execution disagree; I am withholding this prediction.",st,false] }
   if value == null { return ["The learned program cannot evaluate these inputs within its limits.",st,false] }
   if cached == null {
-    if len(keys(lib)) >= 32 { return ["The current discovery library has reached its 32-program limit.",st,false] }
-    let entry = {"tree":tree,"mind":cog_mind(tree),"examples":rows,"effort":effort,"source":"demonstrations.txt","validation":2,"method":method,"solver_generation":solver_state(state)["generation"]}
-    if fit != null { let entry = put(entry,"fit",fit) }
-    if cycle != null {
-      let entry = put(put(entry,"axis",cycle[0]),"levels",cycle[1])
-      let entry = put(put(entry,"basis",cycle[2]),"depth",0)
-      if not cycle_bound(entry,lib) or not discovery_evidence(entry,rows) {
-        return ["I could not verify the repeating coordinate.",st,false]
-      }
-    }
-    if degree != null { let entry = put(put(entry,"degree",degree),"depth",0) }
-    if call != null {
-      let entry = put(entry,"call",call)
-      let entry = put(entry,"depth",discovery_depth(call,lib))
-      if entry["depth"] > discovery_levels() or not discovery_binding(entry,lib) {
-        return ["I could not verify the source operations for this program.",st,false]
-      }
-    }
-    if method == "transferred distinction" {
-      for name in sort(keys(lib)) {
-        let source = lib[name]
-        if source["method"] == "learned distinction" and source["tree"][1] == tree[1] {
-          let entry = put(entry,"basis",name)
-          break
-        }
-      }
-    }
-    let revision = world_revision(prior,rows)
-    if revision != null { let entry = put(entry,"revision",revision) }
-    let lib = put(lib,frame[0],entry)
-    let state = put(state,"library",cog_snapshot(state,lib,data))
-    let state = cog_evolve(state,frame[0],tree,rows,lib)
-    let oldsolver = solver_state(state)["generation"]
-    let state = solver_evolve(state,tree,rows,lib)
-    if method == "generated inverse routines" and solver_state(state)["generation"] == oldsolver {
-      let state = paired_evolve(state,lib)
-    }
-    if not cog_save(state) { return ["Verified a program, but could not save it.",st,false] }
-    if solver_state(state)["generation"] > oldsolver {
-      do pi_report_append("cognition: " ++ solver_report(state) ++ "\n")
-    }
-    do pi_report_append("cognition: verified " ++ frame[0] ++ " as " ++ show(cog_mind(tree)) ++ " from " ++ str(len(rows)) ++ " recorded examples; replay generation " ++ str(state["generation"]) ++ ".\n")
+    let saved = cog_admit(state,lib,data,frame[0],rows,search)
+    if saved[0] == null { return [saved[1],st,false] }
+    let lib = saved[0]
+    let call = lib[frame[0]]["call"]
   }
   let description = show(cog_mind(tree)) ++ ", where head(x) and last(x) are your first and second numbers"
   if method == "learned polynomial" or layer_method_fit(method) or call != null {

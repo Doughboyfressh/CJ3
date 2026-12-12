@@ -106,6 +106,7 @@ skill meter_atoms(tool) -> Any {
   let sources = []
   let parents = []
   let operators = []
+  let verified = {}
   for file in sort(listdir("examples/native/benches")) {
     if not ends(file,".meter") and not ends(file,".jobs") { continue }
     let name = split(file,".")[0]
@@ -116,11 +117,12 @@ skill meter_atoms(tool) -> Any {
     if not meter_verified(other,record) { continue }
     let t = record["tree"]
     if t[0] == "transition" {
+      let teacher = [name,t[1]]
+      if record["derived"] == true { let teacher = append(teacher,"derived") }
+      let verified = put(verified,name,[teacher,record["stamp"],record["considered"]])
       let known = false
       for op in operators { if t[1] == op[1] { let known = true } }
       if not known and len(operators) < 8 {
-        let teacher = [name,t[1]]
-        if record["derived"] == true { let teacher = append(teacher,"derived") }
         let operators = append(operators,teacher)
       }
       continue
@@ -134,9 +136,8 @@ skill meter_atoms(tool) -> Any {
       let atoms = append(atoms,t)
     }
     let sources = append(sources,name)
-    if len(sources) == 6 and len(operators) == 8 { break }
   }
-  return [atoms,sources,parents,operators]
+  return [atoms,sources,parents,operators,verified]
 }
 
 # Minimize the largest surviving group. With no disagreement, challenge
@@ -206,6 +207,7 @@ skill meter_trial(tool,record,budget,limit,fast,memory,imports) -> Any {
     let log = append(log,"Measured " ++ event ++ " alone at " ++ str(y) ++ " " ++ tool["unit"] ++ ".")
   }
   let pair = null
+  if len(imports) > 4 { let tool = put(tool,"verified",imports[4]) }
   let teachers = if len(imports) > 3 { imports[3] } else { [] }
   if memory {
     let directed = record["transition"] == true or tool["extended"]
@@ -488,6 +490,11 @@ skill meter_turn(st,text) -> Any {
   if slice(text,0,14) == "schedule jobs " {
     return [meter_schedule(slice(text,14,len(text))),put(st,"number_reason",null),false]
   }
+  if text == "transition search" or (text == "tune transition search" and not imagine) {
+    let verified = meter_atoms({"name":""})[4]
+    let reply = if text == "transition search" { edge_strategy_report(verified) } else { edge_tune(verified) }
+    return [reply,put(st,"number_reason",null),false]
+  }
   if text == "transition grammar" {
     let teachers = meter_atoms({"name":""})[3]
     return [edge_grammar_report(teachers),put(st,"number_reason",null),false]
@@ -502,7 +509,12 @@ skill meter_turn(st,text) -> Any {
     return [if reply == "" { "No open meter experiments." } else { reply },st,false]
   }
   let parts = split(slice(text,if directed { 22 } else if study { 16 } else { 17 },len(text)),"|")
-  if (study and len(parts) != 1) or (ask and len(parts) != 2) {
+  let ms = null
+  if directed and len(parts) == 2 {
+    let fields = split(parts[1])
+    if len(fields) == 2 and fields[1] == "ms" { let ms = hm_number(fields[0]) }
+    if ms == null or ms < 1 or ms > 1000 { return ["Give a formula search limit of 1 to 1000 ms.",st,false] }
+  } else if (study and len(parts) != 1) or (ask and len(parts) != 2) {
     return ["Use 'Study costs for NAME', 'Study transitions for NAME' or 'Predict cost for NAME | CONTROLS'.",st,false]
   }
   let tool = meter_open(trim(parts[0]))
@@ -515,6 +527,7 @@ skill meter_turn(st,text) -> Any {
         return ["A verified cost program is already active for this device.",st,false]
       }
       let record = put(record,"transition",true)
+      if ms != null { let tool = put(tool,"time_us",ms*1000) }
     }
     let r = meter_study(tool,record)
     let lines = r[1]

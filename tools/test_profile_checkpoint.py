@@ -533,6 +533,23 @@ class Checkpoints(unittest.TestCase):
         return r.stdout
 
     @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_rollback_discards_later_search_tuning_but_keeps_its_lessons(self):
+        self.curiosity_world()
+        names = ("loom", "dryer", "furnace", "spinner", "weaver", "roller", "polisher")
+        policy = self.profile/"transition_search.state"
+        with self.store.session():
+            self.dialogue(*("Study transitions for "+name for name in names), "Checkpoint Pi")
+            records = {name: (self.profile/f"cost_{name}.state").read_bytes() for name in names}
+            output = self.dialogue("Tune transition search")
+            self.assertEqual(policy.exists(), "Tuned transition search." in output)
+            self.dialogue("Study transitions for lathe", "Rollback Pi")
+            self.assertFalse(policy.exists())
+            self.assertFalse((self.profile/"cost_lathe.state").exists())
+            self.assertIn("Default transition search", self.dialogue("Transition search"))
+            for name in names:
+                self.assertEqual(records[name], (self.profile/f"cost_{name}.state").read_bytes())
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
     def test_rollback_removes_transition_rewrite_and_its_target(self):
         self.curiosity_world()
         query = "Imagine: Predict cost for weaver | weft warp weft"

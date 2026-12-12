@@ -8,6 +8,7 @@
 [Scheduling](#scheduling-jobs-with-learned-memory) ·
 [Measurement operators](#learning-a-measurement-operator) ·
 [Transition grammar](#learning-a-transition-grammar) ·
+[Search timing](#tuning-transition-search) ·
 [Reasoning](#reasoning-about-events-in-conversation) ·
 [Commands](#other-capabilities-in-chat) ·
 [Prediction](#evolving-the-prediction-unit)
@@ -559,6 +560,44 @@ Pi rebuilds the rules from verified lessons in the current profile.
 Changing a source table or rolling back a lesson can remove a rule.
 If you studied the weaver too early, try `Research costs` after learning
 the missing lesson. See [how Pi tests a rewrite](../ARCHITECTURE_PROGRESS.md#learning-a-transition-grammar).
+
+## Tuning transition search
+
+Run `./pi < examples/tune-transitions.in` in a fresh profile. This
+[example](../examples/tune-transitions.in) teaches seven instruments
+and asks Pi to time two ways of finding formulas. You can also use
+these commands after your own lessons.
+
+| Request | What Pi does |
+| --- | --- |
+| `Tune transition search` | Replay earlier tasks with the formulas that were available at the time. Compare the two search orders and save a choice only if it passes the tests. |
+| `Transition search` | Show the active rule and the cost of each search order on the replayed tasks. |
+| `Study transitions for lathe \| 50 ms` | Allow up to 50 ms for finding and proving a formula. A late formula cannot trigger further measurements. |
+
+Both orders try an exact match first. **Transfer** then tries learned
+rewrites and edits. **Early enumeration** first builds simple formulas
+from the available probes. It can pause for transfer and resume at the
+same point. The two orders have the same 8,192-proposal limit.
+
+An open probe starts and ends on different controls. Pi considers
+patterns that work for every ordered pair. For example, `aabb` repeats
+each control twice in a row. Pi can learn a cutoff on the length of
+these repetitions. In one run it chose early enumeration up to four
+repetitions and transfer above four. The lathe study then predicted
+**36 minutes** for `face cut face`.
+
+Timing depends on the machine and its current load. Pi needs at least
+four verified tasks that each had three or more earlier procedures.
+If it finds no stable improvement it keeps the current settings. You
+can repeat tuning later. Changing a supporting table or rolling back
+the lessons can deactivate a saved rule.
+
+The optional limit accepts 1 to 1,000 ms and applies to a new formula
+search in that study. Loading teachers, taking readings, checking the
+fitted prices and saving the result take additional time. A search can
+finish its current operation past the limit. Repeat the study with a
+larger budget or omit the limit to retry. Existing measurements remain
+available. See the [timing comparison](../ARCHITECTURE_PROGRESS.md#choosing-a-search-order-under-a-deadline).
 
 ## Reasoning about events in conversation
 

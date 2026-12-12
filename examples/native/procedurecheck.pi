@@ -101,10 +101,18 @@ skill check_costs() -> Any {
   let tool = meter_open(arg(2))
   let mode = arg(3)
   let cap = hm_number(arg(4))
+  if arg(1) == "strategy" {
+    if tool == null or not contains(["transfer","early","adaptive"],mode) { return "null" }
+    if cap == null or cap < 1 or cap > 1000000 { return "null" }
+    let tool = put(put(tool,"route",mode),"time_us",cap)
+    let mode = "transfer"
+    let cap = 8192
+  }
   if tool == null or not contains(["fast","reference","stateless","transitions","transfer","fixed"],mode) { return "null" }
   if cap == null or cap < 1 or cap > 8192 { return "null" }
   let initial = meter_new(tool)
   let imports = [[],[]]
+  if arg(1) == "costs" { let tool = put(tool,"route","transfer") }
   if mode == "fixed" { let tool = put(tool,"fixed",true) }
   if mode == "transfer" or mode == "fixed" { let imports = meter_atoms(tool) }
   if mode == "transitions" or mode == "transfer" or mode == "fixed" { let initial = put(initial,"transition",true) }
@@ -117,8 +125,29 @@ skill check_costs() -> Any {
   return json_text({"record":record,"samples":r[2],"formula":formula})
 }
 
+# Test the admission rule independently of host speed. These cases never
+# enter a profile or supply data to a live search.
+skill check_strategy_gate() -> Any {
+  let base = [["a",1,100,10],["b",2,100,10],["c",6,10,100],["d",7,10,100]]
+  let opposite = []
+  let flat = []
+  let marginal = []
+  for row in base {
+    let opposite = append(opposite,[row[0],row[1],row[3],row[2]])
+    let flat = append(flat,[row[0],row[1],10,10])
+    let marginal = append(marginal,[row[0],row[1],1000+row[2],1000+row[3]])
+  }
+  let late = slice(base,0,3) ++ [["d",7,edge_time_limit(),edge_time_limit()]]
+  let unstable = [base[0],["b",5,100,10],base[2],base[3]]
+  return json_text({"forward":edge_promote(base),"reverse":edge_promote(opposite),
+                    "tie":edge_promote(flat),"small":edge_promote(marginal),
+                    "timeout":edge_promote(late),"unstable":edge_promote(unstable),
+                    "duplicate":edge_promote([base[0],base[0],base[2],base[3]])})
+}
+
 skill main() -> Any {
-  if arg(1) == "costs" { return check_costs() }
+  if arg(1) == "strategy-gate" { return check_strategy_gate() }
+  if arg(1) == "costs" or arg(1) == "strategy" { return check_costs() }
   if arg(1) == "rate-link" { return check_rate_link() }
   if arg(1) == "rates" { return check_rates() }
   if arg(1) == "sequence" {

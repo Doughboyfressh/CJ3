@@ -402,7 +402,9 @@ skill qty_answer_with(st,target,net) -> Any {
   let st = put(put(put(st,"qty_objective",null),"qty_pending_unit",trial[3]),"qty_wait",trial[4])
   let st = put(put(st,"qty_target",target),"number_reason",result[1])
   let st = put(st,"program_result",reply)
-  if len(result) == 4 and st["cog_prediction"] == null {
+  # Like a direct numeric question, a fresh estimate becomes the latest
+  # prediction even when an earlier request went unanswered.
+  if len(result) == 4 {
     let frame = result[3]
     let rows = trial[2]["library"][frame[0]]["examples"]
     return cog_prediction_reply(st,demo_fill(frame[0],frame[1]),frame,rows,result[2][0],reply)

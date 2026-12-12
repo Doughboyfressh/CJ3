@@ -485,6 +485,22 @@ class Checkpoints(unittest.TestCase):
             log.write_bytes((block*8).encode("ascii"))
             self.assertEqual(chat("Neuron evolution"),promoted)
 
+            points = [(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)]
+            lessons = [f"Example: pack {a} crates with {b} extras => {(a+b)*b}" for a,b in points]
+            ask = "Using our inventory, how many parcels?"
+            result = chat(*lessons,"Use pack to estimate parcels","We have 7 extras",
+                          "We have 11 crates",ask,"Checkpoint Pi")
+            self.assertIn("Can you check the result?",result)
+            confirmed = chat("Example: pack 11 crates with 7 extras => 126",ask)
+            self.assertNotIn("Can you check",confirmed)
+            self.assertEqual(log.read_text(),block*8+"@math\n0\n")
+            self.assertIn("Can you check the result?",chat("Rollback Pi",ask))
+            self.assertEqual(log.read_text(),block*8)
+            # A later direct question can supersede an unanswered estimate.
+            latest = chat("We have 13 crates",ask,"Example: pack 13 crates with 7 extras => 140")
+            self.assertIn("Estimated 140 parcels",latest)
+            self.assertEqual(log.read_text(),block*8+"@math\n0\n")
+
     @unittest.skipUnless(CHAT, "native chat not supplied")
     def test_curve_arrays_and_prediction_context_survive_restart(self):
         link_or_copy(ROOT / "tools", self.root / "tools")

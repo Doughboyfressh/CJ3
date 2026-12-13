@@ -150,36 +150,42 @@ skill word_merge_valid(lib,active) -> Any {
   return word_merge_library(lib) and word_active_valid(lib,active)
 }
 
-# Deduplicate the local index *for comparison only*. A peer can depend
-# on a different occurrence of a word, or use another numbering entirely.
+# Map each address to its first equivalent definition after translating
+# dependencies. Keep every local slot intact. Only a peer can extend the
+# library, and only with definitions that are actually new.
+skill word_index(source,prior) -> Any {
+  let lib = source
+  let known = {}
+  if prior != null { let lib = prior["lib"] let known = prior["known"] }
+  let indices = []
+  for i in range(0,len(source)) {
+    let word = word_remap(source[i],indices)
+    if word == null { return null }
+    let key = json_text(word)
+    let idx = known[key]
+    if idx == null {
+      let idx = i
+      if prior != null {
+        let idx = len(lib)
+        let lib = append(lib,word)
+      }
+      let known = put(known,key,idx)
+    }
+    let indices = append(indices,idx)
+  }
+  return {"lib":lib,"indices":indices,"known":known}
+}
+
 # Importing a definition grants no evidence that it should be awake.
 skill word_merge(local,active,peer,peer_active) -> Any {
   if not word_merge_valid(local,active) or not word_merge_valid(peer,peer_active) { return null }
-  let lib = local
-  let known = {}
-  let indices = []
-  for side in [0,1] {
-    let indices = []
-    let source = if side == 0 { local } else { peer }
-    for i in range(0,len(source)) {
-      let word = word_remap(source[i],indices)
-      if word == null { return null }
-      let key = json_text(word)
-      let idx = known[key]
-      if idx == null {
-        let idx = i
-        if side == 1 {
-          let idx = len(lib)
-          let lib = append(lib,word)
-        }
-        let known = put(known,key,idx)
-      }
-      let indices = append(indices,idx)
-    }
-  }
-  if not word_merge_library(lib) { return null }
+  let index = word_index(local,null)
+  if index == null { return null }
+  let merged = word_index(peer,index)
+  if merged == null or not word_merge_library(merged["lib"]) { return null }
+  let lib = merged["lib"]
   let asleep = []
   for i in range(len(local),len(lib)) { let asleep = append(asleep,false) }
   for d in mind_domains() { let active = put(active,d,active[d] ++ asleep) }
-  return {"lib":lib,"active":active,"indices":indices}
+  return {"lib":lib,"active":active,"indices":merged["indices"]}
 }

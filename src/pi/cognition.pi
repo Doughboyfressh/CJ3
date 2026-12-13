@@ -495,7 +495,7 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   }
   if len(rows) < 5 {
     if budget > 0 {
-      let measured = pair_probe(frame,[],rows)
+      let measured = pair_probe(lib,[[],[]],frame,rows)
       if measured != null {
         let r = cog_answer_budget(st,prompt,frame,budget-1)
         if r == null { return [measured ++ "\nMore observations are needed.",st,false] }
@@ -506,13 +506,11 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   }
   if lib == null { let lib = cog_library(state,data) }
   let cached = lib[frame[0]]
-  let trees = []
+  let models = null
   let search = null
   let method = "forward enumeration"
-  let call = null
   if cached != null {
-    let trees = world_rivals(lib,frame[0],rows,frame[1])
-    let call = cached["call"]
+    let models = world_rival_models(lib,frame[0],rows,frame[1])
     if cached["method"] != null { let method = cached["method"] }
   }
   else {
@@ -555,12 +553,13 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
         if len(search[0]) > 0 { do pi_report_append("cognition: " ++ solver_report(state) ++ "\n") }
       }
     }
-    let trees = search[0]
+    let models = world_searched_models(search)
     let method = search[2]
   }
+  let trees = models[0]
   if len(trees) == 0 {
     if budget > 0 {
-      let measured = pair_probe(frame,[],rows)
+      let measured = pair_probe(lib,models,frame,rows)
       if measured != null {
         let r = cog_answer_budget(st,prompt,frame,budget-1)
         return [measured ++ "\n" ++ r[0],r[1],false]
@@ -570,9 +569,10 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   }
   let fitting = cog_fitting(method)
   let question = cog_question(trees,rows,frame[1],fitting)
+  let unresolved = ["I need another observation to verify the intermediate calculations.",st,false]
   if question != null or (fitting and len(trees) > 1) {
     if budget > 0 {
-      let measured = pair_probe(frame,trees,rows)
+      let measured = pair_probe(lib,models,frame,rows)
       if measured != null {
         let r = cog_answer_budget(st,prompt,frame,budget-1)
         return [measured ++ "\n" ++ r[0],r[1],false]
@@ -582,16 +582,15 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
       return ["Multiple numeric rules still fit. I need another example before I can save one.",st,false]
     }
     let ask = demo_fill(frame[0],question)
-    let trial = world_trial(trees,frame,question,rows)
+    let trial = world_trial(lib,models,frame,question,rows)
+    if trial == null { return unresolved }
     let state = put(state,"pending",[ask,prompt,trial])
     if not cog_save(state) { return ["Could not save the pending observation.",st,false] }
     return ["My candidate programs disagree. What is the answer to: " ++ ask ++ "?",st,false]
   }
   let tree = trees[0]
-  if cached == null { let call = world_model_call(search,0) }
-  if not world_ready(lib,call,frame[1]) {
-    return ["I need another observation to verify the intermediate calculations.",st,false]
-  }
+  let call = models[1][0]
+  if not world_ready(lib,call,frame[1]) { return unresolved }
   if not cog_verified(tree,rows) { return ["The independent Mind verifier rejected this proposed program.",st,false] }
   let native = sev(cog_mind(tree),null,frame[1],null,[])
   if native != cog_eval(tree,frame[1],0) { return ["The proposal and Mind execution disagree; I am withholding this prediction.",st,false] }

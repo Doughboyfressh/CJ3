@@ -1,7 +1,7 @@
 """Audit native Pi imports and private Softwell entry points without a build.
 
-This measures source inclusion, not branch coverage. The compiler injects
-rt.pi only into host executables. Softwell programs have their own target
+This checks imports and named calls. Runtime tests exercise decisions.
+The compiler injects rt.pi only into host executables. Softwell programs have their own target
 marker. Staged research, generated outputs and scripts are outside the roots.
 """
 import argparse
@@ -119,6 +119,95 @@ def guest_clients(code, graph, errors):
     return clients
 
 
+# Follow named Pi calls from the deployed entry, separately for each binary.
+# An import or a test-only main is not evidence that a reader uses a check.
+# Calls through function values and branch feasibility require execution tests.
+SKILL = re.compile(r"^[ \t]*skill\s+(\w+)\s*\((.*?)(?=^[ \t]*skill\s+|\Z)", re.M | re.S)
+CALL = re.compile(r"\b([a-zA-Z_]\w*)\s*\(")
+
+
+def shared_paths(code, graph, errors):
+    readers = {
+        "chat": ["chat_converse", "chat_ask"],
+        "ask": ["chat_ask"],
+        "self": ["answer_to"],
+        "mind": ["live"],
+        "mindsvc": ["md_profile_mode"],
+    }
+    # Paths are broken into segments so a second use in an unrelated
+    # branch cannot stand in for a required caller, e.g. practice vs restore.
+    common = {
+        "load_lessons": ["lesson_tree", "hm_book"],
+        "memory_restore": ["memory_program", "memory_operations", "verify"],
+        "discovery_ingest": ["memory_program", "memory_operations", "transfer_programs"],
+        "memory_operations": ["discovery_operations", "world_alternatives"],
+        "transfer_programs": ["transfer_bind"],
+    }
+    questions = {
+        "situated_answer": ["history_programs", "flat_energy", "profile_word_report", "sw_clock_current"],
+        "history_programs": ["history_practice", "load_lessons", "memory_restore", "discovery_ingest",
+                             "practice_curriculum", "profile_word_view"],
+        "history_practice": ["practice_records"],
+        "flat_energy": ["world_value"],
+        "world_value": ["world_trace"],
+        "world_trace": ["swc_value", "world_saved_models"],
+    }
+    dialogue = {
+        "chat_session_turn": ["situated_answer", "task_budget_visit", "task_turn", "transfer_fit",
+                              "chat_open_probe", "world_trial", "walk_study_agree"],
+        "task_turn": ["task_preview", "task_execute"],
+        "task_execute": ["task_route_count"],
+        "task_preview": ["task_route_count"],
+        "world_trial": ["world_forecasts"],
+        "world_forecasts": ["world_ready", "swc_readings"],
+        "task_budget_visit": ["flat_energy"],
+        "task_route_count": ["world_value", "transfer_value"],
+        "transfer_fit": ["transfer_bind"],
+    }
+    practice = {
+        "live_state": ["practice_curriculum"],
+        "mind_checkpoint_restore": ["memory_restore", "memory_profile_wake", "word_wake"],
+        "word_wake": ["word_merge"],
+        "memory_profile_wake": ["discovery_ingest"],
+        "live_night": ["discovery_ingest"],
+        "memory_trace_start": ["sw_clock_current"],
+        "live_day": ["sw_mind_schedule"],
+    }
+    modules = {}
+    result = {}
+    for name, entries in readers.items():
+        path = f"examples/native/{name}.pi"
+        calls = {}
+        for module in paths(graph, path):
+            if module not in modules:
+                modules[module] = {fn: sorted(set(CALL.findall(body)))
+                                   for fn, body in SKILL.findall(code.get(module, ""))}
+            calls.update(modules[module])
+        needs = {"main": [*entries, "load_lessons"], **common}
+        if name in ("mind", "mindsvc"):
+            needs.update(practice)
+            needs[entries[0]] = ["live_state", "live_day", "live_night", "mind_checkpoint_restore",
+                                 "memory_trace_start", "word_export"]
+        else:
+            needs.update(questions)
+            if name == "self":
+                needs["answer_to"] = ["situated_answer"]
+            else:
+                needs.update(dialogue)
+                for entry in entries:
+                    needs[entry] = ["chat_session_turn"]
+        result[name] = {}
+        for origin, targets in needs.items():
+            chains = paths(calls, origin, host=False)
+            result[name][origin] = {}
+            for target in targets:
+                if target not in chains or target not in calls:
+                    errors.append(f"{path}: no call path from {origin} to {target}")
+                else:
+                    result[name][origin][target] = chains[target]
+    return result
+
+
 def audit(files):
     errors = []
     graph = imports(files, errors)
@@ -170,18 +259,19 @@ def audit(files):
             errors.append(f"{path}: unreachable from any host, Softwell or compiler main")
     # A test driver alone is insufficient. Profile replay needs the same
     # body, time and execution modules in each deployed reader.
-    for name in ("chat", "self", "mind", "mindsvc"):
+    for name in ("chat", "ask", "self", "mind", "mindsvc"):
         target = f"examples/native/{name}.pi"
         required = ["swbody", "swworld", "swtrial", "swclock", "swcognition", "swcontract"]
-        if name in ("chat", "self"):
-            required.append("worldtrace")
+        required.extend(["worldtrace", "mindmemory", "wordexchange"])
         if name in ("mind", "mindsvc"):
             required.append("swmind")
         for dep in required:
             module = f"src/pi/{dep}.pi"
             if target not in modules.get(module, {}).get("targets", []):
                 errors.append(f"{target}: missing shared Softwell dependency {module}")
+    checks = shared_paths(code, graph, errors)
     stats = {
+        "shared_paths": sum(len(routes) for reader in checks.values() for routes in reader.values()),
         "core": len(modules),
         "chat": sum(CHAT in m["targets"] for m in modules.values()),
         "worker_only": sum(bool(m["targets"]) and set(m["targets"]).issubset(workers)
@@ -193,12 +283,12 @@ def audit(files):
     }
     return {"stats": stats, "errors": errors, "modules": modules, "imports": graph,
             "injected_runtime": RUNTIME, "workers": workers, "guest_programs": guests,
-            "guest_clients": clients}
+            "guest_clients": clients, "shared_paths": checks}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--json", action="store_true", help="include every module's targets and import path")
+    parser.add_argument("--json", action="store_true", help="include import paths, targets and shared named call paths")
     args = parser.parse_args()
     report = audit(sources())
     if args.json:
@@ -209,7 +299,7 @@ def main():
         print(("FAIL" if report["errors"] else "ok"), "  Pi integration",
               "{core} core modules, {chat} in chat, {worker_only} worker-only, "
               "{host_mains} host mains ({workers} jobs plus chat), {guest_programs} Softwell programs, "
-              "{guest_clients} private guest callers".format(**report["stats"]))
+              "{guest_clients} private guest callers, {shared_paths} shared call paths".format(**report["stats"]))
     return int(bool(report["errors"]))
 
 

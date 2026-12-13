@@ -4,16 +4,67 @@ import "notes.pi"
 import "chatlessons.pi"
 import "chatcheckpoint.pi"
 
+# Another entry can teach the requested observation or settle the word
+# on different inputs. Keep only questions that still split the laws.
+skill chat_open_probe() -> Any {
+  let q = chat_saved_probe()
+  if q == null { return null }
+  let rows = hm_load(chat_data("chat_lessons.txt"))[q[0][1]]
+  if rows == null { return null }
+  let laws = hm_laws(rows)
+  let test = [q[0][0],q[1]]
+  let disputed = false
+  let unresolved = q[2] == null
+  let first = null
+  let result = null
+  for law in laws {
+    let y = hm_predict(law,test)
+    if y == null { return null }
+    if first == null { let first = y }
+    if first != y { let disputed = true }
+    if not unresolved {
+      let z = hm_predict(law,[q[2][1][0],q[2][2]])
+      if result == null { let result = z }
+      if z == null or z != result { let unresolved = true }
+    }
+  }
+  return if disputed and unresolved { q } else { null }
+}
+
+# After recovery the journals and the snapshot belong to one generation.
+# Between clean launches standalone chat can add facts, clear a question
+# or change a lesson. Rebuild only the changed part of the dialogue.
+skill chat_resume(saved,path,probe) -> Any {
+  let text = read_file(path)
+  let changed = text != null and text != join(saved["said"],"\n")
+  if changed {
+    let facts = load_facts(path)
+    if join(facts["said"],"\n") != trim(text) { do fail("chat: cannot replay changed facts") }
+    for k in keys(facts) { let saved = put(saved,k,facts[k]) }
+  }
+  let answer = saved["current_answer"]
+  if changed or saved["lesson_probe"] != probe or
+      (answer["lesson"] != null and (answer["lesson_stamp"] == null or
+       answer["lesson_stamp"] != chat_lesson_stamp(answer["lesson"]))) {
+    let saved = put(saved,"current_answer",null)
+  }
+  return put(saved,"lesson_probe",probe)
+}
+
 skill chat_state() -> Any {
+  let path = chat_data("chat_facts.txt")
+  let probe = chat_open_probe()
   if checkpoint_managed() {
     let saved = checkpoint_parse(read_file(chat_data("pi_chat.state")))
     # Never trust a teacher cache from disk, including on rollback.
     # Old profiles can contain a result and a correction target from
     # different turns. Only current_answer binds them to the same turn.
-    if saved != null { return chat_clear_output(probe_forget(put(saved,"meter_cache",{}))) }
+    if saved != null {
+      let saved = chat_resume(saved,path,probe)
+      return chat_clear_output(probe_forget(put(saved,"meter_cache",{})))
+    }
   }
-  let st = load_facts(chat_data("chat_facts.txt"))
-  return put(st,"lesson_probe",chat_saved_probe())
+  return put(load_facts(path),"lesson_probe",probe)
 }
 
 skill chat_ask(first) -> Any {
@@ -26,7 +77,7 @@ skill chat_ask(first) -> Any {
   if len(words) == 0 { return "Usage: pi ask QUESTION" }
   let r = chat_session_turn(chat_state(),join(words," "))
   if r[2] {
-    if write_file(chat_data("chat_facts.txt"),join(r[1]["said"],"\n")) == null { return "Could not save chat facts." }
+    if not chat_save_facts(r[1]) { return "Could not save chat facts." }
   }
   do chat_session_finish(r[1])
   return r[0]

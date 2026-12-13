@@ -360,19 +360,82 @@ skill hm_take(book, line) -> Any {
   return hm_record(book, f[1], f[2], xs, y)
 }
 
-# A Heed lesson file, as Mind lessons. A word with one meaning becomes a building block.
-# A word that is still ambiguous is left out: Mind must not guess.
-skill hm_lessons(text) -> Any {
+# an instruction's words: lower case, a comma a word of its own
+skill hd_words(text) -> Any { return split(join(split(lower(text), ","), " , ")) }
+
+skill ht_value(domain, text) -> Any {
+  if text == null or text == "" { return null }
+  if domain == "order" {
+    let xs = hm_numbers(text)
+    if xs == null or hm_csv(xs) != text { return null }
+    return xs
+  }
+  let grid = []
+  let width = 0
+  for row in split(text, "/") {
+    let xs = hm_numbers(row)
+    if xs == null or hm_csv(xs) != row { return null }
+    if width != 0 and len(xs) != width { return null }
+    width = len(xs)
+    grid = append(grid, xs)
+  }
+  if len(grid) == 0 or ht_format(domain, grid) != text { return null }
+  return grid
+}
+
+skill ht_format(domain, value) -> Any {
+  if domain == "order" { return hm_csv(value) }
+  let rows = []
+  for row in value { rows = append(rows, hm_csv(row)) }
+  return join(rows, "/")
+}
+
+skill ht_name(phrase) -> Any {
+  let words = hd_words(phrase)
+  if len(words) == 0 { return null }
+  for word in words { if not hm_word(word) { return null } }
+  return join(words, " ")
+}
+
+# Chat, Heed and both workers read the same append-only observations.
+# The newline commits the numeric result. A torn correction can still
+# end in a valid number, so never replay a prefix of a damaged journal.
+skill hm_book(text) -> Any {
   let book = {}
-  if text == null { return [] }
-  for line in split(text, "\n") {
-    if line != "" {
-      let next = hm_take(book, line)
-      if next != null { let book = next }
+  if text == null or text == "" { return book }
+  if slice(text,len(text)-1,len(text)) != "\n" { return null }
+  for line in split(text,"\n") {
+    if line == "" { continue }
+    let line = trim(line)
+    # Mind's teacher files may interleave comments, tasks and rewrites.
+    # load_lessons handles these separately from the observations.
+    if slice(line,0,1) == "#" { continue }
+    if (slice(line,0,5) == "task " or slice(line,0,8) == "rewrite ") and contains(line," := ") { continue }
+    if slice(line,0,6) == "heed2 " {
+      let f = split(line," ")
+      if len(f) != 5 or not contains(["grid","order"],f[2]) { return null }
+      let name = join(split(f[1],"_")," ")
+      if ht_name(name) != name or join(hd_words(name),"_") != f[1] { return null }
+      let xs = ht_value(f[2],f[3])
+      let y = ht_value(f[2],f[4])
+      if xs == null or y == null { return null }
+      let book = hm_record(book,f[2] ++ ":" ++ name,f[2],xs,y)
+    } else {
+      let book = hm_take(book,line)
+      if book == null { return null }
     }
   }
+  return book
+}
+
+# A Heed lesson file, as Mind lessons. Transformations share the journal
+# but only a resolved scalar or list word can become a building block.
+skill hm_lessons(text) -> Any {
+  let book = hm_book(text)
+  if book == null { return [] }
   let out = []
   for word in keys(book) {
+    if not hm_word(word) { continue }
     let laws = hm_laws(book[word])
     if len(laws) == 1 { let out = append(out, ["word", word, hm_as_word(laws[0])]) }
   }

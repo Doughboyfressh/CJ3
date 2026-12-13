@@ -6,6 +6,10 @@ Run the commands in this guide from the repository root. To start a conversation
 
 Use `python3 tools/check_integration.py` for a native dependency check.
 Add `--json` to list entry points and import paths for each module.
+The `shared_paths` section shows named call chains in chat, ask, self,
+Mind and the Softwell worker. It checks the managed service separately
+from its host comparison mode. Branch outcomes and calls through
+function values still require runtime tests.
 See [shared tasks](shared-tasks.md) for a full cross-domain example and
 [build targets](shared-tasks.md#host-programs-and-softwell-guests) for how
 Pi distinguishes native jobs from Softwell guest programs.

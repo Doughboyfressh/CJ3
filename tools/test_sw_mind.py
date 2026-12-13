@@ -1,4 +1,5 @@
 """Softwell schedules managed practice and predicts outcomes before feedback."""
+import hashlib
 import itertools
 import json
 from pathlib import Path
@@ -83,6 +84,150 @@ class Schedule(unittest.TestCase):
 
 @unittest.skipUnless(MIND and SERVICE, "supply native Mind and machine service")
 class Practice(ManagedChat):
+    def test_managed_words_use_the_same_file_as_their_checkpoint(self):
+        from test_profile_checkpoint import native_value
+
+        profile = self.state.parent
+        genome = profile / "pi.genome"
+        genome.write_bytes(b"days 1\nattempts 0\ncap 40\nshards 1\ndreams 0\nnightwords 0\n")
+        vocab = profile / "pi_vocab.txt"
+        vocab.write_bytes(b"L I head p0")
+        out = self.root / "out"
+        alternate = out / "alt.txt"
+        alternate.write_bytes(b"L I last p0")
+
+        def files():
+            return {p.name: p.read_bytes() for p in profile.iterdir() if p.is_file()}
+
+        with self.store.session():
+            # Both a fresh checkpoint and a resumed one must refuse a
+            # different vocabulary before writing anything to either file.
+            for wrong, right in (("out/alt.txt", vocab), ("out/pi_vocab.txt", "./.pi-profile/pi_vocab.txt")):
+                saved = files()
+                result = subprocess.run([MIND, wrong], cwd=self.root, text=True,
+                                        capture_output=True, timeout=120)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("managed vocabulary", result.stdout + result.stderr)
+                self.assertEqual(files(), saved)
+                self.assertEqual(alternate.read_bytes(), b"L I last p0")
+                self.assertFalse((out / "pi_vocab.txt").exists())
+                subprocess.check_output([MIND, right], cwd=self.root, timeout=120)
+                state = native_value((profile / "pi_mind.state").read_text())["state"]
+                peer = native_value((profile / "pi_host.words").read_text())
+                self.assertEqual(state["lib"], peer["lib"])
+                self.assertEqual(vocab.read_text().splitlines(), ["L I head p0"])
+            subprocess.check_output([SERVICE], cwd=self.root, timeout=120)
+            self.assertEqual((out / "mindsvc-final-lib.txt").read_text().splitlines(), ["L I head p0"])
+
+        # An independent working directory still accepts an explicit
+        # vocabulary and settings without joining the managed session.
+        standalone = self.root / "standalone"
+        (standalone / "out").mkdir(parents=True)
+        saved = files()
+        subprocess.check_output([MIND, alternate, "full", "nodream", genome, "-"],
+                                cwd=standalone, timeout=120)
+        self.assertEqual(alternate.read_text().splitlines(), ["L I last p0"])
+        self.assertEqual(files(), saved)
+
+    def test_completed_workers_share_policy_and_withdraw_corrected_tasks(self):
+        from test_profile_checkpoint import native_value
+
+        profile = self.state.parent
+        genome = profile / "pi.genome"
+        lesson = profile / "chat_lessons.txt"
+        image = profile / "pi_softwell.swssd"
+        checkpoint = profile / "pi_mind.state"
+        out = self.root / "out"
+        settings = b"days 1\ncap 40\nshards 1\ndreams 0\nnightwords 0\n"
+        taught = "taught: parcel count"
+        word = b"heed1 brim sum 2,3 7\nheed1 brim product 2,3 12\n"
+        genome.write_bytes(settings + b"attempts 64\n")
+        lesson.write_bytes(word + b"task numbers parcel count := n\n")
+
+        def run(*args):
+            with self.store.session():
+                subprocess.check_output(args, cwd=self.root, timeout=120)
+
+        def compare(day):
+            run(SERVICE)
+            rows = (out / "mindsvc-final-episodes.txt").read_text().splitlines()
+            report = (out / "mindsvc-run-report.txt").read_text().splitlines()
+            run(MIND)
+            for vocab in (out / "mindsvc-final-lib.txt", profile / "pi_vocab.txt"):
+                self.assertEqual(vocab.read_text().splitlines(), ["L L map + e 1 p0"])
+            saved = native_value(checkpoint.read_text())
+            self.assertEqual((saved["day"], saved["end"]), (day + 1, day))
+            state = saved["state"]
+            self.assertIn(f"mind_sw_steps {state['mind_sw_steps']}", report)
+            self.assertEqual({r[0]: r[1] for r in map(json.loads, rows)}, state["episodes"])
+            return state
+
+        before = compare(1)
+        self.assertIn(taught, before["episodes"])
+        self.assertIn("x^2", before["episodes"])
+        self.assertEqual(before["comp_set"], {})
+        anchor = self.store.commit(anchor=True)
+
+        # A zero-attempt day makes the withdrawal visible before relearning.
+        genome.write_bytes(settings + b"attempts 0\nrot 3\ncomp 1\n")
+        lesson.write_bytes(word + b"task numbers parcel count := + n n\n")
+        after = compare(2)
+        self.assertEqual(after["day_d"], "grids")
+        self.assertEqual(after["comp_set"]["two hours later"], "time")
+        self.assertEqual(after["comp_set"]["squares of evens"], "lists")
+        self.assertEqual(after["predictions"], before["predictions"])
+        self.assertNotIn(taught, after["episodes"])
+        self.assertIn("x^2", after["episodes"])
+
+        # Standalone reload uses the image alone. The changed policy and
+        # correction must be on the virtual disk, not just in the report.
+        original = image.read_bytes()
+        subprocess.check_output([SERVICE, "load", image], cwd=self.root, timeout=120)
+        self.assertEqual(image.read_bytes(), original)
+        lines = (out / "mindsvc-load-report.txt").read_text().splitlines()
+        self.assertIn("attempts 0", lines)
+        self.assertIn("comp 1", lines)
+        self.assertIn("rot 3", lines)
+        records = (out / "mindsvc-load-episodes.txt").read_text().splitlines()
+        self.assertEqual({r[0]: r[1] for r in map(json.loads, records)}, after["episodes"])
+
+        # Preserve the virtual file's byte sum and update the image hash.
+        # The policy must also agree with the saved practice checkpoint.
+        self.assertEqual(original[:8], b"SWPG0001")
+        body = original[:-32].replace(b"attempts 0\ncap 40\n", b"attempts 1\ncap 30\n")
+        self.assertNotEqual(body, original[:-32])
+        damaged = body + hashlib.sha256(body).digest()
+        with self.store.session():
+            image.write_bytes(damaged)
+            result = subprocess.run([SERVICE], cwd=self.root, capture_output=True,
+                                    text=True, timeout=120)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("checkpoint and stored genome disagree", result.stdout + result.stderr)
+            self.assertEqual(image.read_bytes(), damaged)
+            image.write_bytes(original)
+
+        # Invalid policy input cannot start a different life or replace
+        # either saved worker. Rolling back restores the original lesson.
+        genome.write_bytes(b"days 1\nattempts unknown\n")
+        vocab = profile / "pi_vocab.txt"
+        for command in ([SERVICE], [MIND], [MIND, vocab, "full", "nodream", genome],
+                        [MIND, vocab, "full", "nodream", "./.pi-profile/pi.genome"]):
+            with self.store.session():
+                previous = (image.read_bytes(), checkpoint.read_bytes())
+                result = subprocess.run(command, cwd=self.root, capture_output=True,
+                                        text=True, timeout=120)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("invalid profile genome", result.stdout + result.stderr)
+                self.assertEqual((image.read_bytes(), checkpoint.read_bytes()), previous)
+        # An explicit alternate genome remains a supported experiment.
+        custom = out / "pi.genome"
+        custom.write_bytes(settings + b"attempts 0\nrot 6\n")
+        run(MIND, vocab, "full", "nodream", custom, "-")
+        self.assertEqual(native_value(checkpoint.read_text())["state"]["day_d"], "probability")
+        self.store.restore(anchor)
+        genome.write_bytes(settings + b"attempts 0\n")
+        self.assertIn(taught, compare(2)["episodes"])
+
     def test_both_workers_consume_one_retry_after_restart(self):
         from test_profile_checkpoint import native_value
 

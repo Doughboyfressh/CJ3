@@ -1,6 +1,6 @@
 # One verified episode-restoration path for host profiles and Softwell.
 # Stored programs are proposals: current tasks/observations remain the judge.
-import "discoverybook.pi"
+import "worldtrace.pi"
 
 skill memory_shape(t,lib,valid,params,depth) -> Any {
   if depth > 32 or typeof(t) != "list" or len(t) < 2 { return false }
@@ -83,6 +83,89 @@ skill memory_load(text) -> Any {
   return records
 }
 
+# Chat may answer at a point where several recipes agree. Practice
+# stores one program for every input, so it needs a unique recipe.
+# Compare with the full graph before removing anything. Otherwise the
+# order of withdrawal could hide another competing explanation.
+skill memory_operations(state,data,pre) -> Any {
+  let live = discovery_operations(state,data,pre)
+  let kept = {}
+  for name in keys(live) {
+    let entry = live[name]
+    if entry["call"] != null and entry["call"][0] == "use" {
+      let m = mark()
+      let unique = release(m,len(world_alternatives(live,name,entry["examples"])) == 1)
+      if not unique { continue }
+    }
+    let kept = put(kept,name,entry)
+  }
+  # Rebuild from names so descendants cannot keep a disputed program
+  # alive as an inlined expression, even when their own examples fit.
+  return if len(keys(kept)) == len(keys(live)) { live } else { discovery_graph(kept) }
+}
+
+# The current program, verified independently of any cached episode.
+# Named programs have already passed the same verifier in the graph.
+skill memory_program(pattern,state,data,operations,pre) -> Any {
+  let entry = state["library"][pattern]
+  if entry == null { return null }
+  if discovery_named(entry) { return if operations[pattern] == null { null } else { entry["mind"] } }
+  let rows = discovery_rows(data,pattern)
+  if len(rows) < 5 or len(rows) > 128 or not discovery_supported(entry,rows,state,data,pre) { return null }
+  return if verify(entry["mind"],rows,[],pre) { entry["mind"] } else { null }
+}
+
+# These records are proposals to episodic memory, never library admissions.
+# Import happens before live_night constructs its real-memory consolidation
+# inputs. Only learn_g and the existing effort gate can create library words.
+skill discovery_ingest(st) -> Any {
+  if not profile_active() { return st }
+  let state = discovery_load()
+  let data = read_file(chat_data("demonstrations.txt"))
+  let operations = memory_operations(state,data,st["pre"])
+  let episodes = {}
+  # Withdraw previously imported interpretations before rechecking the
+  # current journal. Other domains' memories are untouched.
+  for name in keys(st["episodes"]) {
+    if slice(name,0,5) != "chat:" { let episodes = put(episodes,name,st["episodes"][name]) }
+  }
+  let fields = ["taskdom","episode_age","episode_retrieved","task_tried","task_won"]
+  for field in fields {
+    let keep = {}
+    for name in keys(st[field]) {
+      if slice(name,0,5) != "chat:" { let keep = put(keep,name,st[field][name]) }
+    }
+    let st = put(st,field,keep)
+  }
+  let taskdom = st["taskdom"]
+  let seen = {}
+  let imported = 0
+  let transfers = transfer_programs(data,st["lib"],st["pre"])
+  for pattern in sort(keys(state["library"])) ++ sort(keys(transfers)) {
+    if imported >= 32 { break }
+    let tree = transfers[pattern]
+    if tree != null {
+      if state["library"][pattern] != null { continue }
+    } else {
+      let tree = memory_program(pattern,state,data,operations,st["pre"])
+      if tree == null { continue }
+    }
+    # Aliases of the same program do not manufacture two independent uses.
+    let identity = ser(tree)
+    if seen[identity] != null { continue }
+    let seen = put(seen,identity,true)
+    let name = "chat:" ++ pattern
+    let episodes = put(episodes,name,tree)
+    let taskdom = put(taskdom,name,"lists")
+    let st = put(st,"episode_age",put(st["episode_age"],name,0))
+    let st = put(st,"episode_retrieved",put(st["episode_retrieved"],name,0))
+    let st = put(st,"task_tried",put(st["task_tried"],name,1))
+    let st = put(st,"task_won",put(st["task_won"],name,1))
+    imported += 1
+  }
+  return put(put(put(st,"episodes",episodes),"taskdom",taskdom),"chat_imported",imported)
+}
+
 skill memory_restore(records,lib,tasks,pre) -> Any {
   let m = {"episodes":{},"taskdom":{},"task_tried":{},"task_won":{},"episode_age":{},"episode_retrieved":{},"sigof":{},"tried":{},"won":{},"restored":0,"rejected":0}
   for d in mind_domains() {
@@ -123,17 +206,18 @@ skill memory_restore(records,lib,tasks,pre) -> Any {
           }
         } else {
           let entry = state["library"][pattern]
-          let rows = discovery_rows(data,pattern)
-          let ok = d == "lists" and entry != null and len(rows) >= 5 and len(rows) <= 128
-          if ok and discovery_named(entry) {
-            if operations == null { let operations = discovery_operations(state,data,pre) }
-            let ok = operations[pattern] != null
-          } else if ok {
-            let ok = discovery_tree_ok(entry["mind"],0) and discovery_supported(entry,rows,state,data,pre)
+          if operations == null and entry != null and discovery_named(entry) {
+            let operations = memory_operations(state,data,pre)
           }
+          let tree = memory_program(pattern,state,data,operations,pre)
+          let ok = d == "lists" and tree != null
           if ok {
-            let identity = ser(entry["mind"])
-            let ok = not contains(identities,identity) and verify(rec[1],rows,lib,pre)
+            # A local word may abbreviate the current program. Merely
+            # matching the same observations can hide a different branch.
+            let identity = ser(tree)
+            let scratch = mark()
+            let ok = release(scratch,not contains(identities,identity) and
+              (rec[1] == tree or expand(rec[1],lib) == tree))
           }
         }
       } else {

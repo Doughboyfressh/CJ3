@@ -20,11 +20,31 @@
 #   out\mind.exe [vocabulary-file] [half|full] [nodream] [genome-file] [lesson-file] [trace-file]
 import "mindcore.pi"
 import "judge.pi"
+import "../../src/pi/deployment.pi"
+
+# Saved episode programs refer to local vocabulary indices. Resolve the
+# parent before the file exists, then always read and replace the same
+# profile file that a peer will check against the exported vocabulary.
+skill mind_profile_vocab(path) -> Any {
+  let target = chat_data("pi_vocab.txt")
+  if path == null or path == target { return target }
+  let path = join(split(path,"\\"),"/")
+  let parts = split(path,"/")
+  let name = parts[len(parts)-1]
+  if platform() == "windows" { let name = lower(name) }
+  if name == "pi_vocab.txt" {
+    let parent = slice(path,0,len(path)-len(name)) ++ "."
+    if rt_deploy_same_dir(parent,chat_data(".")) { return target }
+  }
+  do fail("mind: managed vocabulary must be " ++ target ++ ". Omit the path or run standalone for another vocabulary.")
+}
 
 skill main() -> Any {
   if arg(1) == "shard" { return shard_main() }
   let g = default_genome()
-  if arg(4) != null { let g = genome_of(read_file(arg(4))) }
+  if checkpoint_managed() and (arg(4) == null or deployment_profile(arg(4))) {
+    let g = mind_profile_genome()
+  } else if arg(4) != null { let g = genome_of(read_file(arg(4))) }
   if arg(3) == "nodream" { let g = put(g, "dreams", 0) }
   if arg(6) != null { let g = put(g, "__trace_out", arg(6)) }
   # the shared lesson book: a lesson file (out\mind.exe vocab full x genome lessons.txt; "-" for none).
@@ -36,7 +56,8 @@ skill main() -> Any {
   # the profile is the single memory: the library and the episodes live there when a session is active.
   # Standalone (no profile) keeps the old behaviour: no vocabulary file, no episode file.
   let vocab = arg(1)
-  if vocab == null and profile_active() { let vocab = chat_data("pi_vocab.txt") }
+  if checkpoint_managed() { let vocab = mind_profile_vocab(vocab) }
+  else if vocab == null and profile_active() { let vocab = chat_data("pi_vocab.txt") }
   if profile_active() {
     let g = put(put(g, "__epi_out", chat_data("pi_episodes.txt")), "__epi_in", chat_data("pi_episodes.txt"))
   }

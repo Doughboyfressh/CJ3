@@ -41,6 +41,22 @@ class Situated(ManagedChat):
         self.assertEqual(self.state.read_bytes() if self.state.exists() else None, saved)
         return replies
 
+    def test_self_counts_research_in_the_active_profile(self):
+        def report():
+            return subprocess.check_output([SELF, "ask", "What is in your memory?"],
+                                           cwd=self.root, encoding="utf-8", timeout=120)
+
+        rows = [f"question {i} ||| answer ||| source ||| evidence" for i in range(3)]
+        (self.root / "out" / "research.kb").write_text("\n".join(rows))
+        with self.store.session():
+            self.assertNotIn("entries in my research memory", report())
+            self.state.with_name("research.kb").write_text("\n".join(rows[:2]))
+            self.assertIn("2 entries in my research memory", report())
+
+        # Standalone Self still uses the original notebook.
+        self.state.with_name("active").unlink()
+        self.assertIn("3 entries in my research memory", report())
+
     def test_learning_history_uses_profile_even_with_benchmark_installed(self):
         sample = Path("examples/native/golden/mind.out")
         (self.root / sample.parent).mkdir(parents=True)
@@ -233,6 +249,34 @@ class Situated(ManagedChat):
         self.assertEqual(reply.strip(), after[5])
         self.chat("Rollback Pi")
         self.assertEqual(self.shared(*questions), initial)
+
+    def test_lost_location_preserves_the_last_touch_without_revealing_a_swap(self):
+        questions = ("Where did you last touch Nova?", "Where did you last see Nova?", NAME)
+        self.chat("Body episode 2 0 1", "Body call nova", "Body visit 12", "Checkpoint Pi")
+        for restart_episode in (False, True):
+            if restart_episode:
+                self.chat("Body episode 12 0 1")
+            before = self.shared(*questions)
+            self.chat("Body swap 2 4")
+            self.assertEqual(self.shared(*questions), before)
+            # The replacement has never been touched. Its station is no
+            # clue to Nova's location, even though the simulator knows it.
+            self.chat("Body visit 2")
+            lost = self.shared(*questions)
+            for answer in lost:
+                self.assertIn("last touched nova (mark 3) at station 2", answer)
+                self.assertIn("don't know", answer)
+                self.assertNotIn("station 4", answer)
+            self.assertEqual(self.shared(*questions), lost)
+            view = json.loads(self.inspect("Body objects trace")[0])
+            self.assertNotIn(view["names"]["nova"], view["seen"])
+            self.assertEqual(view["hints"][2], 0)
+            self.chat("Body visit 4")
+            for answer in self.shared(*questions):
+                self.assertIn("station 4", answer)
+                self.assertNotIn("don't know", answer)
+            self.chat("Rollback Pi")
+            self.assertEqual(self.shared(*questions), before)
 
     def test_empty_default_and_invalid_body_are_distinct(self):
         for reply in self.shared(WHO, WHERE, HOW, LEARNING):

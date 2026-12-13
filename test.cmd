@@ -164,7 +164,10 @@ if errorlevel 1 (set fail=1) else (
     if errorlevel 1 set fail=1
     python tools\test_word_exchange.py out\t_mind.exe out\t_mindsvc.exe out\checkpoint-chat.exe
     if errorlevel 1 set fail=1
-    python tools\test_profile_unity.py out\checkpoint-chat.exe out\profile-self.exe out\t_mind.exe out\t_mindsvc.exe
+    if exist out\profile-ask.exe del out\profile-ask.exe
+    out\t_g2.exe examples\native\ask.pi out\profile-ask.exe >nul
+    if not exist out\profile-ask.exe exit /b 1
+    python tools\test_profile_unity.py out\checkpoint-chat.exe out\profile-self.exe out\t_mind.exe out\t_mindsvc.exe --ask out\profile-ask.exe
     if errorlevel 1 set fail=1
     python tools\test_sw_lifetime.py out\checkpoint-chat.exe out\profile-self.exe out\t_mind.exe out\t_mindsvc.exe
     if errorlevel 1 set fail=1

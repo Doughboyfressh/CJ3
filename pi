@@ -29,12 +29,19 @@ def prepare_profile():
             staged = Path(tmp) / "profile"
             staged.mkdir()
             legacy = root / "out"
-            # Carry standalone chat's observations and derived state into the
-            # first generation together. Managed images and worker diagnostics
-            # never come from this directory.
+            # A standalone policy travels with its verdict, backup and
+            # replay history. Never import lock files, worker diagnostics
+            # or managed checkpoints from the build directory.
             for pattern in ("chat_facts.txt", "chat_questions.txt", "chat_lessons.txt",
-                            "demonstrations.txt", "cognition.txt", "pi_vocab.txt", "pi_episodes.txt", "pi.genome", "chat_language.txt", "chat_curve_*.txt", "chat_neuron.log",
-                            "brain_memory.txt", "research.kb", "quantity_observations.txt", "stock_effects.txt", "attributed_facts.txt", "sensor_*.txt", "measurement_*.txt", "probes_*.txt", "cohort_groups.txt",
+                            "demonstrations.txt", "cognition.txt", "pi_vocab.txt", "pi_episodes.txt",
+                            "pi.genome", "pi.genome.prev", "pi.genome.improve", "pi_deploy.txt",
+                            "pi_locked.txt", "pi_trace_seq.txt", "pi_trace_[0-9]*.trace",
+                            "investigations.txt", "self.mem", "pi_compiles.txt",
+                            "pi_own_programs.txt", "pi_own_programs_translated.txt",
+                            "chat_language.txt", "chat_curve_*.txt", "chat_neuron.log",
+                            "brain_memory.txt", "research.kb", "quantity_observations.txt",
+                            "stock_effects.txt", "attributed_facts.txt", "sensor_*.txt",
+                            "measurement_*.txt", "probes_*.txt", "cohort_groups.txt",
                             "body.state", "probe_search.state", "probe_execution.state",
                             "grid_search.state", "grid_calibration.state", "grid_table_*.state",
                             "transition_search.state", "transition_programs.state", "cost_*.state",

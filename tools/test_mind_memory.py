@@ -36,6 +36,19 @@ class MindMemory(unittest.TestCase):
         with path.open("a",encoding="utf-8",newline="\n") as f:
             f.write("\n"+record+"|end\n")
 
+    def managed_service(self):
+        # The golden suite already built a matching t_mindsvc. Support
+        # existing three-argument standalone invocations in a clean tree.
+        if MINDSVC is not None:
+            return MINDSVC
+        if MIND.stem == "t_mind":
+            return MIND.with_name("t_mindsvc"+MIND.suffix)
+        root = Path(__file__).resolve().parents[1]
+        service = self.root/"out"/("mindsvc"+MIND.suffix)
+        subprocess.run([root/"out"/("pic"+MIND.suffix),"examples/native/mindsvc.pi",service],
+                       cwd=root,check=True,capture_output=True,timeout=90)
+        return service
+
     def sample(self):
         return [["x^2",SQUARE,"numbers",7,3,4,2],
                 ["sum",["op","sum",[V]],"lists",5,4,2,1],
@@ -131,6 +144,78 @@ class MindMemory(unittest.TestCase):
         self.append_record(profile/"demonstrations.txt","answer|pack 2 crates with 3 extras||999")
         self.assertEqual(self.run_check("host",self.records)["memory_restored"],0)
 
+    def test_teacher_history_requires_complete_unambiguous_tasks(self):
+        profile = self.root / ".pi-profile"
+        profile.mkdir()
+        (profile / "active").write_bytes(b"1\n")
+        lesson = profile / "chat_lessons.txt"
+        episodes = profile / "pi_episodes.txt"
+        records = [["taught: parcel count", ["v", "n"], "numbers", 1, 1, 0, 0],
+                   ["taught: total", ["op", "sum", [V]], "lists", 1, 1, 0, 0]]
+        episodes.write_bytes(("\n".join(map(json.dumps, records)) + "\n").encode())
+
+        def history(text):
+            lesson.write_bytes(text.encode())
+            reply = subprocess.check_output([CHAT, "ask", "What did you learn recently?"],
+                                            cwd=self.root, text=True, timeout=45)
+            self.assertEqual(lesson.read_bytes(), text.encode())
+            return reply
+
+        count = "task numbers parcel count := n\n"
+        total = "task lists total := fold + p0 e 0 x"
+        # Complete final lines need no newline. A fold owns its accumulator.
+        self.assertIn("2 practice tasks", history(count + count + total))
+        for conflict in ("task numbers parcel count := + n n\n", "task lists parcel count := len x\n"):
+            with self.subTest(conflict=conflict):
+                reply = history(count + conflict + count + total)
+                self.assertIn("1 practice task including taught: total", reply)
+
+        # A torn or malformed correction must not expose the stale first
+        # definition or feed a partial prefix to the recursive parser.
+        for line in ("task numbers parcel count :=", "task numbers parcel count := + n",
+                     "rewrite parcel count := * n", "task numbers parcel count := n n",
+                     "task numbers parcel count := w0 n", "task numbers parcel count := p0",
+                     "task numbers parcel count := " + "digsum " * 300 + "n"):
+            with self.subTest(line=line[:48]):
+                self.assertNotIn("taught: parcel count", history(count + line))
+
+    def test_restored_chat_program_must_expand_to_the_current_rule(self):
+        profile = self.root / ".pi-profile"
+        profile.mkdir()
+        (profile / "active").write_bytes(b"1\n")
+        lesson = "pack {a} crates with {b} extras"
+        points = [(2,3), (3,4), (4,2), (5,3), (6,4), (7,2)]
+        turns = seq.examples(lesson, points, lambda a,b: (a+b)*b) + [lesson.format(a=11, b=7)]
+        replies = subprocess.check_output([CHAT], cwd=self.root, input="\n".join(turns)+"\n",
+                                         text=True, timeout=45)
+        self.assertIn("126\n", replies)
+        name = lesson.format(a="@a", b="@b")
+        saved = (profile / "cognition.txt").read_bytes().strip().splitlines()[-1]
+        rule = json.loads(saved[:-4])["library"][name]["mind"]
+
+        # No training example has eleven crates. This extra branch fits
+        # every stored row but would answer 777 on the actual question.
+        test = ["op", "==", [["op", "head", [V]], ["q", 11]]]
+        other = ["op", "ite", [test, ["q", 777], rule]]
+        self.store([["chat:"+name, other, "lists", 1, 1, 0, 0]])
+        image = self.root / "memory.swssd"
+        self.assertGreater(self.run_check("seed", self.records, image)["saved"], 0)
+        for mode, path in (("host", self.records), ("softwell", image)):
+            with self.subTest(mode=mode):
+                restored = self.run_check(mode, path)
+                self.assertEqual(restored["memory_rejected"], 1)
+                self.assertNotIn("chat:"+name, restored["episodes"])
+
+        # Night can compress the same rule into a local word. Preserve
+        # that reference and its history when the expansion still matches.
+        vocab = self.root / "vocab.txt"
+        vocab.write_text("L I * + head p0 last p0 last p0\n")
+        compressed = ["w", 0, [V]]
+        self.store([["chat:"+name, compressed, "lists", 1, 1, 7, 3]])
+        restored = self.run_check("host", self.records, vocab)
+        self.assertEqual(restored["episodes"]["chat:"+name], compressed)
+        self.assertEqual(restored["episode_age"]["chat:"+name], 7)
+
     def test_managed_wake_refreshes_both_checkpoints_and_respects_rollback(self):
         from test_profile_checkpoint import native_value
         profile=self.root/".pi-profile"
@@ -144,16 +229,7 @@ class MindMemory(unittest.TestCase):
         trace=self.root/"out/wake.trace"
         name="chat:pack @a crates with @b extras"
         store=ProfileStore(self.root)
-        # The golden suite already built a matching t_mindsvc. Support
-        # existing three-argument standalone invocations in a clean tree.
-        service=MINDSVC
-        if service is None and MIND.stem=="t_mind":
-            service=MIND.with_name("t_mindsvc"+MIND.suffix)
-        if service is None:
-            root=Path(__file__).resolve().parents[1]
-            service=self.root/"out"/("mindsvc"+MIND.suffix)
-            subprocess.run([root/"out"/("pic"+MIND.suffix),"examples/native/mindsvc.pi",service],
-                           cwd=root,check=True,capture_output=True,timeout=90)
+        service=self.managed_service()
 
         def host(rejected=0):
             subprocess.run([MIND,vocab,"full","nodream",genome,"-",trace],
@@ -197,6 +273,63 @@ class MindMemory(unittest.TestCase):
             diary,vm=image()
             self.assertEqual(vm[name],before[name])
             self.assertEqual(diary.count("1 verified chat memory before practice"),1)
+
+    def test_later_rival_withdraws_the_program_and_its_child_from_both_workers(self):
+        from test_profile_checkpoint import native_value
+        profile = self.root / ".pi-profile"
+        profile.mkdir()
+        (profile / "active").write_bytes(b"1\n")
+        genome = profile / "pi.genome"
+        genome.write_bytes(b"days 1\nattempts 0\ncap 40\nshards 1\ndreams 0\nnightwords 0\n")
+        store = ProfileStore(self.root)
+        service = self.managed_service()
+        trace = self.root / "out/wake.trace"
+        image_rows = self.root / "out/mindsvc-final-episodes.txt"
+
+        def teach(*turns):
+            return subprocess.check_output([CHAT], cwd=self.root, input="\n".join(turns)+"\n",
+                                           text=True, timeout=90).splitlines()
+
+        def workers(expected, rejected=0):
+            with store.session():
+                trace.unlink(missing_ok=True)
+                subprocess.check_output([MIND, profile / "pi_vocab.txt", "full", "nodream", genome, "-", trace],
+                                        cwd=self.root, timeout=120)
+                # The first trace precedes practice. Both final snapshots
+                # also pass through the independent nightly journal import.
+                start = json.loads(trace.read_text().splitlines()[0])["epi0"]
+                host = native_value((profile / "pi_mind.state").read_text())["state"]
+                image_rows.unlink(missing_ok=True)
+                diary = subprocess.check_output([service], cwd=self.root, text=True, timeout=120)
+                machine = list(map(json.loads, image_rows.read_text().splitlines()))
+                self.assertEqual({row[0] for row in start}, expected)
+                self.assertEqual(set(host["episodes"]), expected)
+                self.assertEqual({row[0] for row in machine}, expected)
+                self.assertEqual(host["memory_rejected"], rejected)
+                if rejected:
+                    self.assertIn(f"withdrew {rejected} checkpoint memories", diary)
+
+        charge = "charge {a} beams with {b} struts"
+        square = "square {a} beams with {b} struts"
+        score = "score {a} beams with {b} struts"
+        diagonal = [(i, i) for i in range(1, 6)]
+        teach(*seq.examples(seq.WEIGH, seq.SOURCES, seq.weight), seq.WEIGH.format(a=5, b=4),
+              *seq.examples(charge, diagonal, lambda a,b: seq.weight(a,b)-7), charge.format(a=1, b=0),
+              *seq.examples(square, diagonal, lambda a,b: (seq.weight(a,b)-7)**2-4), square.format(a=1, b=0))
+        weigh, target, child, rival = ("chat:" + p.format(a="@a", b="@b")
+                                       for p in (seq.WEIGH, charge, square, score))
+        workers({weigh, target, child})
+
+        # Weight and score both fit charge on the diagonal. Agreement on
+        # one input permits a local answer, never a unique reusable skill.
+        replies = teach(*seq.examples(score, seq.SOURCES, lambda a,b: seq.weight(a,b)+a-b),
+                        score.format(a=5, b=4), charge.format(a=1, b=1))
+        self.assertEqual(replies[-2], "6")
+        workers({weigh, rival}, rejected=2)
+
+        # Only the intermediate rule gets a distinguishing observation.
+        teach("Example: charge 0 beams with 1 struts => 1")
+        workers({weigh, rival, target, child})
 
     def test_deciding_observation_is_required_on_both_backends(self):
         profile=self.root/".pi-profile"

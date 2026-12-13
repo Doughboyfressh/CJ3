@@ -67,23 +67,44 @@ skill md_seed_mode(gfile, img) -> Any {
   return out
 }
 
-skill md_run_mode(img_in, img_out, managed) -> Any {
+skill md_run_mode(img_in, img_out, profile_genome) -> Any {
   if img_in == null or img_out == null { do fail("mindsvc: run needs IMG_IN IMG_OUT") }
   let n = rt_sw_ssd_load(img_in)
   if n <= 0 { do fail("mindsvc: image load failed") }
   do sys_boot()
-  return md_run_loaded(img_out,managed)
+  return md_run_loaded(img_out,profile_genome)
 }
 
-skill md_run_loaded(img_out, managed) -> Any {
-  let g = md_load_genome()
-  if g == null { do fail("mindsvc: genome load failed") }
+skill md_run_loaded(img_out, profile_genome) -> Any {
+  let stored = md_load_genome()
+  if stored == null { do fail("mindsvc: genome load failed") }
+  let managed = profile_genome != null
+  let g = if managed { profile_genome } else { stored }
   let g = put(put(g,"__driver_checkpoint",1),"__image_out",img_out)
-  if managed { let g = put(g,"__managed_image",1) }
+  if managed {
+    let g = put(g,"__managed_image",1)
+    # Build the same taught curriculum and rewrite proposals as host Mind.
+    # word_wake adds Heed words after the image registry has been restored.
+    let journal = load_lessons(read_file(chat_data("chat_lessons.txt")))
+    let g = put(g,"__profile_lessons",journal)
+    let lessons = []
+    for item in journal {
+      if item[0] != "word" { let lessons = append(lessons,item) }
+    }
+    let g = put(g,"__lessons",lessons)
+  }
   let tasks = all_tasks(false)
   let mm0 = mm_stat()
   let st = md_build_state(g, tasks)
   if st == null { do fail("mindsvc: build state failed") }
+  # Restore first. An unfinished run must reject a changed curriculum
+  # or policy before the virtual disk or published image can be changed.
+  if managed and genome_text(stored) != genome_text(g) {
+    let bytes = swmem_text_bytes(genome_text(g))
+    if fs_write("pi.genome",bytes) < 0 or fs_read("pi.genome") != bytes {
+      do fail("mindsvc: profile genome update failed")
+    }
+  }
   let r = md_run_days(st, g, 1, g["days"], 0, {})
   let st = r[0]
   let diary_len = r[1]
@@ -210,6 +231,7 @@ skill md_hostday_mode(vocab, gfile, day_s) -> Any {
 
 skill md_profile_mode() -> Any {
   let image = chat_data("pi_softwell.swssd")
+  let g = mind_profile_genome()
   if rt_file_size(image) == 0 {
     # An empty or unreadable image is a failed resume. Only a genuinely
     # new profile can start a machine from the seed.
@@ -217,19 +239,18 @@ skill md_profile_mode() -> Any {
       do fail("mindsvc: saved Softwell image is empty or unreadable")
     }
     do sys_boot()
-    let g = genome_of(read_file(chat_data("pi.genome")))
     if md_seed(genome_text(g)) != 0 { do fail("mindsvc: profile seed failed") }
     # Keep a fresh seed in memory until wake has verified the profile's
     # clock. The ordinary checkpoint path publishes the first image.
-    return md_run_loaded(image,true)
+    return md_run_loaded(image,g)
   }
-  return md_run_mode(image,image,true)
+  return md_run_mode(image,image,g)
 }
 
 skill main() -> Any {
   if arg(1) == null and checkpoint_managed() { return md_profile_mode() }
   if arg(1) == "seed" { return md_seed_mode(arg(2), arg(3)) }
-  if arg(1) == "run" { return md_run_mode(arg(2), arg(3),false) }
+  if arg(1) == "run" { return md_run_mode(arg(2), arg(3),null) }
   if arg(1) == "load" { return md_load_mode(arg(2)) }
   if arg(1) == "m5" { return md_m5_mode(arg(2), arg(3)) }
   if arg(1) == "hostday" { return md_hostday_mode(arg(2), arg(3), arg(4)) }

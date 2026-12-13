@@ -23,18 +23,18 @@ skill walk_study_status(state,lib,pattern,rows) -> Any {
   let check = trials[n-1]
   let entry = lib[pattern]
   let verified = entry != null and size >= 6 and check["forecasts"] == [check["spent"]] and
-    entry["tree"] == last["tree"] and walk_study_agree(world_alternatives(lib,pattern,rows))
+    entry["tree"] == last["tree"] and walk_study_agree(lib,world_saved_models(lib,pattern,rows))
   return {"observations":len(rows),"trials":trials,"verified":verified}
 }
 
 # Choose the setting and freeze the independent prediction before taking a
 # single step. Only the sensor delta from the resulting path becomes data.
-skill walk_study_trial(book,rows,trees) -> Any {
+skill walk_study_trial(book,rows,lib,models) -> Any {
   let at = object_active_station(book["scene"])
-  let choice = walk_study_choice(at,rows,trees)
+  let choice = walk_study_choice(at,rows,models[0])
   if choice == null { return null }
   let pair = choice[0]
-  let forecasts = curiosity_forecast(trees,rows,pair)
+  let forecasts = curiosity_forecast(lib,models,rows,pair)
   if forecasts == null { return null }
   let to = if pair[0] == at { pair[1] } else { pair[0] }
   let command = ["study",if to < at { 1 } else { 2 },abs(to-at),0]
@@ -59,16 +59,17 @@ skill walk_study_stage(book,state,lib,data,pattern,rows,limit) -> Any {
   let generation = null
   for i in range(0,limit) {
     if not station_ready(book["scene"]) { break }
-    let trees = []
+    let models = [[],[]]
     let search = null
-    if lib[pattern] != null { let trees = world_alternatives(lib,pattern,rows) }
+    if lib[pattern] != null { let models = world_saved_models(lib,pattern,rows) }
     else if len(rows) >= 5 {
       let m = mark()
       let search = release(m,cog_candidates(state,lib,pattern,rows))
-      let trees = search[0]
+      let models = world_searched_models(search)
     }
+    let trees = models[0]
     let m = mark()
-    let result = release(m,walk_study_trial(book,rows,trees))
+    let result = release(m,walk_study_trial(book,rows,lib,models))
     if result == null { break }
     let book = result[0]
     let trial = result[1]
@@ -89,7 +90,7 @@ skill walk_study_stage(book,state,lib,data,pattern,rows,limit) -> Any {
     let varied = false
     for row in rows { if row[1] != sample[1] { let varied = true break } }
     let predictor = if search == null { lib[pattern]["tree"] } else { trees[0] }
-    if not varied or not walk_study_agree(trees) or not cog_verified(predictor,rows) { continue }
+    if not varied or not walk_study_agree(lib,models) or not cog_verified(predictor,rows) { continue }
     if search != null {
       # Admit the actual predictor from before contact, never a replacement
       # fitted after seeing the answer to this test.

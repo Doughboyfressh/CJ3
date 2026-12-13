@@ -12,11 +12,33 @@ skill walk_study_prediction(trees,pair) -> Any {
   return values[0]
 }
 
-skill walk_study_agree(trees) -> Any {
+skill walk_study_agree(lib,models) -> Any {
+  let trees = models[0]
   if typeof(trees) != "list" or len(trees) == 0 { return false }
+  # Resolve each named source once for this study. Only nested calls
+  # need the extra trace, at the actual inputs for each of the 66 walks.
+  let nested = []
+  let rivals = {}
+  for call in models[1] {
+    if call == null or discovery_depth(call,lib) < 2 { continue }
+    let nested = append(nested,call)
+    for source in call[1] {
+      for name in discovery_ancestry(lib,source) {
+        let entry = lib[name]
+        if entry["call"] == null or rivals[name] != null { continue }
+        let m = mark()
+        let alternatives = release(m,world_alternatives(lib,name,entry["examples"]))
+        let rivals = put(rivals,name,alternatives)
+      }
+    }
+  }
   for lo in range(1,12) {
     for hi in range(lo+1,13) {
       if walk_study_prediction(trees,[lo,hi]) == null { return false }
+      for call in nested {
+        let m = mark()
+        if not release(m,world_sources(lib,call,[lo,hi],{},rivals) != null) { return false }
+      }
     }
   }
   return true

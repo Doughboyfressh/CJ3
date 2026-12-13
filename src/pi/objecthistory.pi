@@ -23,6 +23,9 @@ skill object_archive(world) -> Any {
   let next = {"bays":world["bays"],"seen":world["seen"],"hints":world["hints"],
     "names":world["names"],"verbs":get(world,"verbs",{})}
   if world["samples"] != null { let next = put(next,"samples",world["samples"]) }
+  # Keep the contact evidence at the start of this journal separate
+  # from the mutable belief. Replay derives it from the existing rack.
+  let next = put(next,"initial_seen",world["seen"])
   return put(put(next,"lines",object_snapshot(next)),"observations",[])
 }
 

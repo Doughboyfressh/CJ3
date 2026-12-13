@@ -7,6 +7,14 @@ skill chat_checkpoint_busy(st) -> Any {
   return false
 }
 
+# A standalone Heed lesson can supersede a saved correction target.
+# Bind only this word's observations so unrelated lessons do not cancel it.
+skill chat_lesson_stamp(lesson) -> Any {
+  let rows = hm_load(chat_data("chat_lessons.txt"))[lesson[0][1]]
+  if rows == null { return null }
+  return rt_sw_sha256_hex(json_text(rows))
+}
+
 skill chat_checkpoint_state(st) -> Any {
   let data = {}
   for key in keys(st) {
@@ -16,11 +24,19 @@ skill chat_checkpoint_state(st) -> Any {
       let data = put(data,key,st[key])
     }
   }
+  let answer = st["current_answer"]
+  if answer["lesson"] != null {
+    let data = put(data,"current_answer",put(answer,"lesson_stamp",chat_lesson_stamp(answer["lesson"])))
+  }
   return data
 }
 
+skill chat_save_facts(st) -> Any {
+  return memory_save(chat_data("chat_facts.txt"),join(st["said"],"\n"))
+}
+
 skill chat_checkpoint_save(st) -> Any {
-  if write_file(chat_data("chat_facts.txt"),join(st["said"],"\n")) == null { return false }
+  if not chat_save_facts(st) { return false }
   return checkpoint_write(chat_data("pi_chat.state"),chat_checkpoint_state(st))
 }
 
@@ -89,6 +105,8 @@ skill chat_checkpoint_commit(pipes) -> Any {
 }
 
 skill chat_session_turn(st,line) -> Any {
+  # A synchronous program can teach Heed between two turns of this chat.
+  if st["lesson_probe"] != null { let st = put(st,"lesson_probe",chat_open_probe()) }
   let text = lower(trim(line))
   if not checkpoint_managed() {
     if contains(["checkpoint pi","rollback pi","checkpoint status"],text) { return ["Start Pi through ./pi to use coordinated checkpoints.",st,false] }
@@ -146,7 +164,7 @@ skill chat_converse(st) -> Any {
       let r = release(m,r)
       let st = r[1]
       if r[2] {
-        if write_file(chat_data("chat_facts.txt"),join(st["said"],"\n")) == null { do fail("chat: could not save facts") }
+        if not chat_save_facts(st) { do fail("chat: could not save facts") }
       }
     }
   }

@@ -399,13 +399,115 @@ class Checkpoints(unittest.TestCase):
         shutil.copy2(CHAT, binary)
         os.utime(binary, None)  # fixture already supplies the freshly compiled chat
 
-    def launch(self, *args, turns=()):
+    def launch(self, *args, turns=(), timeout=30):
         r = subprocess.run([sys.executable, self.root / "pi", *args], cwd=self.root,
-                           input="".join(t + "\n" for t in turns), text=True, capture_output=True, timeout=30)
+                           input="".join(t + "\n" for t in turns), text=True, capture_output=True, timeout=timeout)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("Checkpoint unavailable", r.stdout)
         self.assertFalse((self.store.control / "SESSION").exists())
         return r.stdout
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_first_launch_carries_standalone_discovery_and_policy_evidence(self):
+        self.install_launcher()
+        (self.profile / "active").unlink()
+        self.profile.rmdir()
+        out = self.root / "out"
+        test_compiler(out)
+        discovery = subprocess.check_output([CHAT, "ask", "Investigate on your own"],
+                                            cwd=self.root, text=True, timeout=120)
+        self.assertIn("after checking six reserved inputs", discovery)
+        query = "Use discovery on 2"
+        before = subprocess.check_output([CHAT, "ask", query], cwd=self.root, text=True, timeout=60)
+        self.assertIn("at 2 = ", before)
+        # The launcher copies native evidence as bytes. It must neither
+        # issue verdicts nor carry a worker lease into the new profile.
+        records = ("pi.genome", "pi.genome.prev", "pi.genome.improve", "pi_deploy.txt",
+                   "pi_locked.txt", "pi_trace_seq.txt", "pi_trace_1.trace", "self.mem",
+                   "pi_own_programs.txt", "pi_own_programs_translated.txt")
+        for name in (*records, "pi_deploy.lock", "pi_jobs.txt", "pi_trace_debug.trace"):
+            (out / name).write_bytes(name.encode() + b"\n")
+        self.assertEqual(self.launch("ask", query), before)
+        generation, first = self.store.verify(self.store.read("ANCHOR"))
+        for name in (*records, "investigations.txt", "pi_compiles.txt"):
+            self.assertIn(name, first["files"])
+            self.assertEqual((generation / "files" / name).read_bytes(), (out / name).read_bytes())
+        for name in ("pi_deploy.lock", "pi_jobs.txt", "pi_trace_debug.trace"):
+            self.assertFalse((self.profile / name).exists())
+        (out / "investigations.txt").write_bytes(b"")
+        self.assertEqual(self.launch("ask", query), before)
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_standalone_facts_and_cancellation_survive_managed_wake(self):
+        self.install_launcher()
+        prompt = "What is product of nells on 2,3?"
+        first = self.launch(turns=["Tom is Bob's parent.", "The sum of nells for 2 and 3 is 10.",
+                                   "Checkpoint Pi"])
+        self.assertIn(prompt, first)
+        direct = subprocess.check_output([CHAT], cwd=self.root, text=True, timeout=30,
+                                         input="Bob is Ann's parent.\ncancel\n")
+        self.assertIn("Question cancelled.", direct)
+        paths = [self.profile / name for name in ("chat_facts.txt", "chat_questions.txt", "chat_lessons.txt")]
+        saved = [p.read_bytes() for p in paths]
+        # Crash after the launcher has opened this existing profile but
+        # before the native process has committed a single managed turn.
+        with self.assertRaisesRegex(RuntimeError, "interruption"):
+            with self.store.session(lambda: None):
+                paths[0].write_bytes(b"partial")
+                raise RuntimeError("interruption")
+        query = "Who is Ann's grandparent?"
+        reopened = self.launch(turns=[query, "24"])
+        self.assertIn("Tom is Ann's grandparent.", reopened)
+        self.assertNotIn(prompt, reopened)
+        self.assertEqual([p.read_bytes() for p in paths], saved)
+        self.assertIn("Tom is Ann's grandparent.", self.launch("ask", query))
+        self.launch("ask", "Rollback Pi")
+        self.assertNotIn("Bob is Ann's parent.", paths[0].read_text())
+        self.assertIn(prompt, self.launch(turns=["24"]))
+        self.assertIn("384.", self.launch("ask", "What's the product of nells for 2, 4, and 6?"))
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_running_heed_can_settle_a_question_in_the_same_chat(self):
+        self.install_launcher()
+        test_compiler(self.root / "out")
+        # A different measurement settles the law before Pi asks again.
+        reply = self.launch(turns=[
+            "The sum of nells for 2 and 3 is 10.",
+            "run program heed | memory | .pi-profile/chat_lessons.txt | teach | product of nells | 3,4 | 48",
+            "What do you need?", "12",
+        ], timeout=120)
+        self.assertIn("Learned nells", reply)
+        self.assertEqual(reply.count("What is product of nells on 2,3?"), 1)
+        self.assertIn("no pending", reply)
+        self.assertNotIn("2,3 12", (self.profile / "chat_lessons.txt").read_text())
+        self.assertIn("24.", self.launch("ask", "What is the product of nells for 2 and 3?"))
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_direct_teaching_supersedes_only_the_affected_followup(self):
+        self.install_launcher()
+        path = self.profile / "chat_lessons.txt"
+        def teach(word, value):
+            subprocess.check_output([CHAT, "memory", path, "teach", "product of " + word, "2,3", value],
+                                    cwd=self.root, text=True, timeout=30)
+
+        self.launch("ask", "The sum of nells for 2 and 3 is 10.")
+        teach("nells", "24")
+        saved = path.read_bytes()
+        self.assertIn("no pending", self.launch("ask", "What do you need?"))
+        self.launch("ask", "12")
+        self.assertEqual(path.read_bytes(), saved)
+        question = "What is the product of nells for 2 and 3?"
+        self.assertIn("24.", self.launch(turns=[question, "Checkpoint Pi"]))
+        teach("ravels", "24")
+        self.assertIn("product is 24", self.launch("ask", "Why?"))
+        teach("nells", "12")
+        corrected = path.read_bytes()
+        self.assertIn("Which result?", self.launch("ask", "No, it should be 24."))
+        self.assertEqual(path.read_bytes(), corrected)
+        self.assertIn("12.", self.launch("ask", question))
+        self.launch("ask", "Rollback Pi")
+        self.assertEqual(path.read_bytes(), saved)
+        self.assertIn("product is 24", self.launch("ask", "Why?"))
 
     @unittest.skipUnless(CHAT, "native chat not supplied")
     def test_launcher_recovers_then_starts_native_chat(self):

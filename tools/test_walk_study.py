@@ -7,6 +7,7 @@ import subprocess
 import sys
 import unittest
 
+import sequence_lessons as seq
 from test_object_chat import ManagedChat, OBJECTS, STATIONS
 
 
@@ -121,6 +122,47 @@ class WalkStudy(ManagedChat):
         after = json.loads(self.unchanged(STUDY)[0])
         self.assertEqual(after["observations"], before["observations"])
         self.assertFalse(after["verified"])
+
+    def test_nested_source_must_agree_beyond_the_last_measured_walk(self):
+        def examples(pattern, points, fn):
+            with self.journal.open("ab") as f:
+                for a, b in points:
+                    prompt = pattern.format(a=a, b=b)
+                    f.write(f"answer|{prompt}||{fn(a,b)}|end\n".encode())
+
+        charge = "charge {a} beams with {b} struts"
+        tax = "tax {a} beams with {b} struts"
+        points = [(i, i) for i in range(1, 6)] + [(2, 5)]
+        self.chat(START, "Body study 6")
+        examples(seq.WEIGH, seq.SOURCES, seq.weight)
+        examples(charge, points, lambda a,b: seq.weight(a,b)-7)
+        examples(tax, seq.SOURCES, lambda a,b: seq.weight(a,b)-7+2*(a-b))
+        self.chat("weigh 5 beams with 4 struts", "charge 1 beams with 0 struts", "tax 5 beams with 4 struts")
+        # Replace the short distance formula with an equivalent saved
+        # composition. The body readings and trial log stay unchanged.
+        state = json.loads(self.cognition.read_bytes().strip().splitlines()[-1][:-4])
+        lib = state["library"]
+        names = [name.format(a="@a", b="@b") for name in (charge, tax)]
+        a, b = (lib[name] for name in names)
+        self.assertEqual(a["call"][0], "use")
+        tree = ["-", a["tree"], b["tree"]]
+        lib[PATTERN].update(method="operation composition", call=["-", names, 1, 0], depth=2,
+                            tree=tree, mind=["op", "-", [a["mind"], b["mind"]]])
+        state["walk_study"]["tree"] = tree
+        with self.cognition.open("ab") as f:
+            f.write(json.dumps(state, separators=(",", ":")).encode() + b"|end\n")
+        self.assertTrue(json.loads(self.unchanged(STUDY)[0])["verified"])
+        # The new source agrees on the diagonal and on (2,5), the
+        # final test. It disagrees at the unmeasured pair (3,6).
+        examples("score {a} beams with {b} struts", seq.SOURCES,
+                 lambda a,b: seq.weight(a,b)+(a-b)*(a-2))
+        self.chat("score 5 beams with 4 struts")
+        status, known, disputed = self.unchanged(STUDY, "walk from 2 to 5", "walk from 3 to 6")
+        self.assertEqual(known, "6")
+        self.assertIn("I need", disputed)
+        self.assertFalse(json.loads(status)["verified"])
+        self.chat("Example: charge 1 beams with 0 struts => 3")
+        self.assertTrue(json.loads(self.unchanged(STUDY)[0])["verified"])
 
     def test_user_examples_and_conflicting_measurements_are_never_overwritten(self):
         self.chat(START, "Checkpoint Pi", "Example: walk from 1 to 5 => 5 - 1",

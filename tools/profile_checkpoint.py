@@ -423,6 +423,11 @@ class ProfileStore:
                 self.restore(self.read("HEAD"))
             if not self.read("HEAD"):
                 self.commit(anchor=True)
+            elif initialize is not None and not pending and not previous:
+                # A clean launcher can inherit standalone lessons added
+                # since HEAD. A crash before its first chat turn must
+                # recover those bytes too. Keep the user's bookmark.
+                self.commit()
             token = uuid.uuid4().hex
             self.write("SESSION", {"token": token, "pid": os.getpid(), "child_state": "none"})
             old = os.environ.get("PI_SESSION_TOKEN")

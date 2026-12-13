@@ -124,15 +124,32 @@ skill world_gain(trees,xs,targets) -> Any {
   return (len(answers)-worst)*len(trees)*len(trees)+split_pairs
 }
 
+# Preserve the calls only for named operations. Other search methods can
+# use the same metadata slot for coefficients, cycle positions or fits.
+skill world_searched_models(search) -> Any {
+  let trees = search[0]
+  if contains(["operation composition","operation threshold"],search[2]) { return [trees,search[3]] }
+  let calls = []
+  for tree in trees { let calls = append(calls,null) }
+  return [trees,calls]
+}
+
 # Check the same models and predictions in the preview and in the trial.
+# Top-level rivals are useful evidence. An unresolved input to one of
+# them invalidates its forecast at either the test or the requested point.
 # Keep one representative for each (test reading, requested answer) pair.
-skill world_forecasts(trees,frame,point,rows) -> Any {
+skill world_forecasts(lib,models,frame,point,rows) -> Any {
+  let trees = models[0]
   let pairs = []
   let indices = []
   let pre = prelude()
   let target = if frame == null { null } else { frame[1] }
   for i in range(0,len(trees)) {
     let tree = trees[i]
+    let call = models[1][i]
+    if not world_ready(lib,call,point) or (target != null and target != point and not world_ready(lib,call,target)) {
+      return null
+    }
     if not cog_verified_with(tree,rows,pre) { return null }
     let pair = swc_readings(tree,cog_mind(tree),point,target,64)
     if pair == null { return null }
@@ -145,9 +162,9 @@ skill world_forecasts(trees,frame,point,rows) -> Any {
 }
 
 # Save the forecasts before asking. Never save executable candidates in a trial.
-skill world_trial(trees,frame,point,rows) -> Any {
-  if len(trees) < 2 { return null }
-  let forecasts = world_forecasts(trees,frame,point,rows)
+skill world_trial(lib,models,frame,point,rows) -> Any {
+  if len(models[0]) < 2 { return null }
+  let forecasts = world_forecasts(lib,models,frame,point,rows)
   if forecasts == null or len(forecasts[0]) < 2 { return null }
   return {"pattern":frame[0],"point":point,"target":frame[1],"pairs":forecasts[0]}
 }
@@ -201,11 +218,6 @@ skill world_search(state,data,pattern,rows) -> Any {
   return [cog_candidates(state,lib,pattern,rows),lib]
 }
 
-skill world_model_call(search,i) -> Any {
-  if contains(["operation composition","operation threshold"],search[2]) { return search[3][i] }
-  return null
-}
-
 # Run precisely the same bounded search as a new question, without asking,
 # measuring, learning or changing any pending question.
 skill world_compare(prompt) -> Any {
@@ -223,18 +235,13 @@ skill world_compare(prompt) -> Any {
   let lines = ["Simulated models for " ++ prompt ++ ". No observation recorded."]
   if question != null { let lines = append(lines,"Proposed test: " ++ demo_fill(frame[0],question) ++ ".") }
   let point = if question == null { frame[1] } else { question }
-  for i in range(0,len(trees)) {
-    let call = world_model_call(search,i)
-    if not world_ready(candidates[1],call,point) or (point != frame[1] and not world_ready(candidates[1],call,frame[1])) {
-      return "I cannot verify the source operations for those inputs."
-    }
-  }
-  let forecasts = world_forecasts(trees,frame,point,rows)
+  let models = world_searched_models(search)
+  let forecasts = world_forecasts(candidates[1],models,frame,point,rows)
   if forecasts == null { return "I cannot verify the comparison for those inputs." }
   for j in range(0,len(forecasts[0])) {
     let pair = forecasts[0][j]
     let i = forecasts[1][j]
-    let call = world_model_call(search,i)
+    let call = models[1][i]
     let line = "Prediction " ++ str(pair[1])
     if question != null { let line = line ++ ", test reading " ++ str(pair[0]) }
     let description = feature_formula(cog_mind(trees[i]),call)

@@ -60,11 +60,18 @@ stayed at 9 of 23.
 
 The [managed profile test](../tools/test_model_word.py) checks the
 source digest, coefficients and all 1,331 legal inputs before staging
-the verified pair in a disposable profile. It runs Mind twice, checks
-the saved vocabulary, explicitly reactivates the words in the experiment
-and rolls the profile back. Ordinary practice leaves them dormant in
-this setup. This test uses the frozen arithmetic word. It needs no model
-weights and makes no claim about whole-model transfer.
+the verified pair in a disposable profile. It reopens the saved library
+and dormant mask after two runs. Mind finds the composition without a
+caller enabling either word. The test checks all 1,000 triples, a
+contradictory validation row, a decoy, a repeated input, and rollback.
+It uses a frozen word and does not read a model checkpoint.
+
+A separate practice test limits expressions to three nodes. Mind must
+recover an increment and then compose two offset transformations to
+square the list items. The test checks which words woke, which remained
+dormant, and what survived a restart. The
+[profile replay test](../tools/test_profile_unity.py) follows the
+arithmetic composition through chat, both workers and a delivery.
 
 ## Current research
 

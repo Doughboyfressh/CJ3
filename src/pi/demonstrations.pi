@@ -1,4 +1,5 @@
 import "cognition.pi"
+import "transferquery.pi"
 
 # Keep the words as constraints, and bind each integer by position.
 # Preserve punctuation, signs and units; decline unsupported token forms.
@@ -202,6 +203,13 @@ skill chat_demonstration(st,text) -> Any {
   }
   let outputs = demo_outputs(candidates,frame[1])
   if len(outputs) == 0 {
+    if len(frame[1]) == 3 {
+      let m = mark()
+      let fit = transfer_fit(data,frame)
+      let y = transfer_value(fit,frame[1])
+      if y != null { return release(m,[str(y),put(st,"number_reason",fit["why"]),false]) }
+      do release(m,0)
+    }
     let discovered = cog_answer(st,prompt,frame)
     if discovered != null { return discovered }
     return ["My learned calculations do not fit all the examples.",st,false]

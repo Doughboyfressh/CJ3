@@ -98,6 +98,7 @@ skill memory_restore(records,lib,tasks,pre) -> Any {
   let state = discovery_load()
   let data = read_file(chat_data("demonstrations.txt"))
   let operations = null
+  let transfers = null
   let identities = []
   let curriculum = all_tasks(false)
   for name in sort(keys(latest)) {
@@ -112,18 +113,28 @@ skill memory_restore(records,lib,tasks,pre) -> Any {
     if ok {
       if slice(name,0,5) == "chat:" {
         let pattern = slice(name,5,len(name))
-        let entry = state["library"][pattern]
-        let rows = discovery_rows(data,pattern)
-        let ok = d == "lists" and entry != null and len(rows) >= 5 and len(rows) <= 128
-        if ok and discovery_named(entry) {
-          if operations == null { let operations = discovery_operations(state,data,pre) }
-          let ok = operations[pattern] != null
-        } else if ok {
-          let ok = discovery_tree_ok(entry["mind"],0) and discovery_supported(entry,rows,state,data,pre)
-        }
-        if ok {
-          let identity = ser(entry["mind"])
-          let ok = not contains(identities,identity) and verify(rec[1],rows,lib,pre)
+        if contains(pattern,"@c") {
+          if transfers == null { let transfers = transfer_programs(data,lib,pre) }
+          let tree = transfers[pattern]
+          let ok = d == "lists" and tree != null and rec[1] == tree
+          if ok {
+            let identity = ser(tree)
+            let ok = not contains(identities,identity)
+          }
+        } else {
+          let entry = state["library"][pattern]
+          let rows = discovery_rows(data,pattern)
+          let ok = d == "lists" and entry != null and len(rows) >= 5 and len(rows) <= 128
+          if ok and discovery_named(entry) {
+            if operations == null { let operations = discovery_operations(state,data,pre) }
+            let ok = operations[pattern] != null
+          } else if ok {
+            let ok = discovery_tree_ok(entry["mind"],0) and discovery_supported(entry,rows,state,data,pre)
+          }
+          if ok {
+            let identity = ser(entry["mind"])
+            let ok = not contains(identities,identity) and verify(rec[1],rows,lib,pre)
+          }
         }
       } else {
         let task = find_task(tasks[d],name)
@@ -215,7 +226,9 @@ skill memory_trace_start(st) -> Any {
     if write_file(g["__trace_out"],"") == null { return put(st,"g",put(g,"__trace_out",null)) }
     let tasks = st["tasks"]
     let curr = if len(tasks["numbers"]) == 8 and len(tasks["lists"]) == 8 { "half" } else { "full" }
-    do trace_write(g,{"k":"meta","genome":trace_text_lines(genome_text(g)),"days":g["days"],"curriculum":curr,"seed":12345,"trace":"trace-v1","lib0":trace_text_lines(save_lib(st["lib"])),"epi0":trace_ep_lines(save_episodes(st["episodes"],st["taskdom"],st["task_tried"],st["task_won"],st["episode_age"],st["episode_retrieved"]))})
+    let meta = {"k":"meta","genome":trace_text_lines(genome_text(g)),"days":g["days"],"curriculum":curr,"seed":12345,"trace":"trace-v1","lib0":trace_text_lines(save_lib(st["lib"])),"epi0":trace_ep_lines(save_episodes(st["episodes"],st["taskdom"],st["task_tried"],st["task_won"],st["episode_age"],st["episode_retrieved"]))}
+    if managed_dormant_words(g) { let meta = put(meta,"active0",st["active"]) }
+    do trace_write(g,meta)
   }
   return st
 }

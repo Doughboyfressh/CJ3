@@ -4,6 +4,7 @@
 import "json.pi"
 import "chatprofile.pi"
 import "mindcore.pi"
+import "profilewords.pi"
 import "pairinstruments.pi"
 import "curiosity.pi"
 import "learningprocedures.pi"
@@ -113,9 +114,9 @@ skill cog_inline(t,lib,args,ceiling,depth) -> Any {
 }
 
 skill cog_night_pool() -> Any {
-  let data = read_file(chat_data("pi_vocab.txt"))
-  if data == null or len(data) > 65536 { return [] }
-  let words = load_lib(data)
+  let view = profile_words()
+  if view == null { return [] }
+  let words = view["lib"]
   let pool = []
   for i in range(0,len(words)) {
     if len(pool) >= 32 { break }

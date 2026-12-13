@@ -1,0 +1,130 @@
+# The two learners own separate schedules and word addresses. A peer
+# projection is a cache of candidates, never a new source of evidence.
+# Publish only after its backing state has committed. A missing, stale
+# or damaged projection must not prevent independent local practice.
+import "checkpoint.pi"
+import "worddecode.pi"
+import "wordmerge.pi"
+
+skill word_snapshot_path(owner) -> Any {
+  return chat_data("pi_" ++ owner ++ ".words")
+}
+
+# The cache names the exact saved file, and the saved checkpoint binds
+# its own vocabulary and masks. Rehashing only a changed cache cannot
+# turn unrelated programs into candidates. No guest RAM or FS is mounted.
+skill word_signature(lib,active) -> Any {
+  return "pi-words-1-" ++ rt_sw_sha256_hex(json_text([lib,active]))
+}
+
+skill word_source(owner,lib,active) -> Any {
+  let path = chat_data(if owner == "host" { "pi_mind.state" } else { "pi_softwell.swssd" })
+  # A compact image has at most 4096 records of 4104 bytes. Reject
+  # legacy full-device dumps before trying to read them into memory.
+  let n = rt_file_size(path)
+  if n <= 0 or n > 56+4096*4104 { return null }
+  let m = mark()
+  let text = read_file(path)
+  let stamp = json_text(checkpoint_pack(word_signature(lib,active)))
+  if text == null or len(text) != n or not contains(text,stamp) { return release(m,null) }
+  return release(m,rt_sw_sha256_hex(text))
+}
+
+skill word_snapshot_value(text) -> Any {
+  if text == null { return null }
+  let lines = split(text,"\n")
+  if len(lines) != 3 or lines[0] != "pi-state-1" or str(rt_sw_sha256_words(lines[2])) != lines[1] { return null }
+  let value = checkpoint_parse(text)
+  if typeof(value) != "map" or value["version"] != 1 { return null }
+  return value
+}
+
+# Before the first export a profile may have only the host vocabulary.
+# Where a checkpoint exists, it must be complete and agree word for word.
+skill word_legacy_host() -> Any {
+  let data = read_file(chat_data("pi_vocab.txt"))
+  if data == null { return null }
+  let lib = word_decode(data)
+  if lib == null { return null }
+  let text = read_file(chat_data("pi_mind.state"))
+  let active = {}
+  if text != null {
+    let old = word_snapshot_value(text)
+    if old == null or old["phase"] != "day" or old["day"] <= old["end"] { return null }
+    if typeof(old["state"]) != "map" or old["state"]["lib"] != lib { return null }
+    let active = old["state"]["active"]
+  } else {
+    let sleeping = []
+    for word in lib { let sleeping = append(sleeping,false) }
+    for d in mind_domains() { let active = put(active,d,sleeping) }
+  }
+  if not word_merge_valid(lib,active) { return null }
+  return {"lib":lib,"active":active,"owner":"host","version":1,"source":null}
+}
+
+skill word_peer(owner) -> Any {
+  if not checkpoint_managed() or not contains(["host","softwell"],owner) { return null }
+  let path = word_snapshot_path(owner)
+  if rt_file_size(path) > 1048576 { return null }
+  let raw = read_file(path)
+  if raw == null and owner == "host" { return word_legacy_host() }
+  let peer = word_snapshot_value(raw)
+  if peer == null or peer["owner"] != owner or typeof(peer["source"]) != "text" { return null }
+  if not word_merge_valid(peer["lib"],peer["active"]) { return null }
+  if peer["source"] != word_source(owner,peer["lib"],peer["active"]) { return null }
+  if owner == "host" and word_decode(read_file(chat_data("pi_vocab.txt"))) != peer["lib"] { return null }
+  return peer
+}
+
+skill word_export(owner,st) -> Any {
+  if not checkpoint_managed() { return true }
+  let lib = st["lib"]
+  let active = st["active"]
+  # Keep larger local libraries local. Any previous export is bound
+  # to the older state, and will be refused on its next read.
+  if not word_merge_valid(lib,active) { return true }
+  let source = word_source(owner,lib,active)
+  if source == null { return true }
+  return checkpoint_write(word_snapshot_path(owner),{"version":1,"owner":owner,"source":source,"lib":lib,"active":active})
+}
+
+# A received proposal or a locally resolved Heed lesson has a stable
+# address for programs but no certificate in the machine's registry.
+skill word_extend(st,lib,active) -> Any {
+  let old = len(st["lib"])
+  if st["g"]["__managed_image"] == 1 and len(lib) > old {
+    let slots = st["registry_slots"]
+    if slots == null { let slots = range(0,old) }
+    for i in range(old,len(lib)) { let slots = append(slots,null) }
+    let st = put(st,"registry_slots",slots)
+  }
+  return put(put(st,"lib",lib),"active",active)
+}
+
+skill word_merge_peer(st) -> Any {
+  let image = st["g"]["__managed_image"] == 1
+  let peer = word_peer(if image { "host" } else { "softwell" })
+  if peer == null or len(peer["lib"]) == 0 { return st }
+  let merged = word_merge(st["lib"],st["active"],peer["lib"],peer["active"])
+  if merged == null { return st }
+  let n = len(merged["lib"])-len(st["lib"])
+  if n == 0 { return st }
+  let noun = if n == 1 { " word" } else { " words" }
+  let st = word_extend(st,merged["lib"],merged["active"])
+  return put(st,"out",st["out"] ++ "Pi received " ++ str(n) ++ " dormant" ++ noun ++ " from " ++ peer["owner"] ++ ".\n")
+}
+
+# A fresh or completed managed image may run before the host has seen
+# the chat journal. Use exactly the same resolved Heed words as Mind.
+# Reawaken an imported definition in place, without changing its slot.
+skill word_wake(st) -> Any {
+  let st = word_merge_peer(st)
+  if st["g"]["__managed_image"] != 1 or not checkpoint_managed() { return st }
+  let lessons = hm_lessons(read_file(chat_data("chat_lessons.txt")))
+  if len(lessons) == 0 { return st }
+  let woke = awake_lessons(st["lib"],st["active"],lessons)
+  let st = word_extend(st,woke[0],woke[1])
+  let out = st["out"]
+  for name in woke[2] { let out = out ++ "  lesson: word " ++ name ++ "\n" }
+  return put(st,"out",out)
+}

@@ -54,6 +54,28 @@ skill md_load_genome() -> Any {
   return genome_of(swmem_bytes_text(bytes))
 }
 
+# The package registry contains only locally certified words. A managed
+# checkpoint can also hold dormant candidates received from the host.
+# Each logical slot either maps to the next physical manifest or has
+# no certificate. Validate the entire projection before reading episodes.
+skill md_checked_library(registry,value) -> Any {
+  if value == null { return registry }
+  let data = value["state"]
+  let lib = data["lib"]
+  let slots = data["registry_slots"]
+  if slots == null { return if lib == registry { registry } else { null } }
+  if typeof(lib) != "list" or typeof(slots) != "list" or len(slots) != len(lib) { return null }
+  do memory_check_library(lib)
+  let next = 0
+  for i in range(0,len(lib)) {
+    if slots[i] == null { continue }
+    if typeof(slots[i]) != "int" or slots[i] != next or next >= len(registry) { return null }
+    if word_remap(lib[i],slots) != registry[next] { return null }
+    let next = next+1
+  }
+  return if next == len(registry) { lib } else { null }
+}
+
 # Build the driver state from FS state: library from the registry
 # (wordlib), genome passed in, episodes from the domain databases.
 # The flat lib must have no holes
@@ -67,6 +89,11 @@ skill md_build_state(g, tasks) -> Any {
     if w == wordlib_hole() { return null }
   }
   do memory_check_library(lib)
+  let checkpoint = fs_read("mind.state")
+  if checkpoint == null and fs_stat("mind.state") != null { do fail("minddriver: complete checkpoint is unreadable") }
+  let value = if checkpoint == null { null } else { checkpoint_parse(swmem_bytes_text(checkpoint)) }
+  let lib = md_checked_library(lib,value)
+  if lib == null { do fail("minddriver: checkpoint and word registry disagree") }
   let st = live_state(put(g,"__defer_trace",1), null, tasks)
   let st = put(st,"g",g)
   let st = put(st, "lib", lib)
@@ -82,11 +109,7 @@ skill md_build_state(g, tasks) -> Any {
   let records = []
   for d in mind_domains() { let records = records ++ db_load(d) }
   let st = memory_apply(st,records)
-  let checkpoint = fs_read("mind.state")
-  if checkpoint == null and fs_stat("mind.state") != null { do fail("minddriver: complete checkpoint is unreadable") }
-  if checkpoint != null {
-    let value = checkpoint_parse(swmem_bytes_text(checkpoint))
-    if value["state"]["lib"] != lib { do fail("minddriver: checkpoint and word registry disagree") }
+  if value != null {
     let st = mind_checkpoint_restore(st,value)
   } else if g["__managed_image"] == 1 { let st = mind_checkpoint_restore(st,null) }
   return memory_trace_start(st)
@@ -114,10 +137,10 @@ skill md_word_domains(idx, st) -> Any {
 }
 
 # Admit the night's added words into the registry (publish + link), in
-# index order, with certs from the night's own probe tuples. Returns 0,
-# or -1 on any failure (refusal, desync, or an unaccounted word). The
-# registry and the flat lib must stay in sync: at each publish the
-# registry length equals the word's flat index.
+# index order, with certs from the night's own probe tuples. Returns the
+# updated state or -1 on failure. If a candidate has no certificate, a
+# definition using it can remain in the logical library, but cannot be
+# linked as a package until every dependency has its own certificate.
 skill md_admit_night(st) -> Any {
   let lib = st["lib"]
   let added = st["night_added"]
@@ -125,10 +148,17 @@ skill md_admit_night(st) -> Any {
   let cur = wordlib_load()
   if cur == 0 - 1 { return 0 - 1 }
   let reg = cur[0]
+  let slots = st["registry_slots"]
+  if slots == null { let slots = range(0,len(reg)) }
   for a in added {
     let idx = a[0]
-    if idx != len(reg) { return 0 - 1 }
-    let word = lib[idx]
+    if idx != len(slots) { return 0 - 1 }
+    let word = word_remap(lib[idx],slots)
+    if word == null {
+      if st["registry_slots"] == null { return 0 - 1 }
+      let slots = append(slots,null)
+      continue
+    }
     let prt = null
     let home = null
     if len(a) > 3 {
@@ -146,24 +176,27 @@ skill md_admit_night(st) -> Any {
     }
     if len(doms) == 0 { return 0 - 1 }
     let cert = [true, prt[0], prt[1], prt[2], prt[3], prt[4], prt[5]]
-    let m = word_manifest(doms, word, cert, null, prt[3], lib, reg)
+    let m = word_manifest(doms, word, cert, null, prt[3], wordlib_lib(cur)[0], reg)
     if m == 0 - 1 { return 0 - 1 }
     let r = word_publish(word_text(word), m)
     if r == null or typeof(r) != "list" { return 0 - 1 }
     if word_link(r[0], doms[0]) != 0 { return 0 - 1 }
     let cur = wordlib_load()
     if cur == 0 - 1 { return 0 - 1 }
+    if len(cur[0]) != len(reg)+1 { return 0 - 1 }
+    let slots = append(slots,len(reg))
     let reg = cur[0]
   }
   # Any other new word (HDPI) is unaccounted for: fail loudly, never
   # silently drop it. HDPI-word admission is later work.
-  if len(lib) != len(reg) { return 0 - 1 }
+  if len(lib) != len(slots) { return 0 - 1 }
+  if st["registry_slots"] != null { let st = put(st,"registry_slots",slots) }
   # Checkpoint: reload + rewrite the registry and libraries from the
   # loaded state (must round-trip byte-identically).
   let cur = wordlib_load()
   if cur == 0 - 1 { return 0 - 1 }
   if wordlib_save_all(cur) != 0 { return 0 - 1 }
-  return 0
+  return st
 }
 
 # ---- episodes ----
@@ -382,7 +415,8 @@ skill md_run_days(st, g, first, last, diary_len, saved) -> Any {
     let st = live_day(st, day)
     do sys_set_phase(sys_phase_night())
     let st = live_night(st, day)
-    if md_admit_night(st) != 0 { do fail("minddriver: night admission failed") }
+    let st = md_admit_night(st)
+    if st == 0 - 1 { do fail("minddriver: night admission failed") }
     let ind = md_induction_night(st, g)
     let st = ind[0]
     for f in ind[1] { let facts = append(facts, "day " ++ str(day) ++ " " ++ f) }

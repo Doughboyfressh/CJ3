@@ -1,0 +1,96 @@
+import "wordmerge.pi"
+
+# A profile vocabulary can contain compact prefix expressions and JSON
+# expressions with literal tables. Decode complete lines or reject the whole
+# library. Skipping a damaged word could change the meaning of every later
+# reference. The grammar here is restricted to the values in save_lib.
+skill word_json_at(cs,offset,depth) -> Any {
+  let i = js_ws(cs,offset)
+  if i >= len(cs) or depth > 72 { return null }
+  let c = cs[i]
+  if c == "[" {
+    let i = js_ws(cs,i+1)
+    let values = []
+    if i < len(cs) and cs[i] == "]" { return [values,i+1] }
+    while i < len(cs) {
+      if len(values) >= 1024 { return null }
+      let part = word_json_at(cs,i,depth+1)
+      if part == null { return null }
+      let values = append(values,part[0])
+      let i = js_ws(cs,part[1])
+      if i >= len(cs) { return null }
+      if cs[i] == "]" { return [values,i+1] }
+      if cs[i] != "," { return null }
+      let i = i+1
+    }
+    return null
+  }
+  if c == "\"" {
+    let j = i+1
+    while j < len(cs) and cs[j] != "\"" {
+      if cs[j] == "\\" or ord(cs[j]) < 32 { return null }
+      let j = j+1
+    }
+    if j >= len(cs) { return null }
+    return [join(slice(cs,i+1,j),""),j+1]
+  }
+  let j = i
+  if c == "-" { let j = j+1 }
+  while j < len(cs) and contains("0123456789",cs[j]) { let j = j+1 }
+  if j == i or j-i > 20 { return null }
+  let token = join(slice(cs,i,j),"")
+  if str(int(token)) != token { return null }
+  return [int(token),j]
+}
+
+skill word_decode_line(line,lib) -> Any {
+  if line == "" or len(line) > 65536 { return null }
+  if slice(line,0,1) == "[" {
+    let cs = chars(line)
+    let parsed = word_json_at(cs,0,0)
+    if parsed == null or js_ws(cs,parsed[1]) != len(cs) { return null }
+    let w = parsed[0]
+    if typeof(w) != "list" or len(w) != 3 or typeof(w[1]) != "text" or typeof(w[2]) != "text" { return null }
+    return w
+  }
+  # parse_at assumes all arguments are present. Check arities before
+  # descending, using the already decoded prefix for multi-argument calls.
+  let tokens = split(line," ")
+  if len(tokens) < 3 or len(tokens) > 256 { return null }
+  let needed = 1
+  for k in slice(tokens,2,len(tokens)) {
+    if needed == 0 or k == "" { return null }
+    let needed = needed-1
+    if contains(["x","n","e","g","p0","p1"],k) { continue }
+    let first = slice(k,0,1)
+    if contains("0123456789",first) or (first == "-" and len(k) > 1) {
+      if len(k) > 20 or str(int(k)) != k { return null }
+      continue
+    }
+    if first == "w" and len(k) > 1 {
+      let i = int(slice(k,1,len(k)))
+      if i < 0 or i >= len(lib) or "w" ++ str(i) != k { return null }
+      let needed = needed+len(wtypes(lib[i]))
+    } else { let needed = needed+nargs(k) }
+  }
+  if needed != 0 { return null }
+  let parsed = parse_at(tokens,2,lib)
+  if parsed[1] != len(tokens) { return null }
+  return [parsed[0],tokens[0],tokens[1]]
+}
+
+skill word_decode(text) -> Any {
+  if text == null { return [] }
+  if typeof(text) != "text" or len(text) > 65536 { return null }
+  let lib = []
+  for line in split(text,"\n") {
+    let line = trim(line)
+    if line == "" { continue }
+    if len(lib) >= 128 { return null }
+    let word = word_decode_line(line,lib)
+    if word == null { return null }
+    let lib = append(lib,word)
+  }
+  if not word_merge_library(lib) { return null }
+  return lib
+}

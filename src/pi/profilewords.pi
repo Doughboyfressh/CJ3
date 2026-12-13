@@ -1,0 +1,61 @@
+import "mindcore.pi"
+
+# The host journal refers to host indices. A VM word must never fill a
+# hole in that journal. New searches may also draw on a verified image.
+skill profile_host_words() -> Any {
+  if checkpoint_managed() {
+    let host = word_peer("host")
+    if host == null { return null }
+    return host
+  }
+  let lib = word_decode(read_file(chat_data("pi_vocab.txt")))
+  if lib == null { return null }
+  let active = {}
+  for d in mind_domains() { let active = put(active,d,all_awake(lib)) }
+  return {"lib":lib,"active":active}
+}
+
+skill profile_words() -> Any {
+  let host = profile_host_words()
+  let peer = word_peer("softwell")
+  if host == null and peer == null { return null }
+  let lib = []
+  let active = {}
+  for d in mind_domains() { let active = put(active,d,[]) }
+  if host != null {
+    let lib = host["lib"]
+    let active = host["active"]
+  }
+  let count = len(lib)
+  if peer != null {
+    let merged = word_merge(lib,active,peer["lib"],peer["active"])
+    if merged != null {
+      let lib = merged["lib"]
+      let active = merged["active"]
+    }
+  }
+  return {"lib":lib,"active":active["lists"],"host":count}
+}
+
+skill profile_word_question(text) -> Any {
+  return contains(["what skills can you reuse","what words can you reuse","what skills do you remember"],text)
+}
+
+skill profile_word_report() -> Any {
+  let view = profile_words()
+  if view == null or len(view["lib"]) == 0 { return "I have no verified vocabulary to search yet." }
+  let total = len(view["lib"])
+  let awake = 0
+  for bit in view["active"] { if bit { let awake = awake+1 } }
+  return "My search can use " ++ str(view["host"]) ++ " saved words from Mind and "
+    ++ str(total-view["host"]) ++ " additional words from Softwell. For lists, "
+    ++ str(awake) ++ " start active and " ++ str(total-awake) ++ " are dormant. I check a proposed use against examples."
+}
+
+skill transfer_fit(data,frame) -> Any {
+  let rows = transfer_examples(data)[frame[0]]
+  if rows == null { return null }
+  let view = profile_words()
+  if view == null { return null }
+  return transfer_bind(rows,view["lib"],view["active"],prelude())
+}

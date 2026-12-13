@@ -1,4 +1,5 @@
 import "demoframe.pi"
+import "transferquery.pi"
 import "chatprofile.pi"
 import "json.pi"
 import "cycles.pi"
@@ -296,18 +297,24 @@ skill discovery_ingest(st) -> Any {
   let taskdom = st["taskdom"]
   let seen = {}
   let imported = 0
-  for pattern in sort(keys(state["library"])) {
+  let transfers = transfer_programs(data,st["lib"],st["pre"])
+  for pattern in sort(keys(state["library"])) ++ sort(keys(transfers)) {
     if imported >= 32 { break }
     let entry = state["library"][pattern]
-    let tree = entry["mind"]
-    if tree == null or not discovery_tree_ok(tree,0) { continue }
-    if discovery_named(entry) {
-      if operations[pattern] == null { continue }
+    let tree = transfers[pattern]
+    if tree != null {
+      if entry != null { continue }
     } else {
-      let examples = discovery_rows(data,pattern)
-      if len(examples) < 5 or len(examples) > 128 { continue }
-      if not discovery_supported(entry,examples,state,data,st["pre"]) { continue }
-      if not verify(tree,examples,[],st["pre"]) { continue }
+      let tree = entry["mind"]
+      if tree == null or not discovery_tree_ok(tree,0) { continue }
+      if discovery_named(entry) {
+        if operations[pattern] == null { continue }
+      } else {
+        let examples = discovery_rows(data,pattern)
+        if len(examples) < 5 or len(examples) > 128 { continue }
+        if not discovery_supported(entry,examples,state,data,st["pre"]) { continue }
+        if not verify(tree,examples,[],st["pre"]) { continue }
+      }
     }
     # Aliases of the same program do not manufacture two independent uses.
     let identity = ser(tree)

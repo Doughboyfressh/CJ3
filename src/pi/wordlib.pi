@@ -141,7 +141,8 @@ skill wordlib_load() -> Any {
     for line in split(rtext, "\n") {
       if trim(line) != "" {
         let m = json_parse(line)
-        if m == null or len(m) != 9 { return 0 - 1 }
+        if typeof(m) != "list" or len(m) != 9 or typeof(m[3]) != "list" or len(m[3]) == 0 { return 0 - 1 }
+        for d in m[3] { if not contains(mind_domains(),d) { return 0 - 1 } }
         let reg = append(reg, m)
       }
     }
@@ -153,14 +154,33 @@ skill wordlib_load() -> Any {
     if c == null { let c = 0 }
     let counts = put(counts, home, c + 1)
   }
+  let lines = {}
   let libs = {}
   for home in keys(counts) {
     let bytes = fs_read(wordlib_file(home))
     if bytes == null { return 0 - 1 }
-    let words = load_lib(swmem_bytes_text(bytes))
-    if len(words) != counts[home] { return 0 - 1 }
-    let libs = put(libs, home, words)
+    let rows = []
+    for line in split(swmem_bytes_text(bytes),"\n") {
+      if trim(line) != "" { let rows = append(rows,trim(line)) }
+    }
+    if len(rows) != counts[home] { return 0 - 1 }
+    let lines = put(lines,home,rows)
+    let libs = put(libs,home,[])
   }
+  # A call indexes the whole registry. Reading one domain at a time
+  # can silently drop a second argument when the callee lives elsewhere.
+  # Keep unlinked definitions for parsing only, so their arities survive.
+  let prefix = []
+  for m in reg {
+    let home = m[3][0]
+    let line = lines[home][len(libs[home])]
+    if m[4] != pkg_sha256_hex(line) or m[0] != word_id_of(line) { return 0 - 1 }
+    let word = word_decode_line(line,prefix)
+    if word == null { return 0 - 1 }
+    let prefix = append(prefix,word)
+    let libs = put(libs,home,append(libs[home],word))
+  }
+  if contains(memory_word_mask(prefix),false) { return 0 - 1 }
   return [reg, libs]
 }
 
@@ -285,15 +305,15 @@ skill word_publish(text, manifest) -> Any {
   } else {
     if ver != 1 { return 0 - 1 }
   }
-  let words = load_lib(text)
-  if len(words) != 1 { return 0 - 1 }
-  let built = wordlib_lib(cur)
-  let lib = built[0]
-  for k in word_refs(words[0][0]) {
+  let lib = wordlib_lib(cur)[0]
+  let word = word_decode_line(text,lib)
+  if word == null or not memory_word_mask(append(lib,word))[len(lib)] { return 0 - 1 }
+  if word_text(word) != text { return 0 - 1 }
+  for k in word_refs(word[0]) {
     if k < 0 or k >= len(reg) { return 0 - 1 }
     if reg[k][8] != 1 { return 0 - 1 }
   }
-  let want = word_deps(words[0][0], lib, reg)
+  let want = word_deps(word[0], lib, reg)
   if len(want) != len(deps) { return 0 - 1 }
   for d in want {
     let hit = 0

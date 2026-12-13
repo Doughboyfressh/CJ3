@@ -41,7 +41,7 @@ skill task_question(words,at,visits,terrain) -> Any {
   }
   let text = join(tokens," ")
   let frame = demo_frame(if terrain { text } else { walk_energy_query(text) })
-  if frame == null or len(frame[1]) != 2 { return null }
+  if frame == null { return null }
   return [frame,known]
 }
 
@@ -64,12 +64,36 @@ skill task_compile(book,clauses) -> Any {
       let shape = task_question(query,null,null,terrain_active(book["scene"]))
       if shape == null { return null }
       for n in shape[0][1] { if n > 1000000 { return null } }
-      let terrain = terrain_active(book["scene"]) and shape[0][0] == "walk from @a to @b"
-      if not terrain {
+      let walking = shape[0][0] == "walk from @a to @b"
+      let terrain = terrain_active(book["scene"]) and walking
+      # Only a body-owned rule refers to physical stations. Preserve a
+      # user's independent calculation with the same phrase and check
+      # literal endpoints before even an earlier search can take place.
+      let physical = walking and (terrain or walk_energy_owned(read_file(chat_data("demonstrations.txt"))))
+      if physical {
+        for i in [2,4] {
+          if not contains(["@station","@visits"],query[i]) and body_number(query[i]) == null {
+            return {"error":"Choose two stations from 1 to 12 for the walk."}
+          }
+        }
+      }
+      let transfer = null
+      if len(shape[0][1]) == 3 {
+        # Keep formula teaching in charge of the same question in chat.
+        # A route may use a new composition only on an unclaimed frame.
+        let data = read_file(chat_data("demonstrations.txt"))
+        if data != null {
+          let rows = []
+          for line in split(data,"\n") { let rows = append(rows,split(line,"|")) }
+          let direct = demo_candidates(rows,shape[0])
+          if direct != null and len(direct) == 0 { let transfer = transfer_fit(data,shape[0]) }
+        }
+        if transfer == null { return {"error":"I need a verified program for " ++ join(query," ") ++ "."} }
+      } else if not terrain {
         if lib == null { let lib = task_library() }
         if lib[shape[0][0]] == null { return {"error":"I need a verified program for " ++ join(query," ") ++ "."} }
       }
-      let step = {"kind":"route","load":load,"price":price,"query":query,"terrain":terrain}
+      let step = {"kind":"route","load":load,"price":price,"query":query,"terrain":terrain,"physical":physical,"transfer":transfer}
     } else {
       let step = task_phrase(book,text)
       if step == null { return {"error":"I need one unambiguous learned action for '" ++ text ++ "'."} }
@@ -86,6 +110,8 @@ skill task_route_count(step,lib,at,visits,scene,pending) -> Any {
   if question == null { return 0 }
   if not question[1] { return null }
   let xs = question[0][1]
+  # A resolved @visits can still be zero before the first trip.
+  if step["physical"] and (not object_index(xs[0]) or not object_index(xs[1]) or xs[0] == xs[1]) { return 0 }
   let y = null
   if step["terrain"] {
     let forecast = terrain_forecast(terrain_model(scene),scene["world"]["terrain"],xs[0],xs[1])
@@ -101,7 +127,8 @@ skill task_route_count(step,lib,at,visits,scene,pending) -> Any {
       return null
     }
     let y = forecast["energy"]
-  } else { let y = task_value(lib,question[0]) }
+  } else if step["transfer"] != null { let y = transfer_value(step["transfer"],xs) }
+  else { let y = task_value(lib,question[0]) }
   return if object_index(y) { y } else { 0 }
 }
 
@@ -247,6 +274,7 @@ skill task_execute(st,original,book,plan) -> Any {
         let scene = route_open(scene,count,step["load"],step["price"])
         if scene == null { return task_error(st,"I could not start that route.") }
         let unit = if count == 1 { " job." } else { " jobs." }
+        if step["transfer"] != null { let reasons = append(reasons,step["transfer"]["why"]) }
         let source = if step["terrain"] { "The measured step costs" } else { "The verified program" }
         let reasons = append(reasons,source ++ " for '" ++ demo_fill(question[0],question[1]) ++ "' gave " ++ str(count) ++ unit)
       } else {

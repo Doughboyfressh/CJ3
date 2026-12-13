@@ -1,0 +1,173 @@
+# A word's numeric address belongs to its own library. Translate references
+# before comparing the structure and signature. Existing local addresses
+# are immutable, including duplicates used by older episodes.
+skill word_remap_tree(t,indices) -> Any {
+  if t[0] == "p" or t[0] == "v" or t[0] == "q" { return t }
+  let name = t[1]
+  if t[0] == "w" {
+    if name < 0 or name >= len(indices) { return null }
+    let name = indices[name]
+    if typeof(name) != "int" or name < 0 { return null }
+  }
+  let args = []
+  for arg in t[2] {
+    let a = word_remap_tree(arg,indices)
+    if a == null { return null }
+    let args = append(args,a)
+  }
+  return [t[0],name,args]
+}
+
+# The caller has checked the source library. A projection can omit a
+# dependency by leaving its slot null. Never substitute another word.
+skill word_remap(word,indices) -> Any {
+  let tree = word_remap_tree(word[0],indices)
+  if tree == null { return null }
+  return [tree,word[1],word[2]]
+}
+
+# Each result gives the prefix token count, a bound on expanded size,
+# the ambient input type, and the two parameter multiplicities. Count
+# every substitution, including repeated arguments of nested words.
+# Only backward calls are legal, so no expansion is needed to check this.
+skill word_merge_size(t,want,params,callback,ops,lib,prior,depth) -> Any {
+  if depth > 32 or typeof(t) != "list" or len(t) < 2 { return null }
+  let tag = t[0]
+  let key = t[1]
+  if tag == "p" {
+    if len(t) != 2 or typeof(key) != "int" or key < 0 or key >= len(params) or params[key] != want { return null }
+    return if key == 0 { [1,1,"",1,0] } else { [1,1,"",0,1] }
+  }
+  # Inside a function literal, e is the element and a fold's p0 is
+  # its local accumulator. A function parameter was checked above.
+  if function_slot(want) {
+    let callback = want
+    let params = if want == "F2" { ["I"] } else { [] }
+    let want = if want == "P" { "C" } else { "I" }
+  }
+  if tag == "v" {
+    if len(t) != 2 or typeof(key) != "text" or {"x":"L","g":"G","n":"I","e":"I"}[key] != want { return null }
+    if key == "e" {
+      if callback == "" { return null }
+      return [1,1,"",0,0]
+    }
+    if callback != "" { return null }
+    return [1,1,want,0,0]
+  }
+  if tag == "q" {
+    if len(t) != 2 { return null }
+    if want == "table" {
+      if typeof(key) != "list" or len(key) > 1024 { return null }
+      for row in key {
+        if typeof(row) != "list" or len(row) != 2 or typeof(row[0]) != "int" or typeof(row[1]) != "int" { return null }
+      }
+    } else if (want != "I" and want != "literal") or typeof(key) != "int" { return null }
+    return [1,1,"",0,0]
+  }
+  if len(t) != 3 or typeof(t[2]) != "list" { return null }
+  let args = []
+  let ambient = ""
+  let expanded = 1
+  if tag == "w" {
+    if typeof(key) != "int" or key < 0 or key >= len(prior) or lib[key][2] != want { return null }
+    let args = wtypes(lib[key])
+    let expanded = expanded+prior[key][1]
+    let ambient = prior[key][2]
+    if callback != "" and ambient != "" { return null }
+  } else if tag == "op" {
+    if typeof(key) != "text" or ops[key] == null or ops[key][2] != want { return null }
+    let args = ops[key][1]
+    if key == "rec2" { let ambient = "I" }
+  } else { return null }
+  if len(args) != len(t[2]) { return null }
+  let direct = 1
+  let uses0 = 0
+  let uses1 = 0
+  for i in range(0,len(args)) {
+    let sub = word_merge_size(t[2][i],args[i],params,callback,ops,lib,prior,depth+1)
+    if sub == null { return null }
+    let direct = direct + sub[0]
+    let copies = if tag == "w" { prior[key][3+i] } else { 1 }
+    let expanded = expanded + max(1,copies)*sub[1]
+    let uses0 = uses0 + copies*sub[3]
+    let uses1 = uses1 + copies*sub[4]
+    if direct > 254 or expanded > 4096 { return null }
+    if sub[2] != "" {
+      if ambient != "" and sub[2] != ambient { return null }
+      let ambient = sub[2]
+    }
+  }
+  return [direct,expanded,ambient,uses0,uses1]
+}
+
+skill word_merge_library(lib) -> Any {
+  if typeof(lib) != "list" or len(lib) > 128 { return false }
+  if len(lib) == 0 { return true }
+  let ops = {}
+  # These three primitives carry literal colours or change tables.
+  for op in optable() ++ [["rc",["I","literal","literal"],"I"],["cm",["I","table"],"I"],["lrule",["G","table"],"G"]] {
+    let ops = put(ops,op[0],op)
+  }
+  let prior = []
+  let bytes = len(lib)-1
+  for word in lib {
+    if typeof(word) != "list" or len(word) != 3 or typeof(word[1]) != "text" or len(word[1]) > 5 { return false }
+    if not contains(["I","L","G","C"],word[2]) { return false }
+    let params = wtypes(word)
+    if len(params) < 1 or len(params) > 2 or join(params,",") != word[1] { return false }
+    for kind in params { if not contains(["I","L","G","C","F","P","F2"],kind) { return false } }
+    let size = word_merge_size(word[0],word[2],params,"",ops,lib,prior,0)
+    if size == null { return false }
+    let bytes = bytes+len(save_lib([word]))
+    if bytes > 65536 { return false }
+    let prior = append(prior,size)
+  }
+  return true
+}
+
+skill word_merge_valid(lib,active) -> Any {
+  let domains = mind_domains()
+  if typeof(active) != "map" or len(keys(active)) != len(domains) or not word_merge_library(lib) { return false }
+  for d in domains {
+    let bits = active[d]
+    if typeof(bits) != "list" or len(bits) != len(lib) { return false }
+    for bit in bits {
+      if typeof(bit) != "bool" and (typeof(bit) != "int" or not contains([0,1],bit)) { return false }
+    }
+  }
+  return true
+}
+
+# Deduplicate the local index *for comparison only*. A peer can depend
+# on a different occurrence of a word, or use another numbering entirely.
+# Importing a definition grants no evidence that it should be awake.
+skill word_merge(local,active,peer,peer_active) -> Any {
+  if not word_merge_valid(local,active) or not word_merge_valid(peer,peer_active) { return null }
+  let lib = local
+  let known = {}
+  let indices = []
+  for side in [0,1] {
+    let indices = []
+    let source = if side == 0 { local } else { peer }
+    for i in range(0,len(source)) {
+      let word = word_remap(source[i],indices)
+      if word == null { return null }
+      let key = json_text(word)
+      let idx = known[key]
+      if idx == null {
+        let idx = i
+        if side == 1 {
+          let idx = len(lib)
+          let lib = append(lib,word)
+        }
+        let known = put(known,key,idx)
+      }
+      let indices = append(indices,idx)
+    }
+  }
+  if not word_merge_library(lib) { return null }
+  let asleep = []
+  for i in range(len(local),len(lib)) { let asleep = append(asleep,false) }
+  for d in mind_domains() { let active = put(active,d,active[d] ++ asleep) }
+  return {"lib":lib,"active":active,"indices":indices}
+}

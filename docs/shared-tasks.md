@@ -252,6 +252,41 @@ Use `What did you learn?` to review the simulation alongside earlier reports.
   correction to a rule changes future instructions without rewriting past
   actions. Use `Checkpoint Pi` and `Rollback Pi` for the full profile.
 
+## Reuse a saved skill
+
+Ask `What skills can you reuse?` in the launcher. Mind and Softwell
+can assign different numbers to the same word. Pi checks the source of
+each vocabulary, translates references to earlier words, and preserves
+the meaning of every existing call. Reopening a completed run makes
+new candidates available before practice. An interrupted run keeps its
+original schedule until it reaches a completed boundary.
+
+A word can be available without being active. During list practice Pi
+offers compatible dormant words in the same bounded search as the
+active words. A solution must pass both evaluators on training and
+separate validation inputs. Only the words the solution uses, including
+dependencies, can wake through that solution. A corrected demonstration
+can withdraw support for a word before the next day of practice.
+
+The [delivery test](../tools/test_word_transfer.py) starts with an
+increment operation and a guarded arithmetic operation in a disposable
+profile. It gives Pi 28 examples of the form
+`Example: batch 4 with 2 plus 0 => 6`. For the new question
+`Batch 4 with 2 plus 5?` it obtains **5**. Starting at station 4,
+`Body plan route 6 2 for batch @station with 2 plus 5 | entrega`
+uses that same answer after `Teach language entrega => continue`.
+With `Body act`, the first job and the translated continuation deliver
+12 units in total. A conflicting example stops the action.
+
+This path uses eight to 128 distinct input triples, with the last quarter
+(at least two) reserved for validation. It checks all eligible direct
+list-to-number words and pairs with a list transformation first. It
+declines if more than 256 candidate chains would need checking. Competing
+chains must agree on the requested count. Only a unique chain can become
+a shared episode. Pi considers up to 32 patterns. Each
+reader rebuilds its own word references from the same journal. No model
+file or external service participates in this calculation.
+
 ## What is shared
 
 If equally supported translations imply different targets or delivery

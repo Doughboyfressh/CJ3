@@ -7,7 +7,8 @@ Each example assumes a fresh profile.
 
 ## Let Pi choose the walks
 
-Start at station 4, give Pi six visits and inspect what happened.
+The first two examples use the default world. Start at station 4, give Pi
+six visits and inspect what happened.
 
 ```text
 Body episode 4 0 1
@@ -111,6 +112,58 @@ pairs accept either order. Explicit model interventions such as
 program is conditional on these observations. A different simulation
 could have different costs.
 
+## Find Nova on a ridge
+
+Name the crate at station 4 and give Pi up to four trips to measure walking
+costs with a pack of 1.
+
+```text
+Body episode 4 0 1
+Body terrain ridge 1
+Body call nova
+Body study 4
+Why?
+Body study trace
+Where are you?
+```
+
+Pi stops after three trips. It measures **3** units downhill from 4 to 3
+and **5** uphill on the return. It predicts **13** for 4 → 7, then
+measures 13 crossing the summit at station 6.
+
+Close and reopen Pi in the same checkout. Move to station 12 so the
+simulator can exchange the crates at 4 and 3 out of sight.
+
+```text
+Body visit 12
+Body swap 4 3
+Where is nova?
+Can you find nova?
+Why?
+What do you remember?
+How much energy would it take to walk from station 5 to station 11?
+Why?
+```
+
+Pi remembers touching Nova at **4**. When asked to search, it feels mark 11
+there and remembers touching that crate at 3. Pi checks **3** and recognizes
+Nova by mark 6. It has now used six of the episode's twelve visits.
+
+Pi predicts **20** units for 5 → 11 without moving. The route has one uphill
+step and five downhill steps. Ask `walk from 11 to 5?` for the reverse
+trip. Five uphill steps and one downhill step cost **28**. Pi knows
+the [map](embodiment.md#change-the-ground-and-the-load) and learns the rates from
+simulated steps. These rates stay with this episode across restarts. A new
+terrain or pack needs fresh readings. The [survey](../src/pi/terrainstudy.pi)
+leaves the default world's walking examples unchanged.
+
+A direct request such as `Please find Nova` can move Pi. A taught search
+verb paired with a known name also works in a request, as does a single
+taught alias for that search. Ask `Where is Nova?` for recall alone.
+Use `Body plan` to preview a longer instruction and `Body act` to carry
+it out. A plan can defer a delivery count until an earlier walk supplies
+the missing measurement. Execution checks the cost before starting the jobs.
+
 ## One instruction, two possible outcomes
 
 The bundled packing instrument lets Pi discover a rule for the question
@@ -186,9 +239,10 @@ Use `What did you learn?` to review the simulation alongside earlier reports.
 - `Body act` accepts one to eight clauses separated by `|`. A route clause
   has the form `route LOAD PRICE for QUESTION`. LOAD is a request of 2 to 6
   units. PRICE is the cost of a strength test, from 0 to 99.
-- QUESTION must match an already verified two-input program. Use
-  `@station` for current contact and `@visits` for the number of visits so
-  far in the episode. The result must be 1 to 12 jobs. The route performs
+- QUESTION requires a verified two-input program or, for `walk from A to B`
+  on configured terrain, measured rates for every surface on the route.
+  Use `@station` for current contact and `@visits` for the number of visits
+  so far in the episode. The result must be 1 to 12 jobs. The route performs
   its first job immediately. Later clauses can advance the route.
 - A rejected instruction discards the staged actions. A completed search
   that runs out of visits is a different outcome. Pi retains those real

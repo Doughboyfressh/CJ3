@@ -42,7 +42,8 @@ skill route_restore(fields,walks,objects) -> Any {
   let i = 0
   while i < n and fields[i] != "route" { let i = i+1 }
   if i == n { return episode_restore(fields) }
-  if i < 15 or i > 79 or n > i+2+4*(48+12)+64 or fields[i-1] != "/" { return null }
+  if i < 15 or i > 82 or n > i+2+4*(48+12)+64 { return null }
+  if fields[i-1] != "/" and (fields[i-4] != "/" or fields[i-3] != "terrain") { return null }
   let scene = episode_restore(slice(fields,0,i))
   if scene == null { return null }
   let i = i+1
@@ -60,7 +61,9 @@ skill route_restore(fields,walks,objects) -> Any {
     } else {
       let b = route_number(fields[i+2])
       let done = route_number(fields[i+3])
-      if kind == "visit" or kind == "study" or (objects and kind == "hunt") {
+      if kind == "survey" {
+        let scene = station_travel(scene,[kind,a,b,done],walks)
+      } else if kind == "visit" or kind == "study" or (objects and kind == "hunt") {
         if done == null or (done != 0 and known >= 0 and done != known+1) { return null }
         if done != 0 { let known = done }
         let scene = station_travel(scene,[kind,a,b,done],walks)

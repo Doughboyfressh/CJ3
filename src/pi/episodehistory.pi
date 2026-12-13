@@ -49,13 +49,16 @@ skill episode_line(scene) -> Any {
   let fields = ["episode",str(e["at"]),str(e["kind"]),str(e["delta"])]
   for x in e["model"] { let fields = append(fields,str(x)) }
   let fields = fields ++ [str(e["request"]),str(e["revised"])]
-  return join(fields ++ e["prefix"] ++ ["/"] ++ e["tail"]," ")
+  let fields = fields ++ e["prefix"] ++ ["/"]
+  let w = scene["world"]
+  if w["terrain"] != null { let fields = fields ++ ["terrain",w["terrain"],str(w["pack"])] }
+  return join(fields ++ e["tail"]," ")
 }
 
 # The record is a bounded line of commands, not a serialized world or
 # free-form executable. Kind 3 resumes an ordinary action prefix.
 skill episode_restore(fields) -> Any {
-  if len(fields) < 15 or len(fields) > 79 { return null }
+  if len(fields) < 15 or len(fields) > 82 { return null }
   let nums = []
   for i in range(2,14) {
     let text = fields[i]
@@ -74,6 +77,13 @@ skill episode_restore(fields) -> Any {
   if sep == len(fields) { return null }
   let prefix = slice(fields,14,sep)
   let tail = slice(fields,sep+1,len(fields))
+  let terrain = null
+  if len(tail) >= 3 and tail[0] == "terrain" {
+    if not contains(["0","1","2","3"],tail[2]) { return null }
+    let terrain = [tail[1],int(tail[2])]
+    let tail = slice(tail,3,len(tail))
+  }
+  if len(prefix)+len(tail) > 64 { return null }
   let world = null
   if kind == 3 {
     if delta != 0 { return null }
@@ -93,6 +103,13 @@ skill episode_restore(fields) -> Any {
   # Replay the same publication order as the original decision. Map
   # insertion order participates in Pi's value and checkpoint equality.
   if run[1]["observed"] != null { let run = [run[0],put(run[1],"revised",revised)] }
+  # The load and terrain were selected after the initial experiment.
+  # Do not reinterpret a single earlier frame with these settings.
+  if terrain != null {
+    let configured = body_terrain(run[0]["scene"],terrain[0],terrain[1])
+    if configured == null { return null }
+    let run = [put(run[0],"scene",configured),run[1]]
+  }
   let contacts = [run[1]["tick"]]
   if request != 0 { let run = episode_ship(run,request) }
   if run == null { return null }

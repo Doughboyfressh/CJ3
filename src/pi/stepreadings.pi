@@ -1,0 +1,45 @@
+import "objecthistory.pi"
+
+# A visit ends after handling the crate. Trace the observed path backwards
+# to collect just the walking steps. Rest and handling may change energy
+# without a change of position. The sensor names the surface actually crossed.
+skill walk_steps(scene,entry) -> Any {
+  if typeof(scene) != "map" or typeof(scene["world"]) != "map" or typeof(scene["frames"]) != "list"
+      or typeof(entry) != "map" or typeof(entry["visit"]) != "map" { return null }
+  let terrain = scene["world"]["terrain"]
+  let pack = scene["world"]["pack"]
+  let frames = scene["frames"]
+  let path = entry["path"]
+  let visit = entry["visit"]
+  let tick = visit["tick"]
+  if typeof(path) != "list" or len(path) < 2 or len(path) > 12 or
+      typeof(tick) != "int" or tick < 1 or tick >= len(frames) { return null }
+  for station in path { if not object_index(station) { return null } }
+  let i = len(path)-1
+  if not station_path_ok(path) or path[0] != visit["from"] or path[i] != visit["to"] { return null }
+  let rows = []
+  while i > 0 and tick > 0 {
+    let before = frames[tick-1]["sense"]
+    let after = frames[tick]["sense"]
+    if before["tick"] != tick-1 or after["tick"] != tick or after["x"] != path[i]-1 { return null }
+    if after["event"] == "walked" {
+      let surface = after["surface"]
+      if before["x"] != path[i-1]-1 or after["terrain"] != terrain or after["pack"] != pack or
+          (terrain != null and (surface == null or surface != body_surface(terrain,path[i-1],path[i]))) { return null }
+      if typeof(before["energy"]) != "int" or typeof(after["energy"]) != "int" or
+          before["energy"] > 100 or after["energy"] < 0 or before["energy"] <= after["energy"] { return null }
+      let rows = append(rows,[path[i-1],path[i],surface,before["energy"]-after["energy"]])
+      let i = i-1
+    } else if before["x"] != after["x"] { return null }
+    let tick = tick-1
+  }
+  return if i == 0 { reverse(rows) } else { null }
+}
+
+skill walk_energy_reading(scene,entry) -> Any {
+  let steps = walk_steps(scene,entry)
+  if steps == null { return null }
+  let spent = 0
+  for step in steps { spent += step[3] }
+  return spent
+}

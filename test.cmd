@@ -142,6 +142,19 @@ if errorlevel 1 (set fail=1) else (
   if errorlevel 1 set fail=1
   python tools\test_walk_study.py out\checkpoint-chat.exe
   if errorlevel 1 set fail=1
+  python tools\test_grounded_chat.py out\checkpoint-chat.exe
+  if errorlevel 1 set fail=1
+  python tools\test_terrain_chat.py out\checkpoint-chat.exe
+  if errorlevel 1 set fail=1
+  python tools\test_terrain_replay.py out\checkpoint-chat.exe
+  if errorlevel 1 set fail=1
+  python tools\test_terrain_study.py out\checkpoint-chat.exe
+  if errorlevel 1 set fail=1
+  out\t_g2.exe examples\native\self.pi out\profile-self.exe >nul
+  if errorlevel 1 (set fail=1) else (
+    python tools\test_situated.py out\checkpoint-chat.exe out\profile-self.exe
+    if errorlevel 1 set fail=1
+  )
   python tools\test_study_transfer.py out\checkpoint-chat.exe
   if errorlevel 1 set fail=1
   out\t_g2.exe examples\native\discoverynight.pi out\discoverynight.exe >nul

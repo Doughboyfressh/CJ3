@@ -114,6 +114,22 @@ class StudyNight(ManagedChat):
         self.assertEqual(json.loads(self.inspect(TRACE)[0]), proof)
         self.assertIn("Body curiosity on", self.inspect("Body curiosity status")[0])
 
+    def test_sleep_checks_an_episode_pack_without_teaching_flat_walking(self):
+        self.chat("Body episode 1 0 1", "Body terrain plain 3", "Body curiosity on")
+        self.night("Sleep")
+        proof, stops = map(json.loads, self.inspect(TRACE, STATIONS))
+        self.assertEqual(proof["verified"], 1)
+        first, check = proof["trials"]
+        self.assertEqual((first["from"], first["to"], first["spent"]), (1, 2, 5))
+        self.assertEqual(first["forecasts"], [])
+        self.assertEqual(check["from"], 2)
+        distance = abs(check["to"] - check["from"])
+        self.assertGreaterEqual(distance, 2)
+        self.assertEqual((check["forecasts"], check["spent"]), ([5 * distance], 5 * distance))
+        self.assertEqual([v["to"] for v in stops["visits"]], [2, check["to"]])
+        self.assertEqual(self.observations(), [])
+        self.assertNotIn(NAME, self.episodes())
+
     def test_both_switches_must_allow_automatic_visits(self):
         self.chat("Body episode 4 0 1")
         for controls, status in [((), "Body curiosity off"),

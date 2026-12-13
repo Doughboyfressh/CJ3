@@ -7,6 +7,34 @@ what it learned in another task or language. Try [teaching words through movemen
 The [shared task walkthrough](shared-tasks.md) connects these actions to
 ordinary numeric learning, verified programs and delivery planning.
 
+## Change the ground and the load
+
+The simulated world has twelve stations in a line. After `Body episode 4 0 1`,
+choose `Body terrain ridge 1` before the first visit or delivery. The last
+number sets the pack weight from 0 to 3. It stays fixed for that episode.
+Earlier lift measurements keep their original conditions.
+
+| Map | What changes along the path |
+| --- | --- |
+| `plain` | All steps are level. |
+| `ridge` | Station 6 is the summit. Walking toward it costs more than walking away. |
+| `rough` | The five edges between stations 4 and 9 take more effort in both directions. |
+
+The [simulator](../src/pi/bodyworld.pi) changes energy, fatigue and heat as
+Pi walks. A heavier pack can make Pi stop to rest. Pi knows the map and reads
+its sensors. It learns how much a step costs by comparing energy immediately
+before and after movement. Rest and handling a crate are separate events.
+These are simplified simulation units.
+
+Try the [Nova example](shared-tasks.md#find-nova-on-a-ridge). Each completed
+visit supplies evidence, including visits during a search. `Body study 4`
+lets Pi pick up to four trips within the episode's twelve-visit limit. It
+seeks missing measurements and tests a forecast on a new route. In
+`Body study trace`, an empty forecast means the cost was unknown before
+that trip. Replay checks each choice and prediction against the readings
+available at the time. `Body terrain trace` shows the measurements by
+surface. A fresh episode returns to the default world.
+
 ## Try a lift
 
 Start `./pi` on Linux or `.\pi.cmd` on Windows. In a fresh profile, try

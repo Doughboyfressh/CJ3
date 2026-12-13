@@ -1,4 +1,4 @@
-import "bodymemory.pi"
+import "situated.pi"
 import "trustchat.pi"
 
 skill object_help() -> Any {
@@ -7,18 +7,6 @@ skill object_help() -> Any {
 
 skill object_usage(st) -> Any {
   return [object_help(),st,false]
-}
-
-skill object_recall(o,noun) -> Any {
-  let id = o["names"][noun]
-  if id == null { return "I have no crate named " ++ noun ++ "." }
-  let at = object_where(object_view(o),id)
-  let name = noun ++ " (mark " ++ str(id) ++ ")"
-  if at != 0 { return "I last touched " ++ name ++ " at station " ++ str(at) ++ "." }
-  let hint = o["hints"][id-1]
-  let text = "I don't know where " ++ name ++ " is now."
-  if hint != 0 { return text ++ " One clue suggests I check station " ++ str(hint) ++ "." }
-  return text
 }
 
 skill object_report(st,book,trace,text,why) -> Any {

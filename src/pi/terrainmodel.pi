@@ -1,0 +1,162 @@
+import "stepreadings.pi"
+
+# A material gets a usable rate only when all its readings agree. Keep
+# contradictory readings visible in the counts without picking a winner.
+skill terrain_fit(rows) -> Any {
+  if typeof(rows) != "list" or len(rows) > 12*11 { return null }
+  let counts = {}
+  let first = {}
+  let conflicts = []
+  for row in rows {
+    if typeof(row) != "list" or len(row) != 4 or not object_index(row[0]) or
+        not object_index(row[1]) or abs(row[0]-row[1]) != 1 { return null }
+    let surface = row[2]
+    let cost = row[3]
+    if not contains(["level","uphill","downhill","rough"],surface) or
+        typeof(cost) != "int" or cost < 1 or cost > 100 { return null }
+    let counts = put(counts,surface,get(counts,surface,0)+1)
+    if first[surface] == null { let first = put(first,surface,cost) }
+    else if first[surface] != cost and not contains(conflicts,surface) {
+      let conflicts = append(conflicts,surface)
+    }
+  }
+  let costs = {}
+  for key in keys(first) {
+    if not contains(conflicts,key) { let costs = put(costs,key,first[key]) }
+  }
+  return {"costs":costs,"counts":counts,"conflicts":conflicts}
+}
+
+# The public terrain and pack are fixed for one episode. Derive the
+# evidence anew from replayed visits so another load never inherits rates.
+skill terrain_model(scene) -> Any {
+  let audit = terrain_audit(scene)
+  return if audit == null { null } else { audit["model"] }
+}
+
+skill terrain_covered(model,terrain) -> Any {
+  if len(model["conflicts"]) != 0 { return false }
+  for a in range(1,12) {
+    for label in [body_surface(terrain,a,a+1),body_surface(terrain,a+1,a)] {
+      if model["costs"][label] == null { return false }
+    }
+  }
+  return true
+}
+
+# Walk to the nearest unknown surface. At the summit or an endpoint,
+# a short repositioning trip may be necessary to observe the reverse.
+# Once the map is covered, prefer a new route combining different rates.
+skill terrain_choice(terrain,at,audit) -> Any {
+  let model = audit["model"]
+  if audit["verified"] or len(model["conflicts"]) > 0 { return null }
+  let covered = terrain_covered(model,terrain)
+  let fallback = null
+  for distance in range(1,12) {
+    for target in [at-distance,at+distance] {
+      if not object_index(target) { continue }
+      let f = terrain_forecast(model,terrain,at,target)
+      if f == null { return null }
+      let value = f["energy"]
+      if not covered {
+        if value == null { return [target,0] }
+        if fallback == null { let fallback = [target,value] }
+      } else if distance >= 2 and not contains(audit["pairs"],[at,target]) {
+        for label in f["materials"] {
+          if label != f["materials"][0] { return [target,value] }
+        }
+        if fallback == null { let fallback = [target,value] }
+      }
+    }
+  }
+  return fallback
+}
+
+# The journal carries each survey's actual pre-walk forecast. Reproduce
+# it from the strict prefix before admitting the current step readings.
+skill terrain_audit(scene) -> Any {
+  if typeof(scene) != "map" or typeof(scene["world"]) != "map" { return null }
+  let terrain = scene["world"]["terrain"]
+  let pack = scene["world"]["pack"]
+  if typeof(pack) != "int" or pack < 0 or pack > 3 or body_surface(terrain,1,2) == null { return null }
+  let log = object_log(scene)
+  if typeof(log) != "list" or len(log) > 12 { return null }
+  let rows = []
+  let pairs = []
+  let trials = []
+  let verified = false
+  for entry in log {
+    let steps = walk_steps(scene,entry)
+    if steps == null { return null }
+    let a = entry["visit"]["from"]
+    let b = entry["visit"]["to"]
+    if entry["input"][0] == "survey" {
+      let before = terrain_fit(rows)
+      let prefix = {"model":before,"pairs":pairs,"verified":verified}
+      if terrain_choice(terrain,a,prefix) != [b,entry["input"][3]] { return null }
+      let forecast = terrain_forecast(before,terrain,a,b)
+      if forecast == null { return null }
+      let cost = forecast["energy"]
+      if entry["input"][3] != (if cost == null { 0 } else { cost }) { return null }
+      let spent = 0
+      for step in steps { spent += step[3] }
+      let reason = "I needed a reading for " ++ join(forecast["missing"]," and ") ++ "."
+      if cost != null {
+        let reason = "I moved to reach an unmeasured surface."
+        if terrain_covered(before,terrain) and len(steps) >= 2 and not contains(pairs,[a,b]) {
+          let reason = "I tested measured step costs on a new route."
+          let verified = cost == spent
+        }
+      }
+      let trials = append(trials,{"from":a,"to":b,"forecasts":if cost == null { [] } else { [cost] },
+        "spent":spent,"reason":reason})
+    }
+    let pairs = append(pairs,[a,b])
+    let rows = rows ++ steps
+  }
+  let model = terrain_fit(rows)
+  if model == null { return null }
+  return {"model":model,"pairs":pairs,"observations":len(rows),"trials":trials,
+    "verified":verified and len(model["conflicts"]) == 0}
+}
+
+# Direction matters. The map supplies only labels. Every term in the sum
+# must come from an observed rate for that label, including repeated edges.
+skill terrain_forecast(model,terrain,start,finish) -> Any {
+  if typeof(model) != "map" or typeof(model["costs"]) != "map" or typeof(model["counts"]) != "map"
+      or typeof(model["conflicts"]) != "list" or not object_index(start) or
+      not object_index(finish) or start == finish { return null }
+  let direction = if start < finish { 1 } else { 0-1 }
+  let materials = []
+  let steps = []
+  let missing = []
+  let conflicts = []
+  let total = 0
+  let at = start
+  while at != finish {
+    let surface = body_surface(terrain,at,at+direction)
+    if surface == null { return null }
+    let cost = model["costs"][surface]
+    if contains(model["conflicts"],surface) {
+      if not contains(conflicts,surface) { let conflicts = append(conflicts,surface) }
+      let cost = null
+    } else if cost == null {
+      if not contains(missing,surface) { let missing = append(missing,surface) }
+    } else {
+      let n = model["counts"][surface]
+      if typeof(n) != "int" or n <= 0 or typeof(cost) != "int" or cost < 1 or cost > 100 { return null }
+      let total = total+cost
+    }
+    let materials = append(materials,surface)
+    let steps = append(steps,cost)
+    let at = at+direction
+  }
+  if len(missing) > 0 or len(conflicts) > 0 { let total = null }
+  return {"energy":total,"materials":materials,"steps":steps,"missing":missing,"conflicts":conflicts,
+    "counts":model["counts"],"costs":model["costs"]}
+}
+
+skill terrain_predict(model,terrain,start,finish) -> Any {
+  let report = terrain_forecast(model,terrain,start,finish)
+  return if report == null { null } else { report["energy"] }
+}

@@ -1,0 +1,161 @@
+import "bodymemory.pi"
+import "terrainmodel.pi"
+
+skill object_recall(o,noun) -> Any {
+  let id = o["names"][noun]
+  if id == null { return "I have no crate named " ++ noun ++ "." }
+  let at = object_where(object_view(o),id)
+  let name = noun ++ " (mark " ++ str(id) ++ ")"
+  if at != 0 { return "I last touched " ++ name ++ " at station " ++ str(at) ++ "." }
+  let hint = o["hints"][id-1]
+  let text = "I don't know where " ++ name ++ " is now."
+  if hint != 0 { return text ++ " One clue suggests I check station " ++ str(hint) ++ "." }
+  return text
+}
+
+skill terrain_active(scene) -> Any {
+  return scene != null and scene["world"]["terrain"] != null
+}
+
+skill terrain_description(scene,model) -> Any {
+  let world = scene["world"]
+  let parts = []
+  for surface in sort(keys(model["costs"])) {
+    let parts = append(parts,surface ++ " " ++ str(model["costs"][surface]))
+  }
+  let rates = if len(parts) == 0 { "No steps measured yet." }
+    else { "Measured energy per step is " ++ join(parts,", ") ++ "." }
+  return "Terrain " ++ world["terrain"] ++ ", pack " ++ str(world["pack"]) ++ ". " ++ rates
+}
+
+# Report a prediction only when replay reproduced the choice, the
+# pre-walk forecast and the subsequent measurement on an unused route.
+skill walking_summary(scene) -> Any {
+  if terrain_active(scene) {
+    let audit = terrain_audit(scene)
+    if audit == null { return "I could not verify my walking observations." }
+    let description = terrain_description(scene,audit["model"])
+    if not audit["verified"] { return description ++ " I still need to test a prediction on a new route." }
+    let trials = audit["trials"]
+    let t = trials[len(trials)-1]
+    return description ++ " From station " ++ str(t["from"]) ++ " to " ++ str(t["to"])
+      ++ ", I predicted " ++ str(t["forecasts"][0]) ++ " and measured " ++ str(t["spent"]) ++ " walking energy units."
+  }
+  let visits = object_log(scene)
+  if len(visits) == 0 { return "I have no completed station visits in this episode." }
+  let last = visits[len(visits)-1]
+  let cost = walk_energy_reading(scene,last)
+  if cost == null { return "I could not verify my last walk." }
+  return "On my last visit I measured " ++ str(cost) ++ " walking energy units from station "
+    ++ str(last["visit"]["from"]) ++ " to " ++ str(last["visit"]["to"]) ++ "."
+}
+
+# Keep the order of the two endpoints. The verified energy model decides
+# whether the route is symmetric. Only the amount is requested here.
+skill walking_stations(text) -> Any {
+  let parts = split(text," from ")
+  if len(parts) != 2 { return null }
+  let prompt = parts[0]
+  let route = parts[1]
+  if contains(["how much energy would walking","how much energy does walking",
+      "how much energy would a walk","how much energy does a walk"],prompt) {
+    let words = split(route)
+    if len(words) < 4 or not contains(["take","cost","use"],words[len(words)-1]) { return null }
+    let route = join(slice(words,0,len(words)-1)," ")
+  } else if not contains(["how much energy to walk","how much energy would it take to walk",
+      "how much energy does it take to walk","how much energy will it take to walk",
+      "how much energy would it cost to walk","how much energy does it cost to walk",
+      "how much energy would you use to walk","how much energy do you use to walk",
+      "how much energy would you need to walk","how much energy do you need to walk"],prompt) { return null }
+  let endpoints = split(route," to ")
+  if len(endpoints) != 2 { return null }
+  let stations = []
+  for endpoint in endpoints {
+    let words = split(endpoint)
+    if len(words) == 2 and words[0] == "station" { let words = [words[1]] }
+    if len(words) != 1 { return null }
+    let station = body_number(words[0])
+    if station == null { return null }
+    let stations = append(stations,station)
+  }
+  return stations
+}
+
+skill terrain_reason(scene,a,b) -> Any {
+  let w = scene["world"]
+  let forecast = terrain_forecast(terrain_model(scene),w["terrain"],a,b)
+  if forecast == null { return "Choose two different stations from 1 to 12." }
+  if len(forecast["conflicts"]) > 0 { return "The measurements disagree for " ++ join(forecast["conflicts"],", ") ++ "." }
+  if len(forecast["missing"]) > 0 {
+    return "I need a measured " ++ join(forecast["missing"]," and ") ++ " step with pack " ++ str(w["pack"]) ++ ". Try 'Body study 4'."
+  }
+  let terms = []
+  for surface in forecast["materials"] {
+    let terms = append(terms,surface ++ " " ++ str(forecast["costs"][surface]))
+  }
+  return "On " ++ w["terrain"] ++ " with pack " ++ str(w["pack"]) ++ ", I added measured step costs from "
+    ++ str(a) ++ " to " ++ str(b) ++ ". " ++ join(terms," + ") ++ " = " ++ str(forecast["energy"]) ++ "."
+}
+
+skill spoken_energy(a,b,cost) -> Any {
+  return "From station " ++ str(a) ++ " to " ++ str(b) ++ ", I predict " ++ str(cost) ++ " walking energy units."
+}
+
+skill recalled_name(words) -> Any {
+  if len(words) == 4 and slice(words,0,3) == ["do","you","remember"] { return words[3] }
+  if len(words) == 6 and contains(["what do you remember about","where did you last touch",
+      "where did you last see"],join(slice(words,0,5)," ")) { return words[5] }
+  return null
+}
+
+# Shared by normal chat and the native self-check. Rebuild answers from
+# the saved scene. Neither interface can inspect an unseen crate's bay.
+skill situated_answer(text) -> Any {
+  let identity = contains(["who are you","what are you","hello, pi. who are you"],text)
+  let position = contains(["where are you","where are you now","what station are you at"],text)
+  let condition = contains(["how are you feeling","how much energy do you have","what does it feel like to lift a crate"],text)
+  let learning = contains(["what are you learning","what are you learning right now",
+    "what have you learned about walking","what did you learn about walking","what do you know about walking"],text)
+  let memory = contains(["what do you remember","what do you remember about your world"],text)
+  let words = split(text)
+  let pair = if slice(text,0,4) == "how " { walking_stations(join(words," ")) } else { null }
+  let noun = recalled_name(words)
+  if len(words) == 3 and words[0] == "where" and words[1] == "is" { let noun = words[2] }
+  if not identity and not position and not condition and not memory and not learning and pair == null and noun == null { return null }
+  let book = body_decode(body_read())
+  if book == null { return "I could not verify the saved body." }
+  let o = book["objects"]
+  if noun != null {
+    if o == null or o["names"][noun] == null { return null }
+    return object_recall(o,noun)
+  }
+  let scene = book["scene"]
+  let intro = if identity { "I'm Pi. I learn programs from examples and test predictions in a simulated world. " } else { "" }
+  if scene == null { return intro ++ "I have no active simulated body yet." }
+  if pair != null {
+    if pair[0] == pair[1] { return "Choose two different stations." }
+    if not terrain_active(scene) { return "Ask in regular chat to check my saved walking program." }
+    let cost = terrain_predict(terrain_model(scene),scene["world"]["terrain"],pair[0],pair[1])
+    if cost == null { return terrain_reason(scene,pair[0],pair[1]) }
+    return spoken_energy(pair[0],pair[1],cost)
+  }
+  if learning { return walking_summary(scene) }
+  let s = body_last(scene)
+  let at = "My simulated body is at station " ++ str(s["x"]+1) ++ "."
+  if condition {
+    return "My simulated sensors report energy " ++ str(s["energy"]) ++ ", fatigue " ++ str(s["fatigue"])
+      ++ ", heat " ++ str(s["temperature"]) ++ " and grip pressure " ++ str(s["pressure"]) ++ ". My last event was " ++ s["event"] ++ "."
+  }
+  if position or identity { return intro ++ at }
+  let lines = [at]
+  if o != null {
+    for name in sort(keys(o["names"])) { let lines = append(lines,object_recall(o,name)) }
+  }
+  let n = len(object_log(scene))
+  if n != 0 { let lines = append(lines,"I completed " ++ str(n) ++ (if n == 1 { " visit." } else { " visits." })) }
+  if terrain_active(scene) {
+    let model = terrain_model(scene)
+    if model != null { let lines = append(lines,terrain_description(scene,model)) }
+  }
+  return join(lines," ")
+}

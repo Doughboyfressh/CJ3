@@ -15,6 +15,31 @@ skill body_standard_strength() -> Any { return 6 }
 
 skill body_world(x,mass) -> Any { return body_world_strength(x,mass,body_standard_strength()) }
 
+# Configure future strides only. The pack stays with the walker when a
+# station replaces its crate. The preceding observations remain unchanged.
+skill body_terrain(scene,terrain,pack) -> Any {
+  if typeof(scene) != "map" or typeof(scene["world"]) != "map" or
+      not contains(["plain","ridge","rough"],terrain) or
+      typeof(pack) != "int" or pack < 0 or pack > 3 { return null }
+  let world = put(put(scene["world"],"terrain",terrain),"pack",pack)
+  return put(scene,"world",world)
+}
+
+# Classify a directed edge between stations, numbered 1 through 12.
+# Station 6 is the summit. Rough ground spans both directions from 4 to 9.
+skill body_surface(terrain,from,to) -> Any {
+  if typeof(from) != "int" or typeof(to) != "int" or from < 1 or from > 12 or
+      to < 1 or to > 12 or abs(to-from) != 1 { return null }
+  if terrain == "plain" { return "level" }
+  if terrain == "ridge" {
+    return if abs(to-6) < abs(from-6) { "uphill" } else { "downhill" }
+  }
+  if terrain == "rough" {
+    return if min(from,to) >= 4 and max(from,to) <= 9 { "rough" } else { "level" }
+  }
+  return null
+}
+
 # Energy and temperature are dimensionless simulation units. A depleted
 # body may be unable to lift a load that it can lift after resting.
 skill body_fresh(w) -> Any {
@@ -42,7 +67,7 @@ skill body_observe(w) -> Any {
   let r = w["reach"]
   let up = w["raised"]
   let knee = if up { 8 } else { 28*r }
-  return {"tick":w["tick"],"x":w["x"],"target":if abs(d) <= 4 { w["crate"] } else { null },
+  let sense = {"tick":w["tick"],"x":w["x"],"target":if abs(d) <= 4 { w["crate"] } else { null },
     "sound":if d > 0 { 1 } else { if d < 0 { 0-1 } else { 0 } },
     "loudness":13-abs(d),"pressure":w["grip"]+up*w["mass"],
     "left_foot":w["left_foot"],"right_foot":w["right_foot"],
@@ -51,6 +76,11 @@ skill body_observe(w) -> Any {
     "reach":r,"contact":if d == 1 { r } else { 0 },"grip":w["grip"],"raised":up,
     "effort":w["effort"],"energy":w["energy"],"temperature":w["temperature"],
     "fatigue":w["fatigue"],"fresh":body_fresh(w),"balance":body_balance(w),"event":w["event"]}
+  if w["terrain"] != null {
+    let sense = put(put(sense,"terrain",w["terrain"]),"pack",w["pack"])
+    if w["event"] == "walked" { let sense = put(sense,"surface",w["surface"]) }
+  }
+  return sense
 }
 
 skill body_step(w,action) -> Any {
@@ -65,6 +95,7 @@ skill body_step(w,action) -> Any {
   let event = "unchanged"
   let effort = 0
   let cost = 0
+  let surface = null
   if action == "rest" {
     # Lower before resting, never recover while sustaining a load.
     if up { let event = "braced" }
@@ -78,8 +109,14 @@ skill body_step(w,action) -> Any {
       let lf = if right { x } else { next }
       let rf = if right { next } else { x }
       let right = 1-right
-      let x = next
       let cost = 2
+      if w["terrain"] != null {
+        let surface = body_surface(w["terrain"],x+1,next+1)
+        if surface == null { return null }
+        let cost = cost+w["pack"]
+        if surface == "rough" or surface == "uphill" { let cost = cost+2 }
+      }
+      let x = next
       let event = "walked"
     }
   } else if action == "reach" and not r {
@@ -128,8 +165,13 @@ skill body_step(w,action) -> Any {
     let cost = 0
   }
   let heat = if cost < 0 { 0-12 } else { (cost+2)//3 }
-  return {"crate":w["crate"],"mass":w["mass"],"strength":w["strength"],"tick":w["tick"]+1,
+  let result = {"crate":w["crate"],"mass":w["mass"],"strength":w["strength"],"tick":w["tick"]+1,
     "x":x,"left_foot":lf,"right_foot":rf,"next_right":right,"reach":r,"grip":grip,"raised":up,
     "energy":min(100,w["energy"]-cost),"temperature":max(20,min(50,w["temperature"]+heat)),
     "fatigue":max(0,min(100,w["fatigue"]+cost+effort)),"event":event,"effort":effort}
+  if w["terrain"] != null {
+    let result = put(put(result,"terrain",w["terrain"]),"pack",w["pack"])
+    if event == "walked" { let result = put(result,"surface",surface) }
+  }
+  return result
 }

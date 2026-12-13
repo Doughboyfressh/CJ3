@@ -1,0 +1,38 @@
+import "terrainmodel.pi"
+
+skill terrain_study(st,original,book,limit,trace) -> Any {
+  let scene = book["scene"]
+  let terrain = scene["world"]["terrain"]
+  let audit = terrain_audit(scene)
+  if audit == null { return task_error(st,"I could not verify the terrain readings.") }
+  if trace { return [json_text(audit),st,false] }
+  if audit["verified"] { return ["I already verified the step costs on a new route. I did not move.",st,false] }
+  if limit == null { return [terrain_description(scene,audit["model"]) ++ " Try 'Body study 4'.",st,false] }
+  if cog_load()["pending"] != null or body_curiosity_pending(st) { return ["Finish the open question before studying walking energy.",st,false] }
+  let start = len(audit["trials"])
+  for i in range(0,limit) {
+    let scene = book["scene"]
+    if not station_ready(scene) { break }
+    let at = object_active_station(scene)
+    if at == 0 { break }
+    let choice = terrain_choice(terrain,at,audit)
+    if choice == null { break }
+    let to = choice[0]
+    let command = ["survey",if to < at { 1 } else { 2 },abs(to-at),choice[1]]
+    let book = task_walk(book,command)
+    if book == null { return task_error(st,"I could not complete the survey.") }
+    let audit = terrain_audit(book["scene"])
+    if audit == null { return task_error(st,"The survey disagrees with its history.") }
+    if audit["verified"] { break }
+  }
+  let count = len(audit["trials"])-start
+  if count == 0 { return task_error(st,"I need a free visit and a new route in an active episode.") }
+  if not body_commit(original,book) { return task_error(st,"I could not replay and save the survey.") }
+  let trials = slice(audit["trials"],start,start+count)
+  let reason = walk_study_explain(trials)
+  let message = "I studied walking energy on " ++ str(count) ++ (if count == 1 { " trip. " } else { " trips. " })
+  let message = message ++ terrain_description(book["scene"],audit["model"])
+  if audit["verified"] { let message = message ++ " I verified my prediction on a new route." }
+  do pi_report_append(message ++ " " ++ reason ++ "\n")
+  return [message,put(st,"evidence_reason",reason),false,true]
+}

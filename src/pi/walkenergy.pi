@@ -1,29 +1,5 @@
-import "stationhistory.pi"
+import "stepreadings.pi"
 import "discoverybook.pi"
-
-# Replay supplies the observed path and final tick. Walk back just far
-# enough to account for each change of position. A rest can refill energy
-# between steps, and picking up the crate spends energy at the destination.
-skill walk_energy_reading(scene,entry) -> Any {
-  let frames = scene["frames"]
-  let path = entry["path"]
-  let tick = entry["visit"]["tick"]
-  if not station_path_ok(path) or tick >= len(frames) { return null }
-  let i = len(path)-1
-  let spent = 0
-  while i > 0 and tick > 0 {
-    let sense = frames[tick]["sense"]
-    let before = frames[tick-1]["sense"]
-    if sense["x"]+1 != path[i] { return null }
-    if sense["event"] == "walked" {
-      if before["x"]+1 != path[i-1] or before["energy"] <= sense["energy"] { return null }
-      let spent = spent+before["energy"]-sense["energy"]
-      let i = i-1
-    } else if before["x"] != sense["x"] { return null }
-    let tick = tick-1
-  }
-  return if i == 0 { spent } else { null }
-}
 
 # The unused field on an ordinary answer marks the source of the reading.
 # The same words can already name someone's directional calculation.

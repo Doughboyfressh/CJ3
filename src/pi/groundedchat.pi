@@ -1,0 +1,70 @@
+import "objectchat.pi"
+import "tasklanguage.pi"
+import "terrainchat.pi"
+
+# The bare imperative is limited to "find NAME". A learned phrase needs
+# an explicit request, and may name just one search. Never dispatch text
+# produced by a translation, even when it looks like a body command.
+skill grounded_request(words) -> Any {
+  let start = 0
+  if words[0] == "please" { let start = 1 }
+  else if len(words) >= 3 and contains(["can","could"],words[0]) and words[1] == "you" {
+    let start = if words[2] == "please" { 3 } else { 2 }
+  } else if words[0] != "find" { return null }
+  let terms = slice(words,start,len(words))
+  if len(terms) < 1 or len(terms) > 2 or (terms[0] == "find" and len(terms) != 2) { return null }
+  # Asking for a description or a preview does not authorize movement,
+  # even if a language lesson maps those exact words to a search.
+  if contains(["plan","preview","imagine","pretend","simulate","predict","describe","explain","discuss","consider",
+      "tell","say","repeat","quote","read","interpret","translate","spell","remember","recall",
+      "teach","ask","show","what","where","when","why","how","whether"],terms[0]) { return null }
+  for term in terms {
+    if ends(term,"n't") or ends(term,"n’t") or contains(["not","never","no","none","dont","cannot",
+        "avoid","stop","cancel","skip","reject","ignore","without","if","unless","or","and","then"],term) { return null }
+    if not object_word(term) or contains(term,"|") or contains(term,";") or contains(term,",") { return null }
+    # A quoted word is a mention, even if its spelling is a taught alias.
+    for quote in ["'","‘","’","“","”","`"] {
+      if slice(term,0,len(quote)) == quote or ends(term,quote) { return null }
+    }
+  }
+  return terms
+}
+
+skill grounded_turn(st,text) -> Any {
+  let words = split(text)
+  let n = len(words)
+  if n < 2 { return null }
+  if words[0] == "how" {
+    let pair = walking_stations(join(words," "))
+    if pair == null or chat_meaning(text) != null { return null }
+    return grounded_energy(st,pair[0],pair[1])
+  }
+  let noun = recalled_name(words)
+  let recall = noun != null
+  let terms = if recall { ["where",noun] } else { grounded_request(words) }
+  if terms == null or chat_meaning(text) != null { return null }
+  let original = body_read()
+  if original == null { return null }
+  let book = body_decode(original)
+  if book == null { return ["I could not verify the saved body. No changes made.",st,false] }
+  let o = book["objects"]
+  if o == null { return null }
+  if n == 2 and len(terms) == 1 and len(task_groundings(book,words)) != 0 { return null }
+  if recall or terms[0] == "find" {
+    if o["names"][terms[1]] == null { return null }
+    if not recall {
+      let choices = task_groundings(book,terms)
+      if chat_meaning(join(terms," ")) != null or len(choices) > 1 or
+          (len(choices) == 1 and choices[0]["kind"] != "find") {
+        return ["That phrase has another meaning. I did not move.",st,false]
+      }
+    }
+    return object_turn(st,original,book,["body"] ++ terms)
+  }
+  # A single word may be a taught alias. A two-word request must itself
+  # pair a demonstrated search verb with a known name, in either order.
+  if len(terms) == 2 and object_parse(o["verbs"],o["names"],terms) == null { return null }
+  let action = task_phrase(book,join(terms," "))
+  if action == null or action["kind"] != "find" { return null }
+  return object_turn(st,original,book,["body","do"] ++ action["words"])
+}

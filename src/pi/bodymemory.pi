@@ -1,3 +1,4 @@
+import "terrainmodel.pi"
 import "bodyadapt.pi"
 import "chatprofile.pi"
 import "objecthistory.pi"
@@ -265,6 +266,7 @@ skill body_decode(blob) -> Any {
     let book = put(book,"objects",o)
   }
   if book["scene"] == null or body_payload(book) != data { return null }
+  if book["scene"]["world"]["terrain"] != null and terrain_audit(book["scene"]) == null { return null }
   return book
 }
 

@@ -1,4 +1,4 @@
-import "sense.pi"
+import "episodelearn.pi"
 import "bodymemory.pi"
 import "json.pi"
 
@@ -105,9 +105,10 @@ skill sense_chat(st,fields) -> Any {
   if create { let title = "I learned a test from 12 rehearsals and verified it on Softwell. " }
   if cmd == "challenge" {
     let revised = sense_challenge(report,deep)
-    if revised == null { return ["I couldn't verify a replacement. I kept the previous test.",st,false] }
+    if revised == null or not episode_experience_ok(report,revised["model"]) { return ["I couldn't verify a replacement. I kept the previous test.",st,false] }
     if revised == report { let title = "My test passed this challenge unchanged. " }
     else {
+      if report["experience"] != null { let revised = put(revised,"experience",report["experience"]) }
       let report = revised
       let st = put(st,"lift_instrument",report)
       let title = "I revised the test after finding conflicting evidence. It now passes all " ++ str(report["checked"]) ++ " challenge cases. "
@@ -121,6 +122,9 @@ skill sense_chat(st,fields) -> Any {
     let why = why ++ " On challenge case " ++ str(example["case"]) ++ " my previous test predicted " ++ results[example["prediction"]]
       ++ ". Rested tests showed " ++ results[example["observed"]] ++ ". I learned from "
       ++ str(len(changes)) ++ (if len(changes) == 1 { " counterexample." } else { " counterexamples." })
+  }
+  if report["experience"] != null {
+    let why = why ++ " I also retained evidence from active scenes for future checks."
   }
   return sense_reply(st,title ++ sense_plan(report["model"]),why)
 }

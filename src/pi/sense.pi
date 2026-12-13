@@ -88,7 +88,7 @@ skill sense_fit() -> Any {
 # A teacher only gets to score a prediction AFTER both guest decisions.
 # Only a contradictory episode pays for a new full table. No prediction
 # is allowed to replace the saved procedure without passing every case.
-skill sense_challenge(saved,deep) -> Any {
+skill sense_challenge_cases(deep) -> Any {
   let m = mark()
   let tests = []
   for at in [2,3] {
@@ -133,6 +133,13 @@ skill sense_challenge(saved,deep) -> Any {
       }
     }
   }
+  return release(m,tests)
+}
+
+skill sense_challenge(saved,deep) -> Any {
+  let m = mark()
+  let tests = sense_challenge_cases(deep)
+  if tests == null { return release(m,null) }
   let report = saved
   let data = null
   let added = 0

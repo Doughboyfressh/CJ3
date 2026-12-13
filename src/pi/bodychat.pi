@@ -1,6 +1,6 @@
 import "bodymemory.pi"
 import "bodywatch.pi"
-import "sensechat.pi"
+import "episodechat.pi"
 
 skill body_change_summary(report) -> Any {
   let prior = report["old"]
@@ -185,7 +185,7 @@ skill body_reply(st,book,message) -> Any {
 }
 
 skill body_help() -> Any {
-  return "Simulated body. Try 'Body explore', 'Body learn', 'Body predict 5', 'Body choose 5 8', 'Body adapt 3', 'Body audit', 'Body work 19', 'Body watch 4 9', 'Body shift 4 9', 'Body practice 4 9', 'Body outlook', 'Body economy 4 9', 'Body return 4 9', 'Body memory' or 'Body trace'. To learn a new test, try 'Body invent', 'Body challenge' or 'Body diagnose 2 0 1'. For manual control use 'Body start STATION LOAD', then Body followed by left, right, reach, grip, lift, lower, release, retract, rest or auto. Use 'Body sense' to inspect the sensors. After a rested lift attempt, try 'Body name WORD' and 'Body means WORD LOAD'."
+  return "Simulated body. Try 'Body explore', 'Body learn', 'Body predict 5', 'Body choose 5 8', 'Body adapt 3', 'Body audit', 'Body work 19', 'Body watch 4 9', 'Body shift 4 9', 'Body practice 4 9', 'Body outlook', 'Body economy 4 9', 'Body return 4 9', 'Body memory' or 'Body trace'. Try 'Body invent', 'Body challenge' or 'Body diagnose 2 0 1'. For a live trial use 'Body episode 2 0 1' then 'Body next 6'. For manual control use 'Body start STATION LOAD', then Body followed by left, right, reach, grip, lift, lower, release, retract, rest or auto. Use 'Body sense' to inspect the sensors. After a rested lift attempt, try 'Body name WORD' and 'Body means WORD LOAD'."
 }
 
 skill body_turn(st,text) -> Any {
@@ -199,10 +199,15 @@ skill body_turn(st,text) -> Any {
   let book = body_decode(original)
   if book == null { return ["I could not verify the saved body. No changes made.",st,false] }
   let scene = book["scene"]
+  if cmd == "episode" and (n == 2 or (n == 3 and fields[2] == "trace")) {
+    if scene == null or scene["episode"] == null { return episode_usage(st) }
+    return episode_reply(st,scene,n == 3)
+  }
   if n == 2 and contains(["trace","status","sense"],cmd) {
     if scene == null { return ["No simulated body yet. Try 'Body explore'.",st,false] }
     if cmd == "sense" { return [json_text(body_last(scene)),st,false] }
     if cmd == "trace" { return [json_text({"frames":scene["frames"],"summary":body_summary(scene)}),st,false] }
+    if scene["episode"] != null { return [body_summary(scene) ++ " Active lift experiment.",st,false] }
     return body_reply(st,book,body_summary(scene) ++ " " ++ body_limit(book))
   }
   if text == "body audit" {
@@ -238,6 +243,8 @@ skill body_turn(st,text) -> Any {
     return body_reply(st,book,message)
   }
   if chat_checkpoint_busy(st) { return ["I can move after the background job finishes.",st,false] }
+  if cmd == "episode" { return episode_start(st,original,book,fields,false) }
+  if cmd == "next" { return episode_next(st,original,book,fields) }
   let prefix = ""
   if cmd == "adapt" and (n == 2 or n == 3) {
     let setting = if n == 3 { body_number(fields[2]) } else { book["setting"] }
@@ -276,6 +283,7 @@ skill body_turn(st,text) -> Any {
     let book = body_record(book,scene)
     let prefix = "I chose " ++ str(selected) ++ " units, the largest confirmed liftable offer. "
   } else if cmd == "name" and n == 3 {
+    if scene != null and scene["episode"] != null { return ["Start a calibration scene before naming a lift.",st,false] }
     let pair = body_feedback(scene)
     if pair == null { return ["Name a result immediately after a rested lift attempt.",st,false] }
     let token = fields[2]
@@ -287,6 +295,17 @@ skill body_turn(st,text) -> Any {
     let prefix = "I linked " ++ token ++ " to this outcome. "
   } else if n == 2 and contains(["left","right","reach","grip","lift","lower","release","retract","rest","auto"],cmd) {
     if scene == null { return ["Start a simulation with 'Body start STATION LOAD'.",st,false] }
+    if scene["episode"] != null {
+      let e = scene["episode"]
+      if cmd == "auto" and e["request"] == 0 and len(e["tail"]) == 0 {
+        return episode_next(st,original,book,["body","next","6"])
+      }
+      return episode_manual(st,original,book,cmd)
+    }
+    if cmd == "auto" and book["setting"] == 6 and episode_ready(scene) {
+      let experiment = episode_start(st,original,book,fields,true)
+      if experiment != null { return experiment }
+    }
     let next = if cmd == "auto" { body_attempt(scene) } else { body_move(scene,cmd) }
     if next == null { return ["No move completed. Try 'Body status' or start a new scene.",st,false] }
     let book = body_record(book,next)

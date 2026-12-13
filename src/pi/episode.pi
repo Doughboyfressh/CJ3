@@ -1,0 +1,63 @@
+import "bodyepisode.pi"
+import "episodepolicy.pi"
+
+# The guest chooses one measurement at a time. Only completed attempts
+# contribute to the next decision. World ticks include all manipulation.
+skill episode_test(world,model) -> Any {
+  if world == null { return null }
+  let start = body_last(world["scene"])["tick"]
+  let steps = 0
+  let ops = []
+  let bits = []
+  for i in range(0,3) {
+    let decision = episode_decide(model,bits)
+    if decision == null { return null }
+    let steps = steps+decision["steps"]
+    if decision["op"] == null {
+      let tick = body_last(world["scene"])["tick"]
+      let report = {"ops":ops,"bits":bits,"prediction":decision["prediction"],
+        "steps":steps,"actions":tick-start,"tick":tick}
+      return [world,report]
+    }
+    let world = episode_probe(world,decision["op"])
+    if world == null { return null }
+    let ops = append(ops,decision["op"])
+    let bits = append(bits,body_last(world["scene"])["raised"])
+  }
+  return null
+}
+
+# A prediction of a lasting change based entirely on short rests could
+# be an effect of the probes themselves. Spend two rested checks before
+# changing the next assignment. Neither reading comes from a world copy.
+skill episode_verify(run) -> Any {
+  if run == null { return null }
+  let report = run[1]
+  if report["prediction"] == 0 { return run }
+  for op in report["ops"] { if op%4 == 3 { return run } }
+  let world = run[0]
+  let checks = []
+  for op in [3,27] {
+    let world = episode_probe(world,op)
+    if world == null { return null }
+    let checks = append(checks,body_last(world["scene"])["raised"])
+  }
+  if checks == [1,0] { return null }
+  let target = if checks[0] == 1 { 0 } else { if checks[1] == 1 { 2 } else { 1 } }
+  let tick = body_last(world["scene"])["tick"]
+  let report = put(report,"check_actions",tick-report["tick"])
+  let report = put(put(put(report,"checks",checks),"observed",target),"tick",tick)
+  return [world,report]
+}
+
+skill episode_ship(run,request) -> Any {
+  if run == null or run[1]["choice"] != null { return null }
+  let report = run[1]
+  let decision = get(report,"observed",report["prediction"])
+  let choice = episode_choice(decision,request,1)
+  let world = episode_continue(run[0],choice)
+  if world == null { return null }
+  let obs = body_last(world["scene"])
+  let report = put(put(put(report,"choice",choice),"lifted",obs["raised"]),"tick",obs["tick"])
+  return [world,report]
+}

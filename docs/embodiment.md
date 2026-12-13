@@ -32,7 +32,7 @@ experience. It does not establish fluency in Spanish or Japanese.
 | `Body explore` / `Body learn` | Run one trial or finish calibration in up to four trials. Each starts rested. Once the limit is known, both return it without more trials. |
 | `Body predict 5` / `Body choose 5 8` | Predict rested liftability or try the heaviest confirmed option in a fresh scene. Pi can abstain. |
 | `Body start 12 6` | Place a six-unit crate at station 12. Both numbers range from 1 to 12. Starting a scene preserves previous evidence. |
-| `Body auto` | Continue the scene until a lift or overload. Each decision uses the latest observation. |
+| `Body auto` | Continue the scene until a lift or overload. After two six-unit successes and a failure it can [investigate](#learn-from-a-failed-lift). With cargo pending, it requests six units. |
 | `Body right` | Take one step. Other actions are `left`, `reach`, `grip`, `lift`, `lower`, `release`, `retract` and `rest`. |
 | `Body status` / `Body sense` / `Body trace` | Read a summary, a JSON observation, or the current scene's recorded actions and observations. |
 | `Body name WORD` / `Body means WORD 8` | Label the latest rested lift or overload with one word, then ask if that word applies to a load. |
@@ -555,6 +555,96 @@ python3 tools/test_sense_stress.py out/sensecheck
 python3 tools/sense_sweep.py out/sensecheck  # optional, several minutes
 ./build.sh examples/native/chat.pi out/pi-chat
 python3 tools/test_sense_chat.py out/pi-chat
+```
+
+## Learn from a failed lift
+
+In a fresh profile, start `./pi` or `pi.cmd` and enter
+
+```text
+Body episode 2 0 1
+Why?
+Body episode trace
+Body next 6
+Body trace
+```
+
+The first command starts a new active scene. Pi walks to station two,
+lifts the same crate twice and fails on the third attempt. No instrument
+is required in advance. Softwell runs the learned test, choosing each
+probe from earlier lift bits. The body actually performs the probes.
+The first prediction is that the crate got heavier. Two rested lifts
+contradict it. Pi learns a correction. The next load moves in the same
+world, carrying forward position, fatigue, heat, energy and time.
+
+Exit and restart. Run `Body episode 2 0 1 trace` again. In the same
+starting conditions the revised test tries the original after two
+rests, recognizes a temporary failure in four actions and skips the
+extra checks. The first run used eight diagnostic actions and twelve
+verification actions. A profile with earlier lessons can behave differently.
+
+To reach the same failure manually, start with `Body start 2 6`. Use
+`Body right`, `Body reach`, `Body grip`, then `Body lift`, `Body lower`,
+`Body lift`, `Body lower`, `Body lift`. Use `Body auto` to investigate.
+If the experiment and the follow-up load will not fit the 64-action
+scene, ordinary motor recovery remains available.
+
+| Command | Effect |
+| --- | --- |
+| `Body episode STATION CHANGE SIZE` | Replace the active scene with this trial. Stations are 1–12. Change 0 leaves the body and crate unchanged, 1 reduces strength and 2 increases crate mass. Size is 1–5 and ignored for change 0. |
+| `Body episode` or `Body episode trace` | Recall the current result or its JSON record. |
+| `Body next N` | Request a new load of 2–6 units once. Pi chooses it for a temporary failure or heavier original. With evidence of weakness or uncertainty, Pi tries one unit. |
+| `Body auto` | Investigate a qualifying failed attempt or take the pending cargo decision with a six-unit request. |
+| `Body trace` | Inspect all frames from the approach through the last movement. |
+
+Append `trace` to the scene or cargo command for JSON. `prediction`
+records the initial answer. `ops`, `bits`, `steps` and `actions` describe
+the guest's measurements, results, retired instructions and physical
+commands. If a lasting change or an unknown result was inferred using
+only short rests, Pi spends three rest steps before each of two new
+lifts in the same scene. `checks` gives their results in original and
+reference order. `observed` is the resulting classification, `revised`
+indicates a program change and `check_actions` counts those extra
+commands. `choice` and `lifted` show the actual cargo decision and
+outcome. `tick` counts all world actions, including cleanup and cargo.
+
+The [learner](../src/pi/episodelearn.pi) keeps distinct verified
+observations, including correct predictions. It evaluates alternative
+probes on copies of the earlier state. Only the later physical checks
+supply the live target. A replacement must replay training, retained
+observations and any previously recorded challenge. Fitting allows
+64 rows including the 12 original rehearsals. A rejected update leaves
+the previous instrument intact. The procedure and evidence survive
+restart, subject to the normal profile checkpoint and rollback rules.
+
+The [replay record](../src/pi/episodehistory.pi) preserves the test
+used at the time. Learning a different program cannot rewrite past
+movements. A manual move cancels an outstanding cargo decision.
+`Body work`, `Body shift` and `Body diagnose` remain rehearsals. The
+experiment does not rewrite stable calibration or labels. The starting
+limit must be six. A new episode resets the physical scene.
+
+### What affects the next lift
+
+The [paired replay](../tools/test_episode_transfer.py) compares seven
+frozen procedures with verification on and off. The 12 stations, three
+changes, five sizes and five requests give 900 trials per setting, with
+33 distinct post-failure states. For the one-counterexample procedure,
+verification corrected five diagnoses, changing all five cargo choices.
+Total time rose from 23,090 to 29,690 world ticks.
+
+The deep procedure got 900 diagnoses right and took 24,000 ticks.
+One fully rested reference lift produced the same cargo choices in
+22,200 ticks but only 600 correct diagnoses. The binary cargo choice
+does not require distinguishing temporary failure from extra weight.
+The [chat tests](../tools/test_episode_chat.py) separately check
+learning, reversed lesson order, restart and rollback.
+
+```sh
+./build.sh examples/native/episodecheck.pi out/episodecheck
+python3 tools/test_episode_transfer.py out/episodecheck
+./build.sh examples/native/chat.pi out/pi-chat
+python3 tools/test_episode_chat.py out/pi-chat
 ```
 
 ## Five capabilities and the next tests

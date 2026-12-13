@@ -79,7 +79,11 @@ skill sense_teacher(fixture) -> Any {
 # During training replay every prefix from the same post-failure state.
 # A second measurement inherits the effects of its first measurement.
 skill sense_measure(fixture) -> Any {
-  let target = sense_teacher(fixture)
+  return sense_observations(fixture,sense_teacher(fixture))
+}
+
+# Live lessons supply the target from the body's later measurements.
+skill sense_observations(fixture,target) -> Any {
   if target == null { return null }
   let firsts = []
   let seconds = []

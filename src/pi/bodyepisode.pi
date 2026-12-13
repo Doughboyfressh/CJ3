@@ -1,0 +1,59 @@
+import "bodymind.pi"
+
+# The episode belongs to the simulator. Keep the suspect crate's actual
+# mass even while a different object is at the station. A controller gets
+# only the raised bit after an attempt.
+skill episode_begin(at,kind,delta) -> Any {
+  if typeof(kind) != "int" or kind < 0 or kind > 2 or
+      typeof(delta) != "int" or delta < 1 or delta > 5 { return null }
+  let scene = body_begin(at,6,6)
+  if scene == null { return null }
+  for i in range(1,at) { let scene = body_move(scene,"right") }
+  let scene = body_move(scene,"reach")
+  if at >= 3 { let scene = body_move(scene,"rest") }
+  let scene = body_move(scene,"grip")
+  for i in range(0,2) {
+    let scene = body_move(scene,"lift")
+    if scene == null or body_last(scene)["event"] != "lifted" { return null }
+    let scene = body_move(scene,"lower")
+  }
+  # The change occurs just before the third lift. The failed effort has
+  # its normal physical consequences, including the cost of a heavier load.
+  let w = scene["world"]
+  if kind == 1 { let w = put(w,"strength",6-delta) }
+  if kind == 2 { let w = put(w,"mass",6+delta) }
+  let scene = put(put(scene,"world",w),"load",w["mass"])
+  let scene = body_move(scene,"lift")
+  if scene == null or body_last(scene)["raised"] != 0 or
+      body_last(scene)["effort"] != w["mass"] { return null }
+  return {"scene":scene,"original":w["mass"]}
+}
+
+# Keep a single action and observation history across object exchanges.
+# A missed grip still costs both commands and yields a failed attempt.
+skill episode_probe(world,op) -> Any {
+  if typeof(world) != "map" or typeof(world["scene"]) != "map" or
+      typeof(world["original"]) != "int" or world["original"] < 6 or world["original"] > 11 or
+      typeof(op) != "int" or op < 0 or op > 27 { return null }
+  let scene = world["scene"]
+  let w = scene["world"]
+  if typeof(w) != "map" or typeof(scene["moves"]) != "list" or
+      typeof(scene["frames"]) != "list" or len(scene["frames"]) != len(scene["moves"])+1 or
+      w["tick"] != len(scene["moves"]) or w["mass"] != scene["load"] { return null }
+  if w["raised"] == 1 { let scene = body_move(scene,"lower") }
+  if w["grip"] == 1 { let scene = body_move(scene,"release") }
+  if scene == null { return null }
+  let load = if op < 4 { world["original"] } else { op//4 }
+  let scene = put(put(scene,"world",put(scene["world"],"mass",load)),"load",load)
+  for i in range(0,op%4) { let scene = body_move(scene,"rest") }
+  let scene = body_move(scene,"grip")
+  let scene = body_move(scene,"lift")
+  if scene == null { return null }
+  return put(world,"scene",scene)
+}
+
+# A new known cargo follows the same exchange and always gets three rests.
+skill episode_continue(world,load) -> Any {
+  if typeof(load) != "int" or load < 1 or load > 6 { return null }
+  return episode_probe(world,4*load+3)
+}

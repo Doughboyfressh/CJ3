@@ -1,27 +1,4 @@
-# A quantity is a nonnegative rational count of a named unit. Rates connect
-# units. Pi can follow rates in either direction if the divisor is positive.
-skill qty_gcd(a,b) -> Any {
-  while b != 0 {
-    let rem = a % b
-    let a = b
-    let b = rem
-  }
-  return a
-}
-
-skill qty_times(value,n,d) -> Any {
-  let a = qty_gcd(value[0],d)
-  let b = qty_gcd(n,value[1])
-  let num = (value[0]//a)*(n//b)
-  let den = (value[1]//b)*(d//a)
-  let scale = qty_gcd(num,den)
-  return [num//scale,den//scale]
-}
-
-skill qty_show(v) -> Any {
-  if v[1] == 1 { return str(v[0]) }
-  return str(v[0]) ++ "/" ++ str(v[1])
-}
+import "polynomialvalue.pi"
 
 skill qty_unit(words) -> Any {
   if len(words) == 0 { return null }

@@ -1,7 +1,7 @@
 """A frozen arithmetic word, a real Mind checkpoint and a profile rollback.
 
-Use an isolated profile. The archived driver deliberately activates selected
-words for a controlled test. This is independent of Mind's nightly pruning.
+The transfer search reopens dormant words from an isolated Mind profile.
+Only the negative controls supply activation flags.
 """
 import hashlib
 import itertools
@@ -28,9 +28,70 @@ if __name__ == "__main__" and len(sys.argv) >= 4:
 class ModelWord(ManagedChat):
     binary = CHAT
 
-    def test_verified_composition_survives_restart_and_respects_rollback(self):
+    def wake(self, day, settings="attempts 0\ncap 40", trace=None, lessons="-"):
         from test_profile_checkpoint import native_value
 
+        profile = self.state.parent
+        genome = profile / "pi.genome"
+        with self.store.session():
+            genome.write_bytes((f"days 1\n{settings}\nshards 1\ndreams 0\nnightwords 0\n").encode())
+            command = [MIND, profile / "pi_vocab.txt", "full", "nodream", genome, lessons]
+            if trace is not None:
+                command.append(trace)
+            subprocess.check_output(command, cwd=self.root, timeout=90)
+            saved = native_value((profile / "pi_mind.state").read_text())
+            self.assertEqual((saved["day"], saved["phase"]), (day, "day"))
+            return saved["state"]
+
+    def test_local_growth_past_exchange_limit_survives_restart(self):
+        # A new Heed word can cross the projection limit mid-session.
+        # Its host address must survive even with an old export on disk.
+        vocab = self.state.with_name("pi_vocab.txt")
+        projection = self.state.with_name("pi_host.words")
+        with self.store.session():
+            vocab.write_bytes("\n".join(f"I I + p0 {50000+i}" for i in range(128)).encode())
+        initial = self.wake(2)
+        exported = projection.read_bytes()
+        grown = self.wake(3, lessons=STUDY / "heed-lessons.txt")
+        self.assertEqual(grown["lib"][:128], initial["lib"])
+        self.assertEqual(len(grown["lib"]), 129)
+        self.assertEqual(grown["active"]["lists"], [0] * 129)
+        self.assertIn("129 saved words from Mind", self.chat("What skills can you reuse?")[0])
+        settings = "rot 1\nattempts 6\nmaxsize 3\ncap 10000\nfallback 0"
+        resumed = self.wake(4, settings)
+        self.assertEqual(resumed["lib"], grown["lib"])
+        self.assertEqual(resumed["episodes"].get("add one to each"), ["w", 128, [["v", "x"]]])
+        self.assertEqual(resumed["active"]["lists"], [0] * 128 + [1])
+        self.assertEqual(projection.read_bytes(), exported)
+
+    def test_regular_practice_recovers_only_the_useful_dormant_words(self):
+        # The sixth and seventh list tasks need larger primitive expressions
+        # than the three-node limit permits. One word can increment. Two
+        # compose to square via an offset. The unrelated +57 stays dormant.
+        self.chat("Checkpoint Pi")
+        settings = "rot 1\nattempts 7\nmaxsize 3\ncap 10000\nfallback 0"
+        with self.store.session():
+            self.state.with_name("pi_vocab.txt").write_bytes(
+                b"L L map + e 57 p0\nL L map + e 91 p0\n"
+                b"L L map + e 1 p0\nL L map * - e 91 - e 91 p0")
+        self.assertEqual(self.wake(2)["active"]["lists"], [0, 0, 0, 0])
+        trace = self.root / "out" / "practice.jsonl"
+        practice = self.wake(3, settings, trace)
+        rows = [json.loads(line) for line in trace.read_text().splitlines()]
+        recalls = [(r["domain"], r["task"], r["words"]) for r in rows if r["k"] == "recall"]
+        self.assertEqual(recalls, [("lists", "add one to each", [2]), ("lists", "square each", [1, 3])])
+        for saved in (practice, self.wake(4)):
+            self.assertEqual(saved["tried"]["lists"], 7)
+            self.assertEqual(saved["episodes"].get("add one to each"), ["w", 2, [["v", "x"]]])
+            self.assertEqual(saved["episodes"].get("square each"), ["w", 3, [["w", 1, [["v", "x"]]]]])
+            self.assertEqual(saved["active"]["lists"], [0, 1, 1, 1])
+        self.chat("Rollback Pi")
+        control = self.wake(2, settings)
+        self.assertEqual(control["tried"]["lists"], 7)
+        self.assertNotIn("add one to each", control["episodes"])
+        self.assertNotIn("square each", control["episodes"])
+
+    def test_verified_composition_survives_restart_and_respects_rollback(self):
         # Same relative imports as examples/native, with no production job.
         folder = tempfile.TemporaryDirectory(dir=ROOT / "out")
         self.addCleanup(folder.cleanup)
@@ -59,7 +120,8 @@ class ModelWord(ManagedChat):
         checkpoint = profile / "pi_mind.state"
         genome = profile / "pi.genome"
 
-        # Test both candidates before copying anything into the profile.
+        # Run the decoy in an isolated profile and restore the empty vocabulary
+        # before the real test. Both branches must use the saved activation state.
         for decoy in (True, False):
             word = stage / "word.txt"
             word.write_bytes(research["prefix_word"](record["words"], decoy=decoy).encode())
@@ -67,35 +129,57 @@ class ModelWord(ManagedChat):
             call(driver, "prepare", STUDY / "heed-lessons.txt", word, trial)
             answers = predict(driver, trial, ["w", 1, [["v", "x"]]], 11, stage)
             self.assertEqual(answers == truth, not decoy)
-            if decoy:
-                self.assertIsNone(json.loads(call(driver, "search", trial, examples, "on", "on"))[0])
-        self.assertFalse(vocab.exists())
-        with self.store.session():
-            vocab.write_bytes(trial.read_bytes())
-            genome.write_bytes(b"days 1\nattempts 0\ncap 40\nshards 1\ndreams 0\nnightwords 0\n")
-
-        for day in (2, 3):
+            self.assertFalse(vocab.exists())
             with self.store.session():
-                subprocess.check_output([MIND, vocab, "full", "nodream", genome, "-"],
-                                        cwd=self.root, timeout=90)
-                value = native_value(checkpoint.read_text())
-                self.assertEqual((value["day"], value["phase"]), (day, "day"))
-                saved = value["state"]
-                self.assertEqual(saved["active"]["lists"], [0, 0])
-                self.assertEqual(len(saved["lib"]), 2)
-                self.assertEqual(vocab.read_bytes(), trial.read_bytes())
+                vocab.write_bytes(trial.read_bytes())
+            saved = self.wake(2)
+            self.assertEqual(saved["active"]["lists"], [0, 0])
+            if decoy:
+                tree, _, recalled = json.loads(call(driver, "recall", checkpoint, examples))
+                self.assertIsNone(tree)
+                self.assertEqual(recalled, [])
+                self.chat("Rollback Pi")
+                self.assertFalse(checkpoint.exists())
 
-        # Reopen the persisted words. At the same budget, neither alone
-        # suffices. Audit the combination beyond the 28 search examples.
+        saved = self.wake(3)
+        self.assertEqual(saved["active"]["lists"], [0, 0])
+        self.assertEqual(len(saved["lib"]), 2)
+        self.assertEqual(vocab.read_bytes(), trial.read_bytes())
+
+        # Test the same budget without recall. Neither individual word
+        # suffices. The positive case receives no activation flags.
         with self.store.session():
+            before = checkpoint.read_bytes()
             for flags in (("off", "off"), ("on", "off"), ("off", "on")):
                 self.assertIsNone(json.loads(call(driver, "search", vocab, examples, *flags))[0])
-            tree = json.loads(call(driver, "search", vocab, examples, "on", "on"))[0]
+
+            # A proposed use must survive validation on independent inputs.
+            train, held = json.loads(examples.read_text())
+            self.assertEqual((len(train), len(held)), (16, 12))
+            self.assertEqual(len({tuple(x) for x, _ in train + held}), 28)
+            changed = [[held[0][0], held[0][1] + 1], *held[1:]]
+            for validation in (changed, [], train[:12]):
+                correction = stage / "changed.json"
+                correction.write_text(json.dumps([train, validation]))
+                tree, _, recalled = json.loads(call(driver, "recall", checkpoint, correction))
+                self.assertIsNone(tree)
+                self.assertEqual(recalled, [])
+
+            # An unrelated task that the base language solves stays independent.
+            other = STUDY / "measured/unrelated-examples.json"
+            tree, _, recalled = json.loads(call(driver, "recall", checkpoint, other))
+            self.assertIsNotNone(tree)
+            self.assertEqual(recalled, [])
+
+            tree, effort, recalled = json.loads(call(driver, "recall", checkpoint, examples))
             self.assertEqual(tree, ["w", 1, [["w", 0, [["v", "x"]]]]])
+            self.assertEqual(sorted(recalled), [0, 1])
+            self.assertLessEqual(effort, 20000)
             actual = predict(driver, vocab, tree, 10, stage)
             expected = [research["task_answer"]("increment", xs)
                         for xs in itertools.product(range(10), repeat=3)]
             self.assertEqual(actual, expected)
+            self.assertEqual(checkpoint.read_bytes(), before)
         self.chat("Rollback Pi")
         self.assertEqual(self.state.read_bytes(), body)
         self.assertFalse(vocab.exists())

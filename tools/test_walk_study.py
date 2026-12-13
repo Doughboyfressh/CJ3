@@ -113,6 +113,15 @@ class WalkStudy(ManagedChat):
         self.assertEqual(self.check_batch([3, 1, 2, 3, 5, 2], 4, True), second)
         self.assertEqual(self.evidence(), learned)
 
+    def test_a_worked_formula_cannot_erase_measured_observations(self):
+        self.chat(START, "Body study 6")
+        before = json.loads(self.unchanged(STUDY)[0])
+        self.assertTrue(before["verified"])
+        self.chat("Example: mix 2 with 3 => (3-2)+(3-2)")
+        after = json.loads(self.unchanged(STUDY)[0])
+        self.assertEqual(after["observations"], before["observations"])
+        self.assertFalse(after["verified"])
+
     def test_user_examples_and_conflicting_measurements_are_never_overwritten(self):
         self.chat(START, "Checkpoint Pi", "Example: walk from 1 to 5 => 5 - 1",
                   "Example: walk from 3 to 8 => 8 - 3")

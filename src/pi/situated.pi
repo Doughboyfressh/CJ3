@@ -172,6 +172,7 @@ skill situated_history() -> Any {
 # Shared by normal chat and the native self-check. Rebuild answers from
 # the saved scene. Neither interface can inspect an unseen crate's bay.
 skill situated_answer(text) -> Any {
+  if profile_word_question(text) { return profile_word_report() }
   if situated_history_query(text) { return situated_history() }
   if search_history_query(text) { return search_history() }
   let identity = contains(["who are you","what are you","hello, pi. who are you"],text)

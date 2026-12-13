@@ -7,6 +7,8 @@ import "chatprofile.pi"
 import "discoverybook.pi"
 import "mindmemory.pi"
 import "mindcheckpoint.pi"
+import "mindrecall.pi"
+import "worddecode.pi"
 
 # ---- the language ----------------------------------------------------------------------------------------------
 skill optable() -> Any {
@@ -1019,12 +1021,19 @@ skill subst_e(t, v) -> Any {
 }
 
 # replace each parameter p_k by args[k]
-skill subst_args(t, args) -> Any {
+skill subst_args(t, args, lib) -> Any {
   let h = t[0]
   if h == "p" { return args[t[1]] }
   if h == "v" or h == "q" { return t }
   let out = []
-  for a in t[2] { let out = append(out, subst_args(a, args)) }
+  for a in t[2] {
+    # A literal F2 callback owns its accumulator p0. Only a callback
+    # passed as a parameter is substituted from the enclosing call.
+    let binder = h == "op" and len(out) == 0 and (t[1] == "fold" or t[1] == "rec2")
+    if h == "w" { let binder = wtypes(lib[t[1]])[len(out)] == "F2" }
+    if binder and a[0] != "p" { let out = append(out, a) }
+    else { let out = append(out, subst_args(a, args, lib)) }
+  }
   return [h, t[1], out]
 }
 
@@ -1033,7 +1042,7 @@ skill expand(t, lib) -> Any {
   if h == "v" or h == "q" or h == "p" { return t }
   let out = []
   for a in t[2] { let out = append(out, expand(a, lib)) }
-  if h == "w" { return expand(subst_args(lib[t[1]][0], out), lib) }
+  if h == "w" { return expand(subst_args(lib[t[1]][0], out, lib), lib) }
   return [h, t[1], out]
 }
 
@@ -4245,14 +4254,20 @@ skill attempt_task_g(task, domain, lib, active, pl, pre, g) -> Any {
   if g["analogy"] == 1 {
     let tp = try_transport(task, domain, tr, hl, lib, pre, pl2, g)
     let tcost = tp[1]
-    if tp[0] != null {
+    let recall = domain == "lists" and g["__recall"] == 1
+    if tp[0] != null and (not recall or recall_verified(tp[0],tr,hl,lib,pre)) {
       do tlog(g, "analogy|" ++ domain ++ "|" ++ task[0] ++ "|" ++ tp[3] ++ "|" ++ tp[4] ++ "|" ++ str(tp[1]) ++ "|" ++ str(tp[2]))
       return release(m, [tp[0], tp[1], null, 2])
     }
   }
   # each search in its own region: a failed search's memory is given back before the fallback search starts
   let m1 = mark()
-  let r = solve(tr, hl, lib, active, pl2, pre, g["maxsize"], g["cap"])
+  let r = null
+  if domain == "lists" and g["__recall"] == 1 {
+    let r = solve_recall(tr, hl, lib, active, pl2, pre, g["maxsize"], g["cap"])
+  } else {
+    let r = solve(tr, hl, lib, active, pl2, pre, g["maxsize"], g["cap"])
+  }
   let r = release(m1, r)
   # when the learned shortcuts fail, think from first principles: the same search with no words awake
   # (habit vs planning, arbitrated by how well the habits are doing -- Daw, Niv, Dayan)
@@ -4449,7 +4464,7 @@ skill trace_ep_lines(text) -> Any {
 # ---- replay-dreaming outcome cache (R2): library-indexed ----------------------
 # An attempt's outcome is a pure function of its input tuple (solve() is
 # deterministic): (task, domain, search keys, lib, active, consts, counts,
-# __solved). The key is the canonical JSON of that tuple, versioned "cache-v5"
+# __solved, __recall). The key is the canonical JSON of that tuple, versioned "cache-v6"
 # (bumped on ANY change to solve() / attempt_task_g / the curriculum / pools /
 # prelude / verify — the CREP contract). The search keys are the genome keys
 # that reach a with-library search: maxsize, cap, diffconst, analogy,
@@ -4464,7 +4479,7 @@ skill trace_ep_lines(text) -> Any {
 skill cache_key(g, domain, task, lib, active, consts, counts) -> Any {
   let solved = g["__solved"]
   if solved == null { let solved = [] }
-  return json_canon({"v": "cache-v5", "maxsize": g["maxsize"], "cap": g["cap"], "diffconst": g["diffconst"], "analogy": g["analogy"], "fallback": g["fallback"], "prior": g["prior"], "d": domain, "t": task[0], "lib": trace_text_lines(save_lib(lib)), "active": active, "consts": consts, "counts": counts, "solved": solved})
+  return json_canon({"v": "cache-v6", "recall": g["__recall"] == 1, "maxsize": g["maxsize"], "cap": g["cap"], "diffconst": g["diffconst"], "analogy": g["analogy"], "fallback": g["fallback"], "prior": g["prior"], "d": domain, "t": task[0], "lib": trace_text_lines(save_lib(lib)), "active": active, "consts": consts, "counts": counts, "solved": solved})
 }
 
 # attempt_cached(cache, task, domain, lib, active, pl, pre, g) ->
@@ -4503,7 +4518,10 @@ skill live_state(g, mem, tasks) -> Any {
   let lib = []
   if mem != null {
     let text = read_file(mem)
-    if text != null { let lib = load_lib(text) }
+    if text != null {
+      let lib = if managed_dormant_words(g) { word_decode_local(text) } else { load_lib(text) }
+      if lib == null { do fail("mind: invalid vocabulary in the managed profile") }
+    }
   }
   do memory_check_library(lib)
   # which words are awake, per domain (a word stays wired to the context it fires in -- Hebb)
@@ -4811,6 +4829,9 @@ skill live_day(st, day) -> Any {
     let base_budget = g["attempts"]
     let budget = base_budget
     let day_g = g
+    # Managed host and Softwell practice use the same task-local retrieval.
+    # Keep probe, admission and evaluation controls on the original solver.
+    if managed_dormant_words(g) { let day_g = put(day_g,"__recall",1) }
     # A1: today's solved shapes ride into every attempt as the transport source (rebuilt below as tasks are
     # solved, so a shape learned this morning can transport this afternoon).
     if g["analogy"] == 1 { let day_g = put(day_g, "__solved", solved_list(episodes, taskdom, sigof)) }
@@ -4941,6 +4962,15 @@ skill live_day(st, day) -> Any {
         }
         if got {
           if nstate["failures"][t[0]] != null { let nstate = put(nstate, "failures", put(nstate["failures"], t[0], null)) }
+          if dd == "lists" and day_g["__recall"] == 1 {
+            let ids = recalled_words(lib,active[dd],r[0])
+            if len(ids) > 0 {
+              let mask = active[dd]
+              for i in ids { let mask = slice(mask,0,i) ++ [true] ++ slice(mask,i+1,len(mask)) }
+              let active = put(active,dd,mask)
+              do trace_write(g,{"k":"recall","day":day,"domain":dd,"task":t[0],"words":ids})
+            }
+          }
           let episodes = put(episodes, t[0], r[0])
           let taskdom = put(taskdom, t[0], dd)
           let sigof = put(sigof, t[0], task_sig(examples_of(t[1], train_inputs(dd))))

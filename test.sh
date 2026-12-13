@@ -215,6 +215,10 @@ fi
   python3 tools/test_terrain_study.py "$profile/chat"
   out/t_g2 examples/native/self.pi "$profile/self" >/dev/null
   python3 tools/test_situated.py "$profile/chat" "$profile/self"
+  python3 tools/test_word_merge.py out/t_g2
+  python3 tools/test_word_exchange.py "$root/out/t_mind" "$root/out/t_mindsvc" "$profile/chat"
+  python3 tools/test_profile_unity.py "$profile/chat" "$profile/self" "$root/out/t_mind" "$root/out/t_mindsvc"
+  python3 tools/test_word_transfer.py "$profile/chat" "$profile/self"
   python3 tools/test_study_transfer.py "$profile/chat"
   python3 tools/test_grounded_tasks.py "$profile/chat"
   python3 tools/test_shared_tasks.py "$profile/chat"

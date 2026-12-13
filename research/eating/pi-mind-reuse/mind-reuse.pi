@@ -13,6 +13,17 @@ skill main() -> Any {
     do write_file(arg(4), text)
     return json_text([show(old[0][0]), show(imported[0][0])])
   }
+  # Reopen both words and activation state from the same Mind checkpoint.
+  # No flags, target program, domain law or audit examples enter this search.
+  if mode == "recall" {
+    let state = checkpoint_parse(read_file(arg(2)))["state"]
+    let lib = state["lib"]
+    do memory_check_library(lib)
+    let lesson = json_parse(read_file(arg(3)))
+    let result = solve_recall(lesson[0], lesson[1], lib, state["active"]["lists"],
+      pools(), prelude(), 4, 20000)
+    return json_text([result[0], result[1], result[3]])
+  }
   let lib = load_lib(read_file(arg(2)))
   if mode == "search" {
     let lesson = json_parse(read_file(arg(3)))

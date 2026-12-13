@@ -31,6 +31,30 @@ tracks 4 KiB pages internally and returns byte offsets. A [boundary
 test](../tools/test_chip_capacity.py) writes and reads the last eight
 bytes of each device and checks that a one-byte overrun fails.
 
+### Vocabulary exchange
+
+A completed managed host or image publishes a vocabulary snapshot
+bound to the saved state and its word definitions and activity flags.
+A stale or inconsistent snapshot supplies no peer candidates. If the
+host has no snapshot, its validated vocabulary can still supply dormant
+candidates. Any existing checkpoint must be complete and agree with it.
+A malformed word invalidates the proposed vocabulary
+because renumbering the rest could redirect a previously saved call.
+
+The image snapshot also binds saved practice programs to the same
+checkpoint. Chat and self-check replay them against current tasks with
+the image's own word numbers. A task solved by both workers counts once.
+A restored or invalidated image changes that answer without changing
+Mind's win counts. The exchange accepts up to 128 words. Larger host
+vocabularies can still be used locally across restarts.
+
+An image keeps a logical word table and a separate package registry.
+A logical slot without a certified package has no registry index.
+The driver checks every mapped slot on reload. Imports and their
+uncertified dependents cannot acquire a package certificate by crossing
+from the host. Managed Heed lessons can enter either worker first.
+See the [exchange test](../tools/test_word_exchange.py).
+
 ### Checkpoint size and recovery
 
 The runtime tracks zero, dirty and previously checked nonzero pages outside

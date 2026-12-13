@@ -1,6 +1,7 @@
 # Complete logical Mind state at a day/night boundary. Native function
 # pointers and process-local evaluators are reconstructed, never serialized.
 import "checkpoint.pi"
+import "wordexchange.pi"
 
 skill mind_checkpoint_tasks(tasks) -> Any {
   let identity = {}
@@ -14,8 +15,13 @@ skill mind_checkpoint_tasks(tasks) -> Any {
 
 skill mind_checkpoint_value(st,day,phase,end) -> Any {
   let data = {}
+  # Put the projection stamp first so its serialized bytes fit together
+  # in the first page of the virtual machine's compact checkpoint.
+  if phase == "day" and day > end and managed_dormant_words(st["g"]) {
+    let data = put(data,"word_stamp",word_signature(st["lib"],st["active"],word_practice(st)))
+  }
   for key in keys(st) {
-    if not contains(["tasks","pl","pre","mem","g","nstate","nearmiss"],key) { let data = put(data,key,st[key]) }
+    if not contains(["tasks","pl","pre","mem","g","nstate","nearmiss","word_stamp"],key) { let data = put(data,key,st[key]) }
   }
   let failures = {}
   for name in keys(st["nstate"]["failures"]) {
@@ -29,9 +35,29 @@ skill mind_checkpoint_value(st,day,phase,end) -> Any {
   return {"version":1,"state":data,"tasks":mind_checkpoint_tasks(st["tasks"]),"genome":genome_text(put(st["g"],"days",0)),"day":day,"phase":phase,"end":end}
 }
 
+# A withdrawn chat rule may have been the only reason to keep a list
+# word awake. Follow nested calls on both sides, leave unrelated flags
+# intact, and let awake_lessons reapply any current explicit lessons.
+skill mind_withdraw_words(data,removed) -> Any {
+  let lib = data["lib"]
+  let used = awake_words(lib,removed)
+  let kept = []
+  for name in keys(data["episodes"]) {
+    if data["taskdom"][name] == "lists" { let kept = append(kept,data["episodes"][name]) }
+  }
+  let supported = awake_words(lib,kept)
+  let active = data["active"]
+  let flags = []
+  for i in range(0,len(lib)) {
+    let old = active["lists"][i]
+    let flags = append(flags,if used[i] and not supported[i] { false } else { old })
+  }
+  return put(data,"active",put(active,"lists",flags))
+}
+
 skill mind_checkpoint_restore(st,value) -> Any {
-  let managed = st["g"]["__managed_image"] == 1 or (st["g"]["__checkpoint"] == chat_data("pi_mind.state") and checkpoint_managed())
-  if value == null { return if managed { memory_profile_wake(st,false) } else { st } }
+  let managed = managed_dormant_words(st["g"])
+  if value == null { return if managed { memory_profile_wake(word_wake(st),false) } else { st } }
   if value["version"] != 1 or typeof(value["state"]) != "map" { do fail("mind: unsupported complete checkpoint") }
   if value["day"] < 1 or value["end"] < 1 or not contains(["day","night"],value["phase"]) { do fail("mind: invalid checkpoint schedule") }
   let complete = value["phase"] == "day" and value["day"] > value["end"]
@@ -59,12 +85,19 @@ skill mind_checkpoint_restore(st,value) -> Any {
     # simulations, scheduling, and search priors can continue. Every future
     # answer still has to pass the ordinary verifier against current evidence.
     let invalid = []
+    let removed = []
     for rec in real {
       if checked["episodes"][rec[0]] == null {
         let invalid = append(invalid,rec[0])
         # The per-episode demonstration marker never contributed to
         # live_day's domain counts. Do not subtract a real practice win.
-        if slice(rec[0],0,5) == "chat:" { let withdrawn = true continue }
+        if slice(rec[0],0,5) == "chat:" {
+          let withdrawn = true
+          if managed and complete and rec[2] == "lists" and memory_shape(rec[1],data["lib"],mask,0,0) {
+            let removed = append(removed,rec[1])
+          }
+          continue
+        }
         for pair in [["tried",3],["won",4]] {
           let data = put(data,pair[0],put(data[pair[0]],rec[2],max(0,data[pair[0]][rec[2]]-rec[pair[1]])))
         }
@@ -75,6 +108,7 @@ skill mind_checkpoint_restore(st,value) -> Any {
       for name in keys(data[field]) { if not contains(invalid,name) { let kept = put(kept,name,data[field][name]) } }
       let data = put(data,field,kept)
     }
+    if len(removed) > 0 { let data = mind_withdraw_words(data,removed) }
     let data = put(data,"checkpoint_rejected",checked["rejected"])
     let data = put(data,"out",data["out"] ++ "Pi withdrew " ++ str(checked["rejected"]) ++ " checkpoint memories that no longer verify.\n")
   }
@@ -107,7 +141,7 @@ skill mind_checkpoint_restore(st,value) -> Any {
     let woke = awake_lessons(data["lib"],data["active"],st["g"]["__lessons"])
     let data = put(put(data,"lib",woke[0]),"active",woke[1])
   }
-  for key in keys(data) { let st = put(st,key,data[key]) }
+  for key in keys(data) { if key != "word_stamp" { let st = put(st,key,data[key]) } }
   let st = put(put(put(st,"checkpoint_day",value["day"]),"checkpoint_phase",value["phase"]),"checkpoint_end",value["end"])
   # Preserve the original schedule when resuming a partial run. Night
   # still rechecks the journal before it learns anything.
@@ -115,7 +149,7 @@ skill mind_checkpoint_restore(st,value) -> Any {
     # Report this restore, even after a previous wake had rejections.
     let st = put(put(st,"memory_restored",checked["restored"]),"memory_rejected",checked["rejected"])
     let st = put(st,"checkpoint_rejected",checked["rejected"])
-    let st = memory_profile_wake(st,withdrawn)
+    let st = memory_profile_wake(word_wake(st),withdrawn)
   }
   return st
 }
@@ -123,5 +157,9 @@ skill mind_checkpoint_restore(st,value) -> Any {
 skill mind_checkpoint_save(st,day,phase,end) -> Any {
   let path = st["g"]["__checkpoint"]
   if path == null { return true }
-  return checkpoint_write(path,mind_checkpoint_value(st,day,phase,end))
+  if not checkpoint_write(path,mind_checkpoint_value(st,day,phase,end)) { return false }
+  if phase == "day" and day > end and path == chat_data("pi_mind.state") {
+    return word_export("host",st)
+  }
+  return true
 }

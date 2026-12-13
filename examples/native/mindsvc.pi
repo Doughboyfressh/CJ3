@@ -89,6 +89,7 @@ skill md_run_mode(img_in, img_out, managed) -> Any {
   if fs_append("diary.txt", swmem_text_bytes(suffix)) < 0 { do fail("mindsvc: diary suffix append failed") }
   let facts = append(facts, "mm boot used " ++ str(mm0[0]) ++ " allocs " ++ str(mm0[2]) ++ " frees " ++ str(mm0[3]))
   if not md_save_image(img_out) { do fail("mindsvc: final image checkpoint failed") }
+  if managed and not word_export("softwell",st) { do fail("mindsvc: vocabulary export failed") }
   let n = rt_file_size(img_out)
   let mm1 = mm_stat()
   let facts = append(facts, "mm end used " ++ str(mm1[0]) ++ " allocs " ++ str(mm1[2]) ++ " frees " ++ str(mm1[3]))
@@ -113,7 +114,11 @@ skill md_load_mode(img) -> Any {
   let cur = wordlib_load()
   if cur == 0 - 1 { do fail("mindsvc: library load failed") }
   let built = wordlib_lib(cur)
-  let lib = built[0]
+  let registry = built[0]
+  let tasks = all_tasks(false)
+  let st = md_build_state(g, tasks)
+  if st == null { do fail("mindsvc: build state failed") }
+  let lib = st["lib"]
   do write_file("out/mindsvc-load-lib.txt", save_lib(lib))
   let st0 = db_stat()
   let ep_lines = []
@@ -124,14 +129,12 @@ skill md_load_mode(img) -> Any {
   let mm0 = mm_stat()
   let facts = []
   let facts = append(facts, "library words " ++ str(len(lib)))
+  if len(lib) != len(registry) { let facts = append(facts,"registry words " ++ str(len(registry))) }
   let facts = append(facts, "episodes live " ++ str(st0[0]) ++ " tombstones " ++ str(st0[1]) ++ " bytes " ++ str(st0[2]))
   let facts = append(facts, "genome " ++ genome_text(g))
   let facts = append(facts, "files " ++ str(len(fs_list())))
   let facts = append(facts, "mm used " ++ str(mm0[0]) ++ " allocs " ++ str(mm0[2]) ++ " frees " ++ str(mm0[3]))
   do write_file("out/mindsvc-load-report.txt", join(facts, "\n") ++ "\n")
-  let tasks = all_tasks(false)
-  let st = md_build_state(g, tasks)
-  if st == null { do fail("mindsvc: build state failed") }
   do sys_set_phase(sys_phase_day())
   let st = live_day(st, 19)
   do sys_set_phase(sys_phase_night())

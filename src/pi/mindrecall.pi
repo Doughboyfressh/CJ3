@@ -1,0 +1,87 @@
+import "wordmerge.pi"
+
+skill managed_dormant_words(g) -> Any {
+  return g["__managed_image"] == 1 or (g["__checkpoint"] == chat_data("pi_mind.state") and checkpoint_managed())
+}
+
+# Dependencies can be dormant even when a parent word is already active.
+# Use the same transitive closure as the nightly downscaling pass.
+skill recalled_words(lib,active,tree) -> Any {
+  let used = awake_words(lib,[tree])
+  let indices = []
+  for i in range(0,len(lib)) {
+    if used[i] and not active[i] { let indices = append(indices,i) }
+  }
+  return indices
+}
+
+# Build a temporary offer, leaving the stored mask unchanged. A word
+# about an ambient grid or integer cannot be called in a list task.
+skill recall_flags(lib,active) -> Any {
+  let trial = []
+  for i in range(0,len(lib)) {
+    let flag = active[i]
+    if not flag and lib[i][1] == "L" and contains(["L","I"],lib[i][2]) {
+      let implicit = input_ty(lib[i][0],lib)
+      if implicit == "" or implicit == "L" { let flag = true }
+    }
+    let trial = append(trial,flag)
+  }
+  return trial
+}
+
+# A repeated input is not independent held-out evidence.
+skill recall_examples(train,held) -> Any {
+  if typeof(train) != "list" or typeof(held) != "list" or len(train) == 0 or len(held) == 0 { return false }
+  let seen = {}
+  let target = null
+  for pair in train ++ held {
+    if typeof(pair) != "list" or len(pair) != 2 or typeof(pair[0]) != "list" { return false }
+    for x in pair[0] { if typeof(x) != "int" { return false } }
+    let key = json_text(pair[0])
+    if seen[key] != null { return false }
+    let seen = put(seen,key,true)
+    let kind = typeof(pair[1])
+    if target != null and kind != target { return false }
+    let target = kind
+    if kind == "list" {
+      for y in pair[1] { if typeof(y) != "int" { return false } }
+    } else if kind != "int" { return false }
+  }
+  return true
+}
+
+# Verify each row twice. The native evaluator follows word references
+# while the interpreter expands those words and substitutes arguments.
+skill recall_verified(tree,train,held,lib,pre) -> Any {
+  if tree == null or len(train) == 0 or len(held) == 0 { return false }
+  let rows = train ++ held
+  return check_candidate(tree,rows,rows,lib,pre)
+}
+
+# [tree, total effort, nearest unsuccessful tree, reactivated indices].
+# Sleep is a search preference. Only a verified solution can change it.
+skill solve_recall(train,held,lib,active,pl,pre,maxsize,cap) -> Any {
+  let none = [null,0,null,[]]
+  if not recall_examples(train,held) or not word_library_valid(lib,false) { return none }
+  if typeof(active) != "list" or len(active) != len(lib) or maxsize < 1 or cap < 1 { return none }
+  for bit in active {
+    if typeof(bit) != "bool" and (typeof(bit) != "int" or not contains([0,1],bit)) { return none }
+  }
+  let trial = recall_flags(lib,active)
+  # Give short compositions one shared search budget. The temporary
+  # mask is a proposal. Only the verified dependency closure can wake.
+  let m = mark()
+  let result = solve(train,held,lib,trial,pl,pre,maxsize,cap)
+  let result = release(m,result)
+  if result[0] != null and recall_verified(result[0],train,held,lib,pre) {
+    return [result[0],result[1],null,recalled_words(lib,active,result[0])]
+  }
+  # A failed proposal must not enter the failure archive with a
+  # dependency on a word that never passed the activation check.
+  let best = null
+  if result[0] == null and result[2] != null and len(recalled_words(lib,active,result[2])) == 0 {
+    let best = result[2]
+  }
+  return [null,result[1],best,[]]
+}

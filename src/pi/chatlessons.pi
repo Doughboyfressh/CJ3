@@ -281,12 +281,11 @@ skill chat_dispatch(st,line,text) -> Any {
   let finding = chat_research(st,trim(line))
   if finding != null { return finding }
   if text == "what did you learn" {
+    let current = situated_history()
     let summary = chat_body_lessons()
-    if summary != null {
-      let reply = chat_learning_report(summary)
-      let why = "I replayed the saved simulation and counted the verified lessons and observations."
-      return [reply,put(st,"evidence_reason",why),false]
-    }
+    if summary != null { let current = current ++ " " ++ summary }
+    let why = "I rechecked the saved lessons and body. Earlier reports describe what I found at the time."
+    return [chat_learning_report(current),put(st,"evidence_reason",why),false]
   }
   let program = chat_program_turn(st,trim(line))
   if program != null { return [program[0],put(program[1],"program_result",program[0]),false] }
@@ -461,7 +460,6 @@ skill chat_body_lessons() -> Any {
   let book = body_decode(body_read())
   if book == null or book["scene"] == null { return null }
   let lines = []
-  if terrain_active(book["scene"]) { let lines = append(lines,walking_summary(book["scene"])) }
   if len(book["proofs"]) > 0 {
     let lines = append(lines,"In the baseline simulation, " ++ lower(body_limit(book)))
   }
@@ -540,7 +538,9 @@ skill chat_grounded(st,text,line) -> Any {
   let answer = situated_answer(text)
   if answer != null {
     let why = "I replayed the saved body and checked the last observed position, contacts and sensor readings."
-    if situated_history_query(text) {
+    if profile_word_question(text) {
+      let why = "I checked the saved vocabulary and list activity against the current profile."
+    } else if situated_history_query(text) {
       let why = "I checked my active lessons and saved body. These records do not tell me the date of a lesson."
     } else if search_history_query(text) {
       let why = "I checked the current episode for a search decision. Only observations before that choice can affect its scores."

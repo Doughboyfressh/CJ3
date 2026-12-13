@@ -1092,8 +1092,9 @@ program, and screen reader.
 | `Remember that my telescope is called Juniper.` | Saves a notebook entry available across sessions and through `--recall`. |
 | `Recall my note about the telescope.` | Retrieves matching entries. |
 | `Teach language dax => RED` | Saves a phrase and its meaning. A later example with the same phrase corrects it. |
-| `What did you learn recently?` or `What have you learned?` | Recheck current lessons and body history. Saved observations lack calendar dates. `What did you learn?` retains the job report. |
+| `What did you learn recently?` or `What have you learned?` | Recheck current lessons and body history. Saved observations lack calendar dates. `What did you learn?` puts earlier job reports under a separate label after the current summary. |
 | `Why did you choose that route?` | Replay the most recent clue decision in this episode, including the result if observed. |
+| `What skills can you reuse?` | Count saved words on the host and additional words available from Softwell. See how many start active or dormant for lists. |
 | `Who are you?`, `Where are you?`, `How are you feeling?` | Ask about Pi's simulated position and current sensor readings. The native self-check reads the same saved episode. |
 | `What do you remember about Nova?` or `Can you find Nova?` | Recall the last contact, or request a search that can spend visits. [Try it on the ridge](shared-tasks.md#find-nova-on-a-ridge). |
 | `Body terrain rough 2` then `Body study 4` | Set a surface and pack after starting an episode. Ask `What are you learning right now?` or inspect `Body terrain trace`. |

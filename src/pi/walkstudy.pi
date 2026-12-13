@@ -162,7 +162,7 @@ skill walk_study_turn(st,original,book,fields) -> Any {
     }
     return ["The walking examples conflict or include a different lesson. No changes made.",st,false]
   }
-  let rows = discovery_rows(data,pattern)
+  let rows = observation_rows(data,pattern)
   let state = cog_load()
   let lib = cog_library(state,data)
   let status = walk_study_status(state,lib,pattern,rows)

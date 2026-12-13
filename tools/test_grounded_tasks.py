@@ -151,20 +151,28 @@ class GroundedTasks(ManagedChat):
         self.reject("again", "reset", "extra", "mixed", "raw", "too_many", "avanza | again")
 
     def test_job_report_survives_missing_or_invalid_body_memory(self):
-        self.assertIn("Nothing has been reported", self.chat(SUMMARY)[0])
+        self.assertIn("no verified lessons", self.chat(SUMMARY)[0])
         self.chat(*LESSONS)
         learned = self.inspect(SUMMARY)[0]
         report = self.state.with_name("pi_report.txt")
         report.write_text("A completed job.\n", encoding="utf-8")
         # Preserve the exact bytes written on this platform, including CRLF.
         original = report.read_bytes()
-        with self.store.session():
-            result = subprocess.check_output([CHAT, "ask", SUMMARY], cwd=self.root,
-                                             encoding="utf-8", timeout=60)
-        self.assertEqual(result.splitlines(), ["A completed job.", learned])
+        def summary_lines():
+            with self.store.session():
+                return subprocess.check_output([CHAT, "ask", SUMMARY], cwd=self.root,
+                                               encoding="utf-8", timeout=60).splitlines()
+
+        earlier = ["Earlier reports may include rules I no longer use.", "A completed job."]
+        self.assertEqual(summary_lines(), [learned, *earlier])
         self.state.write_bytes(self.state.read_bytes() + b"!")
-        summary, where, action = self.inspect(SUMMARY, "Where is 箱?", "busca 箱")
-        self.assertEqual(summary, "A completed job.")
+        invalid = self.state.read_bytes()
+        current, *history = summary_lines()
+        self.assertIn("could not verify the saved body", current)
+        self.assertNotIn("crate names", current)
+        self.assertEqual(history, earlier)
+        self.assertEqual(self.state.read_bytes(), invalid)
+        where, action = self.inspect("Where is 箱?", "busca 箱")
         self.assertNotIn("station 6", where)
         self.assertNotEqual(action, "find 箱")
         self.assertEqual(report.read_bytes(), original)

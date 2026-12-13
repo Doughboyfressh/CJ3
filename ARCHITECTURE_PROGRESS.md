@@ -13,11 +13,23 @@ a full rollback. An explanation must use only evidence available when Pi
 chose. A tie that changes the action must stop before movement. The
 [shared tasks](docs/shared-tasks.md#what-is-shared) describe these boundaries.
 
-Open work includes reconciling vocabulary and activation decisions between
-Mind and its virtual machine. A saved word can be dormant. The
-[model-word check](tools/test_model_word.py) enables two words explicitly
-to test their composition after a restart. It does not install a model
-reader or establish that ordinary practice would select those words.
+### Evidence for Phase 1
+
+| Shared behavior | Check |
+| --- | --- |
+| A walk learned by the body reaches chat, the self-check, both workers and a translated delivery. A correction must withdraw it before practice. | [Profile replay](tools/test_profile_unity.py) |
+| Softwell can practice first. Chat and self-check replay its verified tasks, count shared solutions once and reject altered records. | [Practice history](tools/test_profile_unity.py) |
+| Independent word numbering preserves old memories. A VM-first lesson, two-way exchange, changed evidence and a rollback work across processes. | [Word exchange](tools/test_word_exchange.py) and [index translation](tools/test_word_merge.py) |
+| Dormant list programs can solve a new task within the existing search budget. Incorrect examples and a decoy fail. | [Automatic recall](tools/test_model_word.py) |
+| A saved composition can determine delivery count. Disagreement or damage must prevent movement. | [Action from a recalled skill](tools/test_word_transfer.py) |
+
+Both platform suites run these checks. They cover specific behavior,
+not every possible use of a program. The [integration audit](tools/check_integration.py)
+checks reachability. It cannot establish agreement on a decision.
+The managed list search, three-input demonstrations and physical task
+language have different limits. Worker schedules, deployment certificates
+and standalone experiments remain local to their owners. Phase 1 stays
+open wherever shared behavior has not been demonstrated.
 
 ## Current goal — embodied learning
 

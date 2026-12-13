@@ -118,20 +118,6 @@ skill trace_cmp(field, want, got) -> Any {
   return field
 }
 
-# the replayed life's tail: exactly live()'s tail (diary close + triggers +
-# return record), so the replayed diary and final state have the same shape
-# as a lived life's. Duplicated from live() (10 lines) rather than refactored:
-# the walk needs the tail after its own loop, and live()'s wrapper is not
-# callable in pieces.
-skill replay_finish(st) -> Any {
-  let out = st["out"] ++ "surprises (clear prediction errors): " ++ str(st["surprises"]) ++ "\n"
-  let mean_err = 0
-  if st["predictions"] > 0 { let mean_err = st["pred_abs_err"] // st["predictions"] }
-  let triggers = {"predictions": st["predictions"], "pred_expected_success": st["pred_expected_success"], "pred_expected_failure": st["pred_expected_failure"], "pred_uncertain": st["pred_uncertain"], "pred_mean_abs_err": mean_err, "surprises": st["surprises"], "surprise_success": st["surprise_success"], "surprise_failure": st["surprise_failure"], "surprise_granted": st["surprise_granted"], "surprise_consumed": st["surprise_consumed"], "surprise_retries": st["surprise_retries"], "surprise_retry_work": st["surprise_retry_work"], "surprise_retry_won": st["surprise_retry_won"], "hyper_days": st["hyper_days"], "hyper_unknown_days": st["hyper_unknown_days"], "hyper_granted": st["hyper_granted"], "hyper_consumed": st["hyper_consumed"], "hyper_cap_days": st["hyper_cap_days"], "hyper_cut_bound_days": st["hyper_cut_bound_days"], "mono_days": st["mono_days"], "inter_days": st["inter_days"], "domain_switches": st["domain_switches"], "domains_touched": st["domains_touched"], "queue_gt_budget_days": st["queue_gt_budget_days"], "cap_bound_searches": st["cap_bound_searches"], "cap_over_base_searches": st["cap_over_base_searches"], "retrieval_tried": st["retrieval_tried"], "retrieval_won": st["retrieval_won"], "retrieval_failed": st["retrieval_failed"]}
-  let out = out ++ "gene triggers: " ++ trigger_text(triggers) ++ "\n"
-  return {"out": out, "lib": st["lib"], "active": st["active"], "consts": st["consts"], "episodes": st["episodes"], "work": st["work"], "pl": st["pl"], "pre": st["pre"], "counts": prior_counts(st["g"], st["fcounts"], st["sigcounts"]), "taskdom": st["taskdom"], "triggers": triggers, "solved": solved_list(st["episodes"], st["taskdom"], st["sigof"]), "analogy": {"tried": st["ana_tried"], "won": st["ana_won"], "by": st["ana_by"]}, "comp_tried": st["comp_tried"]}
-}
-
 # ---- diary handling ------------------------------------------------------------
 # The recorded diary (a life's stdout) interleaves live-print lines — the
 # night progress lines ("  night N: learning from M memories", printed by
@@ -156,10 +142,7 @@ skill replay_live_part(diary) -> Any {
 # replay_prog(ser_text, lib) -> the program tree, or null. A ser that does
 # not round-trip through parse_at/ser is never trusted (the CREP rule).
 skill replay_prog(ser_text, lib) -> Any {
-  if ser_text == null or ser_text == "" { return null }
-  let back = parse_at(split(ser_text, " "), 0, lib)
-  if back == null { return null }
-  let prog = back[0]
+  let prog = word_decode_program(ser_text,lib)
   if prog == null { return null }
   if ser(prog) != ser_text { return null }
   return prog
@@ -266,7 +249,7 @@ skill replay_cache_populate(trace, cand) -> Any {
 # solved is the fresh validation score (score_tasks on the 28 even-position
 # tasks, split_unseen(false), with the life's library — the gold standard);
 # effort is the replayed life's work plus the validation effort; learned is
-# the episode count (learned_count). fin is replay_finish's return (a valid
+# the episode count (learned_count). fin is live_finish's return (a valid
 # life dict for score_tasks).
 skill replay_score(fin, g) -> Any {
   let val = score_tasks(fin, g, split_unseen(false))
@@ -278,7 +261,7 @@ skill replay_score(fin, g) -> Any {
 # shapes score_tasks supplies to analogy. Practice work and episode count do
 # not affect a validation search and must never be copied from a sibling.
 skill replay_validation_key(fin, g) -> Any {
-  if g["analogy"] == 1 and fin["solved"] != null { let g = put(g, "__solved", fin["solved"]) }
+  let g = judge_with_genome(fin,g)
   return cache_key(g, "validation", ["even"], fin["lib"], fin["active"], fin["consts"], fin["counts"])
 }
 
@@ -332,7 +315,7 @@ skill replay_policy_key(g) -> Any {
 # night the replayed state is compared against the trace's checkpoints; the
 # first mismatch is the divergence point (null for the deployed policy).
 # Returns [diary, final_state, work, hits, misses, divergence] where
-# final_state is replay_finish's return, work is the replayed life's work,
+# final_state is live_finish's return, work is the replayed life's work,
 # hits/misses are cache counts (0/0 in R1: no cache yet, every search is
 # re-run), and divergence is null or [day, phase, field].
 skill replay_life(trace, cand) -> Any {
@@ -442,7 +425,7 @@ skill replay_life(trace, cand) -> Any {
     # after the divergence is the variant's diary, and the prefix property
     # needs it) — but no further checkpoint is reported.
   }
-  let fin = replay_finish(st)
+  let fin = live_finish(st)
   let cache = st["g"]["__cache"]
   let hits = 0
   let misses = 0

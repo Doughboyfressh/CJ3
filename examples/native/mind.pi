@@ -20,6 +20,7 @@
 #   out\mind.exe [vocabulary-file] [half|full] [nodream] [genome-file] [lesson-file] [trace-file]
 import "mindcore.pi"
 import "judge.pi"
+import "../../src/pi/mindreport.pi"
 import "../../src/pi/deployment.pi"
 
 # Saved episode programs refer to local vocabulary indices. Resolve the
@@ -70,85 +71,9 @@ skill main() -> Any {
   let life = live(g, vocab, tasks)
   do tlog(g, "phase|live done|" ++ str(ticks()))
   if g["timing"] != null and g["timing"] > 0 {
-    do write_file("out/mind-state.txt", "state v1\n--genome--\n" ++ genome_text(g) ++ "\n--lib--\n" ++ save_lib(life["lib"]) ++ "\n--json--\n" ++ json_text({"active": life["active"], "consts": life["consts"], "counts": life["counts"]}) ++ "\n")
+    do write_mind_state("out/mind-state.txt",g,life)
   }
-  let out = life["out"]
-  let lib = life["lib"]
-  let active = life["active"]
-  let consts = life["consts"]
-  let episodes = life["episodes"]
-  let pl = life["pl"]
-  let pre = life["pre"]
-  let domains = mind_domains()
-  let out = out ++ "\nwhat Pi knows, in its own words:\n"
-  for d in domains {
-    for t in tasks[d] {
-      let r = episodes[t[0]]
-      if r == null { let out = out ++ "  " ++ t[0] ++ ": not yet\n" } else { let out = out ++ "  " ++ t[0] ++ ": " ++ show(r) ++ "\n" }
-    }
-  }
-  # A1: the finished life's solved shapes are the with-arm's transport source (the without-arm is called
-  # with the source removed inside score_unseen/score_unit).
-  if g["analogy"] == 1 and life["solved"] != null { let g = put(g, "__solved", life["solved"]) }
-  # the measure: tasks never practised, with and without the language Pi grew
-  # (the per-domain scoring lives in judge.pi: score_unseen).
-  let out = out ++ "\nnever practised:\n"
-  let tot0 = 0
-  let tot1 = 0
-  let totn = 0
-  let scores = eval_scores(life, g, domains)
-  for pair in scores {
-    let d = pair[0]
-    let sc = pair[1]
-    let out = out ++ sc[5]
-    let tot0 = tot0 + sc[0]
-    let tot1 = tot1 + sc[1]
-    let totn = totn + sc[2]
-    let out = out ++ "  [" ++ d ++ "] never practised without " ++ str(sc[0]) ++ "/" ++ str(sc[2]) ++
-      " (effort " ++ str(sc[3]) ++ "), with " ++ str(sc[1]) ++ "/" ++ str(sc[2]) ++ " (effort " ++ str(sc[4]) ++ ")\n"
-  }
-  do tlog(g, "phase|eval done|" ++ str(ticks()))
-  # A1: the transport record goes to a separate file, never the diary (which is the golden).
-  if g["analogy"] == 1 {
-    let rep = "analogy report\nlife: tried " ++ str(life["analogy"]["tried"]) ++ " won " ++ str(life["analogy"]["won"]) ++ "\n"
-    for dd in domains {
-      let rep = rep ++ "  life " ++ dd ++ ": " ++ str(life["analogy"]["by"][dd]) ++ "\n"
-    }
-    for pair in scores {
-      let rep = rep ++ "  eval " ++ pair[0] ++ ": transported " ++ str(pair[1][6]) ++ " of " ++ str(pair[1][2]) ++ "\n"
-    }
-    do write_file("out/analogy-report.txt", rep)
-  }
-  # Compositional practice: the report goes to a separate file, never the diary (which is the golden).
-  # A compositional task counts as composed when its solution tree uses at least two distinct library words
-  # (tree_words, judge.pi); a task solved by a single flat program is solved, not composed.
-  if g["comp"] == 1 {
-    let rep = "compositional practice report\n"
-    let tot_solved = 0
-    let tot_tried = 0
-    let tot_composed = 0
-    for dd in domains {
-      let ct = comp_tasks(dd)
-      let s = 0
-      let tr = 0
-      let co = 0
-      for t in ct {
-        if life["comp_tried"][t[0]] != null { let tr = tr + 1 }
-        if episodes[t[0]] != null {
-          let s = s + 1
-          let ws = tree_words(episodes[t[0]], [])
-          if len(ws) >= 2 { let co = co + 1 }
-        }
-      }
-      let rep = rep ++ "  " ++ dd ++ ": solved " ++ str(s) ++ "/" ++ str(len(ct)) ++ ", tried " ++ str(tr) ++ ", composed " ++ str(co) ++ "\n"
-      let tot_solved = tot_solved + s
-      let tot_tried = tot_tried + tr
-      let tot_composed = tot_composed + co
-    }
-    let rep = rep ++ "total: solved " ++ str(tot_solved) ++ ", tried " ++ str(tot_tried) ++ ", composed " ++ str(tot_composed) ++ "\n"
-    do write_file("out/comp-report.txt", rep)
-  }
-  return out ++ "never practised -- without Pi's words: " ++ str(tot0) ++ " of " ++ str(totn) ++ ", with them: " ++ str(tot1) ++ " of " ++ str(totn)
+  return mind_report(life,g,tasks,eval_scores)
 }
 
 # ---- the sharded evaluation (mind-speed build, Option 1) ----------------------------------
@@ -166,21 +91,25 @@ skill main() -> Any {
 # genome as genome_text lines, library as save_lib lines, active/consts/
 # counts as one JSON line. Section markers are lines that can never appear
 # in the other sections (save_lib lines are "name type tree" or "[...]").
-# the solved shapes ride along for the sharded eval's with-arm (one line per shape:
-# domain|name|task-signature|program). "|" never appears in a name, a signature, or a serialised program.
+# Store complete solved trees. Prefix text loses literal tables, and a
+# parser without this library cannot know the arity of a learned word.
 skill write_mind_state(path, g, life) -> Any {
   let slines = []
   if life["solved"] != null {
-    for s in life["solved"] { let slines = append(slines, s[0] ++ "|" ++ s[1] ++ "|" ++ s[3] ++ "|" ++ ser(s[2])) }
+    for row in life["solved"] { let slines = append(slines,json_text(row)) }
   }
-  do write_file(path, "state v1\n--genome--\n" ++ genome_text(g) ++ "\n--lib--\n" ++ save_lib(life["lib"]) ++ "\n--json--\n" ++ json_text({"active": life["active"], "consts": life["consts"], "counts": life["counts"]}) ++ "\n--solved--\n" ++ join(slines, "\n") ++ "\n")
-  return null
+  let data = {"active":life["active"],"consts":life["consts"],"counts":life["counts"],"solutions":len(slines)}
+  let text = "state v2\n--genome--\n" ++ genome_text(g) ++ "\n--lib--\n" ++ save_lib(life["lib"]) ++
+    "\n--json--\n" ++ json_text(data) ++ "\n--solved--\n" ++ join(slines,"\n") ++ "\n"
+  return write_file(path,text)
 }
 
 skill read_mind_state(path) -> Any {
   let text = read_file(path)
   if text == null { return null }
   let lines = split(text, "\n")
+  let legacy = lines[0] == "state v1"
+  if not legacy and lines[0] != "state v2" { return null }
   let section = ""
   let glines = []
   let llines = []
@@ -192,7 +121,7 @@ skill read_mind_state(path) -> Any {
     else if ln == "--lib--" { let section = "l" }
     else if ln == "--json--" { let section = "j" }
     else if ln == "--solved--" { let section = "s" }
-    else if ln == "state v1" { let section = "" }
+    else if ln == "state v1" or ln == "state v2" { let section = "" }
     else if section == "g" { let glines = append(glines, ln) }
     else if section == "l" { let llines = append(llines, ln) }
     else if section == "j" { let jline = ln }
@@ -200,16 +129,30 @@ skill read_mind_state(path) -> Any {
   }
   if jline == "" or len(glines) == 0 { return null }
   let g = genome_of(join(glines, "\n"))
-  let lib = load_lib(join(llines, "\n"))
+  let lib = word_decode_local(join(llines, "\n"))
+  if lib == null { return null }
   let st = json_parse(jline)
-  if st == null { return null }
+  if typeof(st) != "map" or not word_active_valid(lib,st["active"]) { return null }
+  if not legacy and st["solutions"] != len(slines) { return null }
+  let mask = memory_word_mask(lib)
   let solved = []
   for ln in slines {
-    let f = split(ln, "|")
-    if len(f) == 4 {
-      let back = parse_at(split(f[3], " "), 0, [])
-      if back != null and back[0] != null { let solved = append(solved, [f[0], f[1], back[0], f[2]]) }
+    let row = null
+    if legacy {
+      let f = split(ln, "|")
+      if len(f) != 4 { return null }
+      let back = word_decode_program(f[3],lib)
+      if back == null { return null }
+      let row = [f[0],f[1],back,f[2]]
+    } else {
+      let cs = chars(ln)
+      let value = word_json_at(cs,0,0)
+      if value == null or value[1] != len(cs) { return null }
+      let row = value[0]
     }
+    if typeof(row) != "list" or len(row) != 4 or typeof(row[0]) != "text" or
+      typeof(row[1]) != "text" or typeof(row[3]) != "text" or not memory_shape(row[2],lib,mask,0,0) { return null }
+    let solved = append(solved,row)
   }
   return {"g": g, "lib": lib, "active": st["active"], "consts": st["consts"], "counts": st["counts"], "solved": solved}
 }
@@ -250,8 +193,7 @@ skill eval_sharded(life, g, domains) -> Any {
   if n == null or n < 2 { return null }
   if n > 8 { let n = 8 }
   let spath = "out/mind-state.txt"
-  do write_mind_state(spath, g, life)
-  if read_file(spath) == null { return null }
+  if write_mind_state(spath,g,life) == null { return null }
   let order = ["time"]
   for d in domains { if d != "time" { let order = append(order, d) } }
   let units = []
@@ -266,7 +208,10 @@ skill eval_sharded(life, g, domains) -> Any {
       if i % n == s { let lines = append(lines, units[i][0] ++ "|" ++ str(units[i][1]) ++ "|" ++ str(units[i][2])) }
     }
     let upath = "out/mind-shard-" ++ str(s) ++ ".units"
-    do write_file(upath, join(lines, "\n"))
+    if write_file(upath, join(lines, "\n")) == null { return null }
+    # An unsuccessful worker may exit normally without writing its file.
+    # A result from an earlier life must never fill the missing slot.
+    if write_file("out/mind-shard-" ++ str(s) ++ ".json","") == null { return null }
     let upaths = append(upaths, upath)
   }
   let hs = []
@@ -291,7 +236,7 @@ skill eval_sharded(life, g, domains) -> Any {
   let shard_ms = []
   for s in range(0, n) {
     let text = read_file("out/mind-shard-" ++ str(s) ++ ".json")
-    if text == null { return null }
+    if text == null or text == "" { return null }
     for ln in split(text, "\n") {
       if ln != "" {
         let r = json_parse(ln)
@@ -361,7 +306,5 @@ skill eval_scores(life, g, domains) -> Any {
     let out = eval_sharded(life, g, domains)
     if out != null { return out }
   }
-  let out = []
-  for d in domains { let out = append(out, [d, score_unseen(life, g, d)]) }
-  return out
+  return score_sequential(life,g,domains)
 }

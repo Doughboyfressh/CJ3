@@ -1,0 +1,81 @@
+# Both workers report the same practice history and unseen-task totals.
+# The host may distribute the same score units over several processes.
+import "judge.pi"
+
+skill score_sequential(life, g, domains) -> Any {
+  let out = []
+  for d in domains { let out = append(out, [d, score_unseen(life, g, d)]) }
+  return out
+}
+
+skill mind_report(life, g, tasks, evaluate_life) -> Any {
+  let out = life["out"]
+  let episodes = life["episodes"]
+  let domains = mind_domains()
+  let out = out ++ "\nwhat Pi knows, in its own words:\n"
+  for d in domains {
+    for t in tasks[d] {
+      let r = episodes[t[0]]
+      if r == null { let out = out ++ "  " ++ t[0] ++ ": not yet\n" } else { let out = out ++ "  " ++ t[0] ++ ": " ++ show(r) ++ "\n" }
+    }
+  }
+  # the measure: tasks never practised, with and without the language Pi grew
+  # (the per-domain scoring lives in judge.pi: score_unseen).
+  let out = out ++ "\nnever practised:\n"
+  let tot0 = 0
+  let tot1 = 0
+  let totn = 0
+  let scores = evaluate_life(life, g, domains)
+  for pair in scores {
+    let d = pair[0]
+    let sc = pair[1]
+    let out = out ++ sc[5]
+    let tot0 = tot0 + sc[0]
+    let tot1 = tot1 + sc[1]
+    let totn = totn + sc[2]
+    let out = out ++ "  [" ++ d ++ "] never practised without " ++ str(sc[0]) ++ "/" ++ str(sc[2]) ++
+      " (effort " ++ str(sc[3]) ++ "), with " ++ str(sc[1]) ++ "/" ++ str(sc[2]) ++ " (effort " ++ str(sc[4]) ++ ")\n"
+  }
+  do tlog(g, "phase|eval done|" ++ str(ticks()))
+  # A1: the transport record goes to a separate file, never the diary (which is the golden).
+  if g["analogy"] == 1 {
+    let rep = "analogy report\nlife: tried " ++ str(life["analogy"]["tried"]) ++ " won " ++ str(life["analogy"]["won"]) ++ "\n"
+    for dd in domains {
+      let rep = rep ++ "  life " ++ dd ++ ": " ++ str(life["analogy"]["by"][dd]) ++ "\n"
+    }
+    for pair in scores {
+      let rep = rep ++ "  eval " ++ pair[0] ++ ": transported " ++ str(pair[1][6]) ++ " of " ++ str(pair[1][2]) ++ "\n"
+    }
+    do write_file("out/analogy-report.txt", rep)
+  }
+  # Compositional practice: the report goes to a separate file, never the diary (which is the golden).
+  # A compositional task counts as composed when its solution tree uses at least two distinct library words
+  # (tree_words, judge.pi); a task solved by a single flat program is solved, not composed.
+  if g["comp"] == 1 {
+    let rep = "compositional practice report\n"
+    let tot_solved = 0
+    let tot_tried = 0
+    let tot_composed = 0
+    for dd in domains {
+      let ct = comp_tasks(dd)
+      let s = 0
+      let tr = 0
+      let co = 0
+      for t in ct {
+        if life["comp_tried"][t[0]] != null { let tr = tr + 1 }
+        if episodes[t[0]] != null {
+          let s = s + 1
+          let ws = tree_words(episodes[t[0]], [])
+          if len(ws) >= 2 { let co = co + 1 }
+        }
+      }
+      let rep = rep ++ "  " ++ dd ++ ": solved " ++ str(s) ++ "/" ++ str(len(ct)) ++ ", tried " ++ str(tr) ++ ", composed " ++ str(co) ++ "\n"
+      let tot_solved = tot_solved + s
+      let tot_tried = tot_tried + tr
+      let tot_composed = tot_composed + co
+    }
+    let rep = rep ++ "total: solved " ++ str(tot_solved) ++ ", tried " ++ str(tot_tried) ++ ", composed " ++ str(tot_composed) ++ "\n"
+    do write_file("out/comp-report.txt", rep)
+  }
+  return out ++ "never practised -- without Pi's words: " ++ str(tot0) ++ " of " ++ str(totn) ++ ", with them: " ++ str(tot1) ++ " of " ++ str(totn)
+}

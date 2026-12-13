@@ -108,6 +108,104 @@ class FrozenEvidence(unittest.TestCase):
 class ModelWord(ManagedChat):
     binary = CHAT
 
+    def test_shard_state_preserves_solved_calls_and_colour_tables(self):
+        # Exercise the production writer and reader in the same source
+        # layout as the native driver, without exposing a new CLI command.
+        with tempfile.TemporaryDirectory(dir=ROOT / "out") as folder:
+            stage = Path(folder)
+            native = ROOT / "examples/native"
+            for name in ("mindcore.pi", "judge.pi"):
+                shutil.copyfile(native / name, stage / name)
+            source = (native / "mind.pi").read_text(encoding="utf-8")
+            driver = stage / "roundtrip.pi"
+            driver.write_text(source.replace("skill main()", "skill original_main()", 1) + """
+skill main() -> Any {
+  if arg(1) == "inspect" {
+    let state = read_mind_state(arg(2))
+    return if state == null { "null" } else { json_text(state["solved"]) }
+  }
+  let life = json_parse(read_file(arg(1)))
+  let active = {}
+  let counts = {}
+  let consts = {}
+  for d in mind_domains() {
+    let active = put(active,d,all_awake(life["lib"]))
+    let counts = put(counts,d,{"len":2})
+    let consts = put(consts,d,[3])
+  }
+  let life = put(put(put(life,"active",active),"counts",counts),"consts",consts)
+  let g = put(default_genome(),"analogy",1)
+  do write_mind_state(arg(2),g,life)
+  let saved = read_mind_state(arg(2))
+  for field in ["lib","solved","active","counts","consts"] {
+    if saved[field] != life[field] { return field }
+  }
+  return if saved["g"]["analogy"] == 1 { "ok" } else { "genome" }
+}
+""", encoding="utf-8")
+            binary = stage / ("roundtrip" + MIND.suffix)
+            subprocess.check_output([COMPILER, driver, binary], cwd=ROOT, timeout=90)
+            data = self.root / "life.json"
+            lib = [[["op", "map", [["p", 0], ["p", 1]]], "F,L", "L"]]
+            plus = ["op", "+", [["v", "e"], ["q", 1]]]
+            solved = [
+                ["lists", "add one to each", ["w", 0, [plus, ["v", "x"]]], ""],
+                ["grids", "recolour", ["op", "lrule", [["v", "g"], ["q", [[2, 5], [6, 1]]]]], ""],
+            ]
+            data.write_text(json.dumps(dict(lib=lib, solved=solved)))
+            state = self.root / "state.txt"
+            reply = subprocess.check_output([binary, data, state], cwd=self.root, timeout=30)
+            self.assertEqual(reply.strip(), b"ok")
+
+            def inspect(contents):
+                state.write_bytes(contents)
+                return json.loads(subprocess.check_output([binary, "inspect", state], cwd=self.root, timeout=30))
+
+            # One whole, well-formed row lost from the end must still be
+            # detected. Older states used prefix syntax with library arity.
+            header, marker, rows = state.read_bytes().replace(b"\r\n", b"\n").partition(b"--solved--\n")
+            self.assertTrue(marker)
+            self.assertIsNone(inspect(header + marker + rows.splitlines(keepends=True)[0]))
+            legacy = header.replace(b"state v2", b"state v1") + marker
+            call = b"lists|add one to each||w0 + e 1 x"
+            self.assertEqual(inspect(legacy + call + b"\n"), solved[:1])
+            self.assertIsNone(inspect(legacy + call + b" x\n"))
+
+    def test_two_shards_and_failed_shard_match_sequential_mind(self):
+        profile = self.state.parent
+        vocab = profile / "pi_vocab.txt"
+        lessons = profile / "chat_lessons.txt"
+        episodes = profile / "pi_episodes.txt"
+        genome = profile / "pi.genome"
+        output = self.root / "out"
+        report = output / "mind-shard-report.txt"
+        # This two-argument word solves a text lesson. Analogy can then
+        # transport it to the never-practised list task "three smallest".
+        def run(shards, fail=-1):
+            vocab.write_bytes(b"I,L L take p0 sort p1\n")
+            lessons.write_bytes(b"task text first three := take 3 sort x\n")
+            episode = ["taught: first three", ["w", 0, [["q", 3], ["v", "x"]]], "text", 1, 1, 0, 0]
+            episodes.write_bytes((json.dumps(episode) + "\n").encode())
+            genome.write_text("days 1\nattempts 0\ncap 40\nmaxsize 3\nnightwords 0\nanalogy 1\n"
+                              f"shards {shards}\nshardfail {fail}\n")
+            report.unlink(missing_ok=True)
+            diary = subprocess.check_output([MIND, vocab, "full", "nodream", genome, lessons],
+                                            cwd=self.root, text=True, timeout=90)
+            return diary, (output / "analogy-report.txt").read_text()
+
+        sequential = run(1)
+        self.assertIn("three smallest:", sequential[0])
+        self.assertIn("eval lists: transported 1 of", sequential[1])
+        parallel = run(2)
+        self.assertTrue(report.is_file(), "Two-shard evaluation unexpectedly fell back to sequential")
+        self.assertIn("shards 2", report.read_text())
+        self.assertEqual(parallel, sequential)
+        # A failed worker produces no fresh report. Its previous result
+        # must not prevent the all-or-nothing sequential fallback.
+        self.assertGreater((output / "mind-shard-0.json").stat().st_size, 0)
+        self.assertEqual(run(2, fail=0), sequential)
+        self.assertFalse(report.exists())
+
     def wake(self, day, settings="attempts 0\ncap 40", trace=None, lessons="-"):
         from test_profile_checkpoint import native_value
 

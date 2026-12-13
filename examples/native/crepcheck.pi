@@ -33,11 +33,48 @@ skill empty_life(g) -> Any {
   return {"lib": [], "active": active, "consts": consts, "counts": counts, "pl": pools(), "pre": prelude()}
 }
 
+# Simulate damaged on-disk records, bypassing the writer's own checks.
+skill check_damaged_certificates(g,pre) -> Any {
+  let task = unseen_of("lists")[0]
+  let full = crep_key(g,"lists",0,task)
+  let search = crep_search_key(g,"lists",0,task)
+  # The last two programs fail only on held and only on training rows,
+  # respectively. The invalid branches above them are never evaluated.
+  for text in ["* 2 sum","ite == 0 0 * 2 sum x p0","ite == 0 0 * 2 sum x sum 7",
+               "ite == len x 5 0 * 2 sum x","ite == len x 2 0 * 2 sum x"] {
+    let certs = {}
+    for key in [full,search] {
+      let certs = put(certs,key,{"k":key,"p":text,"e":1,"s":1})
+    }
+    if crep_replay("lists",0,g,certs,pre) != null or crep_replay_search("lists",0,g,certs,pre) != null {
+      do fail("replayed invalid certificate: " ++ text)
+    }
+  }
+  return true
+}
+
+skill check_analogy_arms(g) -> Any {
+  let g = put(g,"analogy",1)
+  let tree = O("*",[Q(2),O("sum",[V("x")])])
+  let solved = [["sets","sum twice",tree,""]]
+  let life = put(empty_life(g),"solved",solved)
+  let st = put(life,"g",put(g,"__solved",solved))
+  let bare = score_unit(st,"lists",0,0)
+  let direct = attempt_task_g(unseen_of("lists")[0],"lists",[],[],life["pl"],life["pre"],g)
+  if bare["effort"] != direct[1] { do fail("without-arm used an analogy") }
+  # The finished life supplies the donor even when the genome has none.
+  let with = score_unit(put(st,"g",g),"lists",0,1)
+  if with["transported"] != 1 or with["effort"] != 1 { do fail("with-arm lost its analogy") }
+  return true
+}
+
 skill check_unit(quick) -> Any {
   let g = default_genome()
   if quick { let g = put(g,"cap",40) }
   let pl = pools()
   let pre = prelude()
+  do check_damaged_certificates(g,pre)
+  do check_analogy_arms(g)
   let path = "out/crep-check.txt"
   do write_file(path, "")
   let tasks = [["numbers", 0], ["lists", 0], ["text", 0], ["grids", 0], ["time", 0], ["time", 1], ["time", 3], ["sets", 0], ["probability", 0], ["graphs", 0]]

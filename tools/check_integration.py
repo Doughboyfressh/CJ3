@@ -230,6 +230,16 @@ def shared_paths(programs, indirect, errors):
         needs = {"main": [*entries, "load_lessons"], **common}
         if name in ("mind", "mindsvc"):
             needs.update(practice)
+            needs["main"].extend(["live_finish", "mind_report"])
+            needs["mind_report"] = ["score_sequential"]
+            needs["score_sequential"] = ["score_unseen"]
+            needs["score_unseen"] = ["score_unit"]
+            needs["score_unit"] = ["judge_with_genome", "crep_replay_search", "attempt_task_g"]
+            needs["crep_replay_search"] = ["crep_verify"]
+            needs["crep_verify"] = ["word_decode_program", "memory_shape", "memory_executable", "check_candidate"]
+            if name == "mind":
+                needs["shard_main"] = ["read_mind_state", "score_unit"]
+                needs["read_mind_state"] = ["word_decode_local", "memory_shape"]
             needs[entries[0]] = ["live_state", "live_day", "live_night", "mind_checkpoint_restore",
                                  "memory_trace_start", "word_export"]
         else:
@@ -251,18 +261,18 @@ def shared_paths(programs, indirect, errors):
     for name in ("improve", "population", "hyperspeed"):
         entry = "judge_evidence" if name == "improve" else "evaluate"
         contracts[name] = {"main": [entry], entry: ["judge_run"],
-                           "judge_run": ["judge_practice", "live", "attempt_task_g"], **selection}
+                           "judge_run": ["judge_practice", "live", "judge_with_genome", "attempt_task_g"], **selection}
     contracts["frontier"] = {"main": ["run_arm"], "run_arm": ["live", "judge_practice"], **selection}
     for name in ("replay", "swmind4"):
         contracts[name] = {
             "main": ["replay_life", "replay_evaluate"],
-            "replay_life": ["replay_needs_chat", "replay_complete", "live_day", "live_night"],
+            "replay_life": ["replay_needs_chat", "replay_complete", "live_day", "live_night", "live_finish"],
             "replay_cache_populate": ["replay_needs_chat", "replay_complete"],
             "live_day": ["attempt_cached"],
             "live_night": ["attempt_cached"],
             "attempt_cached": ["cache_verified", "attempt_task_g"],
             "cache_verified": ["memory_shape", "memory_task_rows"],
-            "replay_evaluate": ["judge_practice"],
+            "replay_evaluate": ["judge_practice", "judge_with_genome"],
             **selection,
         }
     contracts["generations"] = {"main": ["live", "attempt_task_g", "load_lessons"]}
@@ -282,6 +292,8 @@ def shared_paths(programs, indirect, errors):
             if provider not in got:
                 errors.append(f"{name}: {site} does not invoke a callback from {provider}")
 
+    require("mind", "mind_report.evaluate_life", "eval_scores")
+    require("mindsvc", "mind_report.evaluate_life", "score_sequential")
     require("agent", "converse_with.respond", "handle")
     for name in ("chat", "ask"):
         require(name, "discovery_resolve.compare", "cog_library")

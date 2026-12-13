@@ -4364,7 +4364,7 @@ skill attempt_task_g(task, domain, lib, active, pl, pre, g) -> Any {
 # without local library addresses. Check arity before parse_at, then
 # validate primitive types and callback scope (including a fold's p0).
 skill lesson_tree(text,domain,ops) -> Any {
-  let decoded = word_decode_line("I I " ++ text,[])
+  let decoded = word_decode_program(text,[])
   if decoded == null { return null }
   # sev treats x, n and g as aliases for the input. A rewrite proposal
   # doesn't name its domain, and still has to pass the live task check.
@@ -4373,9 +4373,9 @@ skill lesson_tree(text,domain,ops) -> Any {
     let vars = [if domain == "numbers" { "n" } else if domain == "grids" { "g" } else { "x" }]
   }
   for name in vars {
-    let tree = subst_in(decoded[0],V(name))
+    let tree = subst_in(decoded,V(name))
     let shape = word_merge_size(tree,ttype(tree,[]),[],"",ops,[],[],0)
-    if shape != null and (shape[2] == "" or shape[2] == ttype(V(name),[])) { return decoded[0] }
+    if shape != null and (shape[2] == "" or shape[2] == ttype(V(name),[])) { return decoded }
   }
   return null
 }
@@ -5698,13 +5698,21 @@ skill live(g, mem, tasks) -> Any {
     let st = live_night(st, day)
     if not mind_checkpoint_save(st,day+1,"day",end) { do fail("mind: complete night checkpoint failed") }
   }
+  return live_finish(st)
+}
+
+# All day loops close the same life. Replay clears the trace destination
+# before the walk so this operation never appends to its source recording.
+skill live_finish(st) -> Any {
   let out = st["out"] ++ "surprises (clear prediction errors): " ++ str(st["surprises"]) ++ "\n"
   let mean_err = 0
   if st["predictions"] > 0 { let mean_err = st["pred_abs_err"] // st["predictions"] }
   let triggers = {"predictions": st["predictions"], "pred_expected_success": st["pred_expected_success"], "pred_expected_failure": st["pred_expected_failure"], "pred_uncertain": st["pred_uncertain"], "pred_mean_abs_err": mean_err, "surprises": st["surprises"], "surprise_success": st["surprise_success"], "surprise_failure": st["surprise_failure"], "surprise_granted": st["surprise_granted"], "surprise_consumed": st["surprise_consumed"], "surprise_retries": st["surprise_retries"], "surprise_retry_work": st["surprise_retry_work"], "surprise_retry_won": st["surprise_retry_won"], "hyper_days": st["hyper_days"], "hyper_unknown_days": st["hyper_unknown_days"], "hyper_granted": st["hyper_granted"], "hyper_consumed": st["hyper_consumed"], "hyper_cap_days": st["hyper_cap_days"], "hyper_cut_bound_days": st["hyper_cut_bound_days"], "mono_days": st["mono_days"], "inter_days": st["inter_days"], "domain_switches": st["domain_switches"], "domains_touched": st["domains_touched"], "queue_gt_budget_days": st["queue_gt_budget_days"], "cap_bound_searches": st["cap_bound_searches"], "cap_over_base_searches": st["cap_over_base_searches"], "retrieval_tried": st["retrieval_tried"], "retrieval_won": st["retrieval_won"], "retrieval_failed": st["retrieval_failed"]}
   let out = out ++ "gene triggers: " ++ trigger_text(triggers) ++ "\n"
-  do trace_write(st["g"], {"k": "final", "lib": trace_text_lines(save_lib(st["lib"])), "active": st["active"], "consts": st["consts"], "counts": prior_counts(st["g"], st["fcounts"], st["sigcounts"]), "triggers": triggers, "solved": solved_list(st["episodes"], st["taskdom"], st["sigof"]), "work": st["work"]})
-  return {"out": out, "lib": st["lib"], "active": st["active"], "consts": st["consts"], "episodes": st["episodes"], "work": st["work"], "pl": st["pl"], "pre": st["pre"], "counts": prior_counts(st["g"], st["fcounts"], st["sigcounts"]), "taskdom": st["taskdom"], "triggers": triggers, "solved": solved_list(st["episodes"], st["taskdom"], st["sigof"]), "analogy": {"tried": st["ana_tried"], "won": st["ana_won"], "by": st["ana_by"]}, "comp_tried": st["comp_tried"]}
+  let counts = prior_counts(st["g"], st["fcounts"], st["sigcounts"])
+  let solved = solved_list(st["episodes"], st["taskdom"], st["sigof"])
+  do trace_write(st["g"], {"k": "final", "lib": trace_text_lines(save_lib(st["lib"])), "active": st["active"], "consts": st["consts"], "counts": counts, "triggers": triggers, "solved": solved, "work": st["work"]})
+  return {"out": out, "lib": st["lib"], "active": st["active"], "consts": st["consts"], "episodes": st["episodes"], "work": st["work"], "pl": st["pl"], "pre": st["pre"], "counts": counts, "taskdom": st["taskdom"], "triggers": triggers, "solved": solved, "analogy": {"tried": st["ana_tried"], "won": st["ana_won"], "by": st["ana_by"]}, "comp_tried": st["comp_tried"]}
 }
 
 # the experience passed to searches: the learned counts, or none when the genome turns guided search off

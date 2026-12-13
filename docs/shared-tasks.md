@@ -399,6 +399,14 @@ solution, it checks the program against the current task. If that check
 fails, Pi searches again. Old frontier scores and search certificates
 must be measured again under these rules.
 
+The host, Softwell worker and replay engine finish each life with the same
+record of solved programs, counts and predictions. Host and Softwell use
+the same scorer for each new task. Parallel workers receive complete
+program trees, including every argument to a learned word and any literal
+tables. They can also read earlier prefix records with the saved vocabulary.
+If a worker fails, the host scores the full set sequentially. The comparison
+without learned words always starts without analogy sources.
+
 ## Host programs and Softwell guests
 
 The native directory also holds sources for the virtual CPU. `List programs`

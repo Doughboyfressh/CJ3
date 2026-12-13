@@ -114,6 +114,12 @@ skill tree_words(t, acc) -> Any {
   return acc
 }
 
+# The with-arm can transport shapes only from the finished life.
+skill judge_with_genome(life,g) -> Any {
+  if g["analogy"] == 1 { return put(g,"__solved",life["solved"]) }
+  return g
+}
+
 # score a set of [domain, task] against a finished life
 # -> [solved, effort, per-domain [solved, total, effort], trees: task name -> [ser(tree)-or-null, [word indices]]]
 skill score_tasks(life, g, set) -> Any {
@@ -121,10 +127,7 @@ skill score_tasks(life, g, set) -> Any {
   let work = 0
   let per = {}
   let trees = {}
-  # A1: the finished life's solved shapes are the transport source when the genome asks (there is no
-  # without-arm question here: every call scores with the life's library).
-  let g2 = g
-  if g["analogy"] == 1 and life["solved"] != null { let g2 = put(g, "__solved", life["solved"]) }
+  let g2 = judge_with_genome(life,g)
   let ana_won = 0
   let ana_by = {}
   let ana_tasks = {}
@@ -150,68 +153,41 @@ skill score_tasks(life, g, set) -> Any {
   return [solved, work, per, trees, {"won": ana_won, "by": ana_by, "tasks": ana_tasks}]
 }
 
-# one domain's never-practised tasks against a finished life, with and without
-# its words (mind.pi's measure, extracted verbatim).
-# -> [without_solved, with_solved, total, without_effort, with_effort, detail]
+# Use the same unit records as the sharded driver. Only the parent adds
+# freshly searched without-arm certificates, once per domain here.
+# -> [without_solved, with_solved, total, without_effort, with_effort, detail, transported]
 skill score_unseen(life, g, d) -> Any {
-  let pl = life["pl"]
-  let pre = life["pre"]
-  let lib = life["lib"]
-  let active = life["active"]
-  let consts = life["consts"]
+  let certs = crep_load("out/crep.txt")
+  let st = put(put(life,"g",g),"certs",certs)
+  let tasks = unseen_of(d)
   let d0 = 0
   let d1 = 0
-  let dn = 0
   let dw0 = 0
   let dw1 = 0
   let transported = 0
   let detail = ""
-  # CREP: the without-arm (arm 0) is replayed from out/crep.txt when a valid
-  # certificate exists, and stored after a fresh search. The with-arm is
-  # never certified (its library changes every life). The save is per domain.
-  let certs = crep_load("out/crep.txt")
-  for i in range(0, len(unseen_of(d))) {
-    let t = unseen_of(d)[i]
-    let te0 = ticks()
-    let r0 = null
-    # A1: the without-arm never transports -- it measures the bare base language, so it is called with the
-    # source removed even when the life ran with analogy on.
-    let g0 = put(g, "__solved", null)
-    let rr = crep_replay_search(d, i, g, certs, pre)
-    if rr != null {
-      let r0 = [rr[3], rr[1]]
-    } else {
-      let r0 = attempt_task_g(t, d, [], [], pl, pre, g0)
-      let progser = ""
-      if r0[0] != null { let progser = ser(r0[0]) }
-      let solved = 0
-      if r0[0] != null { let solved = 1 }
-      let certs = crep_add_search(certs, g, d, i, t, progser, r0[1], solved)
+  for i in range(0,len(tasks)) {
+    let t = tasks[i]
+    let r0 = score_unit(st,d,i,0)
+    let r1 = score_unit(st,d,i,1)
+    if r0["replayed"] == 0 {
+      let certs = crep_add_search(certs,g,d,i,t,r0["prog"],r0["effort"],r0["solved"])
     }
-    let te1 = ticks()
-    let r1 = attempt_task_g(t, d, lib, active[d], [pl[0], pl[1], consts[d], life["counts"][d]], pre, g)
-    if r1[3] != null and r1[3] == 2 { let transported = transported + 1 }
-    do tlog(g, "eval|" ++ d ++ "|" ++ t[0] ++ "|0|" ++ str(r0[1]) ++ "|" ++ str(te1 - te0))
-    do tlog(g, "eval|" ++ d ++ "|" ++ t[0] ++ "|1|" ++ str(r1[1]) ++ "|" ++ str(ticks() - te1))
-    let a = "not found"
-    if r0[0] != null { let a = show(r0[0]) }
-    let b = "not found"
-    if r1[0] != null { let b = show(r1[0]) }
-    let dn = dn + 1
-    let dw0 = dw0 + r0[1]
-    let dw1 = dw1 + r1[1]
-    if r0[0] != null { let d0 = d0 + 1 }
-    if r1[0] != null { let d1 = d1 + 1 }
-    let detail = detail ++ "  " ++ t[0] ++ ":  without: " ++ a ++ "   with: " ++ b ++ "\n"
+    for r in [r0,r1] {
+      do tlog(g,"eval|" ++ d ++ "|" ++ t[0] ++ "|" ++ str(r["arm"]) ++ "|" ++ str(r["effort"]) ++ "|" ++ str(r["ms"]))
+    }
+    let d0 = d0 + r0["solved"]
+    let d1 = d1 + r1["solved"]
+    let dw0 = dw0 + r0["effort"]
+    let dw1 = dw1 + r1["effort"]
+    let transported = transported + r1["transported"]
+    let detail = detail ++ "  " ++ t[0] ++ ":  without: " ++ r0["show"] ++ "   with: " ++ r1["show"] ++ "\n"
   }
   do crep_save("out/crep.txt", certs)
-  return [d0, d1, dn, dw0, dw1, detail, transported]
+  return [d0, d1, len(tasks), dw0, dw1, detail, transported]
 }
 
-# one never-practised task in one arm, for the sharded evaluation
-# (mind.pi): the shard runs this in its own process on the serialised life
-# state and returns a record the parent aggregates in fixed order. Must
-# match score_unseen's per-task logic exactly (same calls, same arguments).
+# One never-practised task in one arm, shared by both evaluation paths.
 skill score_unit(st, d, i, arm) -> Any {
   let t = unseen_of(d)[i]
   let pl = st["pl"]
@@ -238,8 +214,7 @@ skill score_unit(st, d, i, arm) -> Any {
   } else {
     # A1: the with-arm transports from the life's solved shapes (carried in the shard state); the
     # without-arm above never sees a source.
-    let g1 = g
-    if g["analogy"] == 1 and st["solved"] != null { let g1 = put(g, "__solved", st["solved"]) }
+    let g1 = judge_with_genome(st,g)
     let r = attempt_task_g(t, d, st["lib"], st["active"][d], [pl[0], pl[1], st["consts"][d], st["counts"][d]], pre, g1)
   }
   let ms = ticks() - t0
@@ -272,7 +247,7 @@ skill score_unit(st, d, i, arm) -> Any {
 # name, and the empty-library marker. Task-id alone is NOT a key: the
 # prototype's naive-cache control (task-id only) was wrong on 1/12 tasks.
 # Replay re-runs the certified program on the task's train+held examples with
-# verify() (the same check solve() uses to accept a program). If any check
+# check_candidate, the same gate as transported programs. If any check
 # fails, the certificate is discarded and the search is re-run.
 # Unsolved tasks (program null, e.g. the two time tasks) are certified too:
 # there is no program to re-run, so validity rests on the complete key plus
@@ -309,7 +284,8 @@ skill score_unit(st, d, i, arm) -> Any {
 # v9: runtime allocation changes can affect the search memory limit.
 # v10: independent lives exclude live discoveries. Earlier frontier
 # measurements can include practice from a different profile.
-skill crep_version() -> Any { return "crep-v10" }
+# v11: shared unit scoring, verified certificate types and analogy sources.
+skill crep_version() -> Any { return "crep-v11" }
 
 # the certificate key. "|" separated, never "\n": json_text does not escape,
 # so a newline inside a stored string would corrupt the certificate file.
@@ -395,83 +371,57 @@ skill crep_save(path, certs) -> Any {
   return null
 }
 
-# add one without-arm result to the store. progser is ser(program), or ""
-# for an unsolved task. A solved program that does not round-trip through
-# parse_at (its ser text cannot be parsed back to the same tree) is never
-# stored.
+# Parse only a complete, bounded prefix expression in the empty library.
+# word_decode_program checks token counts and arity before parse_at recurses.
+skill crep_program(text,d) -> Any {
+  if typeof(text) != "text" or text == "" { return null }
+  let prog = word_decode_program(text,[])
+  if prog == null { return null }
+  if not memory_shape(prog,[],[],0,0) or not memory_executable(prog,d,[]) { return null }
+  if ser(prog) != text { return null }
+  return prog
+}
+
+skill crep_store(certs,key,d,progser,effort,solved) -> Any {
+  if solved != 0 and crep_program(progser,d) == null { return certs }
+  return put(certs,key,{"k":key,"p":progser,"e":effort,"s":solved})
+}
+
 skill crep_add(certs, g, d, i, t, progser, effort, solved) -> Any {
-  if solved != 0 {
-    let back = parse_at(split(progser, " "), 0, [])
-    if back == null { return certs }
-    if back[0] == null { return certs }
-    if ser(back[0]) != progser { return certs }
-  }
-  let key = crep_key(g, d, i, t)
-  return put(certs, key, {"k": key, "p": progser, "e": effort, "s": solved})
+  return crep_store(certs,crep_key(g,d,i,t),d,progser,effort,solved)
 }
 
-# add one without-arm result under the search key (the replay entry point;
-# same round-trip rule as crep_add: a program that does not round-trip
-# through parse_at is never stored).
 skill crep_add_search(certs, g, d, i, t, progser, effort, solved) -> Any {
-  if solved != 0 {
-    let back = parse_at(split(progser, " "), 0, [])
-    if back == null { return certs }
-    if back[0] == null { return certs }
-    if ser(back[0]) != progser { return certs }
-  }
-  let key = crep_search_key(g, d, i, t)
-  return put(certs, key, {"k": key, "p": progser, "e": effort, "s": solved})
+  return crep_store(certs,crep_search_key(g,d,i,t),d,progser,effort,solved)
 }
 
-# replay one without-arm unit from the store, or null if there is no usable
-# certificate (miss, corrupt program, or failed verification -- the caller
-# re-searches). Returns [solved, effort, show, program-or-null, replayed=1].
+# Both key schemes must verify the same train and held inputs. A miss
+# triggers fresh search. Unsolved records have no program to execute.
+# -> [solved, effort, show, program-or-null, replayed]
+skill crep_verify(rec,d,t,pre) -> Any {
+  if typeof(rec) != "map" or typeof(rec["e"]) != "int" or rec["e"] < 0 or typeof(rec["s"]) != "int" { return null }
+  if rec["s"] == 0 {
+    if rec["p"] != "" { return null }
+    return [0,rec["e"],"not found",null,1]
+  }
+  if rec["s"] != 1 { return null }
+  let m = mark()
+  let prog = crep_program(rec["p"],d)
+  if prog == null { return release(m,null) }
+  let tr = examples_of(t[1],train_inputs(d))
+  let hl = examples_of(t[1],held_inputs(d))
+  if not check_candidate(prog,tr,hl,[],pre) { return release(m,null) }
+  return release(m,[1,rec["e"],show(prog),prog,1])
+}
+
 skill crep_replay(d, i, g, certs, pre) -> Any {
   let t = unseen_of(d)[i]
-  let key = crep_key(g, d, i, t)
-  let rec = certs[key]
-  if rec == null { return null }
-  if rec["s"] == 0 { return [0, rec["e"], "not found", null, 1] }
-  let progtext = rec["p"]
-  if progtext == null { return null }
-  if progtext == "" { return null }
-  let m = mark()
-  let back = parse_at(split(progtext, " "), 0, [])
-  if back == null { return release(m, null) }
-  let prog = back[0]
-  if prog == null { return release(m, null) }
-  if ser(prog) != progtext { return release(m, null) }
-  let tr = examples_of(t[1], train_inputs(d))
-  let hl = examples_of(t[1], held_inputs(d))
-  if verify(prog, tr, [], pre) == false { return release(m, null) }
-  if verify(prog, hl, [], pre) == false { return release(m, null) }
-  return release(m, [1, rec["e"], show(prog), prog, 1])
+  return crep_verify(certs[crep_key(g,d,i,t)],d,t,pre)
 }
 
-# replay one without-arm unit by the search key (the replay entry point).
-# Same discipline as crep_replay: the certified program is re-verified on
-# train+held, and a failed verification discards the certificate.
 skill crep_replay_search(d, i, g, certs, pre) -> Any {
   let t = unseen_of(d)[i]
-  let key = crep_search_key(g, d, i, t)
-  let rec = certs[key]
-  if rec == null { return null }
-  if rec["s"] == 0 { return [0, rec["e"], "not found", null, 1] }
-  let progtext = rec["p"]
-  if progtext == null { return null }
-  if progtext == "" { return null }
-  let m = mark()
-  let back = parse_at(split(progtext, " "), 0, [])
-  if back == null { return release(m, null) }
-  let prog = back[0]
-  if prog == null { return release(m, null) }
-  if ser(prog) != progtext { return release(m, null) }
-  let tr = examples_of(t[1], train_inputs(d))
-  let hl = examples_of(t[1], held_inputs(d))
-  if verify(prog, tr, [], pre) == false { return release(m, null) }
-  if verify(prog, hl, [], pre) == false { return release(m, null) }
-  return release(m, [1, rec["e"], show(prog), prog, 1])
+  return crep_verify(certs[crep_search_key(g,d,i,t)],d,t,pre)
 }
 
 # Check practice programs after the last night, using the same input sets
@@ -516,13 +466,14 @@ skill judge_evidence(g, set) -> Any {
 skill judge_run(g, set, evidence) -> Any {
   let m = mark()
   let life = live(g, null, all_tasks(false))
+  let g2 = judge_with_genome(life,g)
   let solved = 0
   let work = life["work"]
   let tasks = {}
   for i in range(0, len(set)) {
     let dt = set[i]
     let d = dt[0]
-    let r = attempt_task_g(dt[1], d, life["lib"], life["active"][d], [life["pl"][0], life["pl"][1], life["consts"][d], life["counts"][d]], life["pre"], g)
+    let r = attempt_task_g(dt[1], d, life["lib"], life["active"][d], [life["pl"][0], life["pl"][1], life["consts"][d], life["counts"][d]], life["pre"], g2)
     let work = work + r[1]
     if r[0] != null {
       let solved = solved + 1

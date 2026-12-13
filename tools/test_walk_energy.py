@@ -1,6 +1,7 @@
 """Drive physical walks, ordinary numeric discovery and rollback through native chat."""
 import json
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 
@@ -69,6 +70,26 @@ class WalkEnergy(ManagedChat):
         self.assertIn("Verified demonstration programs: 0", self.inspect("Cognition status")[0])
         self.inspect(RECORD)
         self.assertEqual(self.examples.read_bytes(), saved)
+
+    def test_physical_questions_and_comparisons_share_the_walk_domain(self):
+        self.chat("Body episode 4 0 1", "Body study 6", "Checkpoint Pi")
+        files = self.state, self.examples, self.examples.with_name("cognition.txt")
+        before = [p.read_bytes() for p in files]
+        direct = ("walk from 9 to 2??", "walk from 9 to 2 ? ?", "walk\tfrom 9 to 2?.")
+        self.assertEqual(self.inspect(*direct), ["14"] * len(direct))
+        self.assertIn("Simulated prediction: 14.", self.inspect("Imagine: walk from 9 to 2??")[0])
+        # Model comparisons produce multiple lines. Compare the same
+        # physical pair in both directions without admitting any new fit.
+        with self.store.session():
+            comparisons = [subprocess.check_output(
+                [CHAT, "ask", "Compare models: walk from " + pair], cwd=self.root,
+                encoding="utf-8", timeout=90) for pair in ("2 to 9", "9 to 2")]
+        self.assertIn("Prediction 14 ", comparisons[0])
+        self.assertEqual(comparisons[0], comparisons[1])
+        for answer in self.inspect("walk from 0 to 3", "walk from 2 to 15?", "walk from 2 to 2",
+                                   "Imagine: walk from 13 to 12", "Compare models: walk from 12 to 13"):
+            self.assertIn("two different stations from 1 to 12", answer)
+        self.assertEqual([p.read_bytes() for p in files], before)
 
     def test_only_direct_visits_count_and_reverse_pairs_count_once(self):
         self.assertIn("direct walk", self.chat(RECORD)[0])

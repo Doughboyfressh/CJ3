@@ -26,6 +26,10 @@ chose. A tie that changes the action must stop before movement. The
 | Live lift experiments and training change the hidden load and strength through the same Softwell programs. | [Paired trials and independent physical checks](tools/test_sw_world.py) |
 | A new explanation for an existing calculation can reopen a question. Chat, simulation and delivery must respect the disagreement until a measurement separates the rules. | [Disputed deliveries and rollback](tools/test_sw_cognition.py) |
 | A saved composition can determine delivery count. Disagreement or damage must prevent movement. | [Action from a recalled skill](tools/test_word_transfer.py) |
+| Both workers withdraw disputed rules and their descendants. A substituted branch that fits the teaching rows fails replay, while a matching compressed program survives. | [Verified memory](tools/test_mind_memory.py) |
+| The host and virtual machine both refresh taught tasks and settings at a completed boundary. Readers recheck a corrected task before the next run. | [Practice](tools/test_sw_mind.py) and [cross-process history](tools/test_profile_unity.py) |
+| A walk study checks named inputs across all 66 pairs of stations. Estimates, comparison and movement agree on the physical direction and station limits. | [Walk study](tools/test_walk_study.py) and [walking questions](tools/test_walk_energy.py) |
+| A pending question cannot claim an unrelated reply after another reader resolved it. Recovery preserves standalone lessons added before the first managed turn. | [Profile recovery](tools/test_profile_checkpoint.py) |
 
 Both platform suites run these checks. They cover specific behavior,
 not every possible use of a program. The [integration audit](tools/check_integration.py)

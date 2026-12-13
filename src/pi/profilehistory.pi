@@ -14,19 +14,52 @@ skill situated_history_query(text) -> Any {
     and contains(["recently","lately","today","yesterday"],words[4])
 }
 
+# Mind resumes a managed run from its checkpoint, which includes both
+# the programs and their local word table. The separate episode journal
+# may be missing or one save ahead. Only use it before the first checkpoint
+# or for a standalone profile. A broken checkpoint cannot revive that copy.
+skill history_practice(host) -> Any {
+  if checkpoint_managed() {
+    let path = chat_data("pi_mind.state")
+    let text = read_file(path)
+    if text != null or rt_file_size(path) > 0 {
+      let saved = word_snapshot_value(text)
+      if saved == null or not contains(["day","night"],saved["phase"]) or
+          typeof(saved["day"]) != "int" or saved["day"] < 1 or
+          typeof(saved["end"]) != "int" or saved["end"] < 1 { return [[],[]] }
+      let st = saved["state"]
+      if typeof(st) != "map" or not word_library_valid(st["lib"],false) { return [[],[]] }
+      for field in ["episodes","taskdom","task_tried","task_won","episode_age","episode_retrieved"] {
+        if typeof(st[field]) != "map" { return [[],[]] }
+      }
+      for name in keys(st["episodes"]) { if typeof(name) != "text" { return [[],[]] } }
+      return [practice_records(st),st["lib"]]
+    }
+  }
+  let words = if host == null { [] } else { host["lib"] }
+  return [memory_load(read_file(chat_data("pi_episodes.txt"))),words]
+}
+
 # Use the same restoration checks as Mind. Current demonstrations and
 # dependency checks replace old chat proposals. Do not read a job report
 # or persist a second history, including when no profile exists.
 skill history_programs() -> Any {
-  let records = memory_load(read_file(chat_data("pi_episodes.txt")))
+  let host = profile_host_words()
+  let local = history_practice(host)
+  let records = local[0]
   let peer = word_peer("softwell")
   let practice = if peer == null or peer["practice"] == null { [] } else { peer["practice"] }
   if len(practice) == 0 and len(records) == 0 and read_file(chat_data("cognition.txt")) == null and read_file(chat_data("demonstrations.txt")) == null { return "" }
   let pre = prelude()
-  let host = profile_host_words()
-  let words = if host == null { [] } else { host["lib"] }
   let curriculum = all_tasks(false)
-  let st = memory_restore(records,words,curriculum,pre)
+  if profile_active() {
+    let settings = mind_profile_settings()
+    if settings != null {
+      let lessons = load_lessons(read_file(chat_data("chat_lessons.txt")))
+      let curriculum = practice_curriculum(curriculum,settings,lessons)[0]
+    }
+  }
+  let st = memory_restore(records,local[1],curriculum,pre)
   let view = profile_word_view(host,peer)
   let lib = if view == null { [] } else { view["lib"] }
   let st = discovery_ingest(put(put(st,"pre",pre),"lib",lib))

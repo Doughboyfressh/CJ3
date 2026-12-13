@@ -92,6 +92,12 @@ skill md_build_state(g, tasks) -> Any {
   let checkpoint = fs_read("mind.state")
   if checkpoint == null and fs_stat("mind.state") != null { do fail("minddriver: complete checkpoint is unreadable") }
   let value = if checkpoint == null { null } else { checkpoint_parse(swmem_bytes_text(checkpoint)) }
+  if value != null and g["__managed_image"] == 1 {
+    let stored = md_load_genome()
+    if stored == null or value["genome"] != genome_text(put(stored,"days",0)) {
+      do fail("minddriver: checkpoint and stored genome disagree")
+    }
+  }
   let lib = md_checked_library(lib,value)
   if lib == null { do fail("minddriver: checkpoint and word registry disagree") }
   let st = live_state(put(g,"__defer_trace",1), null, tasks)
@@ -205,15 +211,22 @@ skill md_admit_night(st) -> Any {
 # saved is {name: json line}. Returns [saved, appended] or -1.
 skill md_save_episodes(st, saved) -> Any {
   let appended = 0
-  # Also reconcile after restart, when the caller has no in-memory save map.
-  for record in db_load("lists") {
-    if slice(record[0],0,5) == "chat:" and st["episodes"][record[0]] == null {
-      if db_forget(record[0]) != 0 { return 0-1 }
+  # On restart there is no in-memory save map. A corrected task may
+  # belong to any domain. Remove withdrawn records from the disk index
+  # before compaction so the image and its logical checkpoint agree.
+  let managed = st["g"]["__managed_image"] == 1
+  if len(keys(saved)) == 0 {
+    for domain in (if managed { mind_domains() } else { ["lists"] }) {
+      for record in db_load(domain) {
+        if (managed or slice(record[0],0,5) == "chat:") and st["episodes"][record[0]] == null {
+          if db_forget(record[0]) != 0 { return 0-1 }
+        }
+      }
     }
   }
   let current = {}
   for name in keys(saved) {
-    if slice(name,0,5) == "chat:" and st["episodes"][name] == null {
+    if (managed or slice(name,0,5) == "chat:") and st["episodes"][name] == null {
       if db_forget(name) != 0 { return 0-1 }
     } else { let current = put(current,name,saved[name]) }
   }

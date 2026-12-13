@@ -54,7 +54,7 @@ skill body_report() -> Any {
     let sk = sk + m[2]
     let ln = ln + m[3]
   }
-  let stores = [["facts I extracted from Wikidata x Wikipedia", "out\\facts.txt"], ["words in my vocabulary", "out\\lexicon.txt"], ["cue words for how relations are said", "out\\cues.txt"], ["entries in my research memory", "out\\research.kb"], ["clicks remembered in an app I explored", "out\\uiagent.mem"], ["self-check records", chat_data("self.mem")]]
+  let stores = [["facts I extracted from Wikidata x Wikipedia", "out\\facts.txt"], ["words in my vocabulary", "out\\lexicon.txt"], ["cue words for how relations are said", "out\\cues.txt"], ["entries in my research memory", chat_data("research.kb")], ["clicks remembered in an app I explored", "out\\uiagent.mem"], ["self-check records", chat_data("self.mem")]]
   let parts = []
   for s in stores {
     let n = lines_of(s[1])

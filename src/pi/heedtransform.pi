@@ -14,40 +14,6 @@ skill ht_pool(domain) -> Any {
     O("gflipv", [O("gfliph", [transpose])]), O("++", [h, O("rev", [h])])]
 }
 
-skill ht_value(domain, text) -> Any {
-  if text == null or text == "" { return null }
-  if domain == "order" {
-    let xs = hm_numbers(text)
-    if xs == null or hm_csv(xs) != text { return null }
-    return xs
-  }
-  let grid = []
-  let width = 0
-  for row in split(text, "/") {
-    let xs = hm_numbers(row)
-    if xs == null or hm_csv(xs) != row { return null }
-    if width != 0 and len(xs) != width { return null }
-    width = len(xs)
-    grid = append(grid, xs)
-  }
-  if len(grid) == 0 or ht_format(domain, grid) != text { return null }
-  return grid
-}
-
-skill ht_format(domain, value) -> Any {
-  if domain == "order" { return hm_csv(value) }
-  let rows = []
-  for row in value { rows = append(rows, hm_csv(row)) }
-  return join(rows, "/")
-}
-
-skill ht_name(phrase) -> Any {
-  let words = hd_words(phrase)
-  if len(words) == 0 { return null }
-  for word in words { if not hm_word(word) { return null } }
-  return join(words, " ")
-}
-
 skill ht_run(step, value) -> Any {
   return sev(hd_plug(step, V("x")), null, value, null, [])
 }

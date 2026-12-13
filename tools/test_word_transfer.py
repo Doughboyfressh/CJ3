@@ -91,6 +91,29 @@ class Transfer(ManagedChat):
         self.assertFalse(answer.isdigit())
         self.assertIn("No changes made", result)
 
+    def test_chain_limit_counts_distinct_definitions_and_keeps_rivals(self):
+        # Seventeen input choices times sixteen selectors exceed the
+        # limit only on paper. A second selector is a genuine rival.
+        words = ["L L map + e 1 p0"] * 16 + ["L I head p0"] * 16
+        self.vocab.write_bytes("\n".join(words).encode())
+        self.chat(*(f"Example: batch {i} with 2 plus {i} => {i+1}" for i in range(1, 9)))
+        answer, plan = self.inspect(QUESTION, "Body plan " + ROUTE)
+        self.assertEqual(answer, "5")
+        self.assertIn("1 of 5", plan)
+        self.vocab.write_bytes("\n".join(words + ["L I last p0"]).encode())
+        answer, blocked = self.inspect(QUESTION, "Body act " + ROUTE)
+        self.assertFalse(answer.isdigit())
+        self.assertIn("No changes made", blocked)
+
+        # The same number of genuinely distinct chains still requires
+        # abstention even when the first matching program would succeed.
+        distinct = ([f"L L map + e {i} p0" for i in range(1, 17)]
+                    + [f"L I + head p0 {i}" for i in range(16)])
+        self.vocab.write_bytes("\n".join(distinct).encode())
+        answer, blocked = self.inspect(QUESTION, "Body act " + ROUTE)
+        self.assertFalse(answer.isdigit())
+        self.assertIn("No changes made", blocked)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

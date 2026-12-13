@@ -8,12 +8,15 @@ import unittest
 from test_object_chat import ManagedChat, STATIONS
 
 
-CHAT = SELF = MIND = SERVICE = None
+CHAT = SELF = MIND = SERVICE = ASK = None
 if __name__ == "__main__":
     if len(sys.argv) < 5:
         raise SystemExit("usage: test_profile_unity.py CHAT SELF MIND MINDSVC")
     CHAT, SELF, MIND, SERVICE = (Path(p).resolve() for p in sys.argv[1:5])
     del sys.argv[1:5]
+    if sys.argv[1:2] == ["--ask"]:
+        ASK = Path(sys.argv[2]).resolve()
+        del sys.argv[1:3]
 
 PATTERN = "walk from @a to @b"
 EPISODE = "chat:" + PATTERN
@@ -35,6 +38,87 @@ class ProfileUnity(ManagedChat):
         self.profile = self.state.parent
         self.genome = self.profile / "pi.genome"
         self.genome.write_bytes(b"days 1\nattempts 0\ncap 40\nshards 1\ndreams 0\nnightwords 0\n")
+
+    @unittest.skipUnless(ASK, "supply --ask with the one-shot native reader")
+    def test_taught_task_history_uses_the_current_lesson_before_practice(self):
+        lesson = self.profile / "chat_lessons.txt"
+        lesson.write_bytes(b"task numbers parcel count := n\n")
+        self.genome.write_bytes(self.genome.read_bytes().replace(b"attempts 0", b"attempts 64"))
+        with self.store.session():
+            subprocess.check_output([SERVICE], cwd=self.root, timeout=120)
+        rows = (self.root / "out" / "mindsvc-final-episodes.txt").read_text().splitlines()
+        solved = {json.loads(row)[0] for row in rows}
+        self.assertIn("taught: parcel count", solved)
+        image = self.profile / "pi_softwell.swssd"
+        original = image.read_bytes()
+
+        def readers(count):
+            response = self.chat(RECENT)[0]
+            self.assertIn(f"for {count} practice tasks including ", response)
+            for command in ([CHAT, "ask", RECENT], [ASK, RECENT], [SELF, "ask", RECENT]):
+                with self.store.session():
+                    output = subprocess.check_output(command, cwd=self.root, text=True, timeout=90)
+                self.assertEqual(output.strip(), response)
+            self.assertEqual(image.read_bytes(), original)
+            return response
+
+        initial = readers(len(solved))
+        self.chat("Checkpoint Pi")
+        lesson.write_bytes(b"task numbers parcel count := + n n\n")
+        readers(len(solved) - 1)
+        self.chat("Rollback Pi")
+        self.assertEqual(readers(len(solved)), initial)
+
+    def test_host_history_tracks_the_resume_checkpoint(self):
+        journal = self.profile / "pi_episodes.txt"
+        checkpoint = self.profile / "pi_mind.state"
+        vocab = self.profile / "pi_vocab.txt"
+
+        def history():
+            before = self.chat(RECENT)[0]
+            with self.store.session():
+                reply = subprocess.check_output([SELF, "ask", RECENT], cwd=self.root,
+                                                encoding="utf-8", timeout=90)
+            self.assertEqual(reply.strip(), before)
+            return before
+
+        settings = self.genome.read_bytes()
+
+        def practice(attempts):
+            self.genome.write_bytes(settings.replace(b"attempts 0", f"attempts {attempts}".encode()))
+            with self.store.session():
+                subprocess.check_output([MIND, vocab, "full", "nodream", self.genome, "-"],
+                                        cwd=self.root, timeout=120)
+
+        baseline = history()
+        practice(4)
+        saved = checkpoint.read_bytes()
+        original = journal.read_bytes()
+        names = [json.loads(row)[0] for row in original.splitlines()]
+        self.assertEqual(len(names), 3)
+        expected = history()
+        self.assertIn("3 practice tasks including " + min(names), expected)
+        self.chat("Checkpoint Pi")
+
+        # The journal may lag behind a completed run. Even a perfectly
+        # valid solution in that file is not a replacement for the snapshot.
+        journal.write_bytes(original.splitlines()[0] + b"\n")
+        self.assertEqual(history(), expected)
+        journal.unlink()
+        self.assertEqual(history(), expected)
+        self.assertFalse(journal.exists())
+        self.assertEqual(checkpoint.read_bytes(), saved)
+        practice(0)
+        self.assertEqual(history(), expected)
+
+        # An intact journal must not disguise a damaged managed checkpoint.
+        journal.write_bytes(original)
+        checkpoint.write_bytes(saved[:-1])
+        self.assertEqual(history(), baseline)
+        self.chat("Rollback Pi")
+        self.assertEqual(checkpoint.read_bytes(), saved)
+        self.assertEqual(journal.read_bytes(), original)
+        self.assertEqual(history(), expected)
 
     def test_vm_only_practice_is_verified_in_shared_history(self):
         import hashlib

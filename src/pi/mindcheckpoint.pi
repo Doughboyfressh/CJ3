@@ -138,6 +138,9 @@ skill mind_checkpoint_restore(st,value) -> Any {
     let old = genome_of(value["genome"])
     if old["rot"] != st["g"]["rot"] { let data = put(data,"rot",st["rot"]) }
     let data = put(data,"dreaming",st["dreaming"])
+    # Membership follows the current curriculum. Keep historical attempts
+    # in comp_tried, just as we keep the other practice counters.
+    let data = put(data,"comp_set",st["comp_set"])
     let data = put(data,"rewrites",st["rewrites"])
     let woke = awake_lessons(data["lib"],data["active"],st["g"]["__lessons"])
     let data = put(put(data,"lib",woke[0]),"active",woke[1])

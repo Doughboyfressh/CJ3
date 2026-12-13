@@ -144,9 +144,15 @@ skill transfer_bind(rows,lib,flags,pre) -> Any {
     if row[1] != rows[0][1] { let varies = true }
   }
   if not varies { return null }
+  # Local aliases survive in saved episodes but collapse on exchange.
+  # Count distinct definitions in the same way on both machines, before
+  # applying the chain limit or deciding if a program is unique.
+  let index = word_index(lib,null)
+  if index == null { return null }
   let inputs = [V("x")]
   let outputs = []
   for i in range(0,len(lib)) {
+    if index["indices"][i] != i { continue }
     let w = lib[i]
     if w[1] != "L" or not contains(["","L"],input_ty(w[0],lib)) { continue }
     if w[2] == "L" { let inputs = append(inputs,["w",i,[V("x")]]) }

@@ -17,16 +17,35 @@ skill walk_energy_owned(data) -> Any {
   return false
 }
 
-# Canonicalize a question, never a demonstration, correction or command.
+# Match demo_frame's whitespace and chat_demonstration's extra question
+# mark. Terrain and flat questions must recognize the same endpoints.
+skill walk_energy_request(text) -> Any {
+  if not contains(text,"walk") { return null }
+  let text = join(split(text)," ")
+  let prefix = ""
+  if slice(text,0,9) == "imagine: " { let prefix = "imagine: " }
+  if slice(text,0,16) == "compare models: " { let prefix = "compare models: " }
+  let query = slice(text,len(prefix),len(text))
+  if slice(query,0,10) != "walk from " { return null }
+  let parts = split(query,"|")
+  let prompt = trim(parts[0])
+  if slice(prompt,len(prompt)-1,len(prompt)) == "?" { let prompt = trim(slice(prompt,0,len(prompt)-1)) }
+  let frame = demo_frame(prompt)
+  if frame == null or frame[0] != "walk from @a to @b" { return null }
+  return [prefix,frame[1],len(parts) != 1]
+}
+
+skill walk_endpoints(a,b) -> Any {
+  return object_index(a) and object_index(b) and a != b
+}
+
+# Only body readings are symmetric. Preserve ordered inputs for explicit
+# interventions, directional user formulas and all corrections.
 skill walk_energy_query(text) -> Any {
-  let prefix = if slice(text,0,9) == "imagine: " { "imagine: " } else { "" }
-  let query = if prefix == "" { text } else { trim(slice(text,len(prefix),len(text))) }
-  if slice(query,0,5) != "walk " { return text }
-  let frame = demo_frame(query)
-  if frame == null or frame[0] != "walk from @a to @b" { return text }
-  let pair = frame[1]
-  if pair[0] <= pair[1] or not walk_energy_owned(read_file(chat_data("demonstrations.txt"))) { return text }
-  return prefix ++ "walk from " ++ str(pair[1]) ++ " to " ++ str(pair[0])
+  let request = walk_energy_request(text)
+  if request == null or request[2] or not walk_energy_owned(read_file(chat_data("demonstrations.txt"))) { return text }
+  let pair = sort(request[1])
+  return request[0] ++ "walk from " ++ str(pair[0]) ++ " to " ++ str(pair[1])
 }
 
 # Use the same active sources as ordinary demonstrations. Preflight the

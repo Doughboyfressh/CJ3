@@ -130,26 +130,34 @@ skill world_others(lib,goal) -> Any {
 # A later lesson can supply a second explanation for an earlier scaled
 # operation. Recheck that tier using at most one proposal per named source.
 # Remove the goal before graph resolution so no descendant can explain it.
-skill world_alternatives(lib,goal,rows) -> Any {
+# Keep each flattened tree paired with its original named call. A trial
+# must check its intermediate values at the setting it actually selects.
+skill world_saved_models(lib,goal,rows) -> Any {
   let saved = lib[goal]["tree"]
   let call = lib[goal]["call"]
-  if call == null or call[0] != "use" or len(keys(lib)) < 3 { return [saved] }
+  let original = [[saved],[call]]
+  if call == null or call[0] != "use" or len(keys(lib)) < 3 { return original }
   let others = discovery_graph(world_others(lib,goal))
-  if len(keys(others)) < 2 { return [saved] }
+  if len(keys(others)) < 2 { return original }
   let train = slice(rows,0,len(rows)-2)
   let valid = slice(rows,len(rows)-2,len(rows))
   let columns = feature_columns(train,others)
   let n = len(columns[0])
   let search = feature_compositions(train,valid,others,columns,1,0,n,n)
   let trees = search[0]
-  return if contains(trees,saved) { trees } else { append(trees,saved) }
+  if len(trees) == 0 { return original }
+  if contains(trees,saved) { return [trees,search[3]] }
+  return [append(trees,saved),append(search[3],call)]
 }
 
-skill world_rivals(lib,goal,rows,xs) -> Any {
-  let saved = lib[goal]["tree"]
-  let trees = world_alternatives(lib,goal,rows)
-  if len(trees) == 1 { return trees }
-  return if world_agree(trees,xs) { [saved] } else { trees }
+skill world_alternatives(lib,goal,rows) -> Any {
+  return world_saved_models(lib,goal,rows)[0]
+}
+
+skill world_rival_models(lib,goal,rows,xs) -> Any {
+  let models = world_saved_models(lib,goal,rows)
+  if len(models[0]) > 1 and not world_agree(models[0],xs) { return models }
+  return [[lib[goal]["tree"]],[lib[goal]["call"]]]
 }
 
 skill world_agree(trees,xs) -> Any {
@@ -160,14 +168,14 @@ skill world_agree(trees,xs) -> Any {
 # A named operation can run at different inputs within one calculation.
 # Trace each invocation with its actual inputs. The verified call graph
 # bounds recursion. Keep the same order for both sides of an intervention.
-skill world_sources(lib,call,xs,forced) -> Any {
+skill world_sources(lib,call,xs,forced,rivals) -> Any {
   let steps = []
   let sources = {}
   if call != null {
     let inputs = xs
     if call[0] == "then" { let inputs = sequence_first(call,xs) }
     for source in call[1] {
-      let part = world_trace(lib,source,inputs,forced)
+      let part = world_trace_with(lib,source,inputs,forced,rivals)
       if part == null { return null }
       let steps = steps ++ part
       let result = part[len(part)-1][2]
@@ -190,13 +198,19 @@ skill world_sources(lib,call,xs,forced) -> Any {
 skill world_ready(lib,call,xs) -> Any {
   if call == null or discovery_depth(call,lib) < 2 { return true }
   let m = mark()
-  return release(m,world_sources(lib,call,xs,{}) != null)
+  return release(m,world_sources(lib,call,xs,{},null) != null)
 }
 
 skill world_trace(lib,name,xs,forced) -> Any {
+  return world_trace_with(lib,name,xs,forced,null)
+}
+
+# A batch can share the alternatives from its fixed evidence graph.
+# Never reuse a result across inputs, including inside a sequence.
+skill world_trace_with(lib,name,xs,forced,rivals) -> Any {
   let entry = lib[name]
   let call = entry["call"]
-  let trace = world_sources(lib,call,xs,forced)
+  let trace = world_sources(lib,call,xs,forced,rivals)
   if trace == null { return null }
   let steps = trace[0]
   let sources = trace[1]
@@ -206,7 +220,9 @@ skill world_trace(lib,name,xs,forced) -> Any {
     # at its actual inputs before using it in a simulation or delivery.
     if call != null {
       let m = mark()
-      let unique = release(m,len(world_rivals(lib,name,entry["examples"],xs)) == 1)
+      let trees = rivals[name]
+      if trees == null { let trees = world_alternatives(lib,name,entry["examples"]) }
+      let unique = release(m,len(trees) == 1 or world_agree(trees,xs))
       if not unique { return null }
     }
     if call != null and call[0] == "then" {

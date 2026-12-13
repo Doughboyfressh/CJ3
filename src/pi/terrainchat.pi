@@ -42,24 +42,20 @@ skill grounded_energy(st,a,b) -> Any {
 # Intercept only the walking pattern, before ordinary pair normalization
 # reverses endpoints. Keep demonstrations and other questions untouched.
 skill terrain_query(st,text) -> Any {
-  if not contains(text,"walk") { return null }
-  # Match demo_frame's whitespace rules and the optional question mark
-  # accepted by chat_demonstration after chat_handle strips punctuation.
-  let text = join(split(text)," ")
-  let imagined = slice(text,0,9) == "imagine: "
-  let comparing = slice(text,0,16) == "compare models: "
-  let query = if imagined { trim(slice(text,9,len(text))) } else { text }
-  if comparing { let query = trim(slice(text,16,len(text))) }
-  if slice(query,0,10) != "walk from " { return null }
-  let parts = split(query,"|")
-  let prompt = trim(parts[0])
-  if ends(prompt,"?") { let prompt = trim(slice(prompt,0,len(prompt)-1)) }
-  let frame = demo_frame(prompt)
-  if frame == null or frame[0] != "walk from @a to @b" { return null }
+  let request = walk_energy_request(text)
+  if request == null { return null }
   let book = body_decode(body_read())
   if book == null { return ["I could not verify the saved body. No changes made.",st,false] }
-  if not terrain_active(book["scene"]) { return null }
+  let pair = request[1]
+  if not terrain_active(book["scene"]) {
+    # Leave first-time discovery to chat. Only constrain a physical
+    # question, never a user's calculation with the same wording.
+    if not request[2] and not walk_endpoints(pair[0],pair[1]) and walk_energy_owned(read_file(chat_data("demonstrations.txt"))) {
+      return ["Choose two different stations from 1 to 12.",st,false]
+    }
+    return null
+  }
   # Generic comparisons and interventions use the flat example journal.
-  if comparing or len(parts) != 1 { return ["Ask about two stations directly on this terrain.",st,false] }
-  return walking_reply(st,book["scene"],frame[1][0],frame[1][1],if imagined { "imagine" } else { "number" })
+  if request[0] == "compare models: " or request[2] { return ["Ask about two stations directly on this terrain.",st,false] }
+  return walking_reply(st,book["scene"],pair[0],pair[1],if request[0] == "imagine: " { "imagine" } else { "number" })
 }

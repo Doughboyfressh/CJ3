@@ -73,21 +73,21 @@ skill curiosity_plan(settings,rows,trees,method,measured) -> Any {
 }
 
 skill curiosity_topic(state,lib,pattern,settings,rows,assigned) -> Any {
-  let trees = []
+  let models = [[],[]]
   let method = null
   let entry = lib[pattern]
   if entry != null {
-    let trees = world_alternatives(lib,pattern,rows)
+    let models = world_saved_models(lib,pattern,rows)
     let method = entry["method"]
   } else {
     if len(keys(lib)) >= 32 { return null }
     if len(rows) >= 5 {
       let search = cog_candidates(state,lib,pattern,rows)
-      let trees = search[0]
+      let models = world_searched_models(search)
       let method = search[2]
     }
   }
-  let plan = curiosity_plan(settings,rows,trees,method,false)
+  let plan = curiosity_plan(settings,rows,models[0],method,false)
   if plan == null { return null }
   # Break equal priorities by stable instrument order. A disagreement
   # outranks a missing quantity rule, then an unfinished or new lesson.
@@ -95,25 +95,25 @@ skill curiosity_topic(state,lib,pattern,settings,rows,assigned) -> Any {
   if assigned { let rank = 3 }
   if entry != null { let rank = 0 }
   if plan[1] == "separate" { let rank = 4 }
-  return {"rank":rank,"plan":plan,"trees":trees,"rows":rows}
+  return {"rank":rank,"plan":plan,"models":models,"rows":rows}
 }
 
 # Compare forecasts with the independent evaluator before opening a
 # setting. No hypothetical value is ever passed to the journal writer.
-skill curiosity_forecast(trees,rows,point) -> Any {
+skill curiosity_forecast(lib,models,rows,point) -> Any {
   let values = []
-  if len(trees) == 0 { return values }
-  let forecasts = world_forecasts(trees,null,point,rows)
+  if len(models[0]) == 0 { return values }
+  let forecasts = world_forecasts(lib,models,null,point,rows)
   if forecasts == null { return null }
   for pair in forecasts[0] { let values = append(values,pair[0]) }
   return values
 }
 
-skill curiosity_experiment(state,topic) -> Any {
+skill curiosity_experiment(state,lib,topic) -> Any {
   let tool = topic["tool"]
   let rows = topic["rows"]
   let plan = topic["plan"]
-  let trees = topic["trees"]
+  let models = topic["models"]
   let name = tool["input"]
   let reasons = ["Check a saved rule.","Explore a new table.","Complete a lesson.","Find a missing quantity rule.","Distinguish competing rules."]
   do pi_report_append("Curiosity: " ++ name ++ ". " ++ reasons[topic["rank"]] ++ "\n")
@@ -122,7 +122,7 @@ skill curiosity_experiment(state,topic) -> Any {
   for i in range(0,8) {
     let cells = split(plan[0])
     let point = [hm_number(cells[0]),hm_number(cells[1])]
-    let forecasts = curiosity_forecast(trees,rows,point)
+    let forecasts = curiosity_forecast(lib,models,rows,point)
     if forecasts == null { let outcome = "I could not verify the predictions." break }
     if not discovery_source_current(tool["stamp"]) { let outcome = "The instrument changed." break }
     let why = "Seeking a new constraint."
@@ -152,7 +152,8 @@ skill curiosity_experiment(state,topic) -> Any {
       break
     }
     let search = cog_candidates(state,lib,name,rows)
-    let trees = search[0]
+    let models = world_searched_models(search)
+    let trees = models[0]
     let plan = curiosity_plan(tool["settings"],rows,trees,search[2],true)
     if plan == null { break }
     if plan[1] == "admit" {
@@ -207,5 +208,5 @@ skill curiosity_run(st,focus,before) -> Any {
     }
   }
   if best == null { return "" }
-  return curiosity_experiment(state,best)
+  return curiosity_experiment(state,lib,best)
 }

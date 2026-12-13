@@ -1411,6 +1411,57 @@ class Cognition(unittest.TestCase):
         self.assertIn("Pending observation: 0",result)
         self.assertIn("candidate programs disagree",self.chat("mix 9 beams with 4 struts"))
 
+    def disputed_square(self,offset):
+        # Both weigh - 7 and score - offset fit charge on the diagonal.
+        # Elsewhere charge may be 3 or 4, so its square minus 4 is 5 or 12.
+        diagonal = [(i,i) for i in range(1,6)]
+        self.teach(seq.WEIGH,seq.SOURCES,seq.weight)
+        self.assertEqual(self.chat("weigh 5 beams with 4 struts"),"126\n")
+        self.teach("charge {a} beams with {b} struts",diagonal,lambda a,b:seq.weight(a,b)-7)
+        self.assertEqual(self.chat("charge 1 beams with 0 struts"),"3\n")
+        self.teach("score {a} beams with {b} struts",seq.SOURCES,
+                   lambda a,b:seq.weight(a,b)+a-b-7+offset)
+        self.assertEqual(self.chat("score 5 beams with 4 struts"),f"{120+offset}\n")
+        preview = self.chat("Compare models: charge 1 beams with 0 struts")
+        for y in (3,4): self.assertIn(f"Prediction {y},",preview)
+        return "square {a} beams with {b} struts",diagonal,lambda a,b:(seq.weight(a,b)-7)**2-4
+
+    def test_curiosity_checks_the_named_source_before_opening_a_setting(self):
+        pattern,points,law = self.disputed_square(7)
+        self.teach(pattern,points[:4],law)
+        self.chain_table("square",[(1,0)],law)
+        reply = self.teach(pattern,points[4:],law)
+        self.assertIn("could not verify the predictions",reply)
+        self.assertNotIn("Predicted [5]",self.chat("What did you learn?"))
+        journal = self.profile/"demonstrations.txt"
+        self.assertNotIn("instrument|",journal.read_text())
+        self.assertNotIn("square @a beams with @b struts",self.state()["library"])
+        self.chat("Example: charge 0 beams with 1 struts => 1")
+        self.assertIn("Measured pair/square at 1 0: 5.",self.teach(pattern,[(6,6)],law))
+        self.assertIn("Predicted [5]",self.chat("What did you learn?"))
+        self.assertEqual(journal.read_text().count("instrument|"),1)
+        self.assertIn("Simulated prediction: 5.",self.chat("Imagine: square 1 beams with 0 struts"))
+
+    def test_trial_defers_a_disputed_source_but_can_separate_top_level_rules(self):
+        # With zero offset, charge*charge, score*charge and score*score
+        # all fit. Only test them after checking charge at the actual inputs.
+        pattern,points,law = self.disputed_square(0)
+        self.teach(pattern,points,law)
+        goal = "square 1 beams with 0 struts"
+        journal = self.profile/"demonstrations.txt"
+        before = journal.read_bytes()
+        self.assertIn("cannot verify",self.chat("Compare models: "+goal))
+        self.assertIn("I need",self.chat(goal))
+        self.assertIsNone(self.state()["pending"])
+        self.chain_table("square",[(1,0)],law)
+        self.assertIn("I need",self.chat(goal))
+        self.assertIn("No completed",self.chat("Last experiment"))
+        self.assertEqual(before,journal.read_bytes())
+        self.chat("Example: charge 0 beams with 1 struts => 1")
+        self.assertEqual(self.chat(goal),"Measured pair/square at 1 0: 5.\n5\n")
+        self.assertIn("Remaining predictions for "+goal+": 5.",self.chat("Last experiment"))
+        self.assertEqual(journal.read_text().count("instrument|"),1)
+
     def test_curiosity_preserves_prior_comparison_and_pending_question(self):
         prompt = self.ambiguous_mix()
         self.assertIn("candidate programs disagree",self.chat(prompt))

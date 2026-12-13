@@ -262,6 +262,11 @@ the meaning of every existing call. Reopening a completed run makes
 new candidates available before practice. An interrupted run keeps its
 original schedule until it reaches a completed boundary.
 
+Two slots may describe the same word after Pi translates their references.
+Both addresses stay valid for old memories. The three-input transfer
+search counts each distinct chain once toward its limit of 256. A genuinely
+different prediction can still stop the delivery.
+
 A word can be available without being active. During list practice Pi
 offers compatible dormant words in the same bounded search as the
 active words. A solution must pass both evaluators on training and
@@ -331,6 +336,29 @@ again at night. Withdrawing a chat rule does not subtract a practice win.
 The [self-check and chat](../tools/test_situated.py) use the same saved
 observations for walking estimates, search explanations and lesson history.
 
+### How readers handle a correction
+
+Ask `What did you learn recently?` after practice. Managed chat, one-shot
+questions and the self-check read Mind's checkpoint with its own word
+table. Before the first checkpoint, Pi can use the older episode journal.
+Once a checkpoint exists, a stale journal cannot replace it. Softwell
+exports its own practice records with a digest tied to the machine image.
+Pi replays each source separately and counts a solved task once.
+
+All readers rebuild the current curriculum, including taught tasks. Changing
+a lesson can withdraw a result from history before the next practice run.
+Both managed workers adopt updated profile settings between completed
+runs. A managed host run keeps its vocabulary in `.pi-profile/pi_vocab.txt`
+so its numbered references match the checkpoint. Standalone Mind can use
+a different vocabulary path.
+
+A question about one input can have a single answer while the rule remains
+disputed elsewhere. In that case Pi may answer that question, but both
+workers withhold the general rule and its dependent recipes from practice.
+A restored program must expand to the current recipe. Matching the
+teaching rows alone cannot authorize a different branch on unseen inputs.
+The [memory tests](../tools/test_mind_memory.py) exercise this distinction.
+
 | Component | Responsibility |
 | --- | --- |
 | [Task execution](../src/pi/tasks.pi) | Resolve meanings, bind observations to inputs and stage a single update. |
@@ -340,8 +368,9 @@ observations for walking estimates, search explanations and lesson history.
 | [Profile checkpoints](../tools/profile_checkpoint.py) | Recover the corresponding generation of files together, including lessons and saved machine state. |
 
 Run `python3 tools/check_integration.py` to trace native imports and check
-the shared Softwell entry points. Add `--json` for the importing paths and
-executable targets of each core module. This measures source reachability.
+the shared Softwell entry points. Add `--json` for each module's executable
+targets and the named calls connecting deployed readers to shared checks.
+These paths establish which functions are reachable in the source.
 The [task tests](../tools/test_shared_tasks.py) compare native movements,
 observations and saved state with the corresponding individual commands.
 The full platform suites also check the compiler, language, probes, body

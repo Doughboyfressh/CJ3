@@ -119,6 +119,26 @@ class WordExchange(ManagedChat):
         self.host([increment], lesson)
         self.assertEqual(self.wake["active0"]["lists"], [1])
 
+    def test_incomplete_or_damaged_observations_cannot_teach_either_worker(self):
+        lesson = self.profile / "chat_lessons.txt"
+        records = b"heed1 brim sum 2,3 7\nheed1 brim product 2,3 12"
+        question = "What is the product of brim for 2 and 3?"
+        for damaged in (records, records + b"\nheed1 brim product 2,3 ?\n",
+                        records + b"\nheed2 turn grid 1,2/3 2,1\n"):
+            with self.subTest(damaged=damaged):
+                lesson.write_bytes(damaged)
+                self.assertIn("incomplete lesson", self.chat(question)[0])
+                self.service([])
+                self.host([], lesson)
+                self.assertEqual(lesson.read_bytes(), damaged)
+        # A completed grid record can share the journal without becoming
+        # a scalar law. The corrected word becomes usable on both sides.
+        lesson.write_bytes(records + b"\nheed2 turn grid 1,2/3,4 2,1/4,3\n")
+        self.assertTrue(self.chat(question)[0].startswith("12"))
+        expected = ["L L map + e 1 p0"]
+        self.host(expected, lesson)
+        self.service(expected)
+
     def test_peer_alternative_removes_support_before_practice_but_keeps_heed(self):
         # Fork two real histories. Only the image knows how to select
         # the last item. The host can select the first and increment all.
@@ -151,6 +171,29 @@ class WordExchange(ManagedChat):
         self.assertEqual(after["memory_restored"], 0)
         self.assertEqual(after["memory_rejected"], 1)
         self.assertEqual(after["checkpoint_rejected"], 1)
+
+    def test_nested_aliases_recall_one_program_at_different_addresses(self):
+        # Two local selectors reference different copies of the same
+        # increment. The image receives only one copy of each definition.
+        inc = "I I + p0 1"
+        selector = "L I w0 head p0"
+        words = [inc, inc, selector, "L I w1 head p0"]
+        self.vocab.write_bytes("\n".join(words).encode())
+        pattern = "batch @a with @b plus @c"
+        task = "chat:" + pattern
+        recent = "What did you learn recently?"
+        self.chat("Body episode 4 0 1",
+                  *(f"Example: batch {i} with 2 plus 5 => {i+1}" for i in range(1, 9)))
+        self.assertIn(pattern, self.inspect(recent)[0])
+        for _ in range(2):
+            state = self.host(words)
+            self.assertEqual(state["episodes"], {task: ["w", 2, [["v", "x"]]]})
+            self.assertEqual(state["active"]["lists"], [1, 0, 1, 0])
+            peer = self.service([inc, selector])
+            self.assertEqual(peer["active"]["lists"], [1, 1])
+            row = json.loads((self.out / "mindsvc-final-episodes.txt").read_text())
+            self.assertEqual(row[:2], [task, ["w", 1, [["v", "x"]]]])
+        self.assertIn(pattern, self.inspect(recent)[0])
 
     def test_divergent_local_indices_nested_calls_and_profile_rollback(self):
         self.chat("Body episode 1 0 1", "Checkpoint Pi")

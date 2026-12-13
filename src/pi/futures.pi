@@ -132,9 +132,9 @@ skill future_compare(p) -> Any {
   let candidates = world_search(state,data,name,rows)
   let search = candidates[0]
   let p = put(p,"library",candidates[1])
-  let trees = search[0]
-  let calls = []
-  for i in range(0,len(trees)) { let calls = append(calls,world_model_call(search,i)) }
+  let candidates = world_searched_models(search)
+  let trees = candidates[0]
+  let calls = candidates[1]
   # A still-supported saved interpretation also competes if a new
   # search tier has since become available. Discard stale dependencies.
   if state["library"][name] != null {

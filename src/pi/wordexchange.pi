@@ -30,6 +30,12 @@ skill md_episode_record(nm, st) -> Any {
 # journal alone cannot identify the word addresses inside an image.
 skill word_practice(st) -> Any {
   if st["g"]["__managed_image"] != 1 { return null }
+  return practice_records(st)
+}
+
+# Both committed host snapshots and image exports carry local addresses.
+# The reader checks these records against the vocabulary that produced them.
+skill practice_records(st) -> Any {
   let records = []
   for name in keys(st["episodes"]) {
     if slice(name,0,5) == "chat:" or slice(name,0,6) == "dream:" { continue }
@@ -159,7 +165,8 @@ skill word_merge_peer(st) -> Any {
 skill word_wake(st) -> Any {
   let st = word_merge_peer(st)
   if st["g"]["__managed_image"] != 1 or not checkpoint_managed() { return st }
-  let lessons = hm_lessons(read_file(chat_data("chat_lessons.txt")))
+  let lessons = st["g"]["__profile_lessons"]
+  if lessons == null { let lessons = hm_lessons(read_file(chat_data("chat_lessons.txt"))) }
   if len(lessons) == 0 { return st }
   let st = put(st,"g",put(st["g"],"__lessons",lessons))
   let woke = awake_lessons(st["lib"],st["active"],lessons)

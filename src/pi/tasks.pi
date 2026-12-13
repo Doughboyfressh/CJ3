@@ -101,7 +101,7 @@ skill task_route_count(step,lib,at,visits,scene,pending) -> Any {
   if not question[1] { return null }
   let xs = question[0][1]
   # A resolved @visits can still be zero before the first trip.
-  if step["physical"] and (not object_index(xs[0]) or not object_index(xs[1]) or xs[0] == xs[1]) { return 0 }
+  if step["physical"] and not walk_endpoints(xs[0],xs[1]) { return 0 }
   let y = null
   if step["terrain"] {
     let forecast = terrain_forecast(terrain_model(scene),scene["world"]["terrain"],xs[0],xs[1])

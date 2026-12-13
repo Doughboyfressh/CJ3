@@ -105,7 +105,8 @@ skill pair_read(tool,key,reason) -> Any {
   return [report,value]
 }
 
-skill pair_probe(frame,trees,rows) -> Any {
+skill pair_probe(lib,models,frame,rows) -> Any {
+  let trees = models[0]
   let pattern = frame[0]
   if len(rows) >= 128 { return null }
   let tool = pair_unique(pair_inventory(),pattern)
@@ -121,7 +122,8 @@ skill pair_probe(frame,trees,rows) -> Any {
   if cycle { let why = "Testing a possible repeating coordinate." }
   let point = []
   for n in split(key) { let point = append(point,hm_number(n)) }
-  let trial = world_trial(trees,frame,point,rows)
+  let trial = world_trial(lib,models,frame,point,rows)
+  if len(trees) > 0 and trial == null { return null }
   let result = pair_read(tool,key,why)
   if result == null { return null }
   if trial != null and not cog_save(world_observed(cog_load(),trial,result[1])) {

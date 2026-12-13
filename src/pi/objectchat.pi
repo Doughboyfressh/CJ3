@@ -1,0 +1,141 @@
+import "bodymemory.pi"
+
+skill object_usage(st) -> Any {
+  return ["In a lift episode, use 'Body call luna' to name the crate in contact. Try 'Body visit 11', 'Body where luna', 'Body find luna', then 'Body verb busca luna'. Use 'Body objects' to review observations.",st,false]
+}
+
+skill object_recall(o,noun) -> Any {
+  let id = o["names"][noun]
+  if id == null { return "I have no crate named " ++ noun ++ "." }
+  let at = object_where(object_view(o),id)
+  let name = noun ++ " (mark " ++ str(id) ++ ")"
+  if at != 0 { return "I last touched " ++ name ++ " at station " ++ str(at) ++ "." }
+  let hint = o["hints"][id-1]
+  let text = "I don't know where " ++ name ++ " is now."
+  if hint != 0 { return text ++ " I would check station " ++ str(hint) ++ " next." }
+  return text
+}
+
+skill object_report(st,book,trace,text,why) -> Any {
+  let o = book["objects"]
+  let scene = book["scene"]
+  let s = body_last(scene)
+  if trace {
+    let view = object_view(o)
+    let view = put(put(view,"at",s["x"]+1),"tick",s["tick"])
+    let view = put(put(view,"verbs",o["verbs"]),"observations",o["observations"])
+    return [json_text(view),st,false]
+  }
+  if text == "" {
+    let labels = []
+    for name in keys(o["names"]) { let labels = append(labels,object_recall(o,name)) }
+    let text = join(labels," ")
+  }
+  return [text,put(st,"evidence_reason",why),false]
+}
+
+skill object_save(st,original,book,o,scene,trace,text,why) -> Any {
+  let book = put(put(book,"objects",o),"scene",scene)
+  let m = mark()
+  let checked = body_decode(body_encode(book))
+  let valid = checked != null and checked["scene"] == scene and checked["objects"] == o
+  if not release(m,valid) or not body_save(original,book) {
+    return ["I could not verify and save the crate history. No changes made.",st,false]
+  }
+  return object_report(st,book,trace,text,why)
+}
+
+# Restrict the planner to remembered marks. Every attempted station goes
+# through the same Softwell destination check and physical motor as a visit.
+skill object_find(st,original,book,command,trace) -> Any {
+  let scene = book["scene"]
+  let o = book["objects"]
+  let noun = if command[0] == "find" { command[1] } else {
+    object_parse(o["verbs"],o["names"],slice(command,1,3)) }
+  if noun == null or o["names"][noun] == null {
+    return ["I need a known crate name and, for 'Body do', a demonstrated search word.",st,false]
+  }
+  let id = o["names"][noun]
+  let at = object_contact(body_last(scene))
+  if o["seen"][at-1] == id {
+    return object_report(st,book,trace,"I am already touching " ++ noun ++ " at station " ++ str(at) ++ ".",
+      "The mark matches. I made no search to teach from.")
+  }
+  if not station_ready(scene) { return ["Finish deliveries or start another episode before searching.",st,false] }
+  let o = object_event(o,command)
+  let failed = ["I could not verify that search. No changes made.",st,false]
+  if o == null { return failed }
+  let stops = []
+  let evidence = []
+  while o["search"] != null {
+    let view = object_view(o)
+    let target = object_next(view,id,at,o["search"]["checked"])
+    if target == 0 or target == at { return failed }
+    let reason = "nearest unchecked station"
+    if object_where(view,id) == target { let reason = "last known location" }
+    else if view["hints"][id-1] == target { let reason = "previous location of the replacement" }
+    let motion = ["hunt",if target < at { 1 } else { 2 },abs(target-at),0]
+    let m = mark()
+    let scene = release(m,station_travel(scene,motion,[]))
+    if scene == null { return failed }
+    let o = object_arrive(o,scene,body_last(scene)["tick"])
+    if o == null { return failed }
+    let at = object_recent(o)[1]
+    let stops = append(stops,str(at))
+    let evidence = append(evidence,"At station " ++ str(at) ++ " (" ++ reason ++ ") I felt mark " ++ str(object_recent(o)[2]) ++ ".")
+  }
+  let text = "I checked " ++ join(stops,", ") ++ ". "
+  if object_recent(o)[2] == id {
+    let text = text ++ "I found " ++ noun ++ " at station " ++ str(at) ++ " by its mark " ++ str(id) ++ "."
+  } else {
+    let text = text ++ "I used all 12 visits. " ++ object_recall(o,noun)
+  }
+  let why = "I looked for mark " ++ str(id) ++ ". " ++ join(evidence," ")
+  return object_save(st,original,book,o,scene,trace,text,why)
+}
+
+skill object_turn(st,original,book,fields) -> Any {
+  let cmd = fields[1]
+  let n = if cmd == "objects" { 2 } else { if contains(["swap","verb","do"],cmd) { 4 } else { 3 } }
+  let trace = len(fields) == n+1 and fields[n] == "trace" and cmd != "where"
+  if len(fields) != n and not trace { return object_usage(st) }
+  let scene = book["scene"]
+  let o = book["objects"]
+  if o == null and cmd != "call" { return object_usage(st) }
+  let why = "I recognize the marks of crates I touched. A remembered location can be out of date."
+  if cmd == "objects" { return object_report(st,book,trace,"",why) }
+  if cmd == "where" { return object_report(st,book,false,object_recall(o,fields[2]),why) }
+  if chat_checkpoint_busy(st) { return ["I can act after the background job finishes.",st,false] }
+  if scene == null or scene["episode"] == null { return object_usage(st) }
+  let s = body_last(scene)
+  let at = object_contact(s)
+  if at == 0 or len(scene["episode"]["tail"]) != 0 or len(get(scene,"manual",[])) != 0 {
+    return ["I need contact with a station crate in an active episode.",st,false]
+  }
+  if o == null {
+    let o = object_arrive(object_archive(object_empty()),scene,s["tick"])
+    if o == null { return object_usage(st) }
+  }
+  let command = slice(fields,1,n)
+  if cmd == "find" or cmd == "do" { return object_find(st,original,book,command,trace) }
+  if cmd == "verb" and object_recent(o)[0] != s["tick"] {
+    return ["Demonstrate a search with 'Body find NAME' immediately before naming the action.",st,false]
+  }
+  let o = object_event(o,command)
+  if o == null {
+    if cmd == "swap" { return ["Choose two different stations out of sight, at most 32 swaps per episode.",st,false] }
+    if cmd == "verb" { return ["After a successful 'Body find NAME', pair that name with a new search word. I can learn 16 search words.",st,false] }
+    return ["Use a new single word of up to 48 bytes. I can remember 32 crate names.",st,false]
+  }
+  let text = ""
+  if cmd == "call" { let text = object_recall(o,fields[2]) }
+  if cmd == "swap" {
+    let text = "The simulator exchanged two offscreen crates. My observations are unchanged."
+    let why = "An exchange outside my view supplies no contact reading."
+  }
+  if cmd == "verb" {
+    let text = "I linked '" ++ fields[2] ++ " " ++ fields[3] ++ "' to the search. Try the search word with another crate using 'Body do'."
+    let why = "I recognized the crate name in the pair and assigned the other word to the action I just demonstrated."
+  }
+  return object_save(st,original,book,o,scene,trace,text,why)
+}

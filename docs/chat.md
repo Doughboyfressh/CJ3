@@ -1083,6 +1083,8 @@ program, and screen reader.
 | `Remember that my telescope is called Juniper.` | Saves a notebook entry available across sessions and through `--recall`. |
 | `Recall my note about the telescope.` | Retrieves matching entries. |
 | `Teach language dax => RED` | Saves a phrase and its meaning. A later example with the same phrase corrects it. |
+| `Body call luna`, `Body where luna`, `Body find luna` | [Name and find a crate](embodiment.md#find-a-crate-after-it-moves) by the mark Pi feels on contact. |
+| `Body verb busca luna` then `Body do busca sol` | Label a successful direct search and apply the verb to another named crate. |
 | `Body visit 6` then `Body teach sava nera` | [Teach movement words](embodiment.md#learn-words-by-walking) from the steps Pi observes in a lift episode. |
 | `Body interpret miro nera` or `Body follow miro nera` | Ask for a reading or explicitly carry it out. Plain `Interpret` can also use saved walks when no ordinary translation is available. |
 | `Body say PHRASE` | On an active [cargo route](embodiment.md#give-a-learned-instruction), perform a learned sequence of pending deliveries. |

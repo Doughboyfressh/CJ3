@@ -65,6 +65,15 @@ Softwell checks each destination. `Interpret` can recall a meaning
 without moving. The direction and distance roles are supplied, while
 the word assignments and order are inferred from examples.
 
+[Persistent crates](docs/embodiment.md#find-a-crate-after-it-moves)
+let Pi name a mark by touch, remember a location that can become stale,
+and learn a word for finding the same crate again. It can apply the word
+to another crate after restart. When an unexpected replacement appears,
+its old station is a clue. Across 246 offscreen swaps that clue reduced
+search visits from 1,422 to 492. Across 978 three-crate rotations it
+increased visits from 5,793 to 6,159. The search order is supplied.
+Learning when to trust this clue remains open.
+
 ## Earlier integration
 
 Resumed from `d0fa584` on `pi/adaptive-prediction`. The previous chat's

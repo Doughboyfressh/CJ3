@@ -62,7 +62,8 @@ skill station_travel(scene,command,walks) -> Any {
   let words = station_rows(walks)
   let link = 0
   let motion = null
-  if command[0] == "visit" {
+  if command[0] == "visit" or command[0] == "hunt" {
+    if command[0] == "hunt" and command[3] != 0 { return null }
     let motion = [command[1],command[2]]
     let link = command[3]
     if typeof(link) != "int" or link < 0 or link > len(walks) { return null }

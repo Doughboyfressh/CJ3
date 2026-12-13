@@ -2,7 +2,8 @@
 
 Our goal is for Pi to learn about its own body and its world through action.
 It should notice when its abilities change, explain the evidence, and use
-what it learned in another task or language. Try [teaching words through movement](#learn-words-by-walking).
+what it learned in another task or language. Try [teaching words through movement](#learn-words-by-walking) or
+[finding a crate after it moves](#find-a-crate-after-it-moves).
 
 ## Try a lift
 
@@ -876,10 +877,10 @@ meaning of the phrase.
 The [Softwell program](../src/pi/stationpolicy.pi) computes the target
 and checks the station boundaries. The [simulator](../src/pi/routeworld.pi)
 lowers and releases the old crate, retracts the arms, walks, rests as
-needed, reaches and lifts. Each new station supplies one crate. A crate
+needed, reaches and lifts. Each new station presents one load. A crate
 blocks its cell, so on a return trip the destination presents the load
-after Pi has walked past that cell. There is no persistent stockpile
-or transport of the old crate. The body retains its energy, fatigue,
+after Pi has walked past that cell. After [naming a crate](#find-a-crate-after-it-moves),
+its shell keeps a mark across visits. The shell stays behind when Pi walks. The body retains its energy, fatigue,
 temperature, pose and clock across visits and orders.
 
 A live episode allows 12 visits in addition to 48 deliveries. Finish an
@@ -901,6 +902,112 @@ enumerate 2,325 small lesson sets, 264 direction and boundary decisions
 and 576 physical visits. The vocabulary exercise tests a limited grammar.
 It does not establish general competence in either language.
 
+## Find a crate after it moves
+
+Can Pi tell the difference between remembering where a crate was and
+knowing where it is now? Try two searches from the same checkpoint.
+Start `./pi` or `.\pi.cmd` in a fresh profile.
+
+```text
+Body episode 2 0 1
+Body call luna
+Body visit 4
+Body call sol
+Body find luna
+Body verb busca luna
+Body visit 11
+Body where sol
+Checkpoint Pi
+```
+
+Pi knows two crates by touch. It felt mark 3 on *luna* at station 2
+and mark 6 on *sol* at station 4. Both weigh six units on this trip.
+After Pi found *luna*, the familiar noun in *busca luna* left *busca*
+as the new word for searching.
+
+Close Pi, restart and give it a combination you never demonstrated.
+
+```text
+Interpret busca sol
+Why?
+Body do busca sol
+Body objects trace
+```
+
+Pi reads *find sol*, explains which search it learned from and walks
+from 11 to 4. Now roll back, exchange the two crates outside its view
+and ask again. The exchange is a simulator command.
+
+```text
+Rollback Pi
+Body swap 2 4
+Body where sol
+Body do busca sol
+Why?
+Body objects trace
+Body stations trace
+```
+
+Pi still remembers station 4. When it reaches that station it feels
+mark 3 instead of 6. The last place it touched mark 3 was station 2,
+so it checks there next. Only contact with mark 6 confirms the find.
+A third crate could have moved too, so this clue can be wrong.
+
+| Command | Behavior |
+| --- | --- |
+| `Body call luna` | Name the crate in contact during a lift episode. The first name turns on tracking. Several words can name the same mark. |
+| `Body where luna` | Recall the last observed station. If another crate displaced it, report uncertainty and any clue. |
+| `Body swap 2 4` | Exchange two crates more than four cells from the body's position, up to 32 times per episode. No time passes and Pi receives no new reading. |
+| `Body find luna` | Look for a named mark in the active episode. Each stop uses one ordinary visit, including the lift. |
+| `Body verb busca luna` | Label a completed direct search that required travel. Use the demonstrated noun and one new word, in either order. |
+| `Body do sol busca` | Use the search word with a known noun. An inferred search cannot teach itself a verb or a walking phrase. |
+| `Body objects trace` | Inspect remembered marks by station, clues by mark, names, verbs and the current episode's observations. Each observation gives the tick, station and mark. Zero means unknown. Omit `trace` for a summary. |
+
+A station presents a reusable shell with a permanent mark. Work can
+change the load inside it. The body still handles one crate at a time.
+Pi does not carry the shell while walking. The [world](../src/pi/objectworld.pi)
+keeps the layout separate from the observations given to search.
+A visit, a learned walk or a search updates memory on contact. Mere
+proximity does not reveal a mark. The [search](../src/pi/objectchat.pi)
+uses the last observed station, a clue if available, then the nearest
+unchecked station, breaking ties toward lower numbers. Finish pending
+orders first. When the 12 visits run out, the search stops. Start a
+new episode and ask again to use the surviving evidence.
+
+[Memory](../src/pi/objecthistory.pi) keeps 32 crate names and 16 words
+for the supplied search action, each up to 48 bytes. The learner can
+associate new words with the action and its target. It does not invent
+the action or infer general grammar. Plain `Interpret` consults taught
+translations, walking phrases and search phrases in that order. It
+never moves the body. Use `Body follow` for a walk and `Body do` for a search.
+
+The first successful name upgrades the existing body journal. Replay
+checks the active episode against contact frames and recomputes each
+search choice. On a new episode, Pi keeps a compact snapshot of the
+layout, observations, clues and vocabulary. Earlier movement histories
+are available through saved checkpoints. A rollback restores both what
+changed in the world and what Pi had learned about it.
+
+### When a clue helps
+
+The [paired test](../tools/test_object_transfer.py) compares the same
+search with and without using the replacement's previous station. Each
+search starts away from two known crates. These totals include every
+placement that allows the exchange outside the four-cell sensor range.
+Each policy found every target with a fresh visit budget.
+
+| Hidden change | Searches | Visits without clue | Visits with clue | Strides without clue | Strides with clue |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Two crates exchange places | 246 | 1,422 | 492 | 3,572 | 2,380 |
+| Three crates rotate | 978 | 5,793 | 6,159 | 14,594 | 16,674 |
+
+These are planner and contact counts. They exclude setup, lifting and
+recovery. The clue saves visits in the two-crate case and adds visits
+when a third crate takes the target elsewhere. The [chat tests](../tools/test_object_chat.py)
+and [language tests](../tools/test_object_language.py) separately run the
+physical controller, check motor frames, change strength and verify
+restart and rollback.
+
 ## Five capabilities and the next tests
 
 | Capability | First working version | Next evidence to require |
@@ -909,7 +1016,7 @@ It does not establish general competence in either language.
 | Senses | Four-cell visibility, directional sound, contact, pressure and joint position | Find an occluded object with misleading cues and report uncertainty when evidence conflicts. |
 | Physiology | Energy, heat, fatigue, balance and causal recovery from an undifferentiated failure | Detect gradual changes and learn the recovery horizon from raw episodes rather than supplied records. |
 | Control | [A fixed feedback program](../src/pi/bodymotor.pi) on the Softwell virtual CPU | Learn a new movement strategy and outperform this controller on held-out tasks with the same action budget. |
-| Continuity and language | [Replayable experiences](../src/pi/bodymemory.pi), labels, inferred walk commands and transfer to batch plans | Learn when previously useful experience is stale during a task. |
+| Continuity and language | [Replayable experiences](../src/pi/bodymemory.pi), named crates, learned search words and walk commands | Learn when to trust a clue after different kinds of changes. |
 
 **Next experiment.** Vary the initial lifting limit and recovery law.
 Test whether the learned instrument can tell when its measurements no

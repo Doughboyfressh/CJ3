@@ -1,0 +1,46 @@
+import "objectworld.pi"
+
+# One word must be the noun used for the demonstrated search. The other
+# can label the action only if it has no existing role in this vocabulary.
+skill object_teach(verbs,names,noun,words) -> Any {
+  if typeof(verbs) != "map" or typeof(names) != "map" or len(verbs) >= 16
+      or typeof(words) != "list" or len(words) != 2 or not object_word(noun)
+      or names[noun] == null or verbs[noun] != null { return null }
+  for i in [0,1] {
+    if words[i] == noun {
+      let verb = words[1-i]
+      if not object_word(verb) or names[verb] != null or verbs[verb] != null { return null }
+      return put(verbs,verb,noun)
+    }
+  }
+  return null
+}
+
+# Return only the named target. No part of the phrase becomes a command.
+# The demonstration identifies an action independently of the crate,
+# its current station and the order in which the two words were given.
+skill object_parse(verbs,names,words) -> Any {
+  if typeof(verbs) != "map" or typeof(names) != "map" or typeof(words) != "list"
+      or len(words) != 2 or not object_word(words[0]) or not object_word(words[1]) { return null }
+  for i in [0,1] {
+    let noun = words[i]
+    let verb = words[1-i]
+    if names[noun] != null and verbs[noun] == null and names[verb] == null
+        and verbs[verb] != null and names[verbs[verb]] != null { return noun }
+  }
+  return null
+}
+
+# The caller has already checked for an ordinary translation or walk.
+skill object_gloss(st,book,words) -> Any {
+  if book == null or book["objects"] == null { return null }
+  let names = book["objects"]["names"]
+  let verbs = book["objects"]["verbs"]
+  let noun = object_parse(verbs,names,words)
+  if noun == null { return null }
+  let verb = if words[0] == noun { words[1] } else { words[0] }
+  let why = "I learned '" ++ verb ++ "' when I found '" ++ verbs[verb]
+    ++ "'. I know '" ++ noun ++ "' as the crate with mark " ++ str(names[noun])
+    ++ ". I can use the same search for that crate."
+  return ["find " ++ noun,put(st,"evidence_reason",why),false]
+}

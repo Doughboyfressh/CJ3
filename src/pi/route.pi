@@ -112,7 +112,9 @@ skill route_delivery(scene) -> Any {
   let job = {"probe":probe,"result":result,"choice":choice,"lifted":obs["raised"],"tick":obs["tick"],"steps":steps}
   let report = put(put(report,"bounds",bounds),"remaining",left-1)
   let report = put(put(report,"jobs",append(report["jobs"],job)),"cargo",report["cargo"]+choice*obs["raised"])
-  return route_join(scene,part,report)
+  let e = scene["episode"]
+  let e = put(e,"contacts",append(e["contacts"],obs["tick"]))
+  return route_join(put(scene,"episode",e),part,report)
 }
 
 skill route_advance(scene,n) -> Any {

@@ -2,7 +2,7 @@
 
 Our goal is for Pi to learn about its own body and its world through action.
 It should notice when its abilities change, explain the evidence, and use
-what it learned in another task or language. We will test this in simulation.
+what it learned in another task or language. Try [teaching words through movement](#learn-words-by-walking).
 
 ## Try a lift
 
@@ -787,6 +787,120 @@ Tongue uses whitespace-separated words. It never runs the input as code.
 These demonstrations establish limited composition, without establishing
 fluency or a Python interpreter.
 
+## Learn words by walking
+
+Start `./pi` on Linux or `.\pi.cmd` on Windows. In a fresh profile, show
+Pi two movements. Assign a pair of unfamiliar words to each completed walk.
+
+```text
+Body episode 4 0 1
+Body visit 6
+Body teach sava nera
+Body visit 3
+Body teach tala miro
+Body interpret miro nera
+```
+
+Pi saw a two-step walk to the right and a three-step walk to the left.
+It has two possible readings of `miro nera`. It asks whether to move left
+two or right three, suggesting a visit to station 1 or 6. It stays at
+station 3. Give a third demonstration using a different pair.
+
+```text
+Body visit 6
+Body teach sava tala
+Checkpoint Pi
+```
+
+Close Pi and restart it. Then try
+
+```text
+Interpret miro nera
+Why?
+Body follow miro nera
+Body stations trace
+Body trace
+```
+
+The new walk connects the earlier demonstrations. Both walks with
+`sava` went right, but one was two steps and the other was three.
+So `sava` names the direction, `nera` names two steps, and `tala`
+names three. The second walk establishes that `miro` means left.
+Pi can now interpret a phrase it never heard during training. It
+walks from 6 to 4, one step at a time, and lifts a new crate.
+
+Try the same words in reverse order from a new starting point.
+
+```text
+Body episode 9 1 3
+Body current 3
+Body follow nera miro
+Body route 4 6 2
+Body finish
+Body current 3
+Body visit 8
+```
+
+The words survive the new episode. The change in strength means the
+first visit to station 7 uses a single unit. During the order, a rested
+test establishes that three units are possible. The next visit uses
+three. The earlier calibration remains available through `Body predict`.
+
+| Command | Behavior |
+| --- | --- |
+| `Body visit N` | Walk to a different station from 1 to 12. Lift a new load at the confirmed lower bound of the current strength interval. |
+| `Body teach A B` | Name the most recent direct visit once. An intervening delivery or manual movement ends that opportunity. An inferred trip cannot teach itself. |
+| `Interpret A B` | Consult ordinary language lessons first. If no translation is available, try the grounded walking vocabulary. No movement. |
+| `Body interpret A B` | Ask for an interpretation at the current station. If two readings fit, Pi asks for another demonstration. |
+| `Body follow A B` | Use the grounded reading to walk and lift. Unknown, ambiguous or out-of-range requests leave the body unchanged. |
+| `Body stations` | Review the current station and the saved demonstrations. |
+| `Body current N` | Check what the active episode establishes about lifting N units after resting. Use `Why?` to read the bounds. |
+
+Append `trace` to visit, teach, follow or stations for the same JSON view.
+It includes current bounds, observed endpoints, actual loads, the ten
+Softwell instructions per visit and the tick when each lift ended.
+The direction codes are 1 for left and 2 for right. The earlier
+`Body say` command remains restricted to continuing an existing order.
+
+### How the words and world persist
+
+The [learner](../src/pi/stationlanguage.pi) assumes a two-word grammar.
+One word names a direction and the other a distance. Each word has one
+stable meaning. It considers either order for each demonstration. Words
+that appear together must have opposite roles. Seeing the same word with
+different distances or directions eliminates incompatible assignments.
+Pi acts only when every compatible reading of the pair yields the same
+movement. Even a wall that rules out one destination cannot settle the
+meaning of the phrase.
+
+The [Softwell program](../src/pi/stationpolicy.pi) computes the target
+and checks the station boundaries. The [simulator](../src/pi/routeworld.pi)
+lowers and releases the old crate, retracts the arms, walks, rests as
+needed, reaches and lifts. Each new station supplies one crate. A crate
+blocks its cell, so on a return trip the destination presents the load
+after Pi has walked past that cell. There is no persistent stockpile
+or transport of the old crate. The body retains its energy, fatigue,
+temperature, pose and clock across visits and orders.
+
+A live episode allows 12 visits in addition to 48 deliveries. Finish an
+open order before traveling. Travel replaces a pending single `Body next`
+choice. Manual movement closes automatic work. Across episodes, the body
+keeps up to 32 distinct pairs of words, each word up to 48 bytes, alongside
+the recorded sequence of adjacent positions. Contradictions and duplicate
+pairs leave the previous vocabulary intact. [Replay](../src/pi/routehistory.pi)
+checks the positions against the current episode and resolves each
+inferred trip with the vocabulary that existed at that time. Existing
+profiles upgrade when a walk is first named. A checkpoint includes the
+lessons and body together.
+
+The [managed chat tests](../tools/test_station_chat.py) compare the
+complete frame history after an inferred walk with a direct visit from
+the same checkpoint. They also combine `derecha dos`, `三 左` and `derecha 三`
+to infer `左 dos` without a translation table. The [transfer tests](../tools/test_station_transfer.py)
+enumerate 2,325 small lesson sets, 264 direction and boundary decisions
+and 576 physical visits. The vocabulary exercise tests a limited grammar.
+It does not establish general competence in either language.
+
 ## Five capabilities and the next tests
 
 | Capability | First working version | Next evidence to require |
@@ -795,7 +909,7 @@ fluency or a Python interpreter.
 | Senses | Four-cell visibility, directional sound, contact, pressure and joint position | Find an occluded object with misleading cues and report uncertainty when evidence conflicts. |
 | Physiology | Energy, heat, fatigue, balance and causal recovery from an undifferentiated failure | Detect gradual changes and learn the recovery horizon from raw episodes rather than supplied records. |
 | Control | [A fixed feedback program](../src/pi/bodymotor.pi) on the Softwell virtual CPU | Learn a new movement strategy and outperform this controller on held-out tasks with the same action budget. |
-| Continuity and language | [Replayable experiences](../src/pi/bodymemory.pi), stable labels and transfer to batch plans | Learn when previously useful experience is stale during a task. |
+| Continuity and language | [Replayable experiences](../src/pi/bodymemory.pi), labels, inferred walk commands and transfer to batch plans | Learn when previously useful experience is stale during a task. |
 
 **Next experiment.** Vary the initial lifting limit and recovery law.
 Test whether the learned instrument can tell when its measurements no

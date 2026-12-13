@@ -82,7 +82,25 @@ skill body_recalibrate(previous,setting) -> Any {
   let basis = [previous["proofs"][old]]
   if old < 12 { let basis = append(basis,previous["proofs"][old+1]) }
   let audit = {"prior":previous["setting"],"basis":basis,"report":run[0]}
+  if previous["walks"] != null { let book = put(book,"walks",previous["walks"]) }
   return put(put(book,"audit",audit),"names",previous["names"])
+}
+
+# Direction words survive a new episode. Evidence is the observed
+# sequence of stations, with one adjacent step per movement.
+skill station_enroll(book,words,path) -> Any {
+  let walks = get(book,"walks",[])
+  if len(walks) >= 32 or len(words) != 2 or not station_path_ok(path) { return null }
+  for word in words {
+    if not body_token(word) or lower(word) != word { return null }
+  }
+  for old in walks {
+    if (old[0] == words[0] and old[1] == words[1]) or
+        (old[0] == words[1] and old[1] == words[0]) { return null }
+  }
+  let walks = append(walks,words ++ path)
+  if not station_consistent(station_rows(walks)) { return null }
+  return put(book,"walks",walks)
 }
 
 skill body_payload(book) -> Any {
@@ -104,6 +122,11 @@ skill body_payload(book) -> Any {
       let lines = append(lines,"label " ++ word ++ " " ++ str(entry["setting"]) ++ " " ++ str(entry["answer"]) ++ " " ++ entry["path"])
     }
   }
+  for walk in get(book,"walks",[]) {
+    let path = ["walk",walk[0],walk[1]]
+    for i in range(2,len(walk)) { let path = append(path,str(walk[i])) }
+    let lines = append(lines,join(path," "))
+  }
   let lines = append(lines,"now " ++ body_path_line(book["scene"]))
   return join(lines,"\n")
 }
@@ -111,6 +134,7 @@ skill body_payload(book) -> Any {
 skill body_encode(book) -> Any {
   let data = body_payload(book)
   let version = if book["audit"] == null { "pi-body-1" } else { "pi-body-2" }
+  if book["walks"] != null { let version = "pi-body-3" }
   return version ++ "\n" ++ str(rt_sw_sha256_words(data)) ++ "\n" ++ data
 }
 
@@ -152,6 +176,16 @@ skill body_restore_audit(lines) -> Any {
 skill body_restore_row(book,fields,last) -> Any {
   if len(fields) < 3 { return null }
   let kind = fields[0]
+  if kind == "walk" {
+    if len(fields) < 5 or len(fields) > 15 { return null }
+    let path = []
+    for i in range(3,len(fields)) {
+      let at = body_number(fields[i])
+      if at == null { return null }
+      let path = append(path,at)
+    }
+    return station_enroll(book,[fields[1],fields[2]],path)
+  }
   if kind == "name" and book["audit"] == null {
     let load = body_number(fields[1])
     if len(fields) != 3 or load == null or book["proofs"][load] == null { return null }
@@ -166,7 +200,7 @@ skill body_restore_row(book,fields,last) -> Any {
   if kind != "trial" and not (kind == "now" and last) { return null }
   if kind == "now" and fields[1] == "episode" {
     if book["setting"] != 6 { return null }
-    let scene = route_restore(fields)
+    let scene = route_restore(fields,get(book,"walks",[]))
     if scene == null { return null }
     return put(book,"scene",scene)
   }
@@ -183,14 +217,16 @@ skill body_decode(blob) -> Any {
   if blob == null { return body_empty() }
   if len(blob) > 32768 { return null }
   let lines = split(blob,"\n")
-  if len(lines) < 3 or len(lines) > 50 { return null }
+  if len(lines) < 3 or len(lines) > 82 { return null }
+  let v3 = lines[0] == "pi-body-3"
+  if not v3 and len(lines) > 50 { return null }
   let v2 = lines[0] == "pi-body-2"
-  if not v2 and (lines[0] != "pi-body-1" or len(blob) > 16384 or len(lines) > 47) { return null }
+  if not v3 and not v2 and (lines[0] != "pi-body-1" or len(blob) > 16384 or len(lines) > 47) { return null }
   let data = join(slice(lines,2,len(lines)),"\n")
   if lines[1] != str(rt_sw_sha256_words(data)) { return null }
   let book = body_empty()
   let start = 2
-  if v2 {
+  if v2 or (v3 and slice(lines[2],0,6) == "audit ") {
     let m = mark()
     let restored = release(m,body_restore_audit(lines))
     if restored == null { return null }
@@ -203,6 +239,7 @@ skill body_decode(blob) -> Any {
     let book = release(m,body_restore_row(book,split(lines[i]),i == len(lines)-1))
     if book == null { return null }
   }
+  if (book["walks"] != null) != v3 { return null }
   if book["scene"] == null or body_payload(book) != data { return null }
   return book
 }

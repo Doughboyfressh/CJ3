@@ -1,0 +1,136 @@
+# Each demonstrated move supplies two observations, its direction and
+# distance. Each word has one role throughout the lessons. Neighbors
+# have opposite roles, independent of the order in which they were said.
+skill station_lexicon(rows) -> Any {
+  if typeof(rows) != "list" or len(rows) > 64 { return null }
+  let graph = {}
+  for row in rows {
+    if typeof(row) != "list" or len(row) != 4 { return null }
+    for i in [0,1] {
+      if typeof(row[i]) != "text" or len(row[i]) == 0 or typeof(row[i+2]) != "int"
+          or row[i+2] < 1 or row[i+2] > 12 { return null }
+    }
+    let delta = row[3]-row[2]
+    if delta == 0 or row[0] == row[1] { return null }
+    let action = if delta < 0 { 1 } else { 2 }
+    for i in [0,1] {
+      let edge = [row[1-i],action,abs(delta)]
+      let graph = put(graph,row[i],append(get(graph,row[i],[]),edge))
+    }
+  }
+
+  # Color each connected component once. Either side could name direction.
+  # A word seen moving both ways rules out its side for direction. A word
+  # seen at different distances rules out the other side for direction.
+  let side = {}
+  let lexicon = {}
+  for root in keys(graph) {
+    if side[root] != null { continue }
+    let blocked = {}
+    let queue = [root]
+    let side = put(side,root,0)
+    let head = 0
+    while head < len(queue) {
+      let word = queue[head]
+      head += 1
+      let s = side[word]
+      let first = graph[word][0]
+      for edge in graph[word] {
+        if edge[1] != first[1] { let blocked = put(blocked,s,true) }
+        if edge[2] != first[2] { let blocked = put(blocked,1-s,true) }
+        let other = edge[0]
+        if side[other] == s { return null }
+        if side[other] == null {
+          let side = put(side,other,1-s)
+          let queue = append(queue,other)
+        }
+      }
+    }
+    if blocked[0] and blocked[1] { return null }
+    for word in queue {
+      let s = side[word]
+      let first = graph[word][0]
+      let action = if blocked[s] { null } else { first[1] }
+      let stride = if blocked[1-s] { null } else { first[2] }
+      let lexicon = put(lexicon,word,[root,s,action,stride])
+    }
+  }
+  return lexicon
+}
+
+skill station_consistent(rows) -> Any {
+  let m = mark()
+  return release(m,station_lexicon(rows) != null)
+}
+
+# Keep both readings available for clarification. No station boundary
+# participates in inference, even when only one move would fit here.
+skill station_readings(rows,words) -> Any {
+  if typeof(words) != "list" or len(words) != 2 or typeof(words[0]) != "text"
+      or typeof(words[1]) != "text" or words[0] == "" or words[1] == "" { return "phrase" }
+  if words[0] == words[1] { return "same" }
+  let lexicon = station_lexicon(rows)
+  if lexicon == null { return "conflict" }
+  let a = lexicon[words[0]]
+  let b = lexicon[words[1]]
+  if a == null or b == null { return "unknown" }
+  # Within a component, two words on the same side cannot form a move.
+  # Across components the orientations are independent. Try both orders.
+  if a[0] == b[0] and a[1] == b[1] { return "same" }
+  let readings = []
+  if a[2] != null and b[3] != null { let readings = [[a[2],b[3]]] }
+  if b[2] != null and a[3] != null {
+    let alternative = [b[2],a[3]]
+    if not contains(readings,alternative) { let readings = append(readings,alternative) }
+  }
+  if len(readings) == 0 { return "same" }
+  return readings
+}
+
+skill station_meaning(rows,words) -> Any {
+  let m = mark()
+  let readings = station_readings(rows,words)
+  if typeof(readings) != "list" or len(readings) != 1 { return release(m,null) }
+  return release(m,readings[0])
+}
+
+# Prefer the nearest starting point where either meaning can be shown.
+# Two long moves in opposite directions may require separate starts.
+skill station_question(rows,words,at) -> Any {
+  let m = mark()
+  let readings = release(m,station_readings(rows,words))
+  if readings == "phrase" { return "I need a two-word phrase." }
+  if readings == "conflict" { return "I need consistent examples. The saved moves contradict each other." }
+  if readings == "same" { return "I need a direction and a distance. These words have the same role." }
+  let phrase = join(words," ")
+  let teach = " Then use 'Body teach " ++ phrase ++ "'."
+  if readings == "unknown" {
+    return "I need a demonstration of '" ++ phrase ++ "'. Use 'Body visit N' to show the move." ++ teach
+  }
+  if len(readings) == 1 { return "I need no further example for this phrase." }
+  let low = 1
+  let high = 12
+  let moves = []
+  for reading in readings {
+    let left = reading[0] == 1
+    let delta = if left { 0-reading[1] } else { reading[1] }
+    let label = (if left { "left " } else { "right " }) ++ str(reading[1])
+    let low = max(low,1-delta)
+    let high = min(high,12-delta)
+    let moves = append(moves,[label,delta])
+  }
+  let ask = "I need a demonstration. Does '" ++ phrase ++ "' mean " ++ moves[0][0] ++ " or " ++ moves[1][0] ++ "?"
+  if typeof(at) != "int" or at < 1 or at > 12 {
+    return ask ++ " Start an episode and use 'Body visit N' to show the move." ++ teach
+  }
+  let choices = []
+  for move in moves {
+    let delta = move[1]
+    let start = max(low,min(at,high))
+    if low > high { let start = max(1-delta,min(at,12-delta)) }
+    let visit = "'Body visit " ++ str(start+delta) ++ "'"
+    if start != at { let visit = "'Body visit " ++ str(start) ++ "' then " ++ visit }
+    let choices = append(choices,visit ++ " for " ++ move[0])
+  }
+  return ask ++ " Use " ++ join(choices," or ") ++ "." ++ teach
+}

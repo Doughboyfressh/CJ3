@@ -1083,6 +1083,8 @@ program, and screen reader.
 | `Remember that my telescope is called Juniper.` | Saves a notebook entry available across sessions and through `--recall`. |
 | `Recall my note about the telescope.` | Retrieves matching entries. |
 | `Teach language dax => RED` | Saves a phrase and its meaning. A later example with the same phrase corrects it. |
+| `Body visit 6` then `Body teach sava nera` | [Teach movement words](embodiment.md#learn-words-by-walking) from the steps Pi observes in a lift episode. |
+| `Body interpret miro nera` or `Body follow miro nera` | Ask for a reading or explicitly carry it out. Plain `Interpret` can also use saved walks when no ordinary translation is available. |
 | `Body say PHRASE` | On an active [cargo route](embodiment.md#give-a-learned-instruction), perform a learned sequence of pending deliveries. |
 | `Interpret dax twice` | Uses Tongue's rules induced from your examples. Teach examples of “twice” first. |
 | `Plan goal 1 &#124; out/queue.obs` | Finds an action sequence from a trace log, or requests a missing observation. An optional third field supplies events already taken. The first line of the log is `events` followed by the alphabet. Subsequent lines contain an outcome (0 or 1) followed by its events. |

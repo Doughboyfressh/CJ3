@@ -1,5 +1,5 @@
 import "episodehistory.pi"
-import "route.pi"
+import "stationhistory.pi"
 
 skill route_number(raw) -> Any {
   if typeof(raw) != "text" or len(raw) < 1 or len(raw) > 2 { return null }
@@ -9,38 +9,71 @@ skill route_number(raw) -> Any {
   return value
 }
 
-# Each group is count, requested weight, price and jobs completed.
-# Only the last group can be unfinished. Store neither computed bounds
-# nor motor decisions. Both are replayed from the original episode.
+# Old route-only journals keep exactly the same spelling. Interleave
+# station commands at the boundary between completed cargo orders.
 skill route_line(scene) -> Any {
   let line = episode_line(scene)
   let report = scene["route"]
-  if report == null { return line }
-  let current = [report["count"],report["request"],report["price"],len(report["jobs"])]
+  if report == null and scene["travel"] == null { return line }
+  let groups = []
+  if report != null {
+    let current = [report["count"],report["request"],report["price"],len(report["jobs"])]
+    let groups = append(scene["contracts"],current)
+  }
+  let log = if scene["travel"] == null { [] } else { scene["travel"]["log"] }
   let fields = ["route"]
-  for group in append(scene["contracts"],current) {
-    for value in group { let fields = append(fields,str(value)) }
+  let k = 0
+  for i in range(0,len(groups)+1) {
+    while k < len(log) and log[k]["after"] == i {
+      for value in log[k]["input"] {
+        let fields = append(fields,if typeof(value) == "text" { value } else { str(value) })
+      }
+      let k = k+1
+    }
+    if i < len(groups) {
+      for value in groups[i] { let fields = append(fields,str(value)) }
+    }
   }
   return line ++ " " ++ join(fields ++ ["end"] ++ scene["manual"]," ")
 }
 
-skill route_restore(fields) -> Any {
+skill route_restore(fields,walks) -> Any {
   let n = len(fields)
   let i = 0
   while i < n and fields[i] != "route" { let i = i+1 }
   if i == n { return episode_restore(fields) }
-  if i < 15 or i > 79 or n > i+2+4*48+64 or fields[i-1] != "/" { return null }
+  if i < 15 or i > 79 or n > i+2+4*(48+12)+64 or fields[i-1] != "/" { return null }
   let scene = episode_restore(slice(fields,0,i))
   if scene == null { return null }
   let i = i+1
+  # Each taught visit appends exactly one row. Older episodes can
+  # account for an initial prefix, never a gap in the current episode.
+  let known = -1
   while i < n and fields[i] != "end" {
     if i+4 >= n { return null }
-    let scene = route_open(scene,route_number(fields[i]),route_number(fields[i+1]),route_number(fields[i+2]))
-    let scene = route_advance(scene,route_number(fields[i+3]))
+    let kind = fields[i]
+    let a = route_number(fields[i+1])
+    if kind == "follow" {
+      if a == null or (known >= 0 and a != known) { return null }
+      let known = a
+      let scene = station_travel(scene,[kind,a,fields[i+2],fields[i+3]],walks)
+    } else {
+      let b = route_number(fields[i+2])
+      let done = route_number(fields[i+3])
+      if kind == "visit" {
+        if done == null or (done != 0 and known >= 0 and done != known+1) { return null }
+        if done != 0 { let known = done }
+        let scene = station_travel(scene,[kind,a,b,done],walks)
+      } else {
+        let scene = route_open(scene,route_number(kind),a,b)
+        let scene = route_advance(scene,done)
+      }
+    }
     if scene == null { return null }
     let i = i+4
   }
-  if i >= n or scene["route"] == null { return null }
+  if known >= 0 and known != len(walks) { return null }
+  if i >= n or (scene["route"] == null and scene["travel"] == null) { return null }
   if i+1 < n { return route_manual(scene,slice(fields,i+1,n)) }
   return scene
 }

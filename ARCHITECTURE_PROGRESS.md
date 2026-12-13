@@ -79,6 +79,15 @@ always following the clue on rotations with 12 visits. With only three
 visits and alternating blocks of changes it missed 76 more targets
 across 3,936 searches. A short search can leave a clue untested.
 
+[Shared tasks](docs/shared-tasks.md) take observations into ordinary chat
+learning and bring verified results back to the body. Six direct visits
+teach a cost for an unseen walk. A learned search can bind the station
+where the target was touched to a numeric program, opening a delivery
+route on the same clock. The preview defers that calculation until contact.
+All six private Softwell clients share an isolated execution boundary.
+The native import check accounts for the core modules reached through chat
+and the remaining programs independently of the archived experiments.
+
 ## Earlier integration
 
 Resumed from `d0fa584` on `pi/adaptive-prediction`. The previous chat's

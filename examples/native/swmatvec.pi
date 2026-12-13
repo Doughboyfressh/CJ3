@@ -1,3 +1,4 @@
+# target softwell
 # swmatvec: the M1 matmul as a Pi program, compiled to .sw (M4).
 # Same contract as matvec1.s: args block 2048 = [ydesc, wdesc, xdesc].
 skill main() -> Any {

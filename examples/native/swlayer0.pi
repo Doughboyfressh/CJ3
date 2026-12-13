@@ -1,3 +1,4 @@
+# target softwell
 # swlayer0: one SmolLM transformer layer (T=4, synthetic) as a Pi program.
 # The same computation as libllama4.s (M2), expressed with loops over tokens.
 # Args-block contract: see swlayer.pi. arg[i] lives at vRAM 2048 + 8*i.

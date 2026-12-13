@@ -14,6 +14,7 @@ a simulated crate, learn its lifting limit and test for changes while
 moving cargo. It can also [learn words by walking](docs/embodiment.md#learn-words-by-walking)
 and [find a named crate after it moves](docs/embodiment.md#find-a-crate-after-it-moves).
 Past searches help it [decide when to trust a clue](docs/embodiment.md#learn-when-to-trust-a-clue).
+It can [learn from a walk and use a calculation to schedule deliveries](docs/shared-tasks.md).
 
 ## Run Pi
 

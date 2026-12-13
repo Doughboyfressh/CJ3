@@ -1,0 +1,72 @@
+# Test-only driver. One process alternates between the six callers and
+# direct loader checks while an enclosing executor has live diagnostics.
+import "../../src/pi/bodymotor.pi"
+import "../../src/pi/sensecpu.pi"
+import "../../src/pi/stationpolicy.pi"
+import "../../src/pi/trustguest.pi"
+import "../../src/pi/workpolicy.pi"
+import "../../src/pi/probeplans.pi"
+import "../../src/pi/swprobe.pi"
+import "json.pi"
+
+skill rt_guest_seed() -> Any {
+  do poke(gaddr(10),13579)
+  do poke(gaddr(11),24680)
+  return rt_tag(peek(gaddr(22)))
+}
+
+skill rt_guest_intact(ram) -> Any {
+  return rt_tag(peek(gaddr(10)) == 13579 and peek(gaddr(11)) == 24680 and peek(gaddr(22)) == rt_untag(ram))
+}
+
+# Retire a MOV then fault reading just past the shared range. Only this
+# fixed program can reach the raw memory interface from this driver.
+skill rt_guest_fault() -> Any {
+  # Keep the faulting address inside the host allocation even if the
+  # vCPU's partition check regresses.
+  let ram = rt_alloc(69640)
+  let part = rt_alloc(64)
+  let regs = rt_alloc(256)
+  let out = rt_alloc(32)
+  do rt_sw_zero(part,64)
+  do rt_sw_zero(regs,256)
+  do poke(part+8,16)
+  do poke(ram+69632,0)
+  do poke(ram,rt_untag(sw_op_mov())+256)
+  do poke(ram+8,rt_untag(sw_op_load())+256+4294967296*69632)
+  let answer = rt_sw_isolated(regs,ram,rt_tag(2),0,part,out)
+  let result = rt_list_new(3)
+  do poke(result+16,answer)
+  do poke(result+24,rt_tag(peek(out)))
+  do poke(result+32,rt_tag(peek(out+24)))
+  return result
+}
+
+skill guest_check(q,pool) -> Any {
+  if typeof(q) != "list" or len(q) == 0 { return null }
+  if q[0] == "registers" and len(q) == 6 { return rt_sw_registers(q[1],q[2],q[3],q[4],q[5]) }
+  if q[0] == "fault" { return rt_guest_fault() }
+  if q[0] == "motor" and len(q) == 3 { return body_motor_bounded(q[1],q[2]) }
+  if q[0] == "sense" and len(q) == 5 { return sense_exec_bounded(sense_compile(q[1]),q[2],q[3],q[4]) }
+  if q[0] == "station" and len(q) == 4 { return station_policy(q[1],q[2],q[3]) }
+  if q[0] == "trust" and len(q) == 5 { return trust_guest(q[1],q[2],q[3],q[4]) }
+  if q[0] == "work" and len(q) == 6 { return work_policy(q[1],q[2],q[3],q[4],q[5]) }
+  if q[0] == "probe" and len(q) == 4 { return swprobe_pooled(q[1],q[2],q[3],pool) }
+  return null
+}
+
+skill main() -> Any {
+  let pool = swprobe_pool()
+  let previous = rt_guest_seed()
+  let baseline = rt_memused()
+  while true {
+    let m = mark()
+    let line = input()
+    if line == null { do exit(0) }
+    let answer = guest_check(json_parse(line),pool)
+    if not rt_guest_intact(previous) { do fail("guest changed enclosing executor") }
+    do print(json_text(answer))
+    do release(m,null)
+    if rt_memused() != baseline { do fail("guest retained request memory") }
+  }
+}

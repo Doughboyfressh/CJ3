@@ -287,3 +287,13 @@ skill body_save(original,book) -> Any {
   }
   return true
 }
+
+# A journey may combine visits, object contacts and several jobs. Check
+# the entire reconstructed journey before one conditional file replacement.
+skill body_commit(original,book) -> Any {
+  let m = mark()
+  let replay = body_decode(body_encode(book))
+  let valid = replay != null and replay["scene"] == book["scene"] and
+    replay["objects"] == book["objects"] and replay["walks"] == book["walks"]
+  return release(m,valid) and body_save(original,book)
+}

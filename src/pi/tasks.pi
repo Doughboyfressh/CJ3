@@ -1,0 +1,272 @@
+import "walkenergy.pi"
+import "stationchat.pi"
+import "tasklanguage.pi"
+import "demonstrations.pi"
+import "objectchat.pi"
+import "routechat.pi"
+
+# A task gets the same supported programs as Imagine. Recheck the current
+# journal, including dependencies, without running a probe or saving a fit.
+skill task_library() -> Any {
+  return cog_library(cog_load(),read_file(chat_data("demonstrations.txt")))
+}
+
+skill task_value(lib,frame) -> Any {
+  if frame == null or len(frame[1]) != 2 or lib[frame[0]] == null { return null }
+  for x in frame[1] { if x < 0 or x > 1000000 { return null } }
+  let m = mark()
+  let trace = world_trace(lib,frame[0],frame[1],{})
+  if trace == null or len(trace) == 0 { return release(m,null) }
+  let y = trace[len(trace)-1][2]
+  return release(m,if typeof(y) == "int" { y } else { null })
+}
+
+skill task_error(st,why) -> Any {
+  return ["Task stopped. " ++ why ++ " No changes made.",st,false]
+}
+
+# Fill numeric slots from contact and movement, never from the hidden
+# contents of a station. Unknowns during preview are marked separately.
+skill task_question(words,at,visits) -> Any {
+  let tokens = []
+  let known = true
+  for word in words {
+    if word == "@station" or word == "@visits" {
+      let n = if word == "@station" { at } else { visits }
+      if n == null { let known = false let n = 0 }
+      let word = str(n)
+    }
+    let tokens = append(tokens,word)
+  }
+  let frame = demo_frame(walk_energy_query(join(tokens," ")))
+  if frame == null or len(frame[1]) != 2 { return null }
+  return [frame,known]
+}
+
+# Only explicit route syntax can bind a verified program to the job count.
+# Translated text is never sent to the command dispatcher.
+skill task_compile(book,clauses) -> Any {
+  if len(clauses) < 1 or len(clauses) > 8 { return null }
+  let steps = []
+  let lib = null
+  for raw in clauses {
+    let text = trim(raw)
+    if text == "" or len(text) > 512 { return null }
+    let fields = split(text)
+    let step = null
+    if len(fields) >= 7 and fields[0] == "route" and fields[3] == "for" {
+      let load = route_number(fields[1])
+      let price = route_number(fields[2])
+      if load == null or load < 2 or load > 6 or price == null { return null }
+      let query = slice(fields,4,len(fields))
+      let shape = task_question(query,null,null)
+      if shape == null { return null }
+      for n in shape[0][1] { if n > 1000000 { return null } }
+      if lib == null { let lib = task_library() }
+      if lib[shape[0][0]] == null { return {"error":"I need a verified program for " ++ join(query," ") ++ "."} }
+      let step = {"kind":"route","load":load,"price":price,"query":query}
+    } else {
+      let step = task_phrase(book,text)
+      if step == null { return {"error":"I need one unambiguous learned action for '" ++ text ++ "'."} }
+    }
+    let steps = append(steps,put(step,"text",text))
+  }
+  return {"steps":steps,"lib":lib}
+}
+
+skill task_route_count(step,lib,at,visits) -> Any {
+  let question = task_question(step["query"],at,visits)
+  if question == null { return 0 }
+  if not question[1] { return null }
+  let y = task_value(lib,question[0])
+  return if object_index(y) { y } else { 0 }
+}
+
+# Preview can predict a demonstrated walk. It cannot know where a search
+# will finish. Later instructions depending on that observation stay open.
+skill task_preview(st,book,plan) -> Any {
+  let scene = book["scene"]
+  let objects = book["objects"]
+  let held = if objects == null { null } else { object_recent(objects)[2] }
+  let slots = route_slots(scene)
+  let possible = 0
+  let at = object_active_station(scene)
+  let visits = len(object_log(scene))
+  let left = if scene["route"] == null { 0 } else { scene["route"]["remaining"] }
+  let lines = []
+  for step in plan["steps"] {
+    let kind = step["kind"]
+    if kind == "continue" {
+      if left != null {
+        if step["count"] > left { return task_error(st,"Too few deliveries remain.") }
+        let left = left-step["count"]
+      } else {
+        # The final count depends on a later contact. Even the largest
+        # valid contract must have room for these requested deliveries.
+        if step["count"] > possible { return task_error(st,"Too few deliveries can remain.") }
+        let possible = possible-step["count"]
+        let slots = slots-step["count"]
+      }
+      let lines = append(lines,"continue " ++ str(step["count"]))
+    } else {
+      if left != null and left > 0 { return task_error(st,"Finish the pending deliveries first.") }
+      let left = 0
+      if kind == "find" {
+        let id = objects["names"][step["noun"]]
+        if held == id {
+          let lines = append(lines,"keep contact with " ++ step["noun"])
+          continue
+        }
+        if visits == 12 {
+          if held != null { return task_error(st,"No visits remain for this search.") }
+          # The last planned walk has not supplied its contact yet.
+          let lines = append(lines,"check that I am touching " ++ step["noun"] ++ " at the last stop")
+          let held = id
+          continue
+        }
+        let held = id
+        let lines = append(lines,"find " ++ step["noun"] ++ " by touch")
+        let at = null
+        let visits = null
+      } else if kind == "walk" {
+        let held = null
+        let motion = step["motion"]
+        let label = (if motion[0] == 1 { "left " } else { "right " }) ++ str(motion[1])
+        if at != null {
+          let target = station_policy(at,motion[0],motion[1])
+          if target == null or target["target"] == 0 { return task_error(st,"That walk goes outside the stations.") }
+          let at = target["target"]
+          let label = label ++ " to station " ++ str(at)
+        }
+        if visits != null {
+          if visits >= 12 { return task_error(st,"No visits remain.") }
+          visits += 1
+        }
+        let lines = append(lines,label)
+      } else {
+        let count = task_route_count(step,plan["lib"],at,visits)
+        if count == 0 { return task_error(st,"The verified result must be 1 to 12 jobs.") }
+        let needed = if count == null { 1 } else { count }
+        if needed > slots { return task_error(st,"That would exceed 48 jobs in this episode.") }
+        let slots = slots-needed
+        let possible = min(11,slots)
+        let left = if count == null { null } else { count-1 }
+        let label = if count == null { "decide the job count after contact" } else { "start job 1 of " ++ str(count) }
+        let lines = append(lines,label ++ " using " ++ join(step["query"]," "))
+      }
+    }
+  }
+  let why = "I checked the instructions against saved lessons. A search needs contact before I can use its result. I made no moves."
+  return ["Plan only. I would " ++ join(lines,", then ") ++ ".",put(st,"evidence_reason",why),false]
+}
+
+skill task_walk(book,command) -> Any {
+  let next = station_travel(book["scene"],command,get(book,"walks",[]))
+  if next == null { return null }
+  let book = object_observe_visit(book,next)
+  if book == null { return null }
+  return put(book,"scene",next)
+}
+
+# Stage actions against one book, then replay all commands and contacts
+# before replacing the original record once. A rejected suffix cannot
+# leave behind movement, cargo or a vote in the trust window.
+skill task_execute(st,original,book,plan) -> Any {
+  let lines = []
+  let reasons = []
+  let complete = true
+  for step in plan["steps"] {
+    let kind = step["kind"]
+    let scene = book["scene"]
+    let at = object_active_station(scene)
+    if at == 0 { return task_error(st,"I need contact at an active station.") }
+    if kind != "continue" and scene["route"] != null and scene["route"]["remaining"] != 0 {
+      return task_error(st,"Finish the pending deliveries first.")
+    }
+    if kind == "find" {
+      let result = object_seek(book,["do"] ++ step["words"])
+      if result["error"] != null { return task_error(st,result["error"]) }
+      let book = result["book"]
+      let lines = append(lines,result["text"])
+      let reasons = append(reasons,result["why"])
+      # A completed but unsuccessful search is real evidence. Retain its
+      # contacts and stop before using a destination we could not verify.
+      if not result["found"] { let complete = false break }
+    } else if kind == "walk" {
+      let command = ["follow",len(book["walks"])] ++ step["words"]
+      let book = task_walk(book,command)
+      if book == null { return task_error(st,"I could not complete that walk.") }
+      let to = body_last(book["scene"])["x"]+1
+      let lines = append(lines,"I walked from station " ++ str(at) ++ " to station " ++ str(to) ++ ".")
+      let reasons = append(reasons,"The demonstrated walk '" ++ join(step["words"]," ") ++ "' moved me " ++ str(abs(to-at)) ++ " steps.")
+    } else {
+      let amount = 1
+      if kind == "route" {
+        let visits = len(object_log(scene))
+        let count = task_route_count(step,plan["lib"],at,visits)
+        if not object_index(count) { return task_error(st,"The verified result must be 1 to 12 jobs.") }
+        let question = task_question(step["query"],at,visits)[0]
+        let scene = route_open(scene,count,step["load"],step["price"])
+        if scene == null { return task_error(st,"I could not start that route.") }
+        let unit = if count == 1 { " job." } else { " jobs." }
+        let reasons = append(reasons,"The verified program for '" ++ demo_fill(question[0],question[1]) ++ "' gave " ++ str(count) ++ unit)
+      } else {
+        let amount = step["count"]
+        let unit = if amount == 1 { " more delivery" } else { " more deliveries" }
+        let reasons = append(reasons,"My language lessons give " ++ str(amount) ++ unit ++ " for '" ++ step["text"] ++ "'.")
+      }
+      let scene = route_advance(scene,amount)
+      if scene == null { return task_error(st,"I could not verify the requested deliveries.") }
+      let book = put(book,"scene",scene)
+      let report = scene["route"]
+      let progress = str(len(report["jobs"])) ++ " of " ++ str(report["count"])
+      let lines = append(lines,"Finished " ++ progress ++ " deliveries. Total cargo " ++ str(report["cargo"]) ++ ".")
+      if kind == "route" { let reasons = append(reasons,route_reason(report)) }
+    }
+  }
+  if not body_commit(original,book) { return task_error(st,"I could not replay and save the task.") }
+  let result = if complete { "Task complete. " } else { "Search incomplete. I kept the visits and stopped. " }
+  return [result ++ join(lines," "),put(st,"evidence_reason",join(reasons," ")),false]
+}
+
+skill task_turn(st,original,book,fields) -> Any {
+  let preview = fields[1] == "plan"
+  if not preview and chat_checkpoint_busy(st) { return task_error(st,"A background job is active.") }
+  if object_active_station(book["scene"]) == 0 { return task_error(st,"Start a lift episode first.") }
+  let text = join(slice(fields,2,len(fields))," ")
+  let plan = task_compile(book,split(text,"|"))
+  if plan == null { return task_error(st,"Give one to eight actions separated by |.") }
+  if plan["error"] != null { return task_error(st,plan["error"]) }
+  if preview { return task_preview(st,book,plan) }
+  return task_execute(st,original,book,plan)
+}
+
+# A verified prediction can veto a walk before simulation. Check the
+# measured cost as well, so a bad low estimate cannot overspend the limit.
+skill task_budget_visit(st,original,book,fields) -> Any {
+  if chat_checkpoint_busy(st) { return task_error(st,"A background job is active.") }
+  let at = object_active_station(book["scene"])
+  let target = body_number(fields[2])
+  let budget = route_number(fields[4])
+  if at == 0 or target == null or budget == null or at == target {
+    return task_error(st,"Choose another station in an active episode and a walking budget from 0 to 99.")
+  }
+  let pair = sort([at,target])
+  let estimate = task_value(task_library(),["walk from @a to @b",pair])
+  if estimate == null or estimate < 1 {
+    return task_error(st,"I need a verified walking energy rule. Record direct visits and ask about their energy first.")
+  }
+  let reason = "The verified rule for walking between " ++ str(pair[0]) ++ " and " ++ str(pair[1]) ++
+    " predicted " ++ str(estimate) ++ " energy units. The budget covers walking only."
+  if estimate > budget { return task_error(put(st,"evidence_reason",reason),"The prediction of " ++ str(estimate) ++ " exceeds the walking budget.") }
+  let command = ["visit",if target < at { 1 } else { 2 },abs(target-at),0]
+  let book = task_walk(book,command)
+  if book == null { return task_error(st,"I could not complete that visit.") }
+  let log = object_log(book["scene"])
+  let spent = walk_energy_reading(book["scene"],log[len(log)-1])
+  if spent == null or spent > budget {
+    return task_error(put(st,"evidence_reason",reason),"The simulated steps could not meet that budget.")
+  }
+  let lead = "Predicted " ++ str(estimate) ++ " walking energy units. Spent " ++ str(spent) ++ " of " ++ str(budget) ++ ". "
+  return station_publish(st,original,book,false,lead,reason)
+}

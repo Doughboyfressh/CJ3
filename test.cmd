@@ -25,6 +25,7 @@ call tools\bootstrap.cmd out\t_g2.exe out\t_gl linux || exit /b 1
 fc /b out\t_gl seed\pic >nul
 if errorlevel 1 (echo note the Linux seed is stale: run build.cmd reseed once this passes) else (echo ok   the Linux compiler built here is seed\pic)
 python tools\test_bootstrap.py || exit /b 1
+python tools\check_integration.py || exit /b 1
 for %%f in (examples\native\golden\*.out) do (
   set p=%%~nf
   set skip=0
@@ -80,7 +81,7 @@ if exist out\t_heed.exe (
   if errorlevel 1 (echo FAIL Heed lesson memory & set fail=1) else (echo ok   Heed transfers corrections across runs)
 )
 rem Simulated body, motor controller and transfer to new loads.
-for %%b in (bodyworldcheck bodymotorcheck bodycheck bodyadaptcheck bodyworkcheck bodytimingcheck bodyfatiguecheck sensecheck episodecheck workcheck stationcheck objectcheck trustcheck) do (
+for %%b in (bodyworldcheck bodymotorcheck bodycheck bodyadaptcheck bodyworkcheck bodytimingcheck bodyfatiguecheck sensecheck episodecheck workcheck stationcheck objectcheck trustcheck guestcheck) do (
   out\t_g2.exe examples\native\%%b.pi out\%%b.exe >nul
   if errorlevel 1 set fail=1
 )
@@ -112,6 +113,8 @@ python tools\test_work_policy.py out\workcheck.exe
 if errorlevel 1 set fail=1
 python tools\test_trust_transfer.py out\trustcheck.exe
 if errorlevel 1 set fail=1
+python tools\test_guest_execution.py out\guestcheck.exe out\t_g2.exe
+if errorlevel 1 set fail=1
 python tools\test_object_transfer.py out\objectcheck.exe
 if errorlevel 1 set fail=1
 python tools\test_station_transfer.py out\stationcheck.exe
@@ -132,6 +135,14 @@ if errorlevel 1 (set fail=1) else (
   python tools\test_trust_chat.py out\checkpoint-chat.exe
   if errorlevel 1 set fail=1
   python tools\test_trust_history.py out\checkpoint-chat.exe
+  if errorlevel 1 set fail=1
+  python tools\test_walk_energy.py out\checkpoint-chat.exe
+  if errorlevel 1 set fail=1
+  python tools\test_walk_budget.py out\checkpoint-chat.exe
+  if errorlevel 1 set fail=1
+  python tools\test_grounded_tasks.py out\checkpoint-chat.exe
+  if errorlevel 1 set fail=1
+  python tools\test_shared_tasks.py out\checkpoint-chat.exe
   if errorlevel 1 set fail=1
   python tools\test_object_language.py out\checkpoint-chat.exe
   if errorlevel 1 set fail=1

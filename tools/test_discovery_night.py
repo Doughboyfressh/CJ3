@@ -63,6 +63,25 @@ class DiscoveryNight(unittest.TestCase):
         self.assertEqual(len(report["after_withdrawal"]),2)
         self.assertTrue(all(not r[0].startswith("chat:pack") for r in report["after_withdrawal"]))
 
+    def test_night_rechecks_energy_learned_from_body_visits(self):
+        name = "chat:walk from @a to @b"
+        turns = ["Body episode 4 0 1"] + [f"Body visit {n}" for n in (6, 3, 7, 1, 8, 2)]
+        subprocess.run([CHAT], cwd=self.root, input="\n".join(turns)+"\nBody record energy\n",
+                       text=True, capture_output=True, check=True, timeout=45)
+        data = (self.profile/"demonstrations.txt").read_text()
+        self.assertEqual(data.count("|body-energy|"), 6)
+        # The observations become a verified program on the first new query.
+        self.assertNotIn(name, self.run_night("practice")["episodes"])
+        result = subprocess.run([CHAT], cwd=self.root, input="walk from 9 to 2\n",
+                                text=True, capture_output=True, check=True, timeout=45)
+        self.assertEqual(result.stdout.splitlines()[0], "14")
+        report = self.run_night("practice", replacement=data+"\nanswer|walk from 2 to 8||99|end\n")
+        self.assertIn(name, report["episodes"])
+        self.assertEqual(report["restored_after_rebuild"], 4)
+        saved = {row[0] for row in report["database"]}
+        self.assertIn(name, saved)
+        self.assertEqual({row[0] for row in report["after_withdrawal"]}, saved - {name})
+
     def test_night_rechecks_the_deciding_observation(self):
         journal=self.profile/"demonstrations.txt"
         # A five-row fit still exists, but dropping a recorded row requires

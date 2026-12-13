@@ -51,6 +51,14 @@ skill route_join(scene,part,report) -> Any {
   return put(part,"manual",get(scene,"manual",[]))
 }
 
+# Plans and actual contracts share the same per-episode job limit.
+skill route_slots(scene) -> Any {
+  if scene["route"] == null { return 48 }
+  let slots = 48-scene["route"]["count"]
+  for contract in scene["contracts"] { let slots = slots-contract[0] }
+  return slots
+}
+
 # Completed contracts retain their inputs. Replay derives all results.
 skill route_open(scene,count,request,price) -> Any {
   if scene == null or scene["episode"] == null or len(scene["episode"]["tail"]) != 0 { return null }
@@ -67,9 +75,7 @@ skill route_open(scene,count,request,price) -> Any {
     let contracts = append(scene["contracts"],[prior["count"],prior["request"],prior["price"],prior["count"]])
     let bounds = prior["bounds"]
   }
-  let total = count
-  for contract in contracts { let total = total+contract[0] }
-  if total > 48 or bounds == null { return null }
+  if count > route_slots(scene) or bounds == null { return null }
   let report = {"count":count,"request":request,"price":price,"remaining":count,
     "initial":bounds,"bounds":bounds,"jobs":[],"cargo":0,"spent":0,"tick":body_last(scene)["tick"],"closed":0}
   return put(put(put(scene,"contracts",contracts),"route",report),"manual",[])

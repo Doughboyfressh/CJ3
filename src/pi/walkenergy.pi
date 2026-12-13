@@ -1,0 +1,116 @@
+import "stationhistory.pi"
+import "discoverybook.pi"
+
+# Replay supplies the observed path and final tick. Walk back just far
+# enough to account for each change of position. A rest can refill energy
+# between steps, and picking up the crate spends energy at the destination.
+skill walk_energy_reading(scene,entry) -> Any {
+  let frames = scene["frames"]
+  let path = entry["path"]
+  let tick = entry["visit"]["tick"]
+  if not station_path_ok(path) or tick >= len(frames) { return null }
+  let i = len(path)-1
+  let spent = 0
+  while i > 0 and tick > 0 {
+    let sense = frames[tick]["sense"]
+    let before = frames[tick-1]["sense"]
+    if sense["x"]+1 != path[i] { return null }
+    if sense["event"] == "walked" {
+      if before["x"]+1 != path[i-1] or before["energy"] <= sense["energy"] { return null }
+      let spent = spent+before["energy"]-sense["energy"]
+      let i = i-1
+    } else if before["x"] != sense["x"] { return null }
+    let tick = tick-1
+  }
+  return if i == 0 { spent } else { null }
+}
+
+# The unused field on an ordinary answer marks the source of the reading.
+# The same words can already name someone's directional calculation.
+skill walk_energy_owned(data) -> Any {
+  if data == null or not contains(data,"|body-energy|") { return false }
+  for line in split(data,"\n") {
+    let row = split(line,"|")
+    if len(row) != 5 or row[0] != "answer" or row[2] != "body-energy" or row[4] != "end" { continue }
+    let frame = demo_frame(row[1])
+    if frame == null or frame[0] != "walk from @a to @b" { continue }
+    let pair = frame[1]
+    let cost = hm_number(row[3])
+    if pair[0] >= 1 and pair[0] < pair[1] and pair[1] <= 12 and cost != null and cost > 0 { return true }
+  }
+  return false
+}
+
+# Canonicalize a question, never a demonstration, correction or command.
+skill walk_energy_query(text) -> Any {
+  let prefix = if slice(text,0,9) == "imagine: " { "imagine: " } else { "" }
+  let query = if prefix == "" { text } else { trim(slice(text,len(prefix),len(text))) }
+  if slice(query,0,5) != "walk " { return text }
+  let frame = demo_frame(query)
+  if frame == null or frame[0] != "walk from @a to @b" { return text }
+  let pair = frame[1]
+  if pair[0] <= pair[1] or not walk_energy_owned(read_file(chat_data("demonstrations.txt"))) { return text }
+  return prefix ++ "walk from " ++ str(pair[1]) ++ " to " ++ str(pair[0])
+}
+
+# Use the same active sources as ordinary demonstrations. Preflight the
+# whole batch before appending anything, even if the last pair conflicts.
+skill walk_energy_batch(samples,data) -> Any {
+  let known = []
+  if data != null {
+    let owned = walk_energy_owned(data)
+    for line in split(data,"\n") {
+      let row = split(line,"|")
+      if len(row) != 5 or row[4] != "end" or not contains(["answer","formula","instrument"],row[0]) { continue }
+      let frame = demo_frame(row[1])
+      if frame == null or frame[0] != "walk from @a to @b" { continue }
+      if row[0] == "instrument" and not discovery_source_current(row[2]) { continue }
+      let item = [frame[1],row[3]]
+      # Adopt an existing pattern only when every prior example is
+      # corroborated by a physical reading on the first export.
+      if frame[1][0] >= frame[1][1] or (not owned and not contains(samples,item)) { return null }
+      let known = append(known,item)
+    }
+  }
+  let batch = []
+  for sample in samples {
+    let pair = sample[0]
+    for old in known {
+      if old[0] == pair and old[1] != sample[1] { return null }
+    }
+    if contains(known,sample) { continue }
+    let known = append(known,sample)
+    let prompt = "walk from " ++ str(pair[0]) ++ " to " ++ str(pair[1])
+    let batch = append(batch,"answer|" ++ prompt ++ "|body-energy|" ++ sample[1] ++ "|end")
+  }
+  return batch
+}
+
+skill walk_energy_turn(st,book) -> Any {
+  let scene = book["scene"]
+  let samples = []
+  if scene != null and scene["travel"] != null {
+    for entry in scene["travel"]["log"] {
+      if entry["input"][0] != "visit" { continue }
+      let spent = walk_energy_reading(scene,entry)
+      if spent == null { return ["I could not verify the steps. No examples recorded.",st,false] }
+      let visit = entry["visit"]
+      let samples = append(samples,[sort([visit["from"],visit["to"]]),str(spent)])
+    }
+  }
+  if len(samples) == 0 { return ["I need a direct walk first. Try 'Body visit 6'.",st,false] }
+  let path = chat_data("demonstrations.txt")
+  let data = read_file(path)
+  if data == null and contains(listdir(chat_data("")),"demonstrations.txt") {
+    return ["I could not read the examples. No changes made.",st,false]
+  }
+  let batch = walk_energy_batch(samples,data)
+  if batch == null { return ["The walking energy readings conflict. No examples recorded.",st,false] }
+  if len(batch) == 0 { return ["These walking energy readings are already recorded.",st,false] }
+  if data != read_file(path) or not rt_append_file(path,"\n" ++ join(batch,"\n") ++ "\n") {
+    return ["I could not save the walking energy readings.",st,false]
+  }
+  let why = "I summed the energy drops on steps marked walked in direct visits. Rest and lifting are excluded. Each pair of stations counts once, lower number first."
+  let reply = "Recorded " ++ str(len(batch)) ++ (if len(batch) == 1 { " walking energy example." } else { " walking energy examples." })
+  return [reply ++ " Ask 'walk from A to B' using station numbers.",put(st,"evidence_reason",why),false]
+}

@@ -1,18 +1,20 @@
 import "chatprograms.pi"
 import "tonguelib.pi"
 
-# Only an explicit Body say request calls this adapter. Use the same
-# examples, corrections and induced rules as Interpret. Never dispatch
-# translated text as another chat command, even for a single action.
+# A complete translation can describe a bounded number of deliveries.
+# Never dispatch translated text as another chat command.
+skill route_action_count(meaning) -> Any {
+  if meaning == null { return null }
+  let actions = split(meaning)
+  if len(actions) < 1 or len(actions) > 12 { return null }
+  for action in actions {
+    if action != "continue" { return null }
+  }
+  return len(actions)
+}
+
 skill route_language_count(st,text) -> Any {
   if typeof(text) != "text" or trim(text) == "" { return null }
   let m = mark()
-  let meaning = chat_meaning(lower(trim(text)))
-  if meaning == null { return release(m,null) }
-  let actions = split(meaning)
-  if len(actions) < 1 or len(actions) > 12 { return release(m,null) }
-  for action in actions {
-    if action != "continue" { return release(m,null) }
-  }
-  return release(m,len(actions))
+  return release(m,route_action_count(chat_meaning(lower(trim(text)))))
 }

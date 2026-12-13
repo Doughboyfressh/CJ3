@@ -22,13 +22,17 @@ skill chat_source(name) -> Any {
   let path = "examples/native/" ++ name ++ ".pi"
   let src = read_file(path)
   if src == null { return null }
-  for line in split(src,"\n") {
-    if slice(line,0,11) == "skill main(" { return path }
+  # Both targets have a zero-argument entry. A guest runs in the VM
+  # with a driver-provided argument block, never as a host process.
+  let lines = split(src,"\n")
+  let guest = len(lines) > 0 and trim(lines[0]) == "# target softwell"
+  for line in lines {
+    if slice(line,0,12) == "skill main()" { return [path,guest] }
   }
   return null
 }
 
-skill chat_programs() -> Any {
+skill chat_programs(guests) -> Any {
   let files = listdir("examples/native")
   if files == null { return "Start chat from the Pi checkout to discover its programs." }
   let names = []
@@ -36,10 +40,12 @@ skill chat_programs() -> Any {
     if ends(file,".pi") {
       let name = slice(file,0,len(file)-3)
       let m = mark()
-      let found = release(m,chat_source(name) != null)
+      let entry = chat_source(name)
+      let found = release(m,entry != null and entry[1] == guests)
       if found and name != "chat" { let names = append(names,name) }
     }
   }
+  if guests { return "Softwell guests require a VM driver.\n" ++ join(sort(names),", ") }
   return "Run a program with 'run program NAME'. Separate arguments with |.\n" ++ join(sort(names),", ")
 }
 
@@ -99,8 +105,10 @@ skill chat_build(name, src, exe, log, suffix) -> Any {
 
 skill chat_run(name,args) -> Any {
   if name == "chat" { return "You are already in chat." }
-  let src = chat_source(name)
-  if src == null { return "Unknown native program. Ask 'list programs' from the Pi checkout." }
+  let entry = chat_source(name)
+  if entry == null { return "Unknown native program. Ask 'list programs' from the Pi checkout." }
+  if entry[1] { return "That is a Softwell guest. Use a VM driver. Try 'list guests'." }
+  let src = entry[0]
   let suffix = if platform() == "windows" { ".exe" } else { "" }
   let base = "out/chat-worker-" ++ str(rt_chat_pid())
   let exe = base ++ suffix
@@ -124,8 +132,10 @@ skill chat_run(name,args) -> Any {
 # exe/log names, because several jobs may run at once.
 skill chat_spawn(st, name, args) -> Any {
   if name == "chat" { return ["You are already in chat.", st] }
-  let src = chat_source(name)
-  if src == null { return ["Unknown native program. Ask 'list programs' from the Pi checkout.", st] }
+  let entry = chat_source(name)
+  if entry == null { return ["Unknown native program. Ask 'list programs' from the Pi checkout.", st] }
+  if entry[1] { return ["That is a Softwell guest. Use a VM driver. Try 'list guests'.", st] }
+  let src = entry[0]
   let suffix = if platform() == "windows" { ".exe" } else { "" }
   let id = st["next_job"]
   if id == null { let id = 1 }
@@ -197,6 +207,18 @@ skill pi_jobs_write(jobs) -> Any {
 # "what did you learn?" reads it.
 skill pi_report_append(text) -> Any {
   return rt_append_file(chat_data("pi_report.txt"), text)
+}
+
+# Keep the job log separate from the body. Recompute its contribution to
+# the answer after a rollback instead of copying it into the append log.
+skill chat_learning_report(body) -> Any {
+  let report = read_file(chat_data("pi_report.txt"))
+  if report == null or trim(report) == "" {
+    if body != null { return body }
+    return "Nothing has been reported yet. Say 'sleep' to run a night, and I'll report what it learned."
+  }
+  if len(report) > 4000 { let report = "...\n" ++ slice(report,len(report)-4000,len(report)) }
+  return if body == null { trim(report) } else { trim(report) ++ "\n" ++ body }
 }
 
 # A job's log is the whole organ output; the report keeps the lines that say
@@ -313,12 +335,7 @@ skill chat_program_turn(st, line) -> Any {
   }
   if bare == "check yourself" { return [chat_run("self",[]), st] }
   if slice(text,0,16) == "check the world " { return chat_world_check(st, trim(slice(text,16,len(text)))) }
-  if bare == "what did you learn" {
-    let report = read_file(chat_data("pi_report.txt"))
-    if report == null or trim(report) == "" { return ["Nothing has been reported yet. Say 'sleep' to run a night, and I'll report what it learned.", st] }
-    if len(report) > 4000 { let report = "...\n" ++ slice(report, len(report) - 4000, len(report)) }
-    return [trim(report), st]
-  }
+  if bare == "what did you learn" { return [chat_learning_report(null),st] }
   if bare == "what's running" or bare == "whats running" or bare == "what is running" {
     let jobs = read_file(chat_data("pi_jobs.txt"))
     if jobs == null or trim(jobs) == "" { return ["No jobs have been started.", st] }
@@ -326,7 +343,8 @@ skill chat_program_turn(st, line) -> Any {
   }
   let language = chat_language(line)
   if language != null { return [language, st] }
-  if text == "list programs" or text == "list programs." { return [chat_programs(), st] }
+  if text == "list programs" or text == "list programs." { return [chat_programs(false), st] }
+  if text == "list guests" or text == "list guests." { return [chat_programs(true), st] }
   if text == "read the screen" or text == "read the screen." { return [chat_run("look",["screen"]), st] }
   if slice(text,0,12) != "run program " { return null }
   let parts = split(slice(line,12,len(line)),"|")

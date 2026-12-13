@@ -1,0 +1,79 @@
+import "swisa.pi"
+
+# One encoding for the private programs run by the body and probe planner.
+skill sw_word(op,dst,a,b,imm) -> Any {
+  return op+256*dst+65536*a+16777216*b+4294967296*imm
+}
+
+# Motor and measurement policies begin with two-word return blocks.
+skill sw_branch_pair(op,r,index) -> Any {
+  return sw_word(op,0,r,0,sw_code_base()+16*index)
+}
+
+# Internal execution boundary for both register programs and the probe
+# planner's private data window. All addresses are raw, budget is tagged.
+# Return the tagged HALT value (including zero) or null on any other stop.
+# The caller reads the retired step count from out+24.
+skill rt_sw_isolated(regs,ram,budget,entry,part,out) -> Any {
+  let previous = peek(gaddr(10))
+  let halt = peek(gaddr(11))
+  let status = rt_sw_exec_loop(rt_tag(regs),rt_tag(ram),budget,rt_tag(entry),rt_tag(0),rt_tag(part),rt_tag(out))
+  let answer = peek(gaddr(11))
+  do poke(gaddr(10),previous)
+  do poke(gaddr(11),halt)
+  if rt_untag(status) != 0 { return 0 }
+  return rt_tag(answer)
+}
+
+# Internal loader for bounded register-only policies. Callers build the
+# program themselves, validate inputs and own the surrounding memory mark.
+# Load r1 onward, leave other registers zero and start at a word index.
+# Return [halt,steps], optionally followed by one extra output register.
+skill rt_sw_registers(words,inputs,entry_word,budget,extra_reg) -> Any {
+  if rt_kind(words) != 2 or rt_kind(inputs) != 2 or rt_kind(entry_word) != 4
+      or rt_kind(budget) != 4 or rt_kind(extra_reg) != 4 { return 0 }
+  let count = peek(words+8)
+  let n = peek(inputs+8)
+  let first = rt_untag(entry_word)
+  let extra = rt_untag(extra_reg)
+  if count < 1 or count > 64 or n > 31 or first < 0 or first >= count
+      or extra < 0 or extra > 31 or rt_untag(budget) < 1 or rt_untag(budget) > 64 { return 0 }
+  let start = rt_untag(sw_code_base())
+  let end = start+8*count
+  let ram = rt_alloc(end)
+  let regs = rt_alloc(256)
+  let part = rt_alloc(64)
+  let out = rt_alloc(32)
+  do rt_sw_zero(regs,256)
+  do rt_sw_zero(part,64)
+  do poke(part,start)
+  do poke(part+8,end)
+  for i in range(0,count) {
+    let word = peek(words+16+8*i)
+    if rt_kind(word) != 4 { return 0 }
+    let w = rt_untag(word)
+    let op = band(w,255)
+    # Allow integer comparisons, arithmetic and local branches. No data
+    # addresses, stack, device access or system operations in this loader.
+    if op < 1 or op == 3 or op == 4 or op == 10 or op == 11 or op == 18 or op == 19 or op > 22 { return 0 }
+    if op == 8 or op == 9 or op == 20 {
+      let target = shr(w,32)
+      if target < start or target >= end or band(target,7) != 0 { return 0 }
+    }
+    do poke(ram+start+8*i,w)
+  }
+  for i in range(0,n) {
+    let value = peek(inputs+16+8*i)
+    if rt_kind(value) != 4 { return 0 }
+    do poke(regs+8*(i+1),rt_untag(value))
+  }
+  let answer = rt_sw_isolated(regs,ram,budget,start+8*first,part,out)
+  if answer == 0 { return 0 }
+  let size = 2
+  if extra != 0 { let size = 3 }
+  let result = rt_list_new(size)
+  do poke(result+16,answer)
+  do poke(result+24,rt_tag(peek(out+24)))
+  if extra != 0 { do poke(result+32,rt_tag(peek(regs+8*extra))) }
+  return result
+}

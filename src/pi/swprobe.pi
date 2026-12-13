@@ -1,40 +1,36 @@
-import "swisa.pi"
+import "swguest.pi"
 
 # Each row represents a hypothesis. For each column, bit k of result i
 # says whether k and i predict the same observation. Include the target as
 # a final column. This compiles only the shape. No data enters an opcode.
-skill swprobe_word(op,dst,a,b,imm) -> Any {
-  return op+256*dst+65536*a+16777216*b+4294967296*imm
-}
-
 # r1..r12 hold one entire column. Each row builds its own mask in r13,
 # highest bit first, then overwrites its input. r17 walks the column-major
 # buffer once. At most 59 instructions including HALT.
 skill swprobe_program_at(n,width,start) -> Any {
-  let code = [swprobe_word(sw_op_li(),17,0,0,0),
-              swprobe_word(sw_op_li(),18,0,0,1),
-              swprobe_word(sw_op_li(),19,0,0,8),
-              swprobe_word(sw_op_li(),20,0,0,width)]
+  let code = [sw_word(sw_op_li(),17,0,0,0),
+              sw_word(sw_op_li(),18,0,0,1),
+              sw_word(sw_op_li(),19,0,0,8),
+              sw_word(sw_op_li(),20,0,0,width)]
   let column = start+8*len(code)
   for i in range(0,n) {
-    let code = append(code,swprobe_word(sw_op_load(),i+1,17,0,8*i))
+    let code = append(code,sw_word(sw_op_load(),i+1,17,0,8*i))
   }
-  let code = append(code,swprobe_word(sw_op_li(),21,0,0,n))
+  let code = append(code,sw_word(sw_op_li(),21,0,0,n))
   let row = start+8*len(code)
-  let code = append(code,swprobe_word(sw_op_load(),15,17,0,0))
-  let code = append(code,swprobe_word(sw_op_seq(),13,15,n,0))
+  let code = append(code,sw_word(sw_op_load(),15,17,0,0))
+  let code = append(code,sw_word(sw_op_seq(),13,15,n,0))
   for k in reverse(range(1,n)) {
-    let code = append(code,swprobe_word(sw_op_shl(),13,13,18,0))
-    let code = append(code,swprobe_word(sw_op_seq(),14,15,k,0))
-    let code = append(code,swprobe_word(sw_op_or(),13,13,14,0))
+    let code = append(code,sw_word(sw_op_shl(),13,13,18,0))
+    let code = append(code,sw_word(sw_op_seq(),14,15,k,0))
+    let code = append(code,sw_word(sw_op_or(),13,13,14,0))
   }
-  let code = append(code,swprobe_word(sw_op_store(),0,17,13,0))
-  let code = append(code,swprobe_word(sw_op_add(),17,17,19,0))
-  let code = append(code,swprobe_word(sw_op_sub(),21,21,18,0))
-  let code = append(code,swprobe_word(sw_op_jnz(),0,21,0,row))
-  let code = append(code,swprobe_word(sw_op_sub(),20,20,18,0))
-  let code = append(code,swprobe_word(sw_op_jnz(),0,20,0,column))
-  return append(code,swprobe_word(sw_op_halt(),0,0,0,0))
+  let code = append(code,sw_word(sw_op_store(),0,17,13,0))
+  let code = append(code,sw_word(sw_op_add(),17,17,19,0))
+  let code = append(code,sw_word(sw_op_sub(),21,21,18,0))
+  let code = append(code,sw_word(sw_op_jnz(),0,21,0,row))
+  let code = append(code,sw_word(sw_op_sub(),20,20,18,0))
+  let code = append(code,sw_word(sw_op_jnz(),0,20,0,column))
+  return append(code,sw_word(sw_op_halt(),0,0,0,0))
 }
 
 skill swprobe_program(n,width) -> Any { return swprobe_program_at(n,width,sw_code_base()) }
@@ -180,13 +176,9 @@ skill rt_swprobe_exec(rows,targets,nt,wt,limit,candidate,pool) -> Any {
     }
     do poke(ram+8*((width-1)*n+i),rt_untag(peek(targets+16+8*i)))
   }
-  let steps = peek(gaddr(10))
-  let halt = peek(gaddr(11))
-  let status = rt_sw_exec_loop(rt_tag(regs),rt_tag(ram),limit,rt_tag(start),rt_tag(0),rt_tag(part),rt_tag(out))
-  do poke(gaddr(10),steps)
-  do poke(gaddr(11),halt)
+  let answer = rt_sw_isolated(regs,ram,limit,start,part,out)
   let result = 0
-  if rt_untag(status) == 0 {
+  if answer != 0 {
     let result = rt_swprobe_result(ram,n,width,peek(out+24))
   }
   # Never carry a guest value into the next request, even on preemption.

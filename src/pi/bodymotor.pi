@@ -1,4 +1,4 @@
-import "swisa.pi"
+import "swguest.pi"
 
 # A feedback policy for one simulated movement. Inputs are a public sensor
 # frame only. Neither the crate's mass nor the body's strength is an input.
@@ -21,17 +21,8 @@ skill body_motor_signals(o) -> Any {
     o["event"] == "overload",o["event"] == "exhausted"]
 }
 
-skill motor_word(op,dst,a,b,imm) -> Any {
-  return op+256*dst+65536*a+16777216*b+4294967296*imm
-}
-
-# Each action has a two-word return block at the front of guest code.
-# Branch targets are absolute guest addresses. r1..r11 receive the signals
-# above, r12..r14 are scratch, r15 holds the action at HALT.
-skill motor_when(op,r,action) -> Any {
-  return motor_word(op,0,r,0,sw_code_base()+16*action)
-}
-
+# The program starts with one two-word return block per action.
+# r1..r11 receive the signals, r12..r14 are scratch, r15 holds the action.
 skill body_motor_actions() -> Any {
   return ["stop","rest","lift","grip","retract","reach","right","left"]
 }
@@ -39,74 +30,43 @@ skill body_motor_actions() -> Any {
 skill body_motor_program() -> Any {
   let code = []
   for i in range(0,len(body_motor_actions())) {
-    let code = append(code,motor_word(sw_op_li(),15,0,0,i))
-    let code = append(code,motor_word(sw_op_halt(),0,15,0,0))
+    let code = append(code,sw_word(sw_op_li(),15,0,0,i))
+    let code = append(code,sw_word(sw_op_halt(),0,15,0,0))
   }
   let policy = [
     # Stop at success or overload. Recover before attempting more work.
-    motor_when(sw_op_jnz(),7,0),
-    motor_when(sw_op_jnz(),10,0),
-    motor_when(sw_op_jz(),8,1),
-    motor_word(sw_op_li(),12,0,0,45),
-    motor_word(sw_op_slt(),14,9,12,0),
-    motor_when(sw_op_jnz(),14,1),
-    motor_when(sw_op_jnz(),11,1),
+    sw_branch_pair(sw_op_jnz(),7,0),
+    sw_branch_pair(sw_op_jnz(),10,0),
+    sw_branch_pair(sw_op_jz(),8,1),
+    sw_word(sw_op_li(),12,0,0,45),
+    sw_word(sw_op_slt(),14,9,12,0),
+    sw_branch_pair(sw_op_jnz(),14,1),
+    sw_branch_pair(sw_op_jnz(),11,1),
     # Grasp only on contact. Retract a missed reach before walking.
-    motor_when(sw_op_jnz(),6,2),
-    motor_when(sw_op_jnz(),5,3),
-    motor_when(sw_op_jnz(),4,4),
+    sw_branch_pair(sw_op_jnz(),6,2),
+    sw_branch_pair(sw_op_jnz(),5,3),
+    sw_branch_pair(sw_op_jnz(),4,4),
     # Compare the end of a fully extended arm (x+1) to a visible target.
-    motor_word(sw_op_li(),12,0,0,1),
-    motor_word(sw_op_add(),13,1,12,0),
-    motor_word(sw_op_seq(),14,13,2,0),
-    motor_when(sw_op_jnz(),14,5),
-    motor_word(sw_op_slt(),14,13,2,0),
-    motor_when(sw_op_jnz(),14,6),
-    motor_when(sw_op_jnz(),2,7),
+    sw_word(sw_op_li(),12,0,0,1),
+    sw_word(sw_op_add(),13,1,12,0),
+    sw_word(sw_op_seq(),14,13,2,0),
+    sw_branch_pair(sw_op_jnz(),14,5),
+    sw_word(sw_op_slt(),14,13,2,0),
+    sw_branch_pair(sw_op_jnz(),14,6),
+    sw_branch_pair(sw_op_jnz(),2,7),
     # No visible target. Follow the sound, respecting both world edges.
-    motor_when(sw_op_jz(),3,0),
-    motor_word(sw_op_slt(),14,3,0,0),
-    motor_word(sw_op_mul(),14,14,1,0),
-    motor_when(sw_op_jnz(),14,7),
-    motor_word(sw_op_slt(),14,3,0,0),
-    motor_when(sw_op_jnz(),14,0),
-    motor_word(sw_op_li(),12,0,0,11),
-    motor_word(sw_op_slt(),14,1,12,0),
-    motor_when(sw_op_jnz(),14,6),
-    motor_when(sw_op_jz(),0,0)]
+    sw_branch_pair(sw_op_jz(),3,0),
+    sw_word(sw_op_slt(),14,3,0,0),
+    sw_word(sw_op_mul(),14,14,1,0),
+    sw_branch_pair(sw_op_jnz(),14,7),
+    sw_word(sw_op_slt(),14,3,0,0),
+    sw_branch_pair(sw_op_jnz(),14,0),
+    sw_word(sw_op_li(),12,0,0,11),
+    sw_word(sw_op_slt(),14,1,12,0),
+    sw_branch_pair(sw_op_jnz(),14,6),
+    sw_branch_pair(sw_op_jz(),0,0)]
   for w in policy { let code = append(code,w) }
   return code
-}
-
-# Run only the fixed register-only policy above. Never install code in a
-# running process, use its memory, or leak the executor's diagnostics.
-skill rt_body_motor(signals,limit) -> Any {
-  if rt_kind(signals) != 2 or peek(signals+8) != 11 { return 0 }
-  let program = body_motor_program()
-  let start = rt_untag(sw_code_base())
-  let end = start+8*peek(program+8)
-  let entry = start+16*peek(body_motor_actions()+8)
-  let ram = rt_alloc(end)
-  let regs = rt_alloc(256)
-  let part = rt_alloc(64)
-  let out = rt_alloc(32)
-  do rt_sw_zero(regs,256)
-  do rt_sw_zero(part,64)
-  do poke(part,start)
-  do poke(part+8,end)
-  for i in range(0,peek(program+8)) { do poke(ram+start+8*i,rt_untag(peek(program+16+8*i))) }
-  for i in range(0,11) { do poke(regs+8*(i+1),rt_untag(peek(signals+16+8*i))) }
-  let previous = peek(gaddr(10))
-  let halt = peek(gaddr(11))
-  let status = rt_sw_exec_loop(rt_tag(regs),rt_tag(ram),limit,rt_tag(entry),rt_tag(0),rt_tag(part),rt_tag(out))
-  let action = peek(gaddr(11))
-  do poke(gaddr(10),previous)
-  do poke(gaddr(11),halt)
-  if rt_untag(status) != 0 or action < 0 or action >= 8 { return 0 }
-  let result = rt_list_new(2)
-  do poke(result+16,rt_tag(action))
-  do poke(result+24,rt_tag(peek(out+24)))
-  return result
 }
 
 skill body_motor_bounded(observation,budget) -> Any {
@@ -114,9 +74,10 @@ skill body_motor_bounded(observation,budget) -> Any {
   let m = mark()
   let signals = body_motor_signals(observation)
   if signals == null { return release(m,null) }
-  let result = rt_body_motor(signals,budget)
-  if result == null { return release(m,null) }
-  return release(m,[body_motor_actions()[result[0]],result[1]])
+  let actions = body_motor_actions()
+  let result = rt_sw_registers(body_motor_program(),signals,2*len(actions),budget,0)
+  if result == null or result[0] < 0 or result[0] >= len(actions) { return release(m,null) }
+  return release(m,[actions[result[0]],result[1]])
 }
 
 skill body_motor(observation) -> Any { return body_motor_bounded(observation,32) }

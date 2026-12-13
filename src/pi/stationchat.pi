@@ -35,9 +35,7 @@ skill station_view(st,book,trace,lead,why) -> Any {
 skill station_publish(st,original,book,trace,lead,why) -> Any {
   # Round-trip the entire journey, including its physical measurements,
   # before replacing the single checksummed body record.
-  let rebuilt = body_decode(body_encode(book))
-  if rebuilt == null or rebuilt["scene"] != book["scene"] or rebuilt["walks"] != book["walks"]
-      or not body_save(original,book) {
+  if not body_commit(original,book) {
     return ["I could not verify and save this visit. No changes made.",st,false]
   }
   return station_view(st,book,trace,lead,why)
@@ -124,6 +122,10 @@ skill station_gloss(st,text) -> Any {
   let rows = station_rows(book["walks"])
   let motion = station_meaning(rows,words)
   if motion == null { return object_gloss(st,book,words) }
+  return station_explain(st,words,rows,motion)
+}
+
+skill station_explain(st,words,rows,motion) -> Any {
   let label = (if motion[0] == 1 { "left " } else { "right " }) ++ str(motion[1])
   # A connecting lesson can disambiguate two words without containing
   # either of them. Remove a row only if the answer remains established.

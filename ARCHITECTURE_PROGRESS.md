@@ -10,8 +10,10 @@ rested strength and uses its revised estimate to plan repeated lifts. It
 can fit a checking policy from previous job sizes, skip an uneconomical
 check and recover from overload during a simulated shift. It can use cargo
 as a test load and recover from a failed lift using the loads already
-moved in that job. The next test
-is whether Pi can learn the frequency of change from ambiguous history.
+moved in that job. Practice estimates the probability of a gain from
+partially observed shifts. Applying that estimate reduces some costs but
+can miss gains, so it remains optional. The next test is whether discovery
+pays for itself when a body returns for another shift.
 
 ## Earlier integration
 

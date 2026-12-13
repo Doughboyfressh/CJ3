@@ -76,16 +76,18 @@ skill body_job(limit,total,setting,job,scheduled,cargo) -> Any {
 # The simulator owns the change schedule. A policy gets only past work,
 # the previous estimate, the current index and the current job size.
 skill body_watch(limit,initial,history,jobs,change,setting) -> Any {
-  return body_shift(limit,initial,history,jobs,change,setting,false)
+  return body_shift(limit,initial,history,jobs,change,setting,null,false)
 }
 
-skill body_shift(limit,initial,history,jobs,change,setting,cargo) -> Any {
+skill body_shift(limit,initial,history,jobs,change,setting,rate,practice) -> Any {
+  let cargo = rate != null
   if typeof(jobs) != "list" or len(jobs) != 8 or change < 1 or change > 8 { return null }
   let policy = null
   if limit != 12 {
-    let policy = if cargo { body_timing_cargo(history,limit) } else { body_timing_net(history,limit) }
+    let policy = body_timing_fit(history,limit,true,rate)
   }
   if policy == null and limit != 12 { return null }
+  let assignment = null
   let old = limit
   let rows = []
   let checks = []
@@ -93,9 +95,16 @@ skill body_shift(limit,initial,history,jobs,change,setting,cargo) -> Any {
     let total = jobs[i]
     if typeof(total) != "int" or total < 1 or total > 48 { return null }
     let scheduled = false
-    if policy != null and len(checks) == 0 {
-      let scheduled = body_timing_due(policy,i,total)
-      if scheduled == null { return null }
+    # During practice, keep tracking the original assignment even when
+    # an earlier confirmed loss has cancelled the voluntary check. This
+    # avoids sampling only shifts that survived until their assigned job.
+    if policy != null and assignment == null and (practice or len(checks) == 0) {
+      let due = body_timing_due(policy,i,total)
+      if due == null { return null }
+      if due {
+        let assignment = i+1
+        let scheduled = len(checks) == 0
+      }
     }
     let m = mark()
     let world = if i+1 < change { initial } else { setting }
@@ -115,6 +124,8 @@ skill body_shift(limit,initial,history,jobs,change,setting,cargo) -> Any {
       if trial["delivered"] == null or trial["delivered"] == 0 { trials += 1 }
     }
   }
-  return {"old":old,"updated":limit,"jobs":rows,"checks":checks,
+  let report = {"old":old,"updated":limit,"jobs":rows,"checks":checks,
     "work_attempts":work,"check_attempts":trials,"attempts":work+trials}
+  if practice { return put(report,"assigned",assignment) }
+  return report
 }

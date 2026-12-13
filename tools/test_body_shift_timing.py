@@ -5,6 +5,7 @@ Use separate native adaptation traces to price each possible test outcome.
 """
 from fractions import Fraction
 import json
+from math import ceil, prod
 from pathlib import Path
 import random
 import subprocess
@@ -45,10 +46,25 @@ def cargo_cost(trials, new, remaining):
     return len(trials) - 1 + lifts(new, remaining)
 
 
-def cargo_rule(history, old, audits):
+def practice_rate(records):
+    # A negative result rules out earlier changes only. Accumulate exact
+    # likelihoods so long, conflicting histories retain all their evidence.
+    weights = {}
+    for k in range(33):
+        p = Fraction(k, 32)
+        weights[p] = prod(p * r / 8 if r > 0 else 1 - p * abs(r) / 8 for r in records)
+    mean = sum(p * w for p, w in weights.items()) / sum(weights.values())
+    return int(1000 * mean + Fraction(1, 2))
+
+
+def cargo_rule(history, old, audits, rate=1000):
     # Compare with never checking. The current job includes the check itself,
     # while subsequent jobs use the new limit on the entire shipment.
     count = 12 - old
+    # Rounding the unconditional cost up induces a slightly lower effective
+    # probability of a gain. The legacy cargo policy uses probability one.
+    scale = 8 * count
+    frequency = Fraction(scale, ceil(Fraction(scale * 1000, rate)))
     future_gain = Fraction(sum(gain(old, t) for t in history), count * len(history))
     current = {}
     for total in range(old + 1, 49):
@@ -58,7 +74,7 @@ def cargo_rule(history, old, audits):
     def savings(i, total):
         if total <= old:
             return Fraction(0)
-        p = Fraction(i + 1, 8)
+        p = frequency * Fraction(i + 1, 8)
         # Before the gain the first probe fails and costs exactly one attempt.
         return p * (current[total] + (7 - i) * future_gain) - (1 - p)
 
@@ -176,6 +192,41 @@ class BodyShiftTiming(unittest.TestCase):
         cases += [([1], old, [48] * 8) for old in (0, 12, "1", 1.5, [], None)]
         cases += [([], 1, [48] * 8), ([1] * 97, 1, [48] * 8), ([1], 1, [48] * 7)]
         self.assertEqual(query(CHECK, cases, "cargo"), [None] * len(cases))
+
+    def test_practice_distinguishes_early_and_late_negative_results(self):
+        records = [[-1], [-8], [1], [8], [-4], [-5], [-8] * 48 + [8] * 48,
+                   [8] * 48 + [-8] * 48]
+        # At 420 per mille the rounded cost reduces the effective chance
+        # to 8/20. The best check then breaks even, so Pi should abstain.
+        rows = [([12], 11, [12] * 8, r) for r in records]
+        self.assertEqual(query(CHECK, rows, "practice"),
+                         [[488, 3], [323, 8], [677, 3], [677, 3], [441, 3],
+                          [420, 8], [500, 3], [500, 3]])
+
+    def test_learned_timing_matches_exact_probabilities(self):
+        rng = random.Random(47129)
+        rows = [([48] * 96, 1, [48] * 8, [r] * 96) for r in (-8, 8)]
+        for n in (1, 7, 29, 96):
+            for old in LIMITS:
+                history = [job(rng, "uniform") for _ in range(n)]
+                jobs = [job(rng, "uniform") for _ in SLOTS]
+                times = [rng.randint(1, 8) for _ in range(n)]
+                for chance in (0, 0.3, 1):
+                    evidence = [j if rng.random() < chance * j / 8 else -j for j in times]
+                    rows.append((history, old, jobs, evidence))
+        results = query(CHECK, rows, "practice")
+        self.assertEqual(results[:2], [[2, 8], [998, 3]])
+        for result, (history, old, jobs, records) in zip(results, rows):
+            rate = practice_rate(records)
+            slot = cargo_rule(history, old, self.audits, rate)(jobs)
+            self.assertEqual(result, [rate, slot], (old, records, jobs))
+
+    def test_reject_malformed_practice_records(self):
+        invalid = [None, "1", 2, [], [1] * 97, [0], [-9], [9], [-1, 0], [8] * 95 + [-9],
+                   ["1"], [1.5], [None], [[1]]]
+        row = ([48], 1, [48] * 8)
+        cases = [(*row, records) for records in invalid] + [row, (*row, [1], [2])]
+        self.assertEqual(query(CHECK, cases, "practice"), [None] * len(cases))
 
 
 if __name__ == "__main__":

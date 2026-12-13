@@ -1,4 +1,5 @@
 import "bodyprobe.pi"
+import "bodyrate.pi"
 
 # Lifts saved by discovering an increase now, summed over the equally
 # likely stronger bodies. Omitting the common divisor preserves comparisons.
@@ -22,11 +23,11 @@ skill body_timing_trials(lo,hi) -> Any {
 }
 
 skill body_timing(history,limit) -> Any {
-  return body_timing_fit(history,limit,false,false)
+  return body_timing_fit(history,limit,false,null)
 }
 
 skill body_timing_net(history,limit) -> Any {
-  return body_timing_fit(history,limit,true,false)
+  return body_timing_fit(history,limit,true,null)
 }
 
 # For each possible higher limit, retain only the probes that would lift.
@@ -55,13 +56,15 @@ skill body_cargo_gain(limit,total,paths) -> Any {
 }
 
 skill body_timing_cargo(history,limit) -> Any {
-  return body_timing_fit(history,limit,true,true)
+  return body_timing_fit(history,limit,true,1000)
 }
 
 # One check among eight jobs. A strength increase is equally likely to
 # start at any job. The check at index i detects it in i+1 of eight cases.
 # Learn future job sizes from the observed history, including repetitions.
-skill body_timing_fit(history,limit,net,cargo) -> Any {
+skill body_timing_fit(history,limit,net,rate) -> Any {
+  let cargo = rate != null
+  if cargo and (typeof(rate) != "int" or rate < 1 or rate > 1000 or not net) { return null }
   if typeof(history) != "list" or len(history) < 1 or len(history) > 96
       or typeof(limit) != "int" or limit < 1 or limit > 11 { return null }
   let m = mark()
@@ -82,10 +85,15 @@ skill body_timing_fit(history,limit,net,cargo) -> Any {
   if net {
     let fixed = (if cargo { 1 } else { 2 })*8*(12-limit)
     let extra = 12-limit+body_timing_trials(limit+1,12)
+    # Divide the whole objective by the estimated probability of a gain.
+    # Only the unconditional cost changes. Round it up conservatively,
+    # by less than 1/(8*(12-limit)) attempts, before the exact recurrence.
+    if cargo { let fixed = min(10561,(fixed*1000+rate-1)//rate) }
   }
-  # Exact fixed-point denominators 1 through n^7. Gross value is bounded
-  # by 20 * 11 * 48 and audit cost by 16 * 11 + 8 * (11 + 39). Even their
-  # sum times 96^7 fits below 2^60. No value before job 0 is needed.
+  # The gross score never exceeds 20 * 11 * 48 = 10560. Above that
+  # price, checking never pays. A positive waiting value already pays
+  # the fixed charge, so it cancels in the gap. The greater of the cap
+  # and gross score plus 8 * (11 + 39), scaled by 96^7, fits below 2^60.
   let n = len(history)
   let scale = 1
   let wait = 0

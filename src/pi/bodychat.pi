@@ -18,7 +18,8 @@ skill body_batch_value(raw) -> Any {
 }
 
 skill body_watch_reply(st,book,fields) -> Any {
-  let usage = ["Try 'Body watch 4 9' to change strength before job 4 of 8. Use a job from 1 to 8 and strength from 1 to 12.",st,false]
+  let cargo = fields[1] == "shift"
+  let usage = ["Try 'Body " ++ fields[1] ++ " 4 9' to change strength before job 4 of 8. Use a job from 1 to 8 and strength from 1 to 12.",st,false]
   let n = len(fields)
   if n < 4 { return usage }
   let change = body_number(fields[2])
@@ -39,18 +40,30 @@ skill body_watch_reply(st,book,fields) -> Any {
       else { let jobs = append(jobs,total) }
     }
   }
-  let report = body_watch(book["bounds"][0],book["setting"],history,jobs,change,setting)
+  let report = body_shift(book["bounds"][0],book["setting"],history,jobs,change,setting,cargo)
   if report == null { return ["Rehearsal stopped. No changes made.",st,false] }
   if n > 4 { return [json_text(report),st,false] }
   let message = "All eight simulated jobs finished. I made " ++ str(report["work_attempts"])
     ++ " work attempts and " ++ str(report["check_attempts"]) ++ " test attempts. "
   for check in report["checks"] {
+    if check["reason"] == "cargo" {
+      let message = message ++ "At job " ++ str(check["job"]) ++ " I tried " ++ str(check["old"]+1) ++ " units. "
+      if check["delivered"] == 0 {
+        let message = message ++ "That was too heavy. It tells me only that I had not grown stronger yet. "
+      } else {
+        let message = message ++ "The check moved " ++ str(check["delivered"]) ++ " units of cargo. " ++ body_change_summary(check) ++ " "
+      }
+      continue
+    }
     let cause = if check["reason"] == "scheduled" { "Scheduled check" } else { "Overload check" }
     let message = message ++ cause ++ " at job " ++ str(check["job"]) ++ ". " ++ body_change_summary(check) ++ " "
   }
   if len(report["checks"]) == 0 { let message = message ++ "I skipped the extra check. " }
   let message = message ++ "Final estimate " ++ str(report["updated"]) ++ " units. This rehearsal leaves the saved body unchanged."
   let why = "I used past job sizes to estimate how many lifts a strength gain could save. I can spend one check in eight jobs when the expected savings exceed the trial cost. An unexpected overload triggers a separate check."
+  if cargo {
+    let why = "I used past job sizes to compare checking now with waiting. I can try one unit above my limit when the shipment is large enough. A lift that moves cargo counts once. A surprise needs confirmation at a second station. A failed ordinary lift triggers a separate check."
+  }
   if report["old"] == 12 { let why = "At maximum known strength there is no gain to look for. I recheck only after an unexpected overload." }
   return [message,put(st,"evidence_reason",why),false]
 }
@@ -107,7 +120,7 @@ skill body_reply(st,book,message) -> Any {
 }
 
 skill body_help() -> Any {
-  return "Simulated body. Try 'Body explore', 'Body learn', 'Body predict 5', 'Body choose 5 8', 'Body adapt 3', 'Body audit', 'Body work 19', 'Body watch 4 9', 'Body memory' or 'Body trace'. For manual control use 'Body start STATION LOAD', then Body followed by left, right, reach, grip, lift, lower, release, retract, rest or auto. Use 'Body sense' to inspect the sensors. After a rested lift attempt, try 'Body name WORD' and 'Body means WORD LOAD'."
+  return "Simulated body. Try 'Body explore', 'Body learn', 'Body predict 5', 'Body choose 5 8', 'Body adapt 3', 'Body audit', 'Body work 19', 'Body watch 4 9', 'Body shift 4 9', 'Body memory' or 'Body trace'. For manual control use 'Body start STATION LOAD', then Body followed by left, right, reach, grip, lift, lower, release, retract, rest or auto. Use 'Body sense' to inspect the sensors. After a rested lift attempt, try 'Body name WORD' and 'Body means WORD LOAD'."
 }
 
 skill body_turn(st,text) -> Any {
@@ -130,7 +143,7 @@ skill body_turn(st,text) -> Any {
     if book["audit"] == null { return ["No change check yet. Try 'Body learn' and then 'Body adapt'.",st,false] }
     return body_reply(st,book,json_text(book["audit"]["report"]))
   }
-  if cmd == "watch" { return body_watch_reply(st,book,fields) }
+  if cmd == "watch" or cmd == "shift" { return body_watch_reply(st,book,fields) }
   if cmd == "work" and (n == 3 or (n == 4 and fields[3] == "trace")) {
     return body_rehearse(st,book,fields)
   }

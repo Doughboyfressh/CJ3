@@ -1,28 +1,41 @@
 import "bodymind.pi"
 
-# The station replaces a crate only after Pi sets it down and lets go.
-# Start another trace at this same pose. Time and physiology carry over.
-skill body_exchange(scene,load) -> Any {
-  let down = body_move(scene,"lower")
-  if down == null or body_last(down)["event"] != "lowered" { return null }
-  let free = body_move(down,"release")
-  if free == null or body_last(free)["event"] != "released" { return null }
-  let w = put(free["world"],"mass",load)
+# Replace a crate after lowering and releasing it or after the fingers
+# opened on overload. Only the object changes. Carry time, fatigue, heat
+# and energy through each exchange, including a move to a second station.
+skill body_replace(scene,at,load) -> Any {
+  let event = body_last(scene)["event"]
+  if event == "lifted" {
+    let down = body_move(scene,"lower")
+    if down == null or body_last(down)["event"] != "lowered" { return null }
+    let scene = body_move(down,"release")
+    if scene == null or body_last(scene)["event"] != "released" { return null }
+  } else if event != "overload" { return null }
+  if at != scene["at"] {
+    let scene = body_move(scene,"retract")
+    if scene == null or body_last(scene)["event"] != "retracted" { return null }
+  }
+  let w = put(put(scene["world"],"mass",load),"crate",at)
+  let w = put(put(w,"event","ready"),"effort",0)
   let first = {"action":"start","sense":body_observe(w),"steps":0}
-  return {"world":w,"frames":[first],"at":1,"load":load,"moves":[],"steps":0}
+  return {"world":w,"frames":[first],"at":at,"load":load,"moves":[],"steps":0}
+}
+
+skill body_dispatch(loads,strength) -> Any {
+  return body_dispatch_after(loads,strength,null)
 }
 
 # Return the actual prefix, including an unexpected overload. A caller
 # that can replan needs to know which crates were already delivered.
-skill body_dispatch(loads,strength) -> Any {
-  let scene = body_begin(1,loads[0],strength)
-  if scene == null { return null }
+skill body_dispatch_after(loads,strength,scene) -> Any {
+  let start = if scene == null { 0 } else { body_last(scene)["tick"] }
   let events = []
   let rests = 0
   let steps = 0
   for i in range(0,len(loads)) {
     let m = mark()
-    if i > 0 { let scene = body_exchange(scene,loads[i]) }
+    if scene == null { let scene = body_begin(1,loads[i],strength) }
+    else { let scene = body_replace(scene,scene["at"],loads[i]) }
     if scene == null { return release(m,null) }
     let scene = body_attempt(scene)
     if scene == null { return release(m,null) }
@@ -42,7 +55,7 @@ skill body_dispatch(loads,strength) -> Any {
     let steps = steps+scene["steps"]
     if pair[1]["result"] == "overload" { break }
   }
-  return {"loads":loads,"rests":rests,"steps":steps,"actions":body_last(scene)["tick"],
+  return {"loads":loads,"rests":rests,"steps":steps,"actions":body_last(scene)["tick"]-start,
     "scene":scene,"events":events}
 }
 

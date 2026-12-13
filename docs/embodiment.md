@@ -41,6 +41,7 @@ experience. It does not establish fluency in Spanish or Japanese.
 | `Body audit` | Inspect the latest check as JSON, including predictions made before each observation. A null prediction means Pi suspended judgment. |
 | `Body work 19` / `Body work 19 trace` | Rehearse moving 1–48 units in batches. Get a summary or a JSON record of lifts, recovery and execution costs. The active scene and saved evidence stay unchanged. |
 | `Body watch 4 9` / `Body watch 4 9 trace` | In an eight-job rehearsal, change simulated strength to nine before job four. Pi decides when to check. The trace separates work and checking attempts. |
+| `Body shift 4 9` / `Body shift 4 9 trace` | Run the same shift with cargo as the test load. A successful check can also complete part of the shipment. |
 
 To see fatigue, run `Body start 12 6`, `Body auto`, `Body lower`, then
 `Body lift`. The second lift fails. Pi leaves the rested estimate alone.
@@ -74,8 +75,7 @@ The first plan uses four lifts. Moving the smallest crate first saves a
 rest break. After the change Pi revises the limit to three and takes seven
 lifts. The number in `Body adapt 3` sets the simulator's strength. The
 [decision rule](../src/pi/bodyadapt.pi) sees only the old estimate and
-observations. The user initiates the check. Pi does not yet decide when to
-check on its own.
+observations. The user initiates this check. During a shift Pi chooses when to check.
 
 Pi first retests the largest load it could lift, then the smallest one it
 couldn't if needed. If the result conflicts with its prediction, Pi repeats
@@ -155,6 +155,72 @@ in the first set and 2,467 in the second. These scores cover hidden gains
 and count attempts. They do not measure wall time, walking, motor energy
 or performance under arbitrary changes. Separate native chat tests exercise
 losses, unchanged strength, late gains, partial delivery and overload recovery.
+
+## Can a strength check do useful work?
+
+Try `Body learn`, `Body shift 4 9`, then `Why?`. The fourth job needs
+48 units. Pi has only ever confirmed six. It tries seven, carries the
+load, then repeats the lift at a second station. During the search for
+the new limit it lifts nine and fails at eleven and ten. The three
+successful trials have already moved 23 units. Only 25 remain.
+
+`Body shift` accepts the same history, jobs and hidden change as `Body watch`.
+It has the same allowance of one voluntary check. Its [timing calculation](../src/pi/bodytiming.pi)
+compares the cost of waiting with trying the old limit plus one on the
+current shipment. It considers all stronger bodies and the loads each
+would lift during the search. It skips jobs too small for that first probe.
+Only the simulator gets the actual strength and change time.
+
+The [controller](../src/pi/bodycargo.pi) designates a trial as cargo
+before the lift, provided the full load fits in the outstanding order.
+A successful calibration lift with a separate test weight gets no credit.
+If the first probe fails, Pi can rule out a gain at that moment. It still
+needs to try ordinary work to find out whether its strength has fallen.
+An unexpected failure at work starts confirmation at the failed load,
+even when lighter than the remembered limit. Successful loads earlier
+in the same job still give a lower bound. No evidence carries across a
+job boundary for this purpose.
+
+Each job starts rested. Lowering, release, moving to the second station,
+resting, testing and finishing the order now share one body within the job.
+Fatigue, heat and energy survive even an overload. The packing search
+still models a rested start for the remainder, so it can miss a better
+rest schedule. The trace puts all deliveries in `jobs[].loads`. An attempt
+that delivers cargo counts once in `work_attempts`. The other trials
+count in `check_attempts`. Add trial actions, rests and virtual CPU steps
+to the job rows to get total costs. The rehearsal leaves the profile alone.
+
+### Measurements
+
+Two paired [native chat runs](../tools/benchmark_body_watch.py) used seed
+902613 and 1,152 shifts each. Each initial limit and change position received
+one history and schedule tested against all 12 final strengths. Both
+policies got the same inputs. Each workload includes 528 gains, 528 losses
+and 96 unchanged controls.
+
+| Workload and command | Gains found | Losses found | Attempts | Actions | Overloads | Rests |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Uniform, `watch` | 207 | 525 | 69,687 | 311,506 | 2,730 | 21,487 |
+| Uniform, `shift` | 296 | 525 | 67,151 | 280,869 | 2,422 | 23,836 |
+| Mostly small, `watch` | 102 | 412 | 30,364 | 130,236 | 1,979 | 5,290 |
+| Mostly small, `shift` | 160 | 412 | 29,070 | 112,419 | 1,566 | 6,693 |
+
+Both completed every shipment and kept every unchanged estimate. Cargo
+checks found more gains at lower total cost in actions, with more rests.
+Late gains and changes that no ordinary lift can expose can still be missed.
+The action comparison includes the change in station routing. These are
+simulation counts, not elapsed time. To reproduce after launching Pi, run
+
+```sh
+python3 tools/benchmark_body_watch.py out/pi-chat --suite uniform
+python3 tools/benchmark_body_watch.py out/pi-chat --suite uniform --command "Body shift"
+```
+
+Repeat with `--suite small`. The separate [timing test](../tools/test_body_shift_timing.py)
+uses exact fractions and the 6,144 gain-only schedules from the previous
+experiment. It checks native decisions and scores them using measured audit
+paths and minimum production lifts. Gains detected rose from 1,141 to 2,274.
+Excess attempts fell from 41,870 to 35,287.
 
 ## Five capabilities and the next tests
 

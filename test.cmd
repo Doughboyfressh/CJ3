@@ -96,6 +96,8 @@ python tools\test_body_work.py out\bodyworkcheck.exe
 if errorlevel 1 set fail=1
 python tools\test_body_timing.py out\bodytimingcheck.exe out\bodyadaptcheck.exe
 if errorlevel 1 set fail=1
+python tools\test_body_shift_timing.py out\bodytimingcheck.exe out\bodyadaptcheck.exe
+if errorlevel 1 set fail=1
 rem Native checkpoint continuation and coordinated profile recovery on Windows.
 out\t_g2.exe examples\native\chat.pi out\checkpoint-chat.exe >nul
 if errorlevel 1 (set fail=1) else (

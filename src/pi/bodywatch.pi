@@ -1,5 +1,4 @@
-import "bodywork.pi"
-import "bodyadapt.pi"
+import "bodycargo.pi"
 import "bodytiming.pi"
 
 # A voluntary check has a timing budget. A contradicted belief always
@@ -11,41 +10,59 @@ skill body_job_check(limit,setting,job,reason) -> Any {
   return release(m,put(put(run[0],"job",job),"reason",reason))
 }
 
-skill body_job(limit,total,setting,job,scheduled) -> Any {
+skill body_job(limit,total,setting,job,scheduled,cargo) -> Any {
   let checks = []
-  if scheduled {
+  let delivered = 0
+  let loads = []
+  let scene = null
+  if scheduled and cargo {
+    let check = body_cargo_check(limit,total,setting,job,null,[])
+    if check == null { return null }
+    let checks = [check[0]]
+    let limit = check[0]["updated"]
+    let delivered = check[0]["delivered"]
+    let loads = check[1]
+    let scene = check[2]
+  } else if scheduled {
     let report = body_job_check(limit,setting,job,"scheduled")
     if report == null { return null }
     let limit = report["updated"]
     let checks = append(checks,report)
   }
   let planned = limit
-  let delivered = 0
-  let loads = []
   let rests = 0
   let actions = 0
   let steps = 0
   let overloads = 0
-  # One change is possible between jobs. At most one fresh restart is
-  # needed. Never repeat a completed delivery or retry a failed plan blindly.
+  # One change is possible between jobs. Never repeat a completed
+  # delivery. The cargo policy carries the body through recovery too.
   for attempt in range(0,2) {
+    if delivered == total { break }
     let m = mark()
     let plan = body_work_plan(limit,total-delivered)
     if plan == null { return release(m,null) }
-    let run = body_dispatch(plan,setting)
+    let run = body_dispatch_after(plan,setting,scene)
     if run == null { return release(m,null) }
     let rests = rests+run["rests"]
     let steps = steps+run["steps"]
     let actions = actions+run["actions"]
-    let events = release(m,run["events"])
-    for event in events {
+    let result = release(m,[run["events"],run["scene"]])
+    for event in result[0] {
       if event["result"] == "overload" { overloads += 1 break }
       let delivered = delivered+event["load"]
       let loads = append(loads,event["load"])
     }
     if delivered == total { break }
     if attempt != 0 or overloads != 1 { return null }
-    let report = body_job_check(limit,setting,job,"overload")
+    let report = null
+    if cargo {
+      let check = body_cargo_check(limit,total-delivered,setting,job,result[1],loads)
+      if check == null { return null }
+      let report = check[0]
+      let delivered = delivered+report["delivered"]
+      let loads = loads ++ check[1]
+      let scene = check[2]
+    } else { let report = body_job_check(limit,setting,job,"overload") }
     if report == null or report["updated"] >= limit { return null }
     let limit = report["updated"]
     let checks = append(checks,report)
@@ -59,8 +76,15 @@ skill body_job(limit,total,setting,job,scheduled) -> Any {
 # The simulator owns the change schedule. A policy gets only past work,
 # the previous estimate, the current index and the current job size.
 skill body_watch(limit,initial,history,jobs,change,setting) -> Any {
+  return body_shift(limit,initial,history,jobs,change,setting,false)
+}
+
+skill body_shift(limit,initial,history,jobs,change,setting,cargo) -> Any {
   if typeof(jobs) != "list" or len(jobs) != 8 or change < 1 or change > 8 { return null }
-  let policy = if limit == 12 { null } else { body_timing_net(history,limit) }
+  let policy = null
+  if limit != 12 {
+    let policy = if cargo { body_timing_cargo(history,limit) } else { body_timing_net(history,limit) }
+  }
   if policy == null and limit != 12 { return null }
   let old = limit
   let rows = []
@@ -75,7 +99,7 @@ skill body_watch(limit,initial,history,jobs,change,setting) -> Any {
     }
     let m = mark()
     let world = if i+1 < change { initial } else { setting }
-    let result = release(m,body_job(limit,total,world,i+1,scheduled))
+    let result = release(m,body_job(limit,total,world,i+1,scheduled,cargo))
     if result == null { return null }
     let rows = append(rows,result[0])
     let checks = checks ++ result[1]
@@ -84,7 +108,13 @@ skill body_watch(limit,initial,history,jobs,change,setting) -> Any {
   let work = 0
   let trials = 0
   for row in rows { let work = work+row["lifts"]+row["overloads"] }
-  for check in checks { let trials = trials+len(check["trials"]) }
+  # A probe that ships cargo was counted in the job. Every other trial
+  # costs one extra attempt, including failures and calibration weights.
+  for check in checks {
+    for trial in check["trials"] {
+      if trial["delivered"] == null or trial["delivered"] == 0 { trials += 1 }
+    }
+  }
   return {"old":old,"updated":limit,"jobs":rows,"checks":checks,
     "work_attempts":work,"check_attempts":trials,"attempts":work+trials}
 }

@@ -1,0 +1,75 @@
+import "bodywork.pi"
+import "bodyadapt.pi"
+
+# Probe just beyond the known limit. An expected failure rules out a gain
+# at this instant, but does not tell us whether the old limit still holds.
+# A failed ordinary lift is already evidence in the other direction.
+# Hand its two observations to the same verifier. Never retest the old
+# boundary when a smaller load has already contradicted it.
+skill body_cargo_check(limit,total,setting,job,scene,shipped) -> Any {
+  let state = body_audit_start(limit)
+  if state == null or total < 1 { return null }
+  let trigger = null
+  let proved = 0
+  if scene == null {
+    if limit == 12 or total <= limit { return null }
+    let state = put(put(state,"load",limit+1),"expected",0)
+  } else {
+    let frames = scene["frames"]
+    let end = body_last(scene)
+    if end["event"] != "overload" or end["effort"] > limit { return null }
+    let trigger = end["effort"]
+    let state = body_audit_step(put(state,"load",trigger),frames[len(frames)-2]["sense"],end)
+    if state == null or state["phase"] != "confirm" { return null }
+    # Strength can only change between jobs. All successful loads earlier
+    # in this job were rested and remain valid lower bounds.
+    for load in shipped { let proved = max(proved,load) }
+    let state = put(state,"proved",proved)
+  }
+  let trials = []
+  let loads = []
+  let moved = 0
+  for i in range(0,6) {
+    let m = mark()
+    let load = state["load"]
+    # Commit to using a real crate before attempting the lift. If there
+    # isn't enough left to ship, use a separate calibration weight.
+    let cargo = load <= total-moved
+    let start = if scene == null { 0 } else { body_last(scene)["tick"] }
+    if scene == null { let scene = body_begin(1,load,setting) }
+    else {
+      let at = scene["at"]
+      if state["phase"] == "confirm" { let at = if at == 1 { 2 } else { 1 } }
+      let scene = body_replace(scene,at,load)
+    }
+    if scene == null { return release(m,null) }
+    let scene = body_attempt(scene)
+    if scene == null { return release(m,null) }
+    let frames = scene["frames"]
+    let end = body_last(scene)
+    let next = body_audit_step(state,frames[len(frames)-2]["sense"],end)
+    if next == null or next == state or next["phase"] == "uncertain" { return release(m,null) }
+    let credited = if cargo and end["event"] == "lifted" { load } else { 0 }
+    let rests = 0
+    for frame in frames { if frame["action"] == "rest" { rests += 1 } }
+    let row = body_audit_row(scene,state["phase"],state["expected"])
+    let row = put(put(row,"cargo",cargo),"delivered",credited)
+    let row = put(put(row,"actions",end["tick"]-start),"rests",rests)
+    let row = put(put(row,"energy",end["energy"]),"fatigue",end["fatigue"])
+    let result = release(m,[scene,row,next])
+    let scene = result[0]
+    let trials = append(trials,result[1])
+    let state = result[2]
+    if credited > 0 {
+      let moved = moved+credited
+      let loads = append(loads,credited)
+    }
+    if state["phase"] == "done" {
+      let report = {"old":limit,"updated":state["bounds"][0],"trials":trials,
+        "reason":if trigger == null { "cargo" } else { "overload" },
+        "trigger":trigger,"proved":proved,"job":job,"delivered":moved}
+      return [report,loads,scene]
+    }
+  }
+  return null
+}

@@ -22,38 +22,69 @@ skill body_timing_trials(lo,hi) -> Any {
 }
 
 skill body_timing(history,limit) -> Any {
-  return body_timing_fit(history,limit,false)
+  return body_timing_fit(history,limit,false,false)
 }
 
 skill body_timing_net(history,limit) -> Any {
-  return body_timing_fit(history,limit,true)
+  return body_timing_fit(history,limit,true,false)
+}
+
+# For each possible higher limit, retain only the probes that would lift.
+# Failures still cost attempts in body_timing_trials. The first two lifts
+# are the surprise at the old boundary and its independent confirmation.
+skill body_cargo_paths(lo,hi,lifted) -> Any {
+  if lo == hi { return [lifted] }
+  let load = body_probe_load([lo,hi])
+  return body_cargo_paths(lo,load-1,lifted) ++ body_cargo_paths(load,hi,append(lifted,load))
+}
+
+# Charge every probe once, then pay for only the remaining cargo. A test
+# crate cannot count as a delivery unless that entire load was needed.
+skill body_cargo_gain(limit,total,paths) -> Any {
+  if total <= limit { return null }
+  let old = (total+limit-1)//limit
+  let gain = 0
+  let k = limit
+  for path in paths {
+    k += 1
+    let left = total
+    for load in path { if load <= left { let left = left-load } }
+    let gain = gain + old - (left+k-1)//k
+  }
+  return gain
+}
+
+skill body_timing_cargo(history,limit) -> Any {
+  return body_timing_fit(history,limit,true,true)
 }
 
 # One check among eight jobs. A strength increase is equally likely to
 # start at any job. The check at index i detects it in i+1 of eight cases.
 # Learn future job sizes from the observed history, including repetitions.
-skill body_timing_fit(history,limit,net) -> Any {
+skill body_timing_fit(history,limit,net,cargo) -> Any {
   if typeof(history) != "list" or len(history) < 1 or len(history) > 96
       or typeof(limit) != "int" or limit < 1 or limit > 11 { return null }
   let m = mark()
+  let paths = null
+  if cargo { let paths = body_cargo_paths(limit+1,12,[limit+1,limit+1]) }
   let gains = []
   let sum_gain = 0
   for total in history {
     if typeof(total) != "int" or total < 1 or total > 48 { return release(m,null) }
     let gain = body_timing_gain(limit,total)
-    let gains = append(gains,gain)
+    let gains = append(gains,if cargo { body_cargo_gain(limit,total,paths) } else { gain })
     let sum_gain = sum_gain+gain
   }
-  # Every audit takes two attempts. After a gain the audit takes one
-  # additional confirmation, followed by the same search as body_audit.
+  # A cargo check starts at limit+1, saving one attempt. Both methods
+  # pay for confirmation and the same search when the boundary moves.
   let fixed = 0
   let extra = 0
   if net {
-    let fixed = 2*8*(12-limit)
+    let fixed = (if cargo { 1 } else { 2 })*8*(12-limit)
     let extra = 12-limit+body_timing_trials(limit+1,12)
   }
   # Exact fixed-point denominators 1 through n^7. Gross value is bounded
-  # by 20 * 11 * 47 and audit cost by 16 * 11 + 8 * (11 + 39). Even their
+  # by 20 * 11 * 48 and audit cost by 16 * 11 + 8 * (11 + 39). Even their
   # sum times 96^7 fits below 2^60. No value before job 0 is needed.
   let n = len(history)
   let scale = 1
@@ -65,20 +96,21 @@ skill body_timing_fit(history,limit,net) -> Any {
     let unit = elapsed*scale
     let base = elapsed*later-(fixed+elapsed*extra)*scale
     # Check on ties. When charging for probes require a strictly positive
-    # return, even if waiting is worth zero. Gains never exceed 517.
+    # return, even if waiting is worth zero. At most 11 bodies can each save 48 lifts.
     let required = if net and wait == 0 { 1 } else { wait }
     let gap = max(0,required-base)
-    let thresholds = [min(518,(gap+unit-1)//unit)] ++ thresholds
+    let thresholds = [min(if cargo { 529 } else { 518 },(gap+unit-1)//unit)] ++ thresholds
     if left == 7 { break }
     let value = 0
     for gain in gains {
-      let value = value + max(wait,base+unit*gain)
+      let value = value + if gain == null { wait } else { max(wait,base+unit*gain) }
     }
     let wait = value
     let scale = scale*n
   }
   let policy = {"limit":limit,"samples":n,"thresholds":thresholds}
   if net { let policy = put(policy,"net",1) }
+  if cargo { let policy = put(policy,"cargo",paths) }
   return release(m,policy)
 }
 
@@ -94,6 +126,13 @@ skill body_timing_due(policy,index,total) -> Any {
   if policy["net"] != null {
     if typeof(policy["net"]) != "int" or policy["net"] != 1 or cuts[7] == 0 { return null }
   } else if cuts[7] != 0 { return null }
-  for cut in cuts { if typeof(cut) != "int" or cut < 0 or cut > 518 { return null } }
+  let paths = policy["cargo"]
+  let largest = if paths == null { 518 } else { 529 }
+  for cut in cuts { if typeof(cut) != "int" or cut < 0 or cut > largest { return null } }
+  if paths != null {
+    if typeof(paths) != "list" or len(paths) != 12-limit or policy["net"] != 1 { return null }
+    let gain = body_cargo_gain(limit,total,paths)
+    return gain != null and gain >= cuts[index]
+  }
   return body_timing_gain(limit,total) >= cuts[index]
 }

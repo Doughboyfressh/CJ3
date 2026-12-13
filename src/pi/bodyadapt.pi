@@ -30,7 +30,9 @@ skill body_audit_step(state,prior,observed) -> Any {
   } else {
     if phase == "confirm" {
       if body_predict(bounds,load) == actual { return put(state,"phase","uncertain") }
-      let bounds = [0,12]
+      # Recovery can carry successful loads from this same job. Never
+      # carry the old profile's lower bound across a confirmed change.
+      let bounds = [if state["proved"] == null { 0 } else { state["proved"] },12]
     }
     let bounds = body_update(bounds,prior,observed)
     if bounds == null { return null }

@@ -279,6 +279,43 @@ skill chat_poll_wait(st,ms) -> Any {
   return [join(notices, "\n"), put(st, "jobs", kept)]
 }
 
+skill chat_program_request(line) -> Any {
+  let line = trim(line)
+  if lower(slice(line,0,12)) != "run program " { return null }
+  let parts = split(slice(line,12,len(line)),"|")
+  let args = []
+  for i in range(1,len(parts)) { let args = append(args,trim(parts[i])) }
+  return [lower(trim(parts[0])),args]
+}
+
+skill chat_mind_busy(st) -> Any {
+  for job in get(st,"jobs",[]) {
+    if job[1] == "mind" and job[6] == "running" { return true }
+  }
+  return false
+}
+
+# A second host learner would resume the first one's unfinished schedule.
+# Join that job before preparing the next genome or launching another day.
+skill chat_mind_turn(st,bare,request) -> Any {
+  let notices = []
+  while chat_mind_busy(st) {
+    let polled = chat_poll_wait(st,1000)
+    let st = polled[1]
+    if polled[0] != "" { let notices = append(notices,polled[0]) }
+  }
+  if request != null {
+    return [join(append(notices,chat_run("mind",request[1])),"\n"),st]
+  }
+  let genome = chat_data("pi.genome")
+  if bare == "live a day" {
+    let genome = chat_day_genome()
+    if genome == null { return [join(append(notices,"Could not write the one-day genome."),"\n"),st] }
+  }
+  let r = chat_spawn(st,"mind",[chat_data("pi_vocab.txt"),"half","nodream",genome,chat_data("chat_lessons.txt")])
+  return [join(append(notices,r[0]),"\n"),r[1]]
+}
+
 skill chat_program_turn(st, line) -> Any {
   let instrument = chat_instrument(line)
   if instrument != null { return [instrument, st] }
@@ -290,11 +327,9 @@ skill chat_program_turn(st, line) -> Any {
   if text == "investigate on your own" { return [chat_run("investigate",[]), st] }
   if slice(text,0,17) == "use discovery on " { return [chat_run("investigate",["use",trim(slice(text,17,len(text)))]), st] }
   # the organs, as phrases (Stage 1): long ones run as background jobs, short ones stay synchronous.
-  if bare == "sleep" { return chat_spawn(st, "mind", [chat_data("pi_vocab.txt"), "half", "nodream", chat_data("pi.genome"), chat_data("chat_lessons.txt")]) }
-  if bare == "live a day" {
-    let daygenome = chat_day_genome()
-    if daygenome == null { return ["Could not write the one-day genome.", st] }
-    return chat_spawn(st, "mind", [chat_data("pi_vocab.txt"), "half", "nodream", daygenome, chat_data("chat_lessons.txt")])
+  let request = chat_program_request(line)
+  if bare == "sleep" or bare == "live a day" or request[0] == "mind" {
+    return chat_mind_turn(st,bare,request)
   }
   if bare == "improve yourself" { return chat_spawn(st, "improve", [chat_data("pi.genome"), "1"]) }
   if bare == "run the frontier check" { return chat_spawn(st, "frontier", ["single"]) }
@@ -342,11 +377,8 @@ skill chat_program_turn(st, line) -> Any {
   if text == "list programs" or text == "list programs." { return [chat_programs(false), st] }
   if text == "list guests" or text == "list guests." { return [chat_programs(true), st] }
   if text == "read the screen" or text == "read the screen." { return [chat_run("look",["screen"]), st] }
-  if slice(text,0,12) != "run program " { return null }
-  let parts = split(slice(line,12,len(line)),"|")
-  let args = []
-  for i in range(1,len(parts)) { let args = append(args,trim(parts[i])) }
-  return [chat_run(lower(trim(parts[0])),args), st]
+  if request == null { return null }
+  return [chat_run(request[0],request[1]), st]
 }
 
 # A generated-instrument world as one turn: probe the world's available settings (the quantity system's own

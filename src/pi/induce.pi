@@ -36,23 +36,24 @@ import "wordlib.pi"
 import "swmem.pi"
 import "swpkg.pi"
 
-# Parse a heed bundle into [book, skipped] via hm_take, the same parser
-# hm_lessons uses. book is {word-name: [[reducer, xs, y], ...]}; skipped
-# counts non-empty lines hm_take refuses (other Heed kinds, malformed).
+# A service bundle is a complete message, so its last newline is optional.
+# A malformed observation may be a correction. Reject the batch instead
+# of inducing the old meaning from the remaining rows.
 skill induce_parse_bundle(bundle_text) -> Any {
-  let book = {}
+  let lines = []
+  let total = 0
   let skipped = 0
-  if bundle_text == null { return [book, 0] }
+  if bundle_text == null { return [{}, 0] }
   for line in split(bundle_text, "\n") {
-    if trim(line) != "" {
-      let next = hm_take(book, line)
-      if next == null {
-        let skipped = skipped + 1
-      } else {
-        let book = next
-      }
-    }
+    let line = trim(line)
+    if line == "" { continue }
+    let total = total + 1
+    let tag = split(line)[0]
+    if tag != "heed1" { let skipped = skipped + 1 }
+    if tag == "heed1" or tag == "heed2" { let lines = append(lines,line) }
   }
+  let book = hm_book(join(lines,"\n") ++ "\n")
+  if book == null { return [{},total] }
   return [book, skipped]
 }
 
@@ -61,14 +62,7 @@ skill induce_parse_bundle(bundle_text) -> Any {
 # Returns [["word", name, tree], ...]; a name yields a word only when
 # exactly one law fits its observations (hm_laws).
 skill induce_heed_words(book) -> Any {
-  let out = []
-  for word in sort(keys(book)) {
-    let laws = hm_laws(book[word])
-    if len(laws) == 1 {
-      let out = append(out, ["word", word, hm_as_word(laws[0])])
-    }
-  }
-  return out
+  return hm_resolved(book,sort(keys(book)))
 }
 
 # The reduced value of a list under a reducer: evaluate the reduction tree
@@ -83,11 +77,14 @@ skill induce_reduce_value(reducer, xs) -> Any {
 # (reduced-input -> y) examples. lib is WITHOUT the word; the word would sit
 # at index idx. False when the word has an unexpected shape or no examples.
 skill induce_verify_ok(word, idx, lib, obs, pre) -> Any {
-  if obs == null or len(obs) == 0 { return false }
+  if typeof(obs) != "list" or len(obs) == 0 { return false }
   let libw = append(lib, word)
-  let call = ["w", idx, [V("x")]]
+  let call = ["w", idx, [V(if word[1] == "I" { "n" } else { "x" })]]
   let groups = {}
   for ex in obs {
+    if typeof(ex) != "list" or len(ex) != 3 or not contains(hm_reducers(),ex[0]) { return false }
+    if typeof(ex[1]) != "list" or len(ex[1]) == 0 or typeof(ex[2]) != "int" { return false }
+    for x in ex[1] { if typeof(x) != "int" { return false } }
     let g = groups[ex[0]]
     if g == null { let g = [] }
     let groups = put(groups, ex[0], append(g, ex))
@@ -98,13 +95,13 @@ skill induce_verify_ok(word, idx, lib, obs, pre) -> Any {
       let tree = hm_reduce(reducer, call)
       let examples = []
       for ex in grp { let examples = append(examples, [ex[1], ex[2]]) }
-      if verify(tree, examples, libw, pre) == false { return false }
+      if not check_candidate(tree, examples, examples, libw, pre) { return false }
     } else if word[1] == "I" and word[2] == "I" {
       let examples = []
       for ex in grp {
         let examples = append(examples, [induce_reduce_value(reducer, ex[1]), ex[2]])
       }
-      if verify(call, examples, libw, pre) == false { return false }
+      if not check_candidate(call, examples, examples, libw, pre) { return false }
     } else {
       return false
     }
@@ -143,7 +140,7 @@ skill induce_word_cert(word, idx, lib, tasks, obs, use_doms, tried, pl, pre, g) 
 # after them). The receiver renders with tg_show. -1 on a bad library
 # snapshot or genome.
 skill induce_packages(bundle_text, tongue_text, lib_text, ctx) -> Any {
-  let lib = load_lib(lib_text)
+  let lib = word_decode_local(lib_text)
   if lib == null { return 0 - 1 }
   let g = genome_of(ctx["genome"])
   if g == null { return 0 - 1 }
@@ -217,7 +214,9 @@ skill induce_bundle_obs(bundle_text) -> Any {
   let book = parsed[0]
   let obs_map = {}
   for w in induce_heed_words(book) {
-    let obs_map = put(obs_map, word_text(w[2]), book[w[1]])
+    # induce_packages offers only the first name for an identical word.
+    let text = word_text(w[2])
+    if obs_map[text] == null { let obs_map = put(obs_map, text, book[w[1]]) }
   }
   return obs_map
 }
@@ -242,7 +241,7 @@ skill induce_extend_active(active, use) -> Any {
 
 # Admit service candidate packages into the live library. lib/active are
 # the driver's live state; packages are [word_text, manifest, snap_hash];
-# obs_map is {word_text: observations} for re-probing stale certs; g/tasks/
+# obs_map is {word_text: observations} for every candidate; g/tasks/
 # pl/pre are the live genome, tasks, pools and prelude.
 # Returns [lib, active, admitted, reprobed, refused]: admitted is the list
 # of word ids, reprobed the count of certs re-probed on staleness, refused
@@ -250,69 +249,79 @@ skill induce_extend_active(active, use) -> Any {
 # failure (a sync error, not a gate refusal).
 skill induce_admit(lib, active, packages, obs_map, g, tasks, pl, pre) -> Any {
   let live = wordlib_load()
-  if live == null { return 0 - 1 }
+  if live == 0 - 1 { return 0 - 1 }
   let reg = live[0]
-  if len(lib) != len(reg) { return 0 - 1 }
+  if wordlib_lib(live)[0] != lib { return 0 - 1 }
+  if typeof(packages) != "list" { return [lib,active,[],0,["bad package list"]] }
+  if typeof(obs_map) != "map" { let obs_map = {} }
   let admitted = []
   let reprobed = 0
   let refused = []
   for pkg in packages {
+    if typeof(pkg) != "list" or len(pkg) != 3 or typeof(pkg[0]) != "text" {
+      let refused = append(refused, "bad package text")
+      continue
+    }
     let text = pkg[0]
     let manifest = pkg[1]
     let snap = pkg[2]
-    let words = load_lib(text)
-    if words == null or len(words) != 1 {
+    let word = word_decode_line(text,lib)
+    if word == null or not word_library_valid(append(lib,word),false) or word_text(word) != text {
       let refused = append(refused, "bad package text")
-    } else {
-      let word = words[0]
-      if len(word_refs(word[0])) != 0 {
-        let refused = append(refused, "word has library refs")
-      } else {
-        let dup = false
-        for m in reg { if m[0] == manifest[0] { let dup = true } }
-        if dup == true {
-          let refused = append(refused, "already in library")
-        } else {
-        let use = manifest[3]
-        let cert = manifest[5]
-        let rep = 0
-        let live_hash = pkg_sha256_hex(save_lib(lib))
-        if snap != live_hash {
-          # Stale gate record: the library moved since the service built
-          # the cert. Re-probe against the live library and rebuild the
-          # manifest; the package is refused if the rebuild is rejected.
-          let obs = obs_map[text]
-          if obs == null { let obs = [] }
-          let cert = induce_word_cert(word, len(lib), lib, tasks, obs, use, {}, pl, pre, g)
-          let rep = 1
-          let manifest = word_manifest(use, word, cert, manifest[2], cert[4], lib, reg)
-          if manifest == 0 - 1 {
-            let refused = append(refused, "re-probe manifest rejected")
-          }
-        }
-        if manifest != 0 - 1 {
-          if cert[0] != true or cert[1] != true {
-            let refused = append(refused, "gate refused on admission")
-          } else {
-            # word_publish returns [id] on success, a negative code else.
-            let r = word_publish(text, manifest)
-            if typeof(r) != "list" or len(r) != 1 {
-              let refused = append(refused, "publish refused " ++ str(r))
-            } else {
-              let link = word_link(r[0], use[0])
-              if link != 0 { return 0 - 1 }
-              let lib = append(lib, word)
-              let active = induce_extend_active(active, use)
-              let admitted = append(admitted, r[0])
-              let reprobed = reprobed + rep
-              let live = wordlib_load()
-              let reg = live[0]
-            }
-          }
-        }
-        }
+      continue
+    }
+    if len(word_refs(word[0])) != 0 {
+      let refused = append(refused, "word has library refs")
+      continue
+    }
+    if typeof(manifest) != "list" or len(manifest) != 9 or typeof(manifest[3]) != "list" or typeof(manifest[5]) != "list" {
+      let refused = append(refused, "bad package manifest")
+      continue
+    }
+    let use = manifest[3]
+    let cert = manifest[5]
+    if len(cert) != 7 or manifest != word_manifest(use,word,cert,manifest[2],cert[4],lib,reg) {
+      let refused = append(refused, "bad package manifest")
+      continue
+    }
+    let dup = false
+    for m in reg { if m[0] == manifest[0] { let dup = true } }
+    if dup {
+      let refused = append(refused, "already in library")
+      continue
+    }
+    let rep = 0
+    let obs = obs_map[text]
+    if snap != pkg_sha256_hex(save_lib(lib)) {
+      # Re-probe stale effort records and rebuild against the live library.
+      let cert = induce_word_cert(word, len(lib), lib, tasks, obs, use, {}, pl, pre, g)
+      let rep = 1
+      let manifest = word_manifest(use, word, cert, manifest[2], cert[4], lib, reg)
+      if manifest == 0 - 1 {
+        let refused = append(refused, "re-probe manifest rejected")
+        continue
       }
     }
+    # Matching library hashes allow reusing the effort probe, but
+    # say nothing about missing or corrected observations.
+    if cert[0] != true or cert[1] != true or (rep == 0 and not induce_verify_ok(word,len(lib),lib,obs,pre)) {
+      let refused = append(refused, "gate refused on admission")
+      continue
+    }
+    let r = word_publish(text, manifest)
+    if typeof(r) != "list" or len(r) != 1 {
+      let refused = append(refused, "publish refused " ++ str(r))
+      continue
+    }
+    let link = word_link(r[0], use[0])
+    if link != 0 { return 0 - 1 }
+    let lib = append(lib, word)
+    let active = induce_extend_active(active, use)
+    let admitted = append(admitted, r[0])
+    let reprobed = reprobed + rep
+    let live = wordlib_load()
+    if live == 0 - 1 { return 0 - 1 }
+    let reg = live[0]
   }
   return [lib, active, admitted, reprobed, refused]
 }

@@ -2585,7 +2585,7 @@ skill mitm_fixed(levels, target, held, lib, pre) -> Any {
 
 # ---- night: consolidation (minimum description length over all episodes) --------------------------------------------
 # bind = [bound0, tree0, bound1, tree1]
-skill wmatch(body, t, bind) -> Any {
+skill wmatch(body, t, bind, lib) -> Any {
   let h = body[0]
   if h == "p" {
     let k = body[1]
@@ -2602,35 +2602,41 @@ skill wmatch(body, t, bind) -> Any {
   if len(body[2]) != len(t[2]) { return null }
   let b = bind
   for i in range(0, len(body[2])) {
-    let b = wmatch(body[2][i], t[2][i], b)
+    # Literal callbacks are closed. Their p0 belongs to the local
+    # accumulator. Only a whole callback parameter can bind here.
+    if is_fpw(body, i, lib) and body[2][i][0] != "p" {
+      if body[2][i] != t[2][i] { return null }
+      continue
+    }
+    let b = wmatch(body[2][i], t[2][i], b, lib)
     if b == null { return null }
   }
   return b
 }
 
-skill body_arity(t) -> Any {
-  if t[0] == "p" { return t[1] + 1 }
-  if t[0] == "v" or t[0] == "q" { return 0 }
-  let m = 0
-  for a in t[2] { let m = max(m, body_arity(a)) }
-  return m
-}
-
 skill is_fp(t, i) -> Any { return t[0] == "op" and (t[1] == "map" or t[1] == "filter" or t[1] == "gmap" or t[1] == "fold" or t[1] == "rec2") and i == 0 }
 
-skill rw(t, idx, body) -> Any {
+skill rw(t, idx, word, lib) -> Any {
   let h = t[0]
-  if h == "v" or h == "q" or h == "p" { return t }
-  let b = wmatch(body, t, [false, null, false, null])
-  if b != null {
-    let ar = body_arity(body)
-    let args = [rw(b[1], idx, body)]
-    if ar == 2 { let args = append(args, rw(b[3], idx, body)) }
-    return ["w", idx, args]
+  if h == "v" or h == "q" or h == "p" or word[0][0] == "p" { return t }
+  let b = wmatch(word[0], t, [false, null, false, null], lib)
+  if b != null and b[0] {
+    let types = wtypes(word)
+    if len(types) == 1 or b[2] {
+      let args = []
+      for i in range(0,len(types)) {
+        let arg = b[2*i+1]
+        if not function_slot(types[i]) { let arg = rw(arg, idx, word, lib) }
+        let args = append(args,arg)
+      }
+      return ["w", idx, args]
+    }
   }
   let out = []
   for i in range(0, len(t[2])) {
-    if is_fp(t, i) { let out = append(out, t[2][i]) } else { let out = append(out, rw(t[2][i], idx, body)) }
+    let a = t[2][i]
+    if not is_fpw(t, i, lib) { let a = rw(a, idx, word, lib) }
+    let out = append(out, a)
   }
   return [h, t[1], out]
 }
@@ -2651,8 +2657,7 @@ skill ttype(t, lib) -> Any {
 skill is_fpw(t, i, lib) -> Any {
   if is_fp(t, i) { return true }
   if t[0] == "w" {
-    let ty = wtypes(lib[t[1]])[i]
-    return ty == "F" or ty == "P" or ty == "F2"
+    return function_slot(wtypes(lib[t[1]])[i])
   }
   return false
 }
@@ -2679,6 +2684,8 @@ skill subtrees(t, acc) -> Any {
 
 # the input's type inside t ("" if t does not use the input)
 skill input_ty(t, lib) -> Any {
+  # A recurrence counts to n even when neither seed mentions it.
+  if t[0] == "op" and t[1] == "rec2" { return "I" }
   if t[0] == "v" {
     if t[1] == "x" { return "L" }
     if t[1] == "n" { return "I" }
@@ -2720,12 +2727,12 @@ skill ser(t) -> Any {
 }
 
 # does the element variable e occur outside the function slot of a map or filter? (then it means nothing there)
-skill free_e(t) -> Any {
+skill free_e(t, lib) -> Any {
   if t[0] == "v" { return t[1] == "e" }
   if t[0] == "q" or t[0] == "p" { return false }
   for i in range(0, len(t[2])) {
-    if is_fp(t, i) == false {
-      if free_e(t[2][i]) { return true }
+    if is_fpw(t, i, lib) == false {
+      if free_e(t[2][i], lib) { return true }
     }
   }
   return false
@@ -2745,7 +2752,9 @@ skill candidates(sols, lib) -> Any {
       if it != "" { let forms = [[xparam(t), it, rt]] }
       for i in range(0, len(t[2])) {
         let pty = ttype(t[2][i], lib)
-        if is_fp(t, i) {
+        if t[0] == "w" {
+          let pty = wtypes(lib[t[1]])[i]
+        } else if is_fp(t, i) {
           let pty = "F"
           if t[1] == "filter" { let pty = "P" }
           if t[1] == "fold" or t[1] == "rec2" { let pty = "F2" }
@@ -2774,7 +2783,7 @@ skill candidates(sols, lib) -> Any {
       }
       for f in forms {
         let k = wkey(f)
-        if seen[k] == null and tsize(f[0]) >= 3 and free_e(f[0]) == false {
+        if seen[k] == null and tsize(f[0]) >= 3 and free_e(f[0], lib) == false {
           let seen = put(seen, k, true)
           let out = append(out, f)
         }
@@ -3201,7 +3210,7 @@ skill learn_g(lib, sols, most, real, rwt, wfloor, doms, probe) -> Any {
       let after = rwt * tsize(f[0])
       for i in range(0, len(sols)) {
         let t = sols[i]
-        let r = rw(t, idx, f[0])
+        let r = rw(t, idx, f, lib)
         if r != t {
           let uses = uses + 1
           if real[i] {
@@ -3251,7 +3260,7 @@ skill learn_g(lib, sols, most, real, rwt, wfloor, doms, probe) -> Any {
           let widx = len(lib)
           for i in range(0, len(sols)) {
             if real[i] and doms[i] != "" {
-              if rw(sols[i], widx, best[0]) != sols[i] { let bestdoms = put(bestdoms, doms[i], true) }
+              if rw(sols[i], widx, best, lib) != sols[i] { let bestdoms = put(bestdoms, doms[i], true) }
             }
           }
         }
@@ -3266,7 +3275,7 @@ skill learn_g(lib, sols, most, real, rwt, wfloor, doms, probe) -> Any {
       let idx = len(lib)
       let lib = append(lib, best)
       let ns = []
-      for t in sols { let ns = append(ns, rw(t, idx, best[0])) }
+      for t in sols { let ns = append(ns, rw(t, idx, best, lib)) }
       let sols = ns
       let added = append(added, [idx, bestgain, prt])
     }
@@ -3355,7 +3364,7 @@ skill hdpi_try_group(grp, lib, sols, real, doms, probe, g, pre) -> Any {
       if doms[i] == dd {
         let w = rwt
         if real[i] == false { let w = 1 }
-        let s = s + w * (tsize(sols[i]) - tsize(rw(sols[i], idx, body)))
+        let s = s + w * (tsize(sols[i]) - tsize(rw(sols[i], idx, word, lib)))
       }
     }
     let save = append(save, [dd, s])
@@ -5270,7 +5279,7 @@ skill live_day(st, day) -> Any {
 
 # one night of a life over the explicit state record. Returns the updated state.
 skill live_night(st, day) -> Any {
-  let st = discovery_ingest(st)
+  if memory_uses_chat(st["g"]) { let st = discovery_ingest(st) }
   let g = st["g"]
   let night_lib_before = save_lib(st["lib"])
   let night_sols_text = save_episodes(st["episodes"], st["taskdom"], st["task_tried"], st["task_won"], st["episode_age"], st["episode_retrieved"])
@@ -5412,7 +5421,7 @@ skill live_night(st, day) -> Any {
     let replayed = l[1]
     for wi in range(0, len(lib)) {
       let ns = []
-      for t in replayed { let ns = append(ns, rw(t, wi, lib[wi][0])) }
+      for t in replayed { let ns = append(ns, rw(t, wi, lib[wi], lib)) }
       let replayed = ns
     }
     let l = [lib, replayed, l[2]]

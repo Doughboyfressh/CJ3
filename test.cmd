@@ -26,6 +26,8 @@ fc /b out\t_gl seed\pic >nul
 if errorlevel 1 (echo note the Linux seed is stale: run build.cmd reseed once this passes) else (echo ok   the Linux compiler built here is seed\pic)
 python tools\test_bootstrap.py || exit /b 1
 python tools\check_integration.py || exit /b 1
+python tools\test_pi_calls.py out\t_g2.exe || exit /b 1
+python tools\test_w3_score.py || exit /b 1
 for %%f in (examples\native\golden\*.out) do (
   set p=%%~nf
   set skip=0
@@ -207,7 +209,7 @@ if errorlevel 1 (set fail=1) else (
   if errorlevel 1 set fail=1
   python tools\test_body_replay.py out\checkpoint-chat.exe
   if errorlevel 1 set fail=1
-  python tools\test_cognition.py out\checkpoint-chat.exe -k curiosity -k future -k action_cost
+  python tools\test_cognition.py out\checkpoint-chat.exe -k curiosity -k future -k action_cost -k bench_rejects -k pair_replay
   if errorlevel 1 set fail=1
   python tools\test_neuron_evolution.py out\checkpoint-chat.exe
   if errorlevel 1 set fail=1

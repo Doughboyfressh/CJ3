@@ -4,6 +4,7 @@ The transfer search reopens dormant words from an isolated Mind profile.
 Only the negative controls supply activation flags.
 """
 import hashlib
+from importlib.util import find_spec
 import itertools
 import json
 from pathlib import Path
@@ -19,9 +20,67 @@ from test_object_chat import ManagedChat
 
 ROOT = Path(__file__).resolve().parents[1]
 STUDY = ROOT / "research/eating/pi-mind-reuse"
+ROUND7 = STUDY.parent / "pi-eat-weights-novel-6"
 COMPILER = CHAT = MIND = None
 if __name__ == "__main__" and len(sys.argv) >= 4:
     COMPILER, CHAT, MIND = (Path(sys.argv.pop(1)).resolve() for _ in range(3))
+
+
+class FrozenEvidence(unittest.TestCase):
+    def test_model_agreement_is_separate_from_accuracy_and_parseability(self):
+        score = runpy.run_path(str(ROUND7 / "r7_scores.py"))["fresh_scores"]
+        study = json.loads((ROUND7 / "r7_warm2.json").read_bytes())
+        recorded = study["by10_fresh_model"]
+        last = range(30, 640, 10)
+        self.assertEqual(study["by10_clean"]["found"]["program"], "(last + 10)")
+        self.assertEqual(score(recorded["model_outputs"], list(range(40, 650, 10)),
+                               [x + 10 for x in last]), recorded)
+        # The first two numeric answers are wrong for the task. The proposed
+        # program reproduces those errors, misses the third and cannot match None.
+        report = score([41, 52, 60, None], [40, 50, 60, 70], [41, 52, 61, 70])
+        self.assertEqual((report["model_correct"], report["program_matches_model"]), (1, 2))
+        with self.assertRaises(ValueError):
+            score([40, 50], [40, 50], [40])
+
+    def test_reuse_checks_source_bytes_and_all_eight_proposals(self):
+        research = runpy.run_path(str(STUDY / "run.py"))
+        verify = research["verified_words"]
+        record = json.loads((STUDY / "frozen-words.json").read_bytes())
+        frozen = research["COMMITMENT"].read_bytes()
+        self.assertEqual(verify(record, frozen), record["words"])
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            verify(record, frozen + b" ")
+        # A refreshed checksum cannot hide a missing or disagreeing donor.
+        for damage in ("missing", "different"):
+            donors = json.loads(frozen)
+            if damage == "missing":
+                del donors["9"]
+            else:
+                donors["9"]["words"][1][0] += 1
+            changed = json.dumps(donors).encode()
+            source = dict(record, source_sha256=hashlib.sha256(changed).hexdigest())
+            with self.assertRaisesRegex(ValueError, "seeds|disagree"):
+                verify(source, changed)
+
+    @unittest.skipUnless(find_spec("numpy") and find_spec("scipy"), "requires the donor study dependencies")
+    def test_audit_rejects_stale_words_and_predictions_before_scoring(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stage = Path(folder) / "audit"
+            shutil.copytree(STUDY.parent / "pi-cold-interventions", stage)
+            source = stage / "frozen-interventions.json"
+            frozen = source.read_bytes()
+            results = stage / "intervention-results.json"
+            results.unlink()
+            for field in ("words", "natural_h", "forced_y"):
+                with self.subTest(field=field):
+                    donors = json.loads(frozen)
+                    donors["2"][field][0][0] += 1
+                    source.write_text(json.dumps(donors))
+                    run = subprocess.run([sys.executable, "-O", "interventions.py", "audit"],
+                                         cwd=stage, capture_output=True, text=True, timeout=60)
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertIn("disagrees with weights-only proposal", run.stderr)
+                    self.assertFalse(results.exists())
 
 
 @unittest.skipUnless(COMPILER and CHAT and MIND, "supply compiler, chat and Mind")
@@ -91,7 +150,7 @@ class ModelWord(ManagedChat):
         self.assertNotIn("add one to each", control["episodes"])
         self.assertNotIn("square each", control["episodes"])
 
-    def test_verified_composition_survives_restart_and_respects_rollback(self):
+    def build_driver(self):
         # Same relative imports as examples/native, with no production job.
         folder = tempfile.TemporaryDirectory(dir=ROOT / "out")
         self.addCleanup(folder.cleanup)
@@ -100,14 +159,28 @@ class ModelWord(ManagedChat):
         shutil.copyfile(STUDY / "mind-reuse.pi", stage / "reuse.pi")
         driver = stage / ("reuse" + MIND.suffix)
         subprocess.check_output([COMPILER, stage / "reuse.pi", driver], cwd=ROOT, timeout=90)
+        return stage, driver
+
+    def test_round7_replays_the_saved_next_number_study_without_the_model(self):
+        stage, driver = self.build_driver()
+        output = stage / "round7"
+        subprocess.check_output([sys.executable, "-S", "-O", ROUND7 / "r7_minduse.py",
+                                 "--binary", driver, output], cwd=self.root, timeout=120)
+        rows = json.loads((output / "results.json").read_bytes())
+        measured = json.loads((ROUND7 / "r7_minduse_out/results.json").read_bytes())
+        self.assertEqual(len(rows), 25)
+        self.assertEqual([(row["task"], row["arm"], row["audit_correct"]) for row in rows],
+                         [(row["task"], row["arm"], row["audit_correct"]) for row in measured])
+        domain = json.loads((output / "domain.json").read_bytes())
+        self.assertEqual(domain, [list(range(i, i + 4)) for i in range(62)])
+        for row in rows:
+            self.assertEqual(row["audit_size"], 34)
+
+    def test_verified_composition_survives_restart_and_respects_rollback(self):
+        stage, driver = self.build_driver()
         research = runpy.run_path(str(STUDY / "run.py"))
         record = json.loads((STUDY / "frozen-words.json").read_text())
-        frozen = STUDY.parent / "pi-cold-interventions/frozen-interventions.json"
-        self.assertEqual(hashlib.sha256(frozen.read_bytes()).hexdigest(), record["source_sha256"])
-        commitments = json.loads(frozen.read_bytes())
-        self.assertEqual({str(i) for i in range(2, 10)}, set(commitments))
-        for donor in commitments.values():
-            self.assertEqual(donor["words"], record["words"])
+        words = research["verified_words"](record, research["COMMITMENT"].read_bytes())
         call = research["invoke"]
         predict = research["predictions"]
         examples = STUDY / "measured/increment-examples.json"
@@ -124,7 +197,7 @@ class ModelWord(ManagedChat):
         # before the real test. Both branches must use the saved activation state.
         for decoy in (True, False):
             word = stage / "word.txt"
-            word.write_bytes(research["prefix_word"](record["words"], decoy=decoy).encode())
+            word.write_bytes(research["prefix_word"](words, decoy=decoy).encode())
             trial = stage / "pair.txt"
             call(driver, "prepare", STUDY / "heed-lessons.txt", word, trial)
             answers = predict(driver, trial, ["w", 1, [["v", "x"]]], 11, stage)

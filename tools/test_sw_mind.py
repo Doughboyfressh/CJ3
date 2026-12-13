@@ -168,6 +168,21 @@ class Practice(ManagedChat):
         self.assertEqual(before["comp_set"], {})
         anchor = self.store.commit(anchor=True)
 
+        # Branch the image explicitly, even with the teacher journal still
+        # present. The standalone run cannot verify a profile-only task.
+        # Its compacted disk must match the branch's logical checkpoint.
+        source = image.read_bytes()
+        branch = out / "independent.swssd"
+        run(SERVICE, "run", image, branch)
+        rows = (out / "mindsvc-final-episodes.txt").read_text().splitlines()
+        logical = {r[0]: r for r in map(json.loads, rows)}
+        self.assertNotIn(taught, logical)
+        self.assertIn("x^2", logical)
+        run(SERVICE, "load", branch)
+        rows = (out / "mindsvc-load-episodes.txt").read_text().splitlines()
+        self.assertEqual({r[0]: r for r in map(json.loads, rows)}, logical)
+        self.assertEqual(image.read_bytes(), source)
+
         # A zero-attempt day makes the withdrawal visible before relearning.
         genome.write_bytes(settings + b"attempts 0\nrot 3\ncomp 1\n")
         lesson.write_bytes(word + b"task numbers parcel count := + n n\n")
@@ -199,11 +214,14 @@ class Practice(ManagedChat):
         damaged = body + hashlib.sha256(body).digest()
         with self.store.session():
             image.write_bytes(damaged)
-            result = subprocess.run([SERVICE], cwd=self.root, capture_output=True,
-                                    text=True, timeout=120)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("checkpoint and stored genome disagree", result.stdout + result.stderr)
-            self.assertEqual(image.read_bytes(), damaged)
+            saved = branch.read_bytes()
+            for args in ([], ["load", image], ["run", image, branch]):
+                result = subprocess.run([SERVICE, *args], cwd=self.root, capture_output=True,
+                                        text=True, timeout=120)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("checkpoint and stored genome disagree", result.stdout + result.stderr)
+                self.assertEqual(image.read_bytes(), damaged)
+                self.assertEqual(branch.read_bytes(), saved)
             image.write_bytes(original)
 
         # Invalid policy input cannot start a different life or replace

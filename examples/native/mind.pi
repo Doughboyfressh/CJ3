@@ -36,11 +36,18 @@ skill mind_profile_vocab(path) -> Any {
     let parent = slice(path,0,len(path)-len(name)) ++ "."
     if rt_deploy_same_dir(parent,chat_data(".")) { return target }
   }
-  do fail("mind: managed vocabulary must be " ++ target ++ ". Omit the path or run standalone for another vocabulary.")
+  if checkpoint_managed() {
+    do fail("mind: managed vocabulary must be " ++ target ++ ". Omit the path or run standalone for another vocabulary.")
+  }
+  return null
 }
 
 skill main() -> Any {
   if arg(1) == "shard" { return shard_main() }
+  # An independent vocabulary has its own word addresses. It cannot
+  # replay or replace the profile's episodes, even in the same checkout.
+  let vocab = arg(1)
+  let profile_vocab = if profile_active() { mind_profile_vocab(vocab) } else { null }
   let g = default_genome()
   if checkpoint_managed() and (arg(4) == null or deployment_profile(arg(4))) {
     let g = mind_profile_genome()
@@ -51,14 +58,11 @@ skill main() -> Any {
   # Talk teaches it (chat_lessons.txt); the night reads it as seed vocabulary. No teacher: the book is
   # Pi's own record of what it was told, and its words are verified by exact search, not by trust.
   let lesson_path = arg(5)
-  if lesson_path == null and profile_active() { let lesson_path = chat_data("chat_lessons.txt") }
+  if lesson_path == null and profile_vocab != null { let lesson_path = chat_data("chat_lessons.txt") }
   if lesson_path != null { let g = put(g, "__lessons", load_lessons(read_file(lesson_path))) }
-  # the profile is the single memory: the library and the episodes live there when a session is active.
-  # Standalone (no profile) keeps the old behaviour: no vocabulary file, no episode file.
-  let vocab = arg(1)
-  if checkpoint_managed() { let vocab = mind_profile_vocab(vocab) }
-  else if vocab == null and profile_active() { let vocab = chat_data("pi_vocab.txt") }
-  if profile_active() {
+  if profile_vocab != null {
+    let vocab = profile_vocab
+    let g = put(g,"__profile_discoveries",1)
     let g = put(put(g, "__epi_out", chat_data("pi_episodes.txt")), "__epi_in", chat_data("pi_episodes.txt"))
   }
   if checkpoint_managed() { let g = put(g,"__checkpoint",chat_data("pi_mind.state")) }

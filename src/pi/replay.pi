@@ -72,6 +72,26 @@ skill trace_read_many(paths) -> Any {
   return pool
 }
 
+# Older experiments could import discoveries from a running profile.
+# Their traces contain programs but omit the observations needed to
+# verify them. Replaying against today's journal would change the trial.
+skill replay_chat_rows(rows) -> Any {
+  if typeof(rows) != "list" { return false }
+  for row in rows {
+    if typeof(row) == "list" and typeof(row[0]) == "text" and slice(row[0],0,5) == "chat:" { return true }
+  }
+  return false
+}
+
+skill replay_needs_chat(trace) -> Any {
+  if replay_chat_rows(trace["meta"]["epi0"]) { return true }
+  for day in keys(trace["night"]) {
+    let night = trace["night"][day]
+    if replay_chat_rows(night["sols"]) or replay_chat_rows(night["episodes"]) { return true }
+  }
+  return false
+}
+
 # ---- checkpoint comparison ---------------------------------------------------
 # Compare one field of the replayed state against the recorded checkpoint.
 # Deep equality via json_canon (sorted keys): a key computed from a trace
@@ -302,6 +322,9 @@ skill replay_policy_key(g) -> Any {
 skill replay_life(trace, cand) -> Any {
   let meta = trace["meta"]
   if meta == null { return [null, null, 0, 0, 0, [0, "meta", "no meta record"], null] }
+  if replay_needs_chat(trace) {
+    return [null,null,0,0,0,[0,"trace","profile observations are missing from this trace"],null]
+  }
   let g = genome_of(join(meta["genome"], "\n"))
   # the candidate overrides the recorded genome: a candidate is the recorded
   # genome with some keys changed (replay_candidates builds it that way). The
@@ -654,7 +677,7 @@ skill replay_pool_load() -> Any {
   if n > 8 { let lo = n - 7 }
   for s in range(lo, n + 1) {
     let tr = trace_read(chat_data("pi_trace_" ++ str(s) ++ ".trace"))
-    if tr["meta"] != null { let pool = append(pool, tr) }
+    if tr["meta"] != null and not replay_needs_chat(tr) { let pool = append(pool, tr) }
   }
   # most recent first.
   let out = []

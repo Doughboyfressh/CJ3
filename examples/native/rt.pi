@@ -8809,7 +8809,7 @@ skill rt_sw_exec_loop(regst, ramt, budgett, pct, spt, partt, outt) -> Any {
             do poke(regs + 8 * dst, peek(ram + a))
           }
         } else if op == 1 {
-          do poke(regs + 8 * dst, peek(regs + 8 * sa))
+          if dst != 0 { do poke(regs + 8 * dst, peek(regs + 8 * sa)) }
         } else if op == 0 {
           let status = 2 let running = 0
         } else if dst != 0 {
@@ -9129,7 +9129,9 @@ skill rt_sw_exec2(entryt, budgett) -> Any {
   let ram = rt_sw_ram()
   if ram == 0 { return rt_tag(3) }
   let regs = rt_alloc(256)
-  let i = 0
+  # r0 is constant, even if a saved entry contains a stale value.
+  do poke(regs, 0)
+  let i = 1
   while i < 32 { do poke(regs + 8 * i, peek(ram + entry + 8 * i)) let i = i + 1 }
   let pc = peek(ram + entry + 256)
   let sp = peek(ram + entry + 264)

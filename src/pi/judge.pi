@@ -9,7 +9,7 @@
 #   evaluate(g, set)      a whole life on the full curriculum with genome g,
 #                         then the given never-practised tasks
 #                         -> [solved, effort, practice learned, gene triggers]
-#   judge_evidence(g, set) the score with verified practice counts, plus
+#   judge_evidence(g, set) the same score with verified practice counts, plus
 #                         the individual successes for ordinary improvement
 #   score_tasks(life, g, set)  score a set against a finished life
 #                         -> [solved, effort, per-domain [solved, total, effort]]
@@ -17,7 +17,7 @@
 #                         finished life, with and without its words (mind.pi's
 #                         measure) -> [without, with, total, effort0, effort1,
 #                         detail lines]
-#   learned_count(life)   practice tasks learned (not dreams) in a life
+#   learned_count(life)   raw non-dream episode count for replay diagnostics
 #   judge_verdict(sc, bs) the selection rule: -> "gain" | "effort" | "no"
 #   judge_beats(sc, bs)   whether sc beats bs under that rule
 #
@@ -94,7 +94,8 @@ skill own_exam(per_domain) -> Any {
   return out
 }
 
-# practice tasks learned (not dreams) in a life's episodes
+# Preserve the original count for recorded diaries. Selection needs the
+# verified identities from judge_practice, not the number of stored names.
 skill learned_count(life) -> Any {
   let n = 0
   for k in keys(life["episodes"]) {
@@ -231,7 +232,7 @@ skill score_unit(st, d, i, arm) -> Any {
       let replayed = 1
       if rr[3] != null { let progser = ser(rr[3]) }
     } else {
-      let r = attempt_task_g(t, d, [], [], pl, pre, g)
+      let r = attempt_task_g(t, d, [], [], pl, pre, put(g,"__solved",null))
       if r[0] != null { let progser = ser(r[0]) }
     }
   } else {
@@ -306,7 +307,9 @@ skill score_unit(st, d, i, arm) -> Any {
 # v7: resolve value operations once per search form and defer tree construction.
 # v8: prepare learned functions and element operations for reuse during search.
 # v9: runtime allocation changes can affect the search memory limit.
-skill crep_version() -> Any { return "crep-v9" }
+# v10: independent lives exclude live discoveries. Earlier frontier
+# measurements can include practice from a different profile.
+skill crep_version() -> Any { return "crep-v10" }
 
 # the certificate key. "|" separated, never "\n": json_text does not escape,
 # so a newline inside a stored string would corrupt the certificate file.
@@ -475,19 +478,18 @@ skill crep_replay_search(d, i, g, certs, pre) -> Any {
 # as memory restoration. Restrict credit to the curriculum this genome
 # actually practised. Dreams and alternate names cannot add extra solves.
 skill judge_practice(life, g) -> Any {
-  let curriculum = all_tasks(false)
+  let curriculum = practice_curriculum(all_tasks(false),g,get(g,"__lessons",[]))[0]
+  let mask = memory_word_mask(life["lib"])
   let verified = {}
   for d in mind_domains() {
-    let tasks = curriculum[d]
-    if g["hdpi"] == 1 { let tasks = tasks ++ hdpi_tasks(d) }
-    if g["comp"] == 1 { let tasks = tasks ++ comp_tasks(d) }
-    for task in tasks {
+    for task in curriculum[d] {
       let name = task[0]
       let tree = life["episodes"][name]
       if tree == null or life["taskdom"][name] != d { continue }
       let m = mark()
-      let checks = examples_of(task[1], train_inputs(d) ++ held_inputs(d) ++ extra_inputs(d))
-      if release(m, verify(tree, checks, life["lib"], life["pre"])) {
+      let ok = memory_shape(tree,life["lib"],mask,0,0) and
+        memory_task_rows(task,d,tree,life["lib"],life["pre"]) != null
+      if release(m,ok) {
         let verified = put(verified, d ++ ":" ++ name, true)
       }
     }
@@ -529,9 +531,9 @@ skill judge_run(g, set, evidence) -> Any {
       if evidence { let tasks = put(tasks, i, true) }
     }
   }
-  if not evidence { return release(m, [solved, work, learned_count(life), life["triggers"]]) }
   let practice = judge_practice(life, g)
   let score = [solved, work, len(keys(practice)), life["triggers"]]
+  if not evidence { return release(m,score) }
   return release(m, {"score": score, "tasks": tasks, "practice": practice})
 }
 

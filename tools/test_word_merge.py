@@ -25,7 +25,8 @@ def call(i, *args):
 
 
 DRIVER = r'''
-import "../../src/pi/wordlib.pi"
+import "../../src/pi/induce.pi"
+import "../../src/pi/judge.pi"
 
 # Exercise registry serialization in a fresh, disposable guest. The second
 # word calls a two-parameter word stored in a different domain file.
@@ -63,7 +64,71 @@ skill main() -> Any {
     let held = [[[2,4],[53,55]]]
     return json_text(solve_recall(train,held,x,[false],pools(),prelude(),2,1000))
   }
+  if arg(2) == "recall" {
+    let lib = word_decode_local(x[0])
+    let train = [[[1,2],53],[[1,3],54],[[3,4,5],62]]
+    let active = [false]
+    let result = solve_recall(train,[[[2,4],56],[[9],x[2]]],lib,active,pools(),prelude(),x[1],10000)
+    return json_text([recall_flags(lib,active),result[0],result[3]])
+  }
   if arg(2) == "registry" { return json_text(registry_roundtrip(x)) }
+  if arg(2) == "practice" {
+    let rows = [["sum",x[1],"lists",2,1,3,0]]
+    let pre = prelude()
+    let restored = memory_restore(rows,x[0],all_tasks(false),pre,false)
+    let life = {"lib":x[0],"pre":pre,"episodes":{"sum":x[1]},"taskdom":{"sum":"lists"}}
+    return json_text([restored["restored"],len(keys(judge_practice(life,default_genome())))])
+  }
+  if arg(2) == "wake" {
+    let name = "chat:pack @a crates with @b extras"
+    let lib = word_decode_local("L I head p0\nL,I I last p0")
+    let g = default_genome()
+    let st = live_state(g,null,all_tasks(false))
+    let st = put(put(st,"lib",lib),"active",{"lists":[true,true]})
+    let row = [name,x,"lists",1,1,7,2]
+    let checked = memory_restore([row],lib,st["tasks"],st["pre"],true)
+    # Supply the previously verified state just before the journal is
+    # checked again, so a correction between the two reads is deterministic.
+    let i = 1
+    for field in ["episodes","taskdom","task_tried","task_won","episode_age","episode_retrieved"] {
+      let st = put(st,field,put(st[field],name,row[i]))
+      let i = i+1
+    }
+    let next = memory_profile_wake(put(st,"memory_restored",1),false)
+    return json_text([checked["restored"],next["episodes"][name],next["episode_age"][name],
+      next["active"]["lists"],next["memory_restored"]])
+  }
+  if arg(2) == "learn" {
+    let lib = x[0]
+    let tree = x[1]
+    let rewrites = []
+    for word in candidates([tree],lib) {
+      let r = rw(tree,len(lib),word,lib)
+      let next = append(lib,word)
+      let rewrites = append(rewrites,[word,r,word_library_valid(next,false),
+        expand(r,next) == expand(tree,lib),check_candidate(r,x[2],x[2],next,prelude())])
+    }
+    return json_text(rewrites)
+  }
+  if arg(2) == "scope" {
+    let valid = memory_word_mask(x[0])
+    return json_text([valid,memory_shape(x[1],x[0],valid,0,0)])
+  }
+  if arg(2) == "induce" {
+    let bundle = join(x[0],"\n")
+    let res = induce_packages(bundle,"",x[1],{"genome":genome_text(default_genome())})
+    if res == 0-1 { return null }
+    return json_text([len(res["packages"]),res["skipped"],res["obs"],induce_bundle_obs(bundle)])
+  }
+  if arg(2) == "admit" or arg(2) == "bad-domain" {
+    do sys_boot()
+    let word = word_decode_line("L L map + e 1 p0",[])
+    let m = word_manifest(["lists"],word,[true,true,3,3,22,22,3],null,22,[],[])
+    if arg(2) == "bad-domain" { let m = slice(m,0,3) ++ [["missing"]] ++ slice(m,4,9) }
+    let pkg = [word_text(word),m,pkg_sha256_hex("")]
+    let r = induce_admit([],{"lists":[]},[pkg],x,default_genome(),all_tasks(false),pools(),prelude())
+    return json_text([len(r[2]),r[4]])
+  }
   if arg(2) == "fold" {
     let tree = ["w",0,[["v","x"]]]
     let xs = [1,2,3]
@@ -88,10 +153,10 @@ class WordMerge(unittest.TestCase):
         src.write_bytes(DRIVER.encode())
         subprocess.check_output([COMPILER, src, cls.binary], cwd=ROOT, timeout=100)
 
-    def run_case(self, data, mode="merge"):
+    def run_case(self, data, mode="merge", cwd=None):
         fixture = self.root / "words.json"
         fixture.write_bytes(json.dumps(data, separators=(",", ":")).encode())
-        return json.loads(subprocess.check_output([self.binary, fixture, mode], cwd=self.root, timeout=20))
+        return json.loads(subprocess.check_output([self.binary, fixture, mode], cwd=cwd or self.root, timeout=20))
 
     def test_transitive_aliases_preserve_addresses_and_activation(self):
         local = [PLUS, SUM, PLUS, [call(2, call(1, P)), "L", "I"]]
@@ -175,6 +240,105 @@ class WordMerge(unittest.TestCase):
     def test_registry_uses_global_arity_across_domain_files(self):
         words = [PAIR, [call(0, ["op", "sum", [P]], ["op", "len", [P]]), "L", "I"]]
         self.assertEqual(self.run_case(words, "registry"), words)
+
+    def test_restoration_and_practice_credit_require_an_executable_call(self):
+        # The second argument disappears on expansion but runs on every call.
+        xs, one = ["v", "x"], ["q", 1]
+        ignore = [SUM[0], "L,I", "I"]
+        bad = [["op", "head", [P]], "I", "I"]
+        hole = [["op", "hole", []], "", ""]
+        for missing in [bad, hole]:
+            lib = [ignore, missing, [call(1, P), "I", "I"], SUM]
+            for tree in [call(0, xs, one), call(3, xs)]:
+                self.assertEqual(self.run_case([lib, tree], "practice"), [1, 1])
+            for arg in [call(2, one), ["op", "head", [one]], ["op", "//", [one, ["q", 0]]],
+                        ["op", "cm", [one, ["q", 2]]]]:
+                self.assertEqual(self.run_case([lib, call(0, xs, arg)], "practice"), [0, 0])
+
+    def test_correction_between_restore_and_wake_replaces_the_old_call(self):
+        name = "pack @a crates with @b extras"
+        xs, one = ["v", "x"], ["q", 1]
+        current = ["op", "last", [xs]]
+        rows = [[[a, a + 2], a + 2] for a in range(1, 7)]
+        entry = {"tree": ["v", 1], "mind": current, "examples": rows, "method": "affine response"}
+        with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+            profile = Path(tmp) / ".pi-profile"
+            profile.mkdir()
+            (profile / "active").write_bytes(b"1\n")
+            state = {"version": 1, "library": {name: entry}}
+            (profile / "cognition.txt").write_bytes((json.dumps(state) + "|end\n").encode())
+            evidence = "".join(f"answer|pack {a} crates with {b} extras||{b}|end\n" for (a, b), _ in rows)
+            (profile / "demonstrations.txt").write_bytes(evidence.encode())
+            valid = call(1, xs, one)
+            self.assertEqual(self.run_case(valid, "wake", tmp), [1, valid, 7, [1, 1], 1])
+            self.assertEqual(self.run_case(call(0, xs), "wake", tmp), [0, current, 0, [0, 1], 0])
+            failing = call(1, xs, ["op", "//", [one, ["q", 0]]])
+            self.assertEqual(self.run_case(failing, "wake", tmp), [0, current, 0, [1, 0], 0])
+
+    def test_callback_scope_and_expansion_budget(self):
+        # These eleven unary calls expand to 67 nodes. Each accumulator
+        # belongs to its own fold and does not duplicate the outer list.
+        nested = "L L " + "upto w0 " * 11 + "p0"
+        self.assertEqual(self.run_case(["L I fold + p0 e 0 p0", nested], "decode"), [True, True])
+        self.assertEqual(self.run_case(["L L map rec2 + p0 e 0 1 p0"], "decode"), [False, False])
+        forwarded = [["op", "fold", [P, ["q", 0], ["p", 1]]], "F2,L", "I"]
+        bad = [call(0, ["op", "+", [["p", 1], ["v", "e"]]], P), "L,I", "I"]
+        bare = call(0, P, ["v", "x"])
+        self.assertEqual(self.run_case([[forwarded, bad], bare], "scope"), [[1, 0], 0])
+
+    def test_indirect_callback_candidates_rewrite_and_verify(self):
+        e, xs, one, zero = ["v", "e"], ["v", "x"], ["q", 1], ["q", 0]
+        for kind, op, callback, out, expected in [
+            ("F", "map", ["op", "+", [e, one]], "L", [2, 3, 4]),
+            ("P", "filter", ["op", "<", [one, e]], "L", [2, 3]),
+            ("F2", "fold", ["op", "+", [P, e]], "I", 6),
+        ]:
+            with self.subTest(kind=kind):
+                # Put the function second to test signature lookup, not a
+                # special case for a primitive's first argument.
+                args = [["p", 1]] + ([zero] if op == "fold" else []) + [P]
+                word = [["op", op, args], "L," + kind, out]
+                tree = call(0, xs, callback)
+                cases = self.run_case([[word], tree, [[[1, 2, 3], expected]]], "learn")
+                self.assertEqual(cases, [
+                    [[call(0, P, callback), "L", out], call(1, xs), 1, 1, 1],
+                    [[call(0, xs, P), kind, out], call(1, callback), 1, 1, 1],
+                ])
+
+    def test_dormant_callbacks_need_a_list_and_a_verified_solution(self):
+        e, xs = ["v", "e"], ["v", "x"]
+        plus = ["op", "+", [P, e]]
+        for word, size, args in [
+            ("L,F I + 50 sum map p1 p0", 3, [xs, e]),
+            ("F,L I + 50 sum map p0 p1", 3, [e, xs]),
+            ("F I + 50 sum map p0 x", 2, [e]),
+            ("L,F2 I fold p1 50 p0", 5, [xs, plus]),
+            ("F2,L I fold p0 50 p1", 5, [plus, xs]),
+        ]:
+            with self.subTest(word=word):
+                self.assertEqual(self.run_case([word, size, 59], "recall"),
+                                 [[1], call(0, *args), [0]])
+                self.assertEqual(self.run_case([word, size, 58], "recall"), [[1], None, []])
+        self.assertEqual(self.run_case(["L I rec2 + p0 e 0 1", 3, 59], "recall"),
+                         [[0], None, []])
+
+    def test_induction_observations_match_service_and_in_process(self):
+        rows = ["heed1 brim sum 2,3 7", "heed1 brim product 2,3 12"]
+        alias = ["heed1 zip sum 1,3 6", "heed1 zip product 1,3 8"]
+        expected = {"L L map + e 1 p0": [["sum", [2, 3], 7], ["product", [2, 3], 12]]}
+        mixed = ["heed2 reverse order 1,2 2,1"] + alias + rows
+        self.assertEqual(self.run_case([mixed, ""], "induce"), [1, 2, expected, expected])
+        damaged = rows + ["heed1 brim product 2,3 ?"]
+        self.assertEqual(self.run_case([damaged, ""], "induce"), [0, 3, {}, {}])
+        self.assertIsNone(self.run_case([rows, "L L map"], "induce"))
+
+    def test_matching_snapshot_still_requires_current_evidence(self):
+        text = "L L map + e 1 p0"
+        rows = [["sum", [2, 3], 7], ["product", [2, 3], 12]]
+        self.assertEqual(self.run_case({text: rows}, "admit"), [1, []])
+        self.assertEqual(self.run_case({text: rows}, "bad-domain"), [0, ["bad package manifest"]])
+        for evidence in [{}, {text: rows + [["sum", [4, 5], 99]]}, {text: [["sum"]]}]:
+            self.assertEqual(self.run_case(evidence, "admit"), [0, ["gate refused on admission"]])
 
 
 if __name__ == "__main__":

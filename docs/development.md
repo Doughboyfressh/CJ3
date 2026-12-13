@@ -4,12 +4,27 @@ Run the commands in this guide from the repository root. To start a conversation
 
 ## Quick start
 
-Use `python3 tools/check_integration.py` for a native dependency check.
-Add `--json` to list entry points and import paths for each module.
-The `shared_paths` section shows named call chains in chat, ask, self,
-Mind and the Softwell worker. It checks the managed service separately
-from its host comparison mode. Branch outcomes and calls through
-function values still require runtime tests.
+Run `python3 tools/check_integration.py` from the repository root. The
+audit starts at each native, guest, compiler and standalone Softwell
+entry point. It also follows the two Pi research drivers, using the same
+Mind import shim as the word reuse experiment.
+
+Add `--json` to inspect individual paths. The `call_edges` table lists
+possible calls per executable. The `indirect_calls` table groups the
+targets by caller and variable. For example, `instrument_call.read` can
+reach a table reader or the simulated bench in chat. A name like
+`cog_library@1` identifies the first closure created in that skill.
+`shared_paths` gives one path for each required check.
+
+The audit follows named values, parameters, captures, returned callbacks
+and up to six nested field selections. It joins repeated assignments and
+branches, and allows all fields for a computed index. An empty target
+list needs an explicit explanation. Examples include a rate comparison
+that only chat can perform and a register loader supplied with assembled
+words. A possible path does not establish which branch ran. Run
+`python3 tools/test_pi_calls.py` to check the analysis against a compiled
+callback and cases where a stored function must remain unused.
+
 See [shared tasks](shared-tasks.md) for a full cross-domain example and
 [build targets](shared-tasks.md#host-programs-and-softwell-guests) for how
 Pi distinguishes native jobs from Softwell guest programs.

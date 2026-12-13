@@ -369,12 +369,32 @@ The [memory tests](../tools/test_mind_memory.py) exercise this distinction.
 
 Run `python3 tools/check_integration.py` to trace native imports and check
 the shared Softwell entry points. Add `--json` for each module's executable
-targets and the named calls connecting deployed readers to shared checks.
-These paths establish which functions are reachable in the source.
+targets and possible calls, including [callbacks](development.md#quick-start)
+that pass through a task, a measured instrument or a guest assembler.
 The [task tests](../tools/test_shared_tasks.py) compare native movements,
 observations and saved state with the corresponding individual commands.
 The full platform suites also check the compiler, language, probes, body
 and checkpoint recovery.
+
+## Profile practice and independent trials
+
+`Run program ask | QUESTION` uses the current conversation and its checkpoint.
+A second request to run host Mind waits for the first job in that chat to
+finish. The host and managed Softwell profile can consult the demonstration
+journal. Replaying a saved instrument reading checks the prompt, setting,
+source and returned value. Only a recorded setting can supply evidence.
+
+Independent population, improvement, generations, frontier and replay
+trials share Mind's evaluator. They use their supplied examples and
+lessons. An open chat cannot add practice wins to a control run. In a
+standalone launch with a different vocabulary, Mind leaves the profile's
+episode file alone. An explicit lesson file is still a valid input.
+
+Practice scores require a current task, a valid program and agreement on
+training, held and extra inputs. A replay diary can still show the original
+episode count. A trace containing chat programs without their evidence
+cannot be used for independent evaluation. Old frontier scores and search
+certificates must be measured again under these rules.
 
 ## Host programs and Softwell guests
 

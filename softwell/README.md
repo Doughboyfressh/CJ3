@@ -21,6 +21,12 @@ During a launch the CPU waits while the [chip](src/chip.ts) counts bus
 transfers and stalls. The result reports total cycles, GPU cycles and bytes
 moved. These counts describe the simulation.
 
+The high-level `tc_gemm`, `tc_reduce` and `tc_attn` helpers charge their
+estimated phase costs to the same clock. They do not issue bus transfers.
+The total is always the sum of SSD page-in cycles, CPU statements and GPU
+cycles. Run `node --test softwell/timing.test.mjs` from the repository root
+with Node 24 to check that accounting.
+
 A `gpu for` launch assigns each thread a dot product (`pi_dot`) or a tile of
 up to 4 × 4 outputs (`pi_mma`). Up to 256 tiles share one wave. The launch
 writes each distinct operand once. Tensor memory reuses a shared operand

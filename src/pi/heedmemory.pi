@@ -428,16 +428,20 @@ skill hm_book(text) -> Any {
   return book
 }
 
-# A Heed lesson file, as Mind lessons. Transformations share the journal
-# but only a resolved scalar or list word can become a building block.
-skill hm_lessons(text) -> Any {
-  let book = hm_book(text)
-  if book == null { return [] }
+# Transformations share the journal but only a resolved scalar or list
+# word can become a building block. Callers choose the traversal order.
+skill hm_resolved(book,names) -> Any {
   let out = []
-  for word in keys(book) {
+  for word in names {
     if not hm_word(word) { continue }
     let laws = hm_laws(book[word])
     if len(laws) == 1 { let out = append(out, ["word", word, hm_as_word(laws[0])]) }
   }
   return out
+}
+
+skill hm_lessons(text) -> Any {
+  let book = hm_book(text)
+  if book == null { return [] }
+  return hm_resolved(book,keys(book))
 }

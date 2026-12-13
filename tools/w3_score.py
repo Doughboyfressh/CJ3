@@ -23,10 +23,31 @@ Usage:
 import argparse
 import json
 import os
+from pathlib import Path
 import re
 import sys
 
 LOCKED_DIR = os.path.expanduser("~/workspace/pi-step1-locked")
+
+
+def cached_settings(root, name, locked):
+    # Resolve chat_data relative to the supplied run, including offline copies.
+    profile = root / ".pi-profile"
+    store = profile if (profile / "active").is_file() else root / "out"
+    cache = store / f"measurement_{name}.measure.txt"
+    if not cache.is_file():
+        return []
+    first, _, table = cache.read_text().partition("\n")
+    # A measurement cache belongs to one instrument table. Compare with
+    # the locked trial itself, even if its original checkout no longer exists.
+    lines = table.splitlines()
+    if not lines or lines[0] != f'{locked["in_unit"]} | {locked["out_unit"]}':
+        return []
+    available = locked["available"]
+    rows = {f"{key} {value}" for key, value in available.items()}
+    if len(lines) - 1 != len(rows) or set(lines[1:]) != rows:
+        return []
+    return list(dict.fromkeys(key for key in first.split() if key in available))
 
 
 def main():
@@ -45,25 +66,17 @@ def main():
     expected = [locked["reserved"][str(x)] for x in reserved]
     out_unit = locked["out_unit"]
 
+    # A missing unit is allowed in older transcripts. A different unit is
+    # an invalid answer in that slot, even when the number happens to match.
+    estimate = re.compile(r"Estimated (\d+)(?: %s)? from the assumptions\." % re.escape(out_unit))
     estimates = []
-    for m in re.finditer(r"Estimated (\d+) %s from the assumptions\." % re.escape(out_unit),
-                         transcript):
-        estimates.append(int(m.group(1)))
-    # Fallback: an estimate may be phrased without the unit repeat.
-    if len(estimates) < len(reserved):
-        for m in re.finditer(r"Estimated (\d+) ", transcript):
-            v = int(m.group(1))
-            if v not in estimates:
-                estimates.append(v)
+    for line in transcript.splitlines():
+        if line.startswith("Estimated "):
+            match = estimate.fullmatch(line)
+            estimates.append(int(match.group(1)) if match else None)
 
     measured = re.findall(r"^Measured (\S+) ", transcript, re.M)
-    cache = os.path.join(args.profile, "out",
-                         "measurement_%s.measure.txt" % args.name)
-    selected = []
-    if os.path.exists(cache):
-        with open(cache) as f:
-            first = f.readline().strip()
-        selected = first.split() if first else []
+    selected = cached_settings(Path(args.profile), args.name, locked)
     model_lines = re.findall(r"^Model from .*?: (.*)\.$", transcript, re.M)
     no_model = ("These readings do not establish a model" in transcript
                 or "do not establish a model" in transcript)
@@ -81,7 +94,7 @@ def main():
     print("probes in transcript (Measured lines): %d %s" % (len(measured), measured))
     print("settings saved in Pi's cache: %d %s" % (len(selected), selected))
     print("probe budget per investigation: 12 (measure_investigate, existing code)")
-    if correct == len(expected):
+    if len(estimates) == len(expected) and correct == len(expected):
         print("VERDICT: PASS")
         return 0
     print("VERDICT: FAIL")

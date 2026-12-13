@@ -166,6 +166,8 @@ class GuestExecution(unittest.TestCase):
             (run([write], budget=2), None),  # fell past the code partition
             (run([word(8, imm=BASE)]), None),  # infinite branch, preempted
             (run([word(1, 32), halt]), None),  # illegal register
+            (run([word(1, 0, 1), word(12)], [77], budget=2), [0, 1]),
+            (window([word(1, 0, 1), word(5, 2, 1, 0), word(12, a=2)], [77]), [77, 2]),
             (["fault"], [None, 3, 1]),  # memory fault after one retirement
             (run([halt], budget=1), [0, 0]),
             (run([write] * 63 + [halt]), [-17, 63]),

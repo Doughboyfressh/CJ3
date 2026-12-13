@@ -30,6 +30,10 @@ chose. A tie that changes the action must stop before movement. The
 | The host and virtual machine both refresh taught tasks and settings at a completed boundary. Readers recheck a corrected task before the next run. | [Practice](tools/test_sw_mind.py) and [cross-process history](tools/test_profile_unity.py) |
 | A walk study checks named inputs across all 66 pairs of stations. Estimates, comparison and movement agree on the physical direction and station limits. | [Walk study](tools/test_walk_study.py) and [walking questions](tools/test_walk_energy.py) |
 | A pending question cannot claim an unrelated reply after another reader resolved it. Recovery preserves standalone lessons added before the first managed turn. | [Profile recovery](tools/test_profile_checkpoint.py) |
+| A nested question keeps the active conversation. Consecutive host jobs retain both requests. | [Launcher and rollback](tools/test_profile_checkpoint.py) |
+| A forged instrument reading loses its influence on a prediction or movement. Restoring the evidence recovers both workers. | [Instrument checks](tools/test_cognition.py) and [worker replay](tools/test_mind_memory.py) |
+| Independent scoring excludes ambient discoveries. Changes to an open profile leave the control score unchanged. | [Evaluation](tools/test_improve.py) and [experiment boundaries](docs/shared-tasks.md#profile-practice-and-independent-trials) |
+| Higher-order list words retain their callback types during rewriting, recall and Softwell execution. | [Word tests](tools/test_word_merge.py) and [guest comparisons](tools/test_sw_cognition.py) |
 
 Both platform suites run these checks. They cover specific behavior,
 not every possible use of a program. The [integration audit](tools/check_integration.py)

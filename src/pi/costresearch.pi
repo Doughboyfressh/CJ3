@@ -75,7 +75,7 @@ skill meter_decode(tool,text) -> Any {
 skill meter_bound(tool,observed) -> Any {
   if typeof(observed) != "map" { return false }
   for key in keys(observed) {
-    if observed[key] == null or tool["data"][key] != observed[key] { return false }
+    if not instrument_matches(tool,key,observed[key]) { return false }
   }
   return true
 }

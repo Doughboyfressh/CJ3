@@ -34,7 +34,8 @@ skill qty_patterns(state,verb) -> Any {
   if data != null {
     for line in split(data,"\n") {
       let row = split(line,"|")
-      if len(row) != 5 or row[4] != "end" { continue }
+      # Live instruments have already advertised their own patterns.
+      if len(row) != 5 or row[4] != "end" or not contains(["answer","formula"],row[0]) { continue }
       let frame = demo_frame(row[1])
       if frame != null and len(frame[1]) == 2 { let names = append(names,frame[0]) }
     }

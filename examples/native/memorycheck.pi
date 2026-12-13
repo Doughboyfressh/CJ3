@@ -4,6 +4,7 @@ import "../../src/pi/minddriver.pi"
 skill main() -> Any {
   if arg(1) == "write" { return json_text({"saved":memory_save(arg(2),"complete checkpoint\n")}) }
   let g = put(put(put(default_genome(),"attempts",1),"dreams",0),"cap",100)
+  let g = put(g,"__profile_discoveries",1)
   let g = put(g,"__trace_out","out/restore-trace.txt")
   let tasks = all_tasks(false)
   let tasks = put(tasks,"numbers",[find_task(tasks["numbers"],"x^2")])

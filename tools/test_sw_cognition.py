@@ -29,6 +29,10 @@ skill main() -> Any {
     let result = null
     if row[0] == "word" {
       let result = swc_word(term,lib,row[1],row[2])
+    } else if row[0] == "callback" {
+      let words = word_decode(row[3])
+      if words == null { do fail("invalid callback test library") }
+      let result = swc_word(["w",len(words)-1,[["v","x"]]],words,row[1],row[2])
     } else if row[0] == "readings" {
       let result = swc_readings(row[1],row[2],row[3],row[4],row[5])
     } else {
@@ -104,6 +108,26 @@ class CognitiveGuest(unittest.TestCase):
             self.assertTrue(0 < retired < 64)
         self.assertEqual(self.evaluate([["word", [10, 2, 5], 64], ["word", [4, 2, 5], 1]]),
                          [None, None])
+
+    def test_forwarded_callbacks_keep_their_local_element_and_accumulator(self):
+        # A wrapper swaps the two parameters. A literal fold's p0 belongs
+        # to the accumulator even though the outer word takes a list at p0.
+        mapped = "F,L L map p0 p1\nL,F L w0 p1 p0\nL I sum w1 p0 + e 1"
+        folded = "F2,L I fold p0 7 p1\nL,F2 I w0 p1 p0\nL I w1 p0 - p0 e"
+        filtered = "P,L L filter p0 p1\nL I sum w0 < e 5 p0"
+        rows, expected = [], []
+        for xs in ([1, 2, 3], [6, 4, 9], [0, 0, 0]):
+            for wrapped, direct, steps, answer in (
+                (mapped, "L I sum map + e 1 p0", 5, sum(xs) + 3),
+                (folded, "L I fold - p0 e 7 p0", 3, 7 - sum(xs)),
+            ):
+                for words in (direct, wrapped):
+                    rows.extend([["callback", xs, steps + 1, words], ["callback", xs, steps, words]])
+                    expected.extend([[answer, steps], None])
+        # A data-dependent list length remains outside the guest subset.
+        rows.append(["callback", [6, 4, 9], 1, filtered])
+        expected.append([4, None])
+        self.assertEqual(self.evaluate(rows), expected)
 
 
 @unittest.skipUnless(CHAT, "supply compiler and chat")

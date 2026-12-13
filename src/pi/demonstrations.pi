@@ -38,15 +38,6 @@ skill demo_outputs(candidates,args) -> Any {
   return outputs
 }
 
-skill demo_fill(pattern,args) -> Any {
-  let words = []
-  for word in split(pattern) {
-    let i = {"@a":0,"@b":1,"@c":2}[word]
-    let words = append(words,if i == null { word } else { str(args[i]) })
-  }
-  return join(words," ")
-}
-
 skill chat_demonstration(st,text) -> Any {
   let probe = st["demo_probe"]
   if probe != null and hm_number(text) != null {

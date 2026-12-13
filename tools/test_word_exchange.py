@@ -195,6 +195,25 @@ class WordExchange(ManagedChat):
             self.assertEqual(row[:2], [task, ["w", 1, [["v", "x"]]]])
         self.assertIn(pattern, self.inspect(recent)[0])
 
+    def test_older_duplicate_call_keeps_local_history_at_wake(self):
+        inc = "I I + p0 1"
+        words = [inc, inc, "L I w0 head p0", "L I w1 head p0"]
+        self.vocab.write_bytes("\n".join(words).encode())
+        task = "chat:batch @a with @b plus @c"
+        self.chat("Body episode 4 0 1",
+                  *(f"Example: batch {i} with 2 plus 5 => {i+1}" for i in range(1, 9)))
+        # The journal selects w2 today. The original w3 has the same
+        # meaning through its own dependency, so its age and uses survive.
+        row = [task, ["w", 3, [["v", "x"]]], "lists", 5, 4, 7, 2]
+        (self.profile / "pi_episodes.txt").write_bytes(json.dumps(row).encode())
+        state = self.host(words)
+        self.assertEqual(self.wake["epi0"], [row])
+        self.assertEqual(state["episodes"][task], row[1])
+        self.assertEqual(state["active"]["lists"], [0, 1, 0, 1])
+        self.assertEqual(state["episode_age"][task], 8)
+        self.host(words)
+        self.assertEqual(self.wake["epi0"], [[*row[:5], 8, 2]])
+
     def test_divergent_local_indices_nested_calls_and_profile_rollback(self):
         self.chat("Body episode 1 0 1", "Checkpoint Pi")
         self.vocab.write_bytes("\n".join(VM_WORDS).encode())

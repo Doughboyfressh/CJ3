@@ -1,13 +1,5 @@
 import "gridinstrument.pi"
-
-# A local instrument advertises its input and output, its source, and
-# the native reader used for both chat requests and autonomous probes.
-skill instrument_call(tool,input) -> Any {
-  let read = tool["read"]
-  return read(tool["data"],input)
-}
-
-skill instrument_measure(values,setting) -> Any { return values[setting] }
+import "instrumentreader.pi"
 
 skill instrument_bench(data,trace) -> Any {
   let states = data[1]

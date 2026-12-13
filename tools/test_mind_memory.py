@@ -262,6 +262,15 @@ class MindMemory(unittest.TestCase):
             self.assertEqual(vm[name],before[name])
             self.assertNotIn("sum",vm)
             anchor=store.commit(anchor=True)
+            # Explicit image experiments have no host demonstrations,
+            # even when launched alongside this fully verified profile.
+            source = profile / "pi_softwell.swssd"
+            original = source.read_bytes()
+            branch = self.root / "out/standalone.swssd"
+            subprocess.check_output([service, "run", source, branch], cwd=self.root, timeout=120)
+            rows = (self.root / "out/mindsvc-final-episodes.txt").read_text().splitlines()
+            self.assertNotIn(name, {json.loads(row)[0] for row in rows})
+            self.assertEqual(source.read_bytes(), original)
             self.append_record(profile/"demonstrations.txt","answer|pack 2 crates with 3 extras||999")
             diary,vm=image()
             self.assertIn("withdrew 1 checkpoint memories",diary)
@@ -274,7 +283,7 @@ class MindMemory(unittest.TestCase):
             self.assertEqual(vm[name],before[name])
             self.assertEqual(diary.count("1 verified chat memory before practice"),1)
 
-    def test_later_rival_withdraws_the_program_and_its_child_from_both_workers(self):
+    def managed_workers(self):
         from test_profile_checkpoint import native_value
         profile = self.root / ".pi-profile"
         profile.mkdir()
@@ -309,6 +318,50 @@ class MindMemory(unittest.TestCase):
                 if rejected:
                     self.assertIn(f"withdrew {rejected} checkpoint memories", diary)
 
+        return store, teach, workers
+
+    def test_pair_replay_withdraws_a_damaged_reading_and_its_child_on_both_workers(self):
+        store, teach, workers = self.managed_workers()
+        table = self.root / "examples/native/measurements/weigh.pair"
+        table.parent.mkdir(parents=True)
+        pattern = seq.WEIGH.format(a="@a", b="@b")
+        source = (pattern + "\n" + "".join(
+            f"{a} {b} {seq.weight(a,b)}\n" for a,b in seq.SOURCES)).encode()
+        table.write_bytes(source)
+        replies = teach(*(f"Read instrument pair/weigh | {a} {b}" for a,b in seq.SOURCES),
+                        seq.WEIGH.format(a=5, b=4),
+                        *seq.examples(seq.RATE, seq.SOURCES, seq.rate), seq.RATE.format(a=8, b=7),
+                        *seq.examples(seq.INVOICE, seq.FEW, seq.invoice), seq.INVOICE.format(a=5, b=4))
+        self.assertIn(str(seq.invoice(5,4)), replies)
+        weigh, rate, invoice = ("chat:" + p.format(a="@a", b="@b")
+                                for p in (seq.WEIGH, seq.RATE, seq.INVOICE))
+        all_rules = {weigh, rate, invoice}
+        workers(all_rules)
+        journal = self.root / ".pi-profile/demonstrations.txt"
+        original = journal.read_bytes()
+        reading, = (row for row in original.splitlines()
+                    if row.startswith(b"instrument|weigh 3 beams with 5 struts|"))
+        damaged = reading.replace(b"|69|end", b"|99|end")
+        self.assertNotEqual(damaged, reading)
+        with store.session():
+            anchor = store.commit(anchor=True)
+            # A bogus duplicate with a current digest cannot contradict
+            # the real reading. Only the observed value differs.
+            journal.write_bytes(original + b"\n" + damaged + b"\n")
+        workers(all_rules)
+        # Without the genuine observation the source and its dependent
+        # must both be withdrawn, leaving the independent rate intact.
+        journal.write_bytes(original.replace(reading, damaged))
+        workers({rate}, rejected=2)
+        self.assertEqual(table.read_bytes(), source)
+        self.assertEqual(journal.read_bytes(), original.replace(reading, damaged))
+        with store.session():
+            store.restore(anchor)
+        self.assertEqual(journal.read_bytes(), original)
+        workers(all_rules)
+
+    def test_later_rival_withdraws_the_program_and_its_child_from_both_workers(self):
+        _, teach, workers = self.managed_workers()
         charge = "charge {a} beams with {b} struts"
         square = "square {a} beams with {b} struts"
         score = "score {a} beams with {b} struts"
@@ -472,6 +525,31 @@ class MindMemory(unittest.TestCase):
         self.assertFalse(self.run_check("write",directory)["saved"])
         self.assertEqual((directory/"kept").read_text(),"original")
         self.assertFalse(list(self.root.glob("existing.next-*")))
+
+    def test_standalone_vocabulary_keeps_profile_episodes_and_lessons_separate(self):
+        profile = self.root / ".pi-profile"
+        profile.mkdir()
+        (profile / "active").write_bytes(b"1\n")
+        (profile / "pi_vocab.txt").write_bytes(b"I I * p0 p0\n")
+        episode = ["x^2", ["w", 0, [V]], "numbers", 7, 3, 4, 2]
+        (profile / "pi_episodes.txt").write_text(json.dumps(episode) + "\n")
+        lesson = profile / "chat_lessons.txt"
+        lesson.write_bytes(b"heed1 brim sum 2,3 7\nheed1 brim product 2,3 12\n")
+        before = {p.name: p.read_bytes() for p in profile.iterdir()}
+        vocab = self.root / "out/pi_vocab.txt"
+        vocab.write_bytes(b"")
+        genome = self.root / "out/trial.genome"
+        genome.write_bytes(b"days 1\nattempts 0\ncap 40\nshards 1\ndreams 0\nnightwords 0\n")
+        args = [MIND, vocab, "half", "nodream", genome]
+        result = subprocess.check_output(args, cwd=self.root, text=True, timeout=90)
+        self.assertNotIn("Pi wakes remembering", result)
+        self.assertNotIn("lesson: word", result)
+        self.assertEqual(vocab.read_text().strip(), "")
+        self.assertEqual({p.name: p.read_bytes() for p in profile.iterdir()}, before)
+        # An explicitly supplied teacher is independent of the vocabulary.
+        subprocess.check_output([*args, lesson], cwd=self.root, timeout=90)
+        self.assertEqual(vocab.read_text().splitlines(), ["L L map + e 1 p0"])
+        self.assertEqual({p.name: p.read_bytes() for p in profile.iterdir()}, before)
 
     def test_native_sleep_entry_reloads_the_active_profile(self):
         profile=self.root/".pi-profile";profile.mkdir();(profile/"active").write_text("1\n")

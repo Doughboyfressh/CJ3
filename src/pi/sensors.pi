@@ -22,13 +22,34 @@ skill sensor_reference(bench,trace) -> Any {
   return split(bench_reading(bench,trace),"/")[1]
 }
 
+# A successful calibration checked every trace in this bounded batch.
+# Replaying the same batch must still distinguish the saved channel from
+# every alternative and include both outcomes. Never substitute a new one.
+skill sensor_verified(bench,trials,channel,checked) -> Any {
+  let alternatives = range(0,bench[5])
+  let outcomes = {}
+  for trial in trials {
+    let bit = checked[trial[0]]
+    if bit == null { let bit = sensor_reference(bench,trial[0]) }
+    if slice(trial[1],channel,channel+1) != bit { return false }
+    let outcomes = put(outcomes,bit,true)
+    let remaining = []
+    for i in alternatives {
+      if slice(trial[1],i,i+1) == bit { let remaining = append(remaining,i) }
+    }
+    let alternatives = remaining
+  }
+  return alternatives == [channel] and len(keys(outcomes)) == 2
+}
+
 skill sensor_saved(bench) -> Any {
   let saved = read_file(bench[7])
   if saved != null {
     let rows = split(saved,"\n")
     let ch = hm_number(rows[0])
     if ch != null and ch >= 0 and ch < bench[5] and slice(saved,len(rows[0])+1,len(saved)) == bench[6] {
-      return ch
+      let m = mark()
+      return release(m,if sensor_verified(bench,sensor_trials(bench),ch,{}) { ch } else { null })
     }
   }
   return null
@@ -58,7 +79,7 @@ skill sensor_calibrate(bench) -> Any {
     if best == null { break }
     let trace = best[0]
     let bit = sensor_reference(bench,trace)
-    let checked = put(checked,trace,true)
+    let checked = put(checked,trace,bit)
     let outcomes = put(outcomes,bit,true)
     let remaining = []
     for ch in candidates { if slice(best[1],ch,ch+1) == bit { let remaining = append(remaining,ch) } }
@@ -72,10 +93,8 @@ skill sensor_calibrate(bench) -> Any {
   let channel = candidates[0]
   # Check the selected channel on remaining traces, including traces with
   # identical sensor readings that could hide different reference outcomes.
-  for trial in trials {
-    if checked[trial[0]] == null and slice(trial[1],channel,channel+1) != sensor_reference(bench,trial[0]) {
-      return [null,append(report,"A validation trace contradicted the selected channel.")]
-    }
+  if not sensor_verified(bench,trials,channel,checked) {
+    return [null,append(report,"A validation trace contradicted the selected channel.")]
   }
   let summary = "Matched channel " ++ str(channel+1) ++ " to " ++ bench[4] ++ " across " ++ str(len(trials)) ++ " simulated traces."
   if write_file(bench[7],str(channel) ++ "\n" ++ bench[6]) == null {

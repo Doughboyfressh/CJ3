@@ -301,7 +301,7 @@ skill m4_dream_mode(tpath, gpath) -> Any {
   let log = log ++ "dream: candidates " ++ str(len(ordered)) ++ " budget " ++ str(m4_budget()) ++ " work_est " ++ str(work_est) ++ "\n"
   do print("dream: baseline walk ok")
   let baseline = replay_evaluate(rb[1], deployed, {})
-  let base_sc = baseline["score"]
+  let base_sc = replay_selection_score(baseline)
   do print("dream: baseline score ok " ++ str(base_sc))
   let base_lib_lines = trace_text_lines(save_lib(rb[1]["lib"]))
   let valmemo = baseline["memo"]
@@ -371,7 +371,7 @@ skill m4_dream_mode(tpath, gpath) -> Any {
     }
     let candidate = replay_evaluate(w[1], c[0], valmemo)
     let valmemo = candidate["memo"]
-    let sc = candidate["score"]
+    let sc = replay_selection_score(candidate)
     let valcost = candidate["valcost"]
     let memo = "hit"
     if not candidate["hit"] {

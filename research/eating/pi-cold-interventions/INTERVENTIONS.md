@@ -9,6 +9,8 @@ From this directory with Python 3.12, NumPy and SciPy, run the following in sepa
     OPENBLAS_NUM_THREADS=1 python interventions.py freeze
     OPENBLAS_NUM_THREADS=1 python interventions.py audit
 
+The audit requires seeds 2 through 9. Before scoring each donor, it reconstructs the commitment from the parameter arrays alone. A change to the fingerprint, words, label order or predicted tables stops the audit. The separate donor evaluation still measures the original frozen predictions.
+
 On Windows set OPENBLAS_NUM_THREADS to 1 before invoking Python. The bundled run used NumPy 2.3.5 and SciPy 1.17.0. The frozen file SHA-256 is de121ef2514ff4c1994b39d465e245764b9447845c55814445a0d2e14ff60f12. Each seed entry also fingerprints its checkpoint bytes.
 
 The recovered word is y=(6h²+9h+2c+7) mod 11, expressed in the recovered coordinate. To run it directly in a Linux CJ3 checkout, copy force-hidden.pi to examples/native, run ./build.sh examples/native/force-hidden.pi out/force-hidden, and run ./out/force-hidden 2 0. It returns 5. The native executable at CJ3 revision 282f5e8fd9251b6f10795746dc0360cb02c5e8b3 matched all 121 frozen outputs.

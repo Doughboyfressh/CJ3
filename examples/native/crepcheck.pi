@@ -2,6 +2,7 @@
 # programs without a golden file. Run from the repo root, after building:
 #   out/t_g2 examples/native/crepcheck.pi out/t_crepcheck
 #   out/t_crepcheck unit     (isolated file out/crep-check.txt, never the real one)
+#   out/t_crepcheck quick    (same round trip at a smaller search cap)
 #   out/t_crepcheck full     (sequential path + real cert file, no life needed)
 #   out/t_crepcheck search   (the §3.5 search-keys proof: isolated file
 #     out/crep-check-search.txt; a policy-differing genome must replay the
@@ -32,8 +33,9 @@ skill empty_life(g) -> Any {
   return {"lib": [], "active": active, "consts": consts, "counts": counts, "pl": pools(), "pre": prelude()}
 }
 
-skill check_unit() -> Any {
+skill check_unit(quick) -> Any {
   let g = default_genome()
+  if quick { let g = put(g,"cap",40) }
   let pl = pools()
   let pre = prelude()
   let path = "out/crep-check.txt"
@@ -49,7 +51,15 @@ skill check_unit() -> Any {
     let st = {"pl": pl, "pre": pre, "g": g, "certs": certs, "lib": [], "active": {}, "consts": {}, "counts": {}}
     let r1 = score_unit(st, d, i, 0)
     if r1["replayed"] != 0 { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": first run replayed (store was empty)\n"; let bad = bad + 1 }
-    let certs = crep_add(certs, g, d, i, t, r1["prog"], r1["effort"], r1["solved"])
+    # score_unit reads search keys. Keep the full-genome round trip as
+    # a separate control so it cannot supply a hit to the actual scorer.
+    let legacy = crep_add({}, g, d, i, t, r1["prog"], r1["effort"], r1["solved"])
+    let full = crep_replay(d, i, g, legacy, pre)
+    if full == null or full[0] != r1["solved"] or full[1] != r1["effort"] or full[2] != r1["show"] {
+      let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": full-genome round trip differed\n"
+      let bad = bad + 1
+    }
+    let certs = crep_add_search(certs, g, d, i, t, r1["prog"], r1["effort"], r1["solved"])
     do crep_save(path, certs)
     let certs2 = crep_load(path)
     let st2 = {"pl": pl, "pre": pre, "g": g, "certs": certs2, "lib": [], "active": {}, "consts": {}, "counts": {}}
@@ -63,7 +73,7 @@ skill check_unit() -> Any {
     if rd[0] == null and r1["solved"] != 0 { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": direct re-search unsolved but stored solved\n"; let bad = bad + 1 }
     if rd[0] != null and r1["solved"] != 1 { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": direct re-search solved but stored unsolved\n"; let bad = bad + 1 }
     if rd[0] != null and ser(rd[0]) != r1["prog"] { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": direct re-search program differs from stored\n"; let bad = bad + 1 }
-    let g2 = put(g, "cap", 50000)
+    let g2 = put(g, "cap", g["cap"] // 2)
     let st3 = {"pl": pl, "pre": pre, "g": g2, "certs": certs2, "lib": [], "active": {}, "consts": {}, "counts": {}}
     let r3 = score_unit(st3, d, i, 0)
     if r3["replayed"] != 0 { let out = out ++ "FAIL " ++ d ++ "/" ++ str(i) ++ ": genome change still replayed\n"; let bad = bad + 1 }
@@ -189,7 +199,7 @@ skill check_full() -> Any {
   for d in mind_domains() {
     for i in range(0, len(unseen_of(d))) {
       let t = unseen_of(d)[i]
-      let key = crep_key(g, d, i, t)
+      let key = crep_search_key(g, d, i, t)
       if certs[key] == null { let missing = append(missing, d ++ "/" ++ str(i)) }
     }
   }
@@ -204,5 +214,5 @@ skill check_full() -> Any {
 skill main() -> Any {
   if arg(1) == "full" { return check_full() }
   if arg(1) == "search" { return check_search() }
-  return check_unit()
+  return check_unit(arg(1) == "quick")
 }

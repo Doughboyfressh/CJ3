@@ -26,8 +26,7 @@ skill population_names() -> Any {
 skill population_genomes(fast) -> Any {
   # the population varies the profile genome (the current champion); a missing profile genome is the default.
   # The hyperspeed arm varies the default genome instead, with days capped at 4.
-  let g = genome_of(read_file(chat_data("pi.genome")))
-  if fast { let g = put(default_genome(), "days", 4) }
+  let g = if fast { put(default_genome(), "days", 4) } else { genome_of(read_file(chat_data("pi.genome"))) }
   return [g,
     put(g, "surprise", 2),
     put(g, "hyperfocus", 4),

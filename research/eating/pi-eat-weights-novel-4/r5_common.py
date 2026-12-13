@@ -271,11 +271,12 @@ def _iter_size7(lists):
 
 
 def search(env, y, var_names, sizes=(1, 3, 5, 7), sig_n=200,
-           consts=(0, 1, 2, 3, 4, 5, 113), require_vars=True):
+           consts=(0, 1, 2, 3, 4, 5, 113), require_vars=True, *, include_outputs=False):
     """Enumerate programs over env vars; find one matching y on ALL of
     env's points. Signature dedup on the first sig_n points (warm-prototype
     method). Returns (found_dict_or_None, candidates_tried,
-    distinct_signatures).
+    distinct_signatures). With include_outputs, keep the winning expression's
+    values on the complete input set for comparison with a fresh donor run.
 
     require_vars (default True): skip constant programs (no variable in
     the tree). A constant "extraction" is degenerate: it matches a
@@ -304,7 +305,8 @@ def search(env, y, var_names, sizes=(1, 3, 5, 7), sig_n=200,
             return False
         seen.add(sig)
         try:
-            ok = np.array_equal(fn(env), y)
+            values = fn(env)
+            ok = np.array_equal(values, y)
         except Exception:
             return False
         if ok:
@@ -312,6 +314,8 @@ def search(env, y, var_names, sizes=(1, 3, 5, 7), sig_n=200,
                 tree.count(" * ") + tree.count(" % ")
             found = {"program": tree, "nodes": 2 * n_ops + 1,
                      "candidates_tried": tried}
+            if include_outputs:
+                found["outputs"] = values.tolist()
             return True
         return False
 

@@ -105,6 +105,16 @@ skill chat_checkpoint_commit(pipes) -> Any {
 }
 
 skill chat_session_turn(st,line) -> Any {
+  # The native ask entry is a single chat turn. A second chat process
+  # would checkpoint under its own worker lease and lose the live state.
+  let request = chat_program_request(line)
+  while request != null and request[0] == "ask" {
+    let entry = chat_source("ask")
+    if entry == null or entry[1] { break }
+    if len(request[1]) == 0 { return ["Usage: pi ask QUESTION",st,false] }
+    let line = join(request[1]," ")
+    let request = chat_program_request(line)
+  }
   # A synchronous program can teach Heed between two turns of this chat.
   if st["lesson_probe"] != null { let st = put(st,"lesson_probe",chat_open_probe()) }
   let text = lower(trim(line))

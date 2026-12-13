@@ -109,6 +109,8 @@ skill run_arm(g, days, dir) -> Any {
   do write_file(dir ++ "/episodes.txt",read_file(epi))
   do rt_chat_unlink(lib)
   do rt_chat_unlink(epi)
+  let life1 = put(life1,"practice",len(keys(judge_practice(life1,g))))
+  let life2 = put(life2,"practice",len(keys(judge_practice(life2,g))))
   return [life1, life2, life1["work"] + life2["work"]]
 }
 
@@ -161,9 +163,9 @@ skill check_locked(path) -> Any {
 skill arm_report(name, arm, g, val, valset, front, locked, lockedset) -> Any {
   let life2 = arm[1]
   let out = "ARM " ++ name ++ ":\n"
-  let out = out ++ "  life 1: practice learned " ++ str(learned_count(arm[0])) ++ ", words " ++ str(len(arm[0]["lib"])) ++ ", work " ++ str(arm[0]["work"]) ++ "\n"
+  let out = out ++ "  life 1: practice learned " ++ str(arm[0]["practice"]) ++ ", words " ++ str(len(arm[0]["lib"])) ++ ", work " ++ str(arm[0]["work"]) ++ "\n"
   let out = out ++ "    triggers: " ++ trigger_text(arm[0]["triggers"]) ++ "\n"
-  let out = out ++ "  life 2 (continuing): practice learned " ++ str(learned_count(life2)) ++ ", words " ++ str(len(life2["lib"])) ++ ", work " ++ str(life2["work"]) ++ "\n"
+  let out = out ++ "  life 2 (continuing): practice learned " ++ str(life2["practice"]) ++ ", words " ++ str(len(life2["lib"])) ++ ", work " ++ str(life2["work"]) ++ "\n"
   let out = out ++ "    triggers: " ++ trigger_text(life2["triggers"]) ++ "\n"
   let out = out ++ "    retrieval: tried " ++ str(life2["triggers"]["retrieval_tried"]) ++ ", won " ++ str(life2["triggers"]["retrieval_won"]) ++ ", failed " ++ str(life2["triggers"]["retrieval_failed"]) ++ "\n"
   let out = out ++ "  validation (" ++ str(len(valset)) ++ " tasks): solved " ++ str(val[0]) ++ ", effort " ++ str(val[1]) ++ " -- " ++ per_text(val[2]) ++ "\n"
@@ -277,8 +279,8 @@ skill main() -> Any {
   let valset = split_unseen(false)
   let val_c = score_tasks(control[1], control_g, valset)
   let val_l = score_tasks(lp[1], lp_g, valset)
-  let learned_c = learned_count(control[1])
-  let learned_l = learned_count(lp[1])
+  let learned_c = control[1]["practice"]
+  let learned_l = lp[1]["practice"]
   let front_c = score_tasks(control[1], control_g, frontier_set())
   let front_l = score_tasks(lp[1], lp_g, frontier_set())
   # selection: validation only (frontier and locked never select); the rule

@@ -50,15 +50,20 @@ skill bench_reading(bench,trace) -> Any {
   return instrument_call(bench[9],trace)
 }
 
-skill chat_bench_probe(bench,trace,channel) -> Any {
+skill bench_value(bench,trace,channel) -> Any {
   let reading = bench_reading(bench,trace)
   if reading == null { return null }
-  let source = ""
   if bench[4] != null {
     if channel == null { return null }
-    let reading = slice(reading,channel,channel+1)
-    let source = " on channel " ++ str(channel+1)
+    return slice(reading,channel,channel+1)
   }
+  return reading
+}
+
+skill chat_bench_probe(bench,trace,channel) -> Any {
+  let reading = bench_value(bench,trace,channel)
+  if reading == null { return null }
+  let source = if bench[4] == null { "" } else { " on channel " ++ str(channel+1) }
   let replay = if trace == "" { "reset" } else { "reset, then " ++ trace }
   return [reading,bench[0],"Simulated " ++ replay ++ " and measured " ++ reading ++ source ++ "."]
 }
@@ -83,7 +88,11 @@ skill bench_recall(bench,channel) -> Any {
       if len(cells) == 0 or not contains(["0","1"],cells[0]) { continue }
       let trace = join(slice(cells,1,len(cells))," ")
       let previous = known[trace]
-      if previous != null and previous != cells[0] { let known = put(known,trace,"conflict") }
+      # The stamp binds the bench and channel. Independently reproduce
+      # each recorded trace before it can establish a minimum cost.
+      if (previous != null and previous != cells[0]) or bench_value(bench,trace,channel) != cells[0] {
+        let known = put(known,trace,"conflict")
+      }
       else { let known = put(known,trace,cells[0]) }
     }
   }

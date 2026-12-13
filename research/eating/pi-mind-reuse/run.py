@@ -8,6 +8,20 @@ import subprocess
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+COMMITMENT = HERE.parent / "pi-cold-interventions" / "frozen-interventions.json"
+
+
+def verified_words(record, frozen):
+    """Bind the imported word to the eight pre-audit proposals, without running a donor."""
+    if hashlib.sha256(frozen).hexdigest() != record["source_sha256"]:
+        raise ValueError("intervention commitment checksum mismatch")
+    donors = json.loads(frozen)
+    if set(donors) != {str(seed) for seed in range(2, 10)}:
+        raise ValueError("expected intervention seeds 2 through 9")
+    words = record["words"]
+    if any(donor["words"] != words for donor in donors.values()):
+        raise ValueError("imported words disagree with intervention commitment")
+    return words
 
 
 def prefix_word(words, *, decoy=False):
@@ -64,10 +78,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("output", type=Path, help="fresh results directory")
+    parser.add_argument("--commitment", type=Path, default=COMMITMENT,
+                        help="path to frozen-interventions.json for a standalone copy")
     args = parser.parse_args()
     binary, output = args.binary.resolve(), args.output.resolve()
+    words = verified_words(json.loads((HERE/"frozen-words.json").read_bytes()),
+                           args.commitment.read_bytes())
     output.mkdir(parents=True,exist_ok=False)
-    words = json.loads((HERE/"frozen-words.json").read_text())["words"]
     libs = {}
     for name in ("true","decoy"):
         source = output/f"import-{name}.txt"
@@ -80,7 +97,8 @@ def main():
     donor_tree = ["w",1,[["v","x"]]]
     full = list(itertools.product(range(11),repeat=3))
     check = predictions(binary,libs["true"],donor_tree,11,output)
-    assert all(y == law(xs) for xs,y in zip(full,check,strict=True))
+    if not all(y == law(xs) for xs,y in zip(full,check,strict=True)):
+        raise ValueError("imported word disagrees with independent arithmetic law")
     tasks = ("reverse","sort","increment","checksum","unrelated")
     conditions = (("none","true","off","off"),("heed","true","on","off"),
                   ("import","true","off","on"),("both","true","on","on"),
@@ -106,7 +124,8 @@ def main():
             records.append(row)
             print(task,arm,formula,effort,row["audit_correct"],flush=True)
         (output/"results.json").write_text(json.dumps(records,indent=2)+"\n")
-    assert all(r["audit_correct"] in [None,r["audit_size"]] for r in records), "audit mismatch"
+    if any(r["audit_correct"] not in [None,r["audit_size"]] for r in records):
+        raise ValueError("audit mismatch")
     depth_check = []
     for arm,old,new in (("heed","on","off"),("import","off","on"),("both","on","on")):
         tree,effort,formula = json.loads(invoke(binary,"search",libs["true"],

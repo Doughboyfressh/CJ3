@@ -1,5 +1,29 @@
 # Test the ordinary improvement gates without constructing the final set.
-import "../../src/pi/judge.pi"
+import "../../src/pi/replay.pi"
+
+# The caller has taught chat a real rule and included its program in
+# the supplied episode file alongside ordinary and explicit practice.
+skill check_isolation(g,path,fixture) -> Any {
+  let lessons = load_lessons("task numbers parcel count := n")
+  let trial = put(put(g,"__lessons",lessons),"__epi_in",path)
+  let st = live_state(trial,null,all_tasks(false))
+  let expected = {"numbers:x^2":true,"numbers:taught: parcel count":true}
+  if st["memory_restored"] != 2 or st["memory_rejected"] != 1 or judge_practice(st,trial) != expected {
+    do fail("trial restored a profile rule or lost an explicit lesson")
+  }
+  let trace = trace_read(fixture)
+  let recorded = genome_of(join(trace["meta"]["genome"],"\n"))
+  let result = replay_life(trace,recorded)
+  if result[0] == null or result[5] != null { do fail("profile changed an independent replay") }
+  # A legacy trace can depend on the profile at wake or only at night.
+  let rows = memory_load(read_file(path))
+  let wake = put(trace,"meta",put(trace["meta"],"epi0",rows))
+  let night = put(trace,"night",{"1":{"sols":rows}})
+  for old in [wake,night] {
+    if replay_life(old,recorded)[0] != null { do fail("replayed a trace without its observations") }
+  }
+  return true
+}
 
 skill main() -> Any {
   let baseline = {"score": [1,100,1], "tasks": {"A":true}, "practice": {"P":true}}
@@ -32,5 +56,6 @@ skill main() -> Any {
   let detailed = judge_evidence(g,tasks)
   if len(aggregate) != 4 or detailed["score"] != aggregate { do fail("aggregate interface changed") }
   if len(keys(detailed["tasks"])) != 2 or len(keys(detailed["practice"])) != 1 { do fail("incomplete task identities") }
+  if arg(1) != null { do check_isolation(g,arg(1),arg(2)) }
   return "improvecheck PASS"
 }

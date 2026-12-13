@@ -35,7 +35,30 @@ experiment artifacts, and retraining would not reproduce them bit-identically.
 
 ## Reproducing
 
-Python 3.12, torch (CPU), numpy, scipy. Each folder is standalone: read its
-`REPORT.md` (or `report.md`) first, then run the scripts in the order the report
-gives. Every round's verdict is measured, with nulls — shuffled outputs,
-shuffled models, degenerate constants — run alongside the real thing.
+### Offline replay of Round 7 transfer
+
+The [Round 7 runner](pi-eat-weights-novel-6/r7_minduse.py) uses the same
+native Mind evaluator as the modular word study. The two studies supply
+different words, examples and task oracles. On Linux x64, run these commands
+from the checkout with Python 3.10 or later and a fresh results directory.
+
+    mkdir -p out/reuse
+    cp examples/native/mindcore.pi research/eating/pi-mind-reuse/mind-reuse.pi out/reuse/
+    seed/pic out/reuse/mind-reuse.pi out/mind-reuse linux
+    python3 research/eating/pi-eat-weights-novel-6/r7_minduse.py out/round7-replay
+
+Use `--binary PATH` for another build of the driver. The runner reads the
+next-number proposal in `r7_cold2.json` and compares the serialized Mind
+word with the saved responses in `r7_warm2.json` on the 62 inputs used for
+fitting. It requires no model, weights or Python packages. Each transfer
+task has 16 practice inputs, 12 validation inputs and 34 withheld inputs.
+The replay saves the 62 input lists in `domain.json` and records where the
+word came from in `setup.json`.
+
+### Full experiments
+
+The full experiments use Python 3.12, torch (CPU), numpy and scipy.
+Read each folder's report first. Some later rounds import helpers and
+measurements from earlier rounds. Keep the directory structure intact and
+run the scripts in the order given by the report. The controls include
+shuffled outputs, shuffled models and degenerate constants.

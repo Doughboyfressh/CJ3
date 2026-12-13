@@ -67,6 +67,8 @@ bootstrap out/t_g2 out/t_gw.exe windows
 if cmp -s out/t_gw.exe seed/pic.exe; then echo "ok   the Windows compiler built here is seed/pic.exe"; else echo "note seed/pic.exe is not what this source builds: run ./build.sh reseed"; fi
 python3 tools/test_bootstrap.py || exit 1
 python3 tools/check_integration.py || exit 1
+python3 tools/test_pi_calls.py out/t_g2 || exit 1
+python3 tools/test_w3_score.py || exit 1
 # The golden loop, 4 at a time. mind runs first: it is the long pole (a full
 # life, ~13 min) and starting it first hides its latency under the rest of
 # the programs. Results are reported below in golden-file order, exactly as

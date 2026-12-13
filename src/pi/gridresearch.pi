@@ -27,7 +27,7 @@ skill grid_replay(tool,saved,parent,learn) -> Any {
   if tool == null or typeof(saved) != "map" or tool["name"] != saved["name"] or tool["stamp"] != saved["stamp"] { return null }
   let observed = saved["observed"]
   if typeof(observed) != "map" or len(observed) != len(tool["settings"]) { return null }
-  for key in tool["settings"] { if observed[key] != tool["data"][key] { return null } }
+  for key in tool["settings"] { if not instrument_matches(tool,key,observed[key]) { return null } }
   let m = mark()
   let trial = grid_trial(put(tool,"replay",observed),parent,learn,8192)
   let valid = release(m,trial[0] != null and trial[0] == saved)

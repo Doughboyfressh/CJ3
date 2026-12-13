@@ -3,6 +3,7 @@ import numpy as np
 import torch
 sys.path.insert(0, "../pi-eat-weights-novel-4")
 import r5_common as C
+from r7_scores import fresh_scores
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 t0 = time.time()
@@ -11,7 +12,11 @@ out = {}
 k = np.arange(61)
 last = 10 * k + 30
 y = 10 * k + 40
-f, t, s = C.search({"last": last}, y, ["last"], sizes=(1, 3, 5, 7), consts=(0, 1, 2, 3, 4, 5, 10, 113))
+f, t, s = C.search({"last": last}, y, ["last"], sizes=(1, 3, 5, 7),
+                   consts=(0, 1, 2, 3, 4, 5, 10, 113), include_outputs=True)
+if f is None:
+    raise RuntimeError("no by10 program to verify")
+predictions = f.pop("outputs")
 out["by10_clean"] = {"found": f, "tried": t, "distinct": s}
 print("by10 clean:", f, "tried", t)
 
@@ -47,19 +52,15 @@ def first_int(s):
 by10_prompts = [f"{10*i} {10*i+10} {10*i+20} {10*i+30}" for i in range(61)]
 gens = gen(by10_prompts)
 got = [first_int(g) for g in gens]
-ok_model = sum(1 for g, t in zip(got, y.tolist()) if g == t)
-ok_prog = sum(1 for g, t in zip(got, y.tolist()) if g == t)  # program == truth == y
-out["by10_fresh_model"] = {"n": 61, "model_correct": ok_model, "program_matches_model": sum(1 for g in got if g is not None and g == (int(g) if False else g)),
-                           "model_outputs": got}
-print("by10 fresh model:", ok_model, "/61")
+out["by10_fresh_model"] = fresh_scores(got, y.tolist(), predictions)
+print("by10 fresh model:", out["by10_fresh_model"]["model_correct"], "/61")
 
 nn_prompts = [f"{a} {a+1} {a+2} {a+3}" for a in range(62)]
 gens2 = gen(nn_prompts)
 y2 = [a + 4 for a in range(62)]
 got2 = [first_int(g) for g in gens2]
-ok2 = sum(1 for g, t in zip(got2, y2) if g == t)
-out["nextnum_fresh_model"] = {"n": 62, "model_correct": ok2, "model_outputs": got2}
-print("nextnum fresh model:", ok2, "/62")
+out["nextnum_fresh_model"] = fresh_scores(got2, y2)
+print("nextnum fresh model:", out["nextnum_fresh_model"]["model_correct"], "/62")
 
 # shuffled-model null: permute lm_head rows
 sd = model.state_dict()

@@ -1,0 +1,302 @@
+import "bodycargo.pi"
+
+# Recovery records are measured rest counts (integers 1..3) from earlier
+# failed-then-successful trials. The conservative fitted horizon is their max.
+skill body_recovery_fit(records) -> Any {
+  if typeof(records) != "list" or len(records) < 1 or len(records) > 32 { return null }
+  let rests = 0
+  for value in records {
+    if typeof(value) != "int" or value < 1 or value > 3 { return null }
+    let rests = max(rests,value)
+  }
+  return {"rests":rests,"samples":len(records)}
+}
+
+skill body_fatigue_policy(policy) -> Any {
+  if typeof(policy) != "map" or not contains(keys(policy),"rests") or
+      not contains(keys(policy),"samples") { return null }
+  let rests = policy["rests"]
+  let samples = policy["samples"]
+  if typeof(rests) != "int" or rests < 1 or rests > 3 or
+      typeof(samples) != "int" or samples < 1 or samples > 32 { return null }
+  return {"rests":rests,"samples":samples}
+}
+
+# This is an environment boundary, not learner state. It changes the hidden
+# setting between jobs while retaining the same body's energy, heat and fatigue.
+# It also installs the next cargo after safely putting the previous one down.
+skill body_fatigue_prepare(scene,at,load,strength) -> Any {
+  if typeof(at) != "int" or at < 1 or at > 12 or typeof(load) != "int" or
+      load < 1 or load > 12 or (strength != null and (typeof(strength) != "int" or
+      strength < 1 or strength > 12)) { return null }
+  if scene == null {
+    if strength == null { return null }
+    return body_begin(at,load,strength)
+  }
+  let sense = body_last(scene)
+  if sense["raised"] == 1 {
+    let scene = body_move(scene,"lower")
+    if scene == null or body_last(scene)["raised"] != 0 { return null }
+  }
+  if body_last(scene)["grip"] == 1 {
+    let scene = body_move(scene,"release")
+    if scene == null or body_last(scene)["grip"] != 0 { return null }
+  }
+  # At the held-constant station, keep the arm extended between cargos so
+  # recovery and lift observations can be replayed without a route confound.
+  if body_last(scene)["reach"] == 1 and body_last(scene)["x"]+1 != at {
+    let scene = body_move(scene,"retract")
+    if scene == null or body_last(scene)["reach"] != 0 { return null }
+  }
+  let w = put(put(scene["world"],"crate",at),"mass",load)
+  if strength != null { let w = put(w,"strength",strength) }
+  let w = put(put(w,"event","ready"),"effort",0)
+  let first = {"action":"start","sense":body_observe(w),"steps":0}
+  return {"world":w,"frames":[first],"at":at,"load":load,"moves":[],"steps":0}
+}
+
+# One eager physical attempt. Navigation uses only geometry/contact feedback.
+# The learner receives exactly one bit: raised means lifted; every other result
+# is the same failed observation. No automatic rest is allowed inside a lift.
+skill body_fatigue_attempt(scene) -> Any {
+  if scene == null { return null }
+  let start = body_last(scene)["tick"]
+  for i in range(0,24) {
+    let before = body_last(scene)
+    if before["raised"] == 1 { return [scene,1,body_last(scene)["tick"]-start] }
+    if before["grip"] == 1 {
+      let scene = body_move(scene,"lift")
+      if scene == null { return null }
+      return [scene,if body_last(scene)["raised"] == 1 { 1 } else { 0 },body_last(scene)["tick"]-start]
+    }
+    if before["contact"] == 1 {
+      let scene = body_move(scene,"grip")
+      if scene == null { return null }
+      if body_last(scene)["grip"] == 0 {
+        return [scene,0,body_last(scene)["tick"]-start]
+      }
+    } else if before["reach"] == 1 {
+      let scene = body_move(scene,"retract")
+      if scene == null { return null }
+    } else if before["x"]+1 == scene["at"] {
+      let scene = body_move(scene,"reach")
+      if scene == null { return null }
+    } else {
+      let command = if before["x"]+1 < scene["at"] { "right" } else { "left" }
+      let scene = body_move(scene,command)
+      if scene == null { return null }
+      let after = body_last(scene)
+      if after["x"] == before["x"] and after["reach"] == before["reach"] and
+          after["grip"] == before["grip"] { return [scene,0,after["tick"]-start] }
+    }
+  }
+  return [scene,0,body_last(scene)["tick"]-start]
+}
+
+skill body_fatigue_rest(scene,count) -> Any {
+  if scene == null or typeof(count) != "int" or count < 1 or count > 3 { return null }
+  let start = body_last(scene)["tick"]
+  for i in range(0,count) {
+    let scene = body_move(scene,"rest")
+    if scene == null { return null }
+  }
+  return [scene,body_last(scene)["tick"]-start]
+}
+
+skill body_fatigue_lift_row(job,estimate,load,purpose,lifted) -> Any {
+  return {"job":job,"action":"lift","estimate":estimate,"load":load,"purpose":purpose,
+    "outcome":if lifted == 1 { "lifted" } else { "failed" }}
+}
+
+skill body_fatigue_rest_rows(trace,job,estimate,count) -> Any {
+  for i in range(0,count) {
+    let trace = append(trace,{"job":job,"action":"rest","estimate":estimate})
+  }
+  return trace
+}
+
+# A confirmed rested failure is searched with rested calibration weights.
+# Search success is evidence only and never counts as delivered cargo.
+skill body_fatigue_search(scene,policy,job,estimate,failed,trace) -> Any {
+  let lo = 0
+  let hi = min(12,failed-1)
+  let attempts = 0
+  let rests = 0
+  let actions = 0
+  while lo < hi {
+    let probe = body_probe_load([lo,hi])
+    if probe == null { return null }
+    # A successful preceding calibration weight is still raised. Install the
+    # next weight first so recovery is never attempted under load.
+    let scene = body_fatigue_prepare(scene,1,probe,null)
+    if scene == null { return null }
+    let recovered = body_fatigue_rest(scene,policy["rests"])
+    if recovered == null { return null }
+    let scene = recovered[0]
+    let rests = rests+policy["rests"]
+    let actions = actions+recovered[1]
+    let trace = body_fatigue_rest_rows(trace,job,estimate,policy["rests"])
+    let scene = body_fatigue_prepare(scene,1,probe,null)
+    if scene == null { return null }
+    let trial = body_fatigue_attempt(scene)
+    if trial == null { return null }
+    let scene = trial[0]
+    let lifted = trial[1]
+    let attempts = attempts+1
+    let actions = actions+trial[2]
+    let trace = append(trace,body_fatigue_lift_row(job,estimate,probe,"search",lifted))
+    if lifted == 1 { let lo = probe }
+    else { let hi = probe-1 }
+  }
+  return [scene,lo,trace,attempts,rests,actions]
+}
+
+# Modes: selective tests recovery before revising; naive revises on the first
+# undifferentiated failure; always proactively rests before every cargo lift.
+# `change` is a zero-based job boundary. One simulated body persists throughout.
+# Station 1 is held constant; route transfer is deliberately a later test.
+skill body_fatigue_run(mode,policy,old,change,setting,jobs) -> Any {
+  let policy = body_fatigue_policy(policy)
+  if policy == null or not contains(["selective","naive","always"],mode) or
+      typeof(old) != "int" or old < 1 or old > 12 or typeof(setting) != "int" or
+      setting < 1 or setting > old or typeof(change) != "int" or
+      typeof(jobs) != "list" or len(jobs) < 2 or len(jobs) > 16 or
+      change < 0 or change >= len(jobs) { return null }
+  for total in jobs { if typeof(total) != "int" or total < 1 or total > 48 { return null } }
+  let scene = null
+  let estimate = old
+  let trace = []
+  let attempts = 0
+  let rests = 0
+  let actions = 0
+  let completions = 0
+  let delivered = 0
+  let revisions = 0
+  let false_revisions = 0
+  let challenged = 0
+  for j in range(0,len(jobs)) {
+    let strength = if j < change { old } else { setting }
+    let remaining = jobs[j]
+    # The hidden setting crosses this environment boundary once per job.
+    # All subsequent learner-directed cargo/search preparation preserves it.
+    let install = strength
+    while remaining > 0 {
+      let load = min(estimate,remaining)
+      if mode == "always" {
+        # Put down the preceding cargo before trying to recover. Resting while
+        # raised is deliberately a no-op in the body simulator.
+        let scene = body_fatigue_prepare(scene,1,load,install)
+        if scene == null { return null }
+        let install = null
+        let recovered = body_fatigue_rest(scene,policy["rests"])
+        if recovered == null { return null }
+        let scene = recovered[0]
+        let rests = rests+policy["rests"]
+        let actions = actions+recovered[1]
+        let trace = body_fatigue_rest_rows(trace,j+1,estimate,policy["rests"])
+      }
+      let scene = body_fatigue_prepare(scene,1,load,install)
+      if scene == null { return null }
+      let install = null
+      let trial = body_fatigue_attempt(scene)
+      if trial == null { return null }
+      let scene = trial[0]
+      let lifted = trial[1]
+      let attempts = attempts+1
+      let actions = actions+trial[2]
+      let trace = append(trace,body_fatigue_lift_row(j+1,estimate,load,"cargo",lifted))
+      if lifted == 1 {
+        let remaining = remaining-load
+        let delivered = delivered+load
+        continue
+      }
+      let challenged = 1
+      if mode == "naive" {
+        let next = max(1,load-1)
+        if next != estimate {
+          let estimate = next
+          let revisions = revisions+1
+          if estimate != strength { let false_revisions = false_revisions+1 }
+        }
+        let recovered = body_fatigue_rest(scene,policy["rests"])
+        if recovered == null { return null }
+        let scene = recovered[0]
+        let rests = rests+policy["rests"]
+        let actions = actions+recovered[1]
+        let trace = body_fatigue_rest_rows(trace,j+1,estimate,policy["rests"])
+        continue
+      }
+      let recovered = body_fatigue_rest(scene,policy["rests"])
+      if recovered == null { return null }
+      let scene = recovered[0]
+      let rests = rests+policy["rests"]
+      let actions = actions+recovered[1]
+      let trace = body_fatigue_rest_rows(trace,j+1,estimate,policy["rests"])
+      let scene = body_fatigue_prepare(scene,1,load,null)
+      if scene == null { return null }
+      let retry = body_fatigue_attempt(scene)
+      if retry == null { return null }
+      let scene = retry[0]
+      let lifted = retry[1]
+      let attempts = attempts+1
+      let actions = actions+retry[2]
+      let trace = append(trace,body_fatigue_lift_row(j+1,estimate,load,"cargo",lifted))
+      if lifted == 1 {
+        let remaining = remaining-load
+        let delivered = delivered+load
+        continue
+      }
+      # Persistent rested failure: recover and confirm the same cargo at the
+      # held-constant station before changing the estimate.
+      let recovered = body_fatigue_rest(scene,policy["rests"])
+      if recovered == null { return null }
+      let scene = recovered[0]
+      let rests = rests+policy["rests"]
+      let actions = actions+recovered[1]
+      let trace = body_fatigue_rest_rows(trace,j+1,estimate,policy["rests"])
+      let scene = body_fatigue_prepare(scene,1,load,null)
+      if scene == null { return null }
+      let confirm = body_fatigue_attempt(scene)
+      if confirm == null { return null }
+      let scene = confirm[0]
+      let lifted = confirm[1]
+      let attempts = attempts+1
+      let actions = actions+confirm[2]
+      let trace = append(trace,body_fatigue_lift_row(j+1,estimate,load,"confirm",lifted))
+      if lifted == 1 {
+        let remaining = remaining-load
+        let delivered = delivered+load
+        continue
+      }
+      let search = body_fatigue_search(scene,policy,j+1,estimate,load,trace)
+      if search == null { return null }
+      let scene = search[0]
+      let next = max(1,search[1])
+      let trace = search[2]
+      let attempts = attempts+search[3]
+      let rests = rests+search[4]
+      let actions = actions+search[5]
+      if next != estimate {
+        let estimate = next
+        let revisions = revisions+1
+        if estimate != strength { let false_revisions = false_revisions+1 }
+      }
+    }
+    let completions = completions+1
+  }
+  let missed = if setting != old and challenged == 1 and estimate != setting { 1 } else { 0 }
+  return {"mode":mode,"policy":policy,"initial":old,"final":estimate,"change":change,
+    "setting":setting,"jobs":len(jobs),"attempts":attempts,"rests":rests,"actions":actions,
+    "steps":actions,"completions":completions,"delivered":delivered,"revisions":revisions,
+    "false_revisions":false_revisions,"challenged":challenged,"missed_changes":missed,"trace":trace}
+}
+
+skill body_fatigue_compare(records,old,change,setting,jobs) -> Any {
+  let policy = body_recovery_fit(records)
+  if policy == null { return null }
+  let selective = body_fatigue_run("selective",policy,old,change,setting,jobs)
+  let naive = body_fatigue_run("naive",policy,old,change,setting,jobs)
+  let always = body_fatigue_run("always",policy,old,change,setting,jobs)
+  if selective == null or naive == null or always == null { return null }
+  return {"policy":policy,"selective":selective,"naive":naive,"always":always}
+}

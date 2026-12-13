@@ -353,20 +353,60 @@ through the second shift and on a shared distribution of orders.
 python3 tools/benchmark_body_return.py out/pi-chat --seed 774839
 ```
 
+## Causal recovery without fatigue labels
+
+This experiment carries one body's energy, heat and fatigue across every cargo
+and job. Its hypothesis is that an intervention is more useful than a simulator
+label: after an undifferentiated failed lift, rest for a recovery horizon fitted
+from earlier-episode records and retry the same cargo. A successful retry is
+evidence for a temporary loss of capacity. Only repeated failures after
+recovery and a confirmation justify searching for a new rested limit.
+
+The [native experiment](../src/pi/bodyfatigue.pi) never supplies `fresh`,
+energy, temperature, fatigue, capacity or the detailed failure event to this
+decision. Its learner-visible trace contains only lifts, rests, loads, the
+current estimate and `lifted`/`failed`. The grader independently replays the
+body equations from those actions and rejects a trace that exposes a hidden
+field. It also checks that identical observable prefixes produce identical
+next decisions.
+
+Across 114 held-out streams, including every one of the 66 possible strength
+losses and 24 stable controls, each of three policies delivered every shipment.
+The recovery horizon was the maximum of supplied prior records and was two
+rests in these runs.
+
+| Policy | Stable wrong / revisions | Stable rests | Loss wrong | Loss attempts | Loss rests |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First failure is permanent | 22 / 123 | 1,292 | 74 | 27,405 | 7,422 |
+| Always recover first | 0 / 0 | 1,728 | 0 | 8,589 | 17,178 |
+| Causal retry | 0 / 0 | 1,344 | 0 | 12,122 | 7,984 |
+
+Causal retry removed every false stable revision and every missed detectable
+loss. It used 53.5% fewer rests than always-recover on loss streams, but 41.1%
+more lift attempts. It was not uniformly cheaper: on the three stable
+maximal-load cases at strengths 10–12 it used 2–12 more rests than the
+always-recover baseline. That negative case remains in the evidence.
+
+```sh
+out/t_g2 examples/native/bodyfatiguecheck.pi out/bodyfatiguecheck
+python3 tools/test_body_fatigue.py out/bodyfatiguecheck
+```
+
 ## Five capabilities and the next tests
 
 | Capability | First working version | Next evidence to require |
 | --- | --- | --- |
 | Movement | [Alternating feet, knees, trunk, coupled arms and grip](../src/pi/bodyworld.pi) on a line | Reach different objects with independent hands and maintain balance on unfamiliar terrain. |
 | Senses | Four-cell visibility, directional sound, contact, pressure and joint position | Find an occluded object with misleading cues and report uncertainty when evidence conflicts. |
-| Physiology | Energy, heat, fatigue, balance, recovery and confirmation of changed rested strength | Detect gradual changes amid fatigue without an explicit request to recalibrate. |
+| Physiology | Energy, heat, fatigue, balance and causal recovery from an undifferentiated failure | Detect gradual changes and learn the recovery horizon from raw episodes rather than supplied records. |
 | Control | [A fixed feedback program](../src/pi/bodymotor.pi) on the Softwell virtual CPU | Learn a new movement strategy and outperform this controller on held-out tasks with the same action budget. |
 | Continuity and language | [Replayable experiences](../src/pi/bodymemory.pi), stable labels and transfer to batch plans | Learn when previously useful experience is stale during a task. |
 
-**Next experiment.** Carry fatigue across job boundaries. Test whether
-Pi can tell a temporary loss of capacity from a change in rested strength.
-Count unnecessary revisions, missed changes, rest breaks and total attempts.
-Test gradual changes separately.
+**Next experiment.** Replace the supplied recovery-count records with episodes
+Pi measures itself, then test whether the intervention transfers to held-out
+stations and routes. After that, introduce gradual strength drift; the current
+experiment covers stable bodies and one persistent downward step only. Keep the
+same hidden-field audit and compare total attempts as well as rest breaks.
 
 This is a discrete model of one activity. It has no access to real sensors
 or actuators. It does not model a complete human body. A persistent record of
@@ -399,6 +439,10 @@ at strength six. The [benchmark](../examples/native/bodycheck.pi) varies it.
   of 12 strengths and 48 totals. Pi takes 1,323 rests versus 1,494 with full
   crates first. An independent enumeration of every minimum-lift packing
   finds no better rest count under these discrete rules.
+- The [causal fatigue test](../tools/test_body_fatigue.py) runs 342 policy
+  comparisons. It replays every reported lift and rest, verifies exact cargo
+  totals, and tests that hidden worlds cannot change a decision before their
+  visible outcomes diverge.
 
 Run `./test.sh` or `test.cmd` for the mechanics, controller, independent
 [transfer checks](../tools/test_body_transfer.py), chat and replay tests.

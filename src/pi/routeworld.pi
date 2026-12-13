@@ -1,0 +1,47 @@
+import "route.pi"
+
+# Change only the object. The body, clock and earlier observations stay
+# exactly where the previous movement left them.
+skill station_place(part,at,load) -> Any {
+  let w = put(put(part["world"],"crate",at),"mass",load)
+  return put(put(put(part,"world",w),"at",at),"load",load)
+}
+
+# Every station is served from the cell immediately to its left. A crate
+# blocks entry to its cell, so on a return trip the station presents the
+# new crate only after the body has walked past that cell.
+skill station_visit(part,at,load) -> Any {
+  if typeof(at) != "int" or at < 1 or at > 12 or
+      typeof(load) != "int" or load < 1 or load > 6 or
+      typeof(part) != "map" or typeof(part["world"]) != "map" or
+      typeof(part["moves"]) != "list" or typeof(part["frames"]) != "list" or
+      len(part["frames"]) != len(part["moves"])+1 { return null }
+  let start = body_last(part)
+  if start["raised"] == 1 { let part = body_move(part,"lower") }
+  if start["grip"] == 1 { let part = body_move(part,"release") }
+  if start["reach"] == 1 { let part = body_move(part,"retract") }
+  if part == null { return null }
+  let returning = start["x"] >= at
+  if not returning { let part = station_place(part,at,load) }
+  let direction = if returning { "left" } else { "right" }
+  while body_last(part)["x"] != at-1 {
+    let sense = body_last(part)
+    if sense["fresh"] != 1 or sense["balance"] < 75 {
+      let part = body_move(part,"rest")
+    } else {
+      let part = body_move(part,direction)
+      if part == null or body_last(part)["event"] != "walked" { return null }
+    }
+    if part == null { return null }
+  }
+  if returning { let part = station_place(part,at,load) }
+  while body_last(part)["fresh"] != 1 {
+    let part = body_move(part,"rest")
+    if part == null { return null }
+  }
+  let part = body_move(part,"reach")
+  if part == null or body_last(part)["contact"] != 1 { return null }
+  # The work controller budgets the grip before committing to the lift.
+  # A rested overload stays in the trace as a real failed attempt.
+  return episode_work_move(part,load)
+}

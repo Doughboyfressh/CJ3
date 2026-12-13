@@ -1,0 +1,37 @@
+# JSON lines for language inference, guest execution and simulated visits.
+import "../../src/pi/stationlanguage.pi"
+import "../../src/pi/stationpolicy.pi"
+import "../../src/pi/routeworld.pi"
+import "json.pi"
+
+skill station_check(q) -> Any {
+  if typeof(q) != "list" or len(q) < 2 { return null }
+  if q[0] == "consistent" and len(q) == 2 { return station_consistent(q[1]) }
+  if q[0] == "meaning" and len(q) == 3 { return station_meaning(q[1],q[2]) }
+  if q[0] == "policy" and len(q) == 4 { return station_policy(q[1],q[2],q[3]) }
+  if q[0] != "visit" or len(q) != 7 { return null }
+  # Start at the failed lift or after an additional known cargo attempt.
+  let world = episode_begin(q[1],q[2],q[3])
+  if world == null or typeof(q[4]) != "int" { return null }
+  if q[4] != 0 { let world = episode_continue(world,q[4]) }
+  if world == null { return null }
+  let part = station_visit(route_window(world["scene"]),q[5],q[6])
+  if part == null { return null }
+  let trace = []
+  for frame in part["frames"] {
+    let s = frame["sense"]
+    let trace = append(trace,[frame["action"],s["tick"],s["x"],s["target"],s["energy"],
+      s["temperature"],s["fatigue"],s["effort"],s["event"],s["raised"],s["contact"]])
+  }
+  return [part["at"],part["load"],trace]
+}
+
+skill main() -> Any {
+  while true {
+    let m = mark()
+    let line = input()
+    if line == null { do exit(0) }
+    do print(json_text(station_check(json_parse(line))))
+    do release(m,null)
+  }
+}

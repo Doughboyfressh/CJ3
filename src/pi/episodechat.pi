@@ -29,7 +29,8 @@ skill episode_reply(st,scene,trace) -> Any {
       else { "The evidence supported the requested load at the original strength." }
   } else {
     if report["revised"] == 1 { let text = "The rested checks proved my first prediction wrong. I revised my test. " ++ text }
-    if scene["route"] != null { let text = text ++ " See 'Body route' for the subsequent work." }
+    if scene["travel"] != null { let text = text ++ " See 'Body stations' for subsequent walks." }
+    else if scene["route"] != null { let text = text ++ " See 'Body route' for the subsequent work." }
     else if len(scene["episode"]["tail"]) == 0 { let text = text ++ " Try 'Body next 6' to continue." }
     else { let text = text ++ " Manual movement closed this cargo decision." }
   }
@@ -101,7 +102,7 @@ skill episode_next(st,original,book,fields) -> Any {
   let scene = book["scene"]
   if scene == null or scene["episode"] == null { return episode_usage(st) }
   let history = scene["episode"]
-  if scene["route"] != null or history["request"] != 0 or len(history["tail"]) != 0 {
+  if scene["travel"] != null or scene["route"] != null or history["request"] != 0 or len(history["tail"]) != 0 {
     return ["The previous decision is closed. Start another trial with 'Body episode 2 0 1'.",st,false]
   }
   let trace = len(fields) == 4 and fields[3] == "trace"

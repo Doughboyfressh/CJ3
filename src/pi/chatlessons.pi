@@ -160,6 +160,10 @@ skill chat_dispatch(st,line,text) -> Any {
       or (text == "rollback probe search" and not chat_checkpoint_busy(st))) {
     let st = put(st,"probe_game",null)
   }
+  if slice(text,0,10) == "interpret " {
+    let grounded = station_gloss(st,slice(text,10,len(text)))
+    if grounded != null { return grounded }
+  }
   let embodied = body_turn(st,text)
   if embodied != null { return embodied }
   let probes = probe_turn(st,text)

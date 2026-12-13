@@ -1,0 +1,99 @@
+import "routeworld.pi"
+import "stationpolicy.pi"
+import "stationlanguage.pi"
+
+# A walk is a pair of words followed by the successive stations visible
+# from the foot positions. A lesson never supplies a direction or distance.
+skill station_rows(walks) -> Any {
+  let rows = []
+  for walk in walks {
+    let rows = append(rows,[walk[0],walk[1],walk[2],walk[len(walk)-1]])
+  }
+  return rows
+}
+
+skill station_path_ok(path) -> Any {
+  if len(path) < 2 or len(path) > 12 { return false }
+  let delta = path[1]-path[0]
+  if abs(delta) != 1 { return false }
+  for i in range(0,len(path)) {
+    if path[i] < 1 or path[i] > 12 or path[i] != path[0]+delta*i { return false }
+  }
+  return true
+}
+
+skill station_bounds(scene) -> Any {
+  if scene == null or scene["episode"] == null { return null }
+  if scene["route"] != null { return scene["route"]["bounds"] }
+  if scene["travel"] != null { return scene["travel"]["initial"] }
+  # Exclude manual lifts from the set of the experiment's known probes.
+  let tail = len(scene["episode"]["tail"])
+  if tail != 0 {
+    let frames = scene["frames"]
+    let scene = put(scene,"frames",slice(frames,0,len(frames)-tail))
+  }
+  return route_initial(scene)
+}
+
+skill station_ready(scene) -> Any {
+  if scene == null or scene["episode"] == null or len(scene["episode"]["tail"]) != 0 { return false }
+  if scene["manual"] != null and len(scene["manual"]) > 0 { return false }
+  let report = scene["route"]
+  if report != null and (report["remaining"] != 0 or report["closed"] != 0) { return false }
+  return scene["travel"] == null or len(scene["travel"]["log"]) < 12
+}
+
+skill station_teachable(scene) -> Any {
+  if scene["travel"] == null { return false }
+  let log = scene["travel"]["log"]
+  let last = log[len(log)-1]
+  return last["input"][0] == "visit" and last["input"][3] == 0 and
+    last["visit"]["tick"] == body_last(scene)["tick"]
+}
+
+# Recheck the command with only the vocabulary available when Pi acted.
+# A demonstrated visit is recorded by its direction, stride and optional
+# 1-based index into the lesson log. Inference cannot label itself.
+skill station_travel(scene,command,walks) -> Any {
+  if not station_ready(scene) { return null }
+  let prior = body_last(scene)
+  let origin = prior["x"]+1
+  if prior["contact"] != 1 or prior["target"] != origin { return null }
+  let words = station_rows(walks)
+  let link = 0
+  let motion = null
+  if command[0] == "visit" {
+    let motion = [command[1],command[2]]
+    let link = command[3]
+    if typeof(link) != "int" or link < 0 or link > len(walks) { return null }
+  } else if command[0] == "follow" {
+    let count = command[1]
+    if typeof(count) != "int" or count < 1 or count > len(words) { return null }
+    let motion = station_meaning(slice(words,0,count),[command[2],command[3]])
+  }
+  if motion == null { return null }
+  let bounds = station_bounds(scene)
+  let plan = station_policy(origin,motion[0],motion[1])
+  if bounds == null or plan == null or plan["target"] == 0 { return null }
+  let part = station_visit(route_window(scene),plan["target"],bounds[0])
+  if part == null { return null }
+  let final = body_last(part)
+  let path = [origin]
+  for frame in part["frames"] {
+    let position = frame["sense"]["x"]+1
+    if path[len(path)-1] != position { let path = append(path,position) }
+  }
+  if not station_path_ok(path) or path[len(path)-1] != plan["target"] or
+      final["contact"] != 1 or final["target"] != plan["target"] or final["raised"] != 1 { return null }
+  if link > 0 {
+    let walk = walks[link-1]
+    if slice(walk,2,len(walk)) != path { return null }
+  }
+  let visit = {"from":origin,"to":final["target"],"load":bounds[0],"lifted":final["raised"],
+    "tick":final["tick"],"action":motion[0],"stride":motion[1],"steps":plan["steps"]}
+  let after = if scene["route"] == null { 0 } else { len(scene["contracts"])+1 }
+  let travel = get(scene,"travel",{"initial":bounds,"log":[]})
+  let entry = {"after":after,"input":command,"path":path,"visit":visit}
+  let travel = put(travel,"log",append(travel["log"],entry))
+  return put(route_join(scene,part,scene["route"]),"travel",travel)
+}

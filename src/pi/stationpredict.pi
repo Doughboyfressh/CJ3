@@ -1,0 +1,30 @@
+import "bodymemory.pi"
+
+# A prediction describes the rested body in this episode. Use the same
+# evidence as the delivery controller, even while a route is unfinished.
+skill station_predict(st,book,fields) -> Any {
+  let load = if len(fields) == 3 { body_number(fields[2]) } else { null }
+  if load == null { return ["Use 'Body current LOAD' with a whole load from 1 to 12.",st,false] }
+  let scene = book["scene"]
+  if scene == null or scene["episode"] == null {
+    return ["No active lift episode. Try 'Body episode 2 0 1' or use 'Body predict " ++ str(load) ++ "' for baseline calibration.",st,false]
+  }
+  let bounds = station_bounds(scene)
+  if bounds == null { return ["I could not verify the lift evidence for this episode.",st,false] }
+  let answer = body_predict(bounds,load)
+  let weight = str(load) ++ if load == 1 { " unit" } else { " units" }
+  let limit = if bounds[0] == bounds[1] { str(bounds[0]) }
+    else { "between " ++ str(bounds[0]) ++ " and " ++ str(bounds[1]) }
+  let why = "Based on the lifts in this simulated episode, my rested limit is " ++ limit
+    ++ if bounds[1] == 1 { " unit." } else { " units." }
+  let text = "In this episode, "
+  if answer == 1 {
+    let text = text ++ "I can lift " ++ weight ++ " after resting."
+  } else if answer == 0 {
+    let text = text ++ "a load of " ++ weight ++ " is too heavy even after resting."
+  } else {
+    let text = text ++ "I am unsure whether I can lift " ++ weight ++ " after resting."
+    let why = why ++ "Some possible limits would allow this lift and others would not."
+  }
+  return [text,put(st,"evidence_reason",why),false]
+}

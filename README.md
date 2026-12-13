@@ -11,8 +11,8 @@ programs Pi learns.
 
 Pi's current goal is [embodied learning](docs/embodiment.md). It can find
 a simulated crate, learn its lifting limit and test for changes while
-moving cargo. To see Pi [decide when a test pays](docs/embodiment.md#continue-working-in-the-same-world),
-try `Body episode 2 1 3`, `Body route 4 6 2`, `Why?` and `Body finish`.
+moving cargo. It can also [learn words by walking](docs/embodiment.md#learn-words-by-walking)
+and follow a new instruction after a restart.
 
 ## Run Pi
 

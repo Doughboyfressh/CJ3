@@ -1,0 +1,139 @@
+import "bodymemory.pi"
+import "stationpredict.pi"
+
+skill station_usage(st) -> Any {
+  return ["Try 'Body episode 4 0 1', 'Body visit 6', then 'Body teach right two'. Inspect 'Body stations' or use 'Body follow right two'.",st,false]
+}
+
+skill station_view(st,book,trace,lead,why) -> Any {
+  let scene = book["scene"]
+  let visits = []
+  if scene["travel"] != null {
+    for entry in scene["travel"]["log"] { let visits = append(visits,entry["visit"]) }
+  }
+  let sense = body_last(scene)
+  let at = sense["x"]+1
+  let rows = station_rows(get(book,"walks",[]))
+  let teachable = if station_teachable(scene) { 1 } else { 0 }
+  if trace {
+    let result = {"at":at,"tick":sense["tick"],"bounds":station_bounds(scene),
+      "visits":visits,"lessons":rows,"teachable":teachable}
+    return [json_text(result),st,false]
+  }
+  let message = lead ++ "I am at station " ++ str(at) ++ "."
+  if teachable { let message = message ++ " Name that walk with 'Body teach WORD WORD'." }
+  if lead == "" and len(rows) > 0 {
+    let lessons = []
+    for row in rows {
+      let lessons = append(lessons,row[0] ++ " " ++ row[1] ++ " (" ++ str(row[2]) ++ " to " ++ str(row[3]) ++ ")")
+    }
+    let message = message ++ " I recorded " ++ join(lessons,", ") ++ "."
+  }
+  return [message,put(st,"evidence_reason",why),false]
+}
+
+skill station_publish(st,original,book,trace,lead,why) -> Any {
+  # Round-trip the entire journey, including its physical measurements,
+  # before replacing the single checksummed body record.
+  let rebuilt = body_decode(body_encode(book))
+  if rebuilt == null or rebuilt["scene"] != book["scene"] or rebuilt["walks"] != book["walks"]
+      or not body_save(original,book) {
+    return ["I could not verify and save this visit. No changes made.",st,false]
+  }
+  return station_view(st,book,trace,lead,why)
+}
+
+skill station_teach(st,original,book,words,trace) -> Any {
+  let scene = book["scene"]
+  if not station_teachable(scene) {
+    return ["Show me a move with 'Body visit N' before naming it. I cannot teach myself from my own prediction.",st,false]
+  }
+  if len(get(book,"walks",[])) >= 32 { return ["The 32 demonstration slots are full.",st,false] }
+  let travel = scene["travel"]
+  let log = travel["log"]
+  let last = log[len(log)-1]
+  let book = station_enroll(book,words,last["path"])
+  if book == null { return ["Those words repeat or conflict with a demonstration. I kept the existing lessons.",st,false] }
+  let visit = last["visit"]
+  let input = ["visit",visit["action"],visit["stride"],len(book["walks"])]
+  let log = append(slice(log,0,len(log)-1),put(last,"input",input))
+  let scene = put(scene,"travel",put(travel,"log",log))
+  let why = "I linked the two words to my observed steps. I compare examples to work out which word names direction and which names distance."
+  return station_publish(st,original,put(book,"scene",scene),trace,"I saved the walk. ",why)
+}
+
+skill station_turn(st,original,book,fields) -> Any {
+  let scene = book["scene"]
+  if scene == null or scene["episode"] == null { return station_usage(st) }
+  let cmd = fields[1]
+  let at = body_last(scene)["x"]+1
+  let count = if cmd == "stations" { 2 } else { if cmd == "visit" { 3 } else { 4 } }
+  let trace = len(fields) == count+1 and fields[count] == "trace" and cmd != "interpret"
+  if len(fields) != count and not trace { return station_usage(st) }
+  if cmd == "stations" {
+    return station_view(st,book,trace,"","I count the steps recorded by my body. Only a named demonstration adds a lesson.")
+  }
+  if cmd != "interpret" and chat_checkpoint_busy(st) { return ["I can move after the background job finishes.",st,false] }
+  let walks = get(book,"walks",[])
+  let command = null
+  let why = "Softwell checked the destination. I walked to the station and lifted a new crate at my confirmed lower limit."
+  if cmd == "visit" {
+    let target = body_number(fields[2])
+    if target == null or target == at { return ["Choose a different station from 1 to 12.",st,false] }
+    let command = ["visit",if target < at { 1 } else { 2 },abs(target-at),0]
+  } else {
+    let words = [fields[2],fields[3]]
+    if not body_token(words[0]) or not body_token(words[1]) or words[0] == words[1] { return station_usage(st) }
+    if cmd == "teach" { return station_teach(st,original,book,words,trace) }
+    let rows = station_rows(walks)
+    let motion = station_meaning(rows,words)
+    if motion == null { return [station_question(rows,words,at),st,false] }
+    let label = (if motion[0] == 1 { "left " } else { "right " }) ++ str(motion[1])
+    let why = "The examples agree on " ++ label ++ " for '" ++ join(words," ") ++ "'. I tested both possible word orders."
+    if cmd == "interpret" {
+      let plan = station_policy(at,motion[0],motion[1])
+      if plan == null { return ["I could not verify that movement.",st,false] }
+      if plan["target"] == 0 {
+        return ["That means " ++ label ++ ", outside the 12 stations from here. I stayed put.",put(st,"evidence_reason",why),false]
+      }
+      let text = "I read that as " ++ label ++ ", to station " ++ str(plan["target"]) ++ ". I did not move."
+      return [text,put(st,"evidence_reason",why),false]
+    }
+    let command = ["follow",len(walks),words[0],words[1]]
+  }
+  if not station_ready(scene) {
+    return ["Finish pending deliveries before traveling. After manual movement or 12 visits, start a new episode.",st,false]
+  }
+  let next = station_travel(scene,command,walks)
+  if next == null { return ["I couldn't complete that visit. Stay within stations 1 to 12. No moves made.",st,false] }
+  let load = body_last(next)["effort"]
+  let lead = "I walked from station " ++ str(at) ++ " and lifted " ++ str(load) ++ (if load == 1 { " unit. " } else { " units. " })
+  return station_publish(st,original,put(book,"scene",next),trace,lead,why)
+}
+
+# Make grounded meanings available to ordinary read-only interpretation.
+# Existing Tongue lessons take precedence. Neither interpretation acts.
+skill station_gloss(st,text) -> Any {
+  let words = split(text)
+  if len(words) != 2 or chat_meaning(text) != null { return null }
+  let book = body_decode(body_read())
+  if book == null or book["walks"] == null { return null }
+  let rows = station_rows(book["walks"])
+  let motion = station_meaning(rows,words)
+  if motion == null { return null }
+  let label = (if motion[0] == 1 { "left " } else { "right " }) ++ str(motion[1])
+  # A connecting lesson can disambiguate two words without containing
+  # either of them. Remove a row only if the answer remains established.
+  let i = len(rows)
+  while i > 0 {
+    let i = i-1
+    let smaller = slice(rows,0,i) ++ slice(rows,i+1,len(rows))
+    if station_meaning(smaller,words) == motion { let rows = smaller }
+  }
+  let evidence = []
+  for row in rows {
+    let evidence = append(evidence,row[0] ++ " " ++ row[1] ++ " (" ++ str(row[2]) ++ " to " ++ str(row[3]) ++ ")")
+  }
+  let why = "I compared the words across my walks, including " ++ join(evidence,", ") ++ ". The compatible readings agree on " ++ label ++ "."
+  return [label,put(st,"evidence_reason",why),false]
+}

@@ -44,8 +44,11 @@ skill route_join(scene,part,report) -> Any {
   let part = put(part,"moves",scene["moves"] ++ part["moves"])
   let tick = body_last(part)["tick"]
   let part = put(put(part,"episode",scene["episode"]),"report",put(scene["report"],"tick",tick))
-  let part = put(put(part,"contracts",scene["contracts"]),"route",put(report,"tick",tick))
-  return put(part,"manual",scene["manual"])
+  if report != null {
+    let part = put(put(part,"contracts",scene["contracts"]),"route",put(report,"tick",tick))
+  }
+  if scene["travel"] != null { let part = put(part,"travel",scene["travel"]) }
+  return put(part,"manual",get(scene,"manual",[]))
 }
 
 # Completed contracts retain their inputs. Replay derives all results.
@@ -53,11 +56,12 @@ skill route_open(scene,count,request,price) -> Any {
   if scene == null or scene["episode"] == null or len(scene["episode"]["tail"]) != 0 { return null }
   if typeof(count) != "int" or count < 1 or count > 12 or typeof(request) != "int" or
       request < 2 or request > 6 or typeof(price) != "int" or price < 0 or price > 99 { return null }
+  if scene["manual"] != null and len(scene["manual"]) > 0 { return null }
   let prior = scene["route"]
   let contracts = []
   let bounds = null
   if prior == null {
-    let bounds = route_initial(scene)
+    let bounds = if scene["travel"] == null { route_initial(scene) } else { scene["travel"]["initial"] }
   } else {
     if prior["remaining"] != 0 or prior["closed"] != 0 { return null }
     let contracts = append(scene["contracts"],[prior["count"],prior["request"],prior["price"],prior["count"]])
@@ -131,5 +135,7 @@ skill route_manual(scene,commands) -> Any {
     if part == null { return null }
   }
   let scene = put(scene,"manual",scene["manual"] ++ commands)
-  return route_join(scene,part,put(scene["route"],"closed",1))
+  let report = scene["route"]
+  if report != null { let report = put(report,"closed",1) }
+  return route_join(scene,part,report)
 }

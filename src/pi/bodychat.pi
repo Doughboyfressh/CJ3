@@ -2,6 +2,7 @@ import "bodymemory.pi"
 import "bodywatch.pi"
 import "episodechat.pi"
 import "routechat.pi"
+import "stationchat.pi"
 
 skill body_change_summary(report) -> Any {
   let prior = report["old"]
@@ -186,7 +187,7 @@ skill body_reply(st,book,message) -> Any {
 }
 
 skill body_help() -> Any {
-  return "Simulated body. Try 'Body explore', 'Body learn', 'Body predict 5', 'Body choose 5 8', 'Body adapt 3', 'Body audit', 'Body work 19', 'Body watch 4 9', 'Body shift 4 9', 'Body practice 4 9', 'Body outlook', 'Body economy 4 9', 'Body return 4 9', 'Body memory' or 'Body trace'. Try 'Body invent', 'Body challenge' or 'Body diagnose 2 0 1'. For a live trial use 'Body episode 2 0 1' then 'Body next 6'. For consecutive jobs try 'Body route 4 6 2', 'Body continue', 'Body say PHRASE', 'Body finish' and 'Body route trace'. For manual control use 'Body start STATION LOAD', then Body followed by left, right, reach, grip, lift, lower, release, retract, rest or auto. Use 'Body sense' to inspect the sensors. After a rested lift attempt, try 'Body name WORD' and 'Body means WORD LOAD'."
+  return "Simulated body. Try 'Body explore', 'Body learn', 'Body predict 5', 'Body choose 5 8', 'Body adapt 3', 'Body audit', 'Body work 19', 'Body watch 4 9', 'Body shift 4 9', 'Body practice 4 9', 'Body outlook', 'Body economy 4 9', 'Body return 4 9', 'Body memory' or 'Body trace'. Try 'Body invent', 'Body challenge' or 'Body diagnose 2 0 1'. For a live trial use 'Body episode 2 0 1' then 'Body next 6'. For consecutive jobs try 'Body route 4 6 2', 'Body continue', 'Body say PHRASE', 'Body finish' and 'Body route trace'. To teach a walk, try 'Body visit 6', 'Body teach right two', 'Body interpret right two', 'Body follow right two' and 'Body stations'. Use 'Body current 3' for this episode. For manual control use 'Body start STATION LOAD', then Body followed by left, right, reach, grip, lift, lower, release, retract, rest or auto. Use 'Body sense' to inspect the sensors. After a rested lift attempt, try 'Body name WORD' and 'Body means WORD LOAD'."
 }
 
 skill body_turn(st,text) -> Any {
@@ -200,6 +201,10 @@ skill body_turn(st,text) -> Any {
   let book = body_decode(original)
   if book == null { return ["I could not verify the saved body. No changes made.",st,false] }
   let scene = book["scene"]
+  if cmd == "current" { return station_predict(st,book,fields) }
+  if contains(["stations","visit","teach","interpret","follow"],cmd) {
+    return station_turn(st,original,book,fields)
+  }
   if contains(["route","continue","finish","say"],cmd) {
     return route_turn(st,original,book,fields)
   }
@@ -239,7 +244,10 @@ skill body_turn(st,text) -> Any {
     if load == null { return ["Use a whole load between 1 and 12.",st,false] }
     let answer = body_predict(book["bounds"],load)
     if cmd == "means" and book["names"][fields[2]] == null { return ["I have no grounded example of that word.",st,false] }
-    if answer == null { return body_reply(st,book,"Unknown. Try 'Body explore' to narrow the lifting limit.") }
+    let scope = if scene != null and scene["episode"] != null { "Baseline calibration. " } else { "" }
+    if answer == null {
+      return [scope ++ "Unknown. Try 'Body explore' to narrow the lifting limit.",put(st,"evidence_reason",scope ++ body_why(book)),false]
+    }
     let meaning = if answer == 1 { "liftable" } else { "too heavy" }
     let units = if load == 1 { " unit" } else { " units" }
     let message = "A load of " ++ str(load) ++ units ++ " is " ++ meaning ++ " for my rested simulated body."
@@ -248,7 +256,7 @@ skill body_turn(st,text) -> Any {
       let match = answer == example["answer"]
       let message = if match { "Yes. " ++ message } else { "No. " ++ message }
     }
-    return body_reply(st,book,message)
+    return [scope ++ message,put(st,"evidence_reason",scope ++ body_why(book)),false]
   }
   if chat_checkpoint_busy(st) { return ["I can move after the background job finishes.",st,false] }
   if cmd == "episode" { return episode_start(st,original,book,fields,false) }
@@ -303,7 +311,7 @@ skill body_turn(st,text) -> Any {
     let prefix = "I linked " ++ token ++ " to this outcome. "
   } else if n == 2 and contains(["left","right","reach","grip","lift","lower","release","retract","rest","auto"],cmd) {
     if scene == null { return ["Start a simulation with 'Body start STATION LOAD'.",st,false] }
-    if scene["route"] != null {
+    if scene["route"] != null or scene["travel"] != null {
       if cmd == "auto" { return route_turn(st,original,book,fields) }
       if len(scene["manual"]) >= 64 { return ["Manual movement limit reached. Start a new scene to move again.",st,false] }
       return route_save(st,original,book,route_manual(scene,[cmd]),false,true)

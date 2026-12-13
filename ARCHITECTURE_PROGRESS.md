@@ -57,6 +57,14 @@ Pi can resume pending work after restart and use a taught repetition
 pattern to request several deliveries. The [language examples](docs/embodiment.md#give-a-learned-instruction)
 test transfer to unseen combinations of words and a fixed loop pattern.
 
+[Walking between stations](docs/embodiment.md#learn-words-by-walking)
+adds up to 12 visits on the same timeline. Pi can learn two-word
+movement phrases from observed steps, ask for a demonstration when
+readings disagree and carry the meanings into another episode.
+Softwell checks each destination. `Interpret` can recall a meaning
+without moving. The direction and distance roles are supplied, while
+the word assignments and order are inferred from examples.
+
 ## Earlier integration
 
 Resumed from `d0fa584` on `pi/adaptive-prediction`. The previous chat's

@@ -170,7 +170,7 @@ fi
   python3 tools/test_softwell_pool.py "$profile/chat" "$profile/probecheck"
   python3 tools/test_softwell_schedule.py
   python3 tools/test_softwell_transfer.py "$profile/chat" "$profile/probecheck"
-  for program in bodyworldcheck bodymotorcheck bodycheck bodyadaptcheck bodyworkcheck bodytimingcheck bodyfatiguecheck sensecheck episodecheck workcheck; do
+  for program in bodyworldcheck bodymotorcheck bodycheck bodyadaptcheck bodyworkcheck bodytimingcheck bodyfatiguecheck sensecheck episodecheck workcheck stationcheck; do
     out/t_g2 "examples/native/$program.pi" "$profile/$program" >/dev/null
   done
   python3 tools/test_bodyworld.py "$profile/bodyworldcheck"
@@ -192,6 +192,9 @@ fi
   python3 tools/test_work_policy.py "$profile/workcheck"
   python3 tools/test_work_chat.py "$profile/chat"
   python3 tools/test_route_tongue.py "$profile/chat"
+  python3 tools/test_station_transfer.py "$profile/stationcheck"
+  python3 tools/test_station_chat.py "$profile/chat"
+  python3 tools/test_station_predict.py "$profile/chat"
   python3 tools/test_body_watch.py "$profile/chat"
   python3 tools/test_body_replay.py "$profile/chat"
   python3 tools/benchmark_calibration.py "$profile/chat" --demo >/dev/null

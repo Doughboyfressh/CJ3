@@ -111,7 +111,8 @@ skill sense_chat(st,fields) -> Any {
       if report["experience"] != null { let revised = put(revised,"experience",report["experience"]) }
       let report = revised
       let st = put(st,"lift_instrument",report)
-      let title = "I revised the test after finding conflicting evidence. It now passes all " ++ str(report["checked"]) ++ " challenge cases. "
+      if report["added"] == 0 { let title = "My test passed this challenge unchanged. " }
+      else { let title = "I revised the test after finding conflicting evidence. It now passes all " ++ str(report["checked"]) ++ " challenge cases. " }
     }
   }
   if trace { return [json_text(report),st,false] }

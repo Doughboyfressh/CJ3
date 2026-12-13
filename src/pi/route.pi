@@ -1,0 +1,135 @@
+import "episodework.pi"
+import "workpolicy.pi"
+
+# Start after the surprise. Only the later probes, checks and any known
+# cargo can bound current strength. The original weighs at least six. Its
+# failure cannot distinguish a heavier crate from a weaker body.
+skill route_initial(scene) -> Any {
+  let report = scene["report"]
+  let ops = report["ops"]
+  if report["checks"] != null { let ops = ops ++ [3,27] }
+  if report["choice"] != null { let ops = append(ops,4*report["choice"]+3) }
+  let bounds = [1,6]
+  let frames = scene["frames"]
+  let i = len(frames)-1
+  for n in range(0,len(ops)) {
+    while i > 0 and frames[i]["action"] != "lift" { let i = i-1 }
+    if i == 0 { return null }
+    let obs = frames[i]["sense"]
+    let op = ops[len(ops)-1-n]
+    if op < 4 {
+      if obs["raised"] == 1 { let bounds = [6,6] }
+    } else if obs["raised"] == 1 {
+      let bounds = [max(bounds[0],op//4),bounds[1]]
+    } else {
+      let bounds = body_update(bounds,frames[i-1]["sense"],obs)
+    }
+    if bounds == null or bounds[0] > bounds[1] { return null }
+    let i = i-1
+  }
+  return bounds
+}
+
+# A local command window keeps the motor's 64-action limit. Its first
+# frame is the previous last frame. Time and the physical world continue.
+skill route_window(scene) -> Any {
+  let frames = scene["frames"]
+  return {"world":scene["world"],"frames":[frames[len(frames)-1]],"at":scene["at"],
+    "load":scene["load"],"moves":[],"steps":scene["steps"]}
+}
+
+skill route_join(scene,part,report) -> Any {
+  let frames = part["frames"]
+  let part = put(part,"frames",scene["frames"] ++ slice(frames,1,len(frames)))
+  let part = put(part,"moves",scene["moves"] ++ part["moves"])
+  let tick = body_last(part)["tick"]
+  let part = put(put(part,"episode",scene["episode"]),"report",put(scene["report"],"tick",tick))
+  let part = put(put(part,"contracts",scene["contracts"]),"route",put(report,"tick",tick))
+  return put(part,"manual",scene["manual"])
+}
+
+# Completed contracts retain their inputs. Replay derives all results.
+skill route_open(scene,count,request,price) -> Any {
+  if scene == null or scene["episode"] == null or len(scene["episode"]["tail"]) != 0 { return null }
+  if typeof(count) != "int" or count < 1 or count > 12 or typeof(request) != "int" or
+      request < 2 or request > 6 or typeof(price) != "int" or price < 0 or price > 99 { return null }
+  let prior = scene["route"]
+  let contracts = []
+  let bounds = null
+  if prior == null {
+    let bounds = route_initial(scene)
+  } else {
+    if prior["remaining"] != 0 or prior["closed"] != 0 { return null }
+    let contracts = append(scene["contracts"],[prior["count"],prior["request"],prior["price"],prior["count"]])
+    let bounds = prior["bounds"]
+  }
+  let total = count
+  for contract in contracts { let total = total+contract[0] }
+  if total > 48 or bounds == null { return null }
+  let report = {"count":count,"request":request,"price":price,"remaining":count,
+    "initial":bounds,"bounds":bounds,"jobs":[],"cargo":0,"spent":0,"tick":body_last(scene)["tick"],"closed":0}
+  return put(put(put(scene,"contracts",contracts),"route",report),"manual",[])
+}
+
+# The guest sees only the current interval, work left, request and price.
+# At most one paid test per delivery. The real lift pays for its own
+# preparation and inherits the fatigue of the test, even on overload.
+skill route_delivery(scene) -> Any {
+  let report = scene["route"]
+  if report == null or report["closed"] != 0 or report["remaining"] < 1 { return null }
+  let bounds = report["bounds"]
+  let request = report["request"]
+  let left = report["remaining"]
+  let price = report["price"]
+  let pick = work_policy(bounds[0],bounds[1],request,left,price)
+  if pick == null { return null }
+  let probe = pick["probe"]
+  let steps = pick["steps"]
+  let part = route_window(scene)
+  let result = -1
+  if probe != 0 {
+    let part = episode_work_test(part,probe)
+    if part == null { return null }
+    let frames = part["frames"]
+    let obs = body_last(part)
+    let result = obs["raised"]
+    let next = body_update(bounds,frames[len(frames)-2]["sense"],obs)
+    if next == null or next == bounds { return null }
+    let bounds = next
+    let pick = work_policy(bounds[0],bounds[1],request,left,price)
+    if pick == null { return null }
+    let steps = steps+pick["steps"]
+    let report = put(report,"spent",report["spent"]+price)
+  }
+  let choice = pick["choice"]
+  let part = episode_work_move(part,choice)
+  if part == null { return null }
+  let obs = body_last(part)
+  let job = {"probe":probe,"result":result,"choice":choice,"lifted":obs["raised"],"tick":obs["tick"],"steps":steps}
+  let report = put(put(report,"bounds",bounds),"remaining",left-1)
+  let report = put(put(report,"jobs",append(report["jobs"],job)),"cargo",report["cargo"]+choice*obs["raised"])
+  return route_join(scene,part,report)
+}
+
+skill route_advance(scene,n) -> Any {
+  if scene == null or scene["route"] == null or typeof(n) != "int" or n < 1 or n > scene["route"]["remaining"] { return null }
+  for i in range(0,n) {
+    let scene = route_delivery(scene)
+    if scene == null { return null }
+  }
+  return scene
+}
+
+# Manual intervention ends automatic work but preserves the same body.
+skill route_manual(scene,commands) -> Any {
+  if len(commands) == 0 or len(commands)+len(scene["manual"]) > 64 { return null }
+  let part = route_window(scene)
+  for cmd in commands {
+    # On a route auto means another delivery, never a manual motor step.
+    if cmd == "auto" { return null }
+    let part = body_move(part,cmd)
+    if part == null { return null }
+  }
+  let scene = put(scene,"manual",scene["manual"] ++ commands)
+  return route_join(scene,part,put(scene["route"],"closed",1))
+}

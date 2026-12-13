@@ -168,7 +168,11 @@ skill sense_challenge(saved,deep) -> Any {
       do release(n,null)
     }
     if missed == null {
-      if added == 0 { return release(m,saved) }
+      # A live lesson may already pass its first challenge. Remember
+      # that evidence so a future refit must still pass the same suite.
+      if added == 0 and saved["checked"] != null and saved["checked"] >= len(tests) {
+        return release(m,saved)
+      }
       let report = put(put(report,"added",added),"checked",len(tests))
       return release(m,put(report,"revisions",revisions))
     }

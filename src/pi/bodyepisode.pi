@@ -39,7 +39,7 @@ skill episode_probe(world,op) -> Any {
   let w = scene["world"]
   if typeof(w) != "map" or typeof(scene["moves"]) != "list" or
       typeof(scene["frames"]) != "list" or len(scene["frames"]) != len(scene["moves"])+1 or
-      w["tick"] != len(scene["moves"]) or w["mass"] != scene["load"] { return null }
+      w["tick"] != scene["frames"][0]["sense"]["tick"]+len(scene["moves"]) or w["mass"] != scene["load"] { return null }
   if w["raised"] == 1 { let scene = body_move(scene,"lower") }
   if w["grip"] == 1 { let scene = body_move(scene,"release") }
   if scene == null { return null }

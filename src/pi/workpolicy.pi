@@ -1,0 +1,84 @@
+import "bodymotor.pi"
+
+# r1..r5 hold low, high, request, remaining and price. Treat the n possible
+# rested strengths as equally likely. A trial at low+d raises guaranteed
+# cargo by d on n-d successes, worth d*(n-d)*remaining/n units.
+skill work_program() -> Any {
+  return [
+    # r6 = max(0,request-low), r8 = guaranteed cargo without a trial.
+    motor_word(sw_op_sub(),6,3,1,0),
+    motor_word(sw_op_slt(),7,0,6,0),
+    motor_word(sw_op_mul(),6,6,7,0),
+    motor_word(sw_op_sub(),8,3,6,0),
+    # r10 = n. The smaller maximizer of d*(n-d) is floor(n/2).
+    # Cap the gap r6 at this midpoint by subtracting any positive excess.
+    motor_word(sw_op_li(),9,0,0,1),
+    motor_word(sw_op_sub(),10,2,1,0),
+    motor_word(sw_op_add(),10,10,9,0),
+    motor_word(sw_op_shr(),11,10,9,0),
+    motor_word(sw_op_sub(),12,6,11,0),
+    motor_word(sw_op_slt(),13,0,12,0),
+    motor_word(sw_op_mul(),12,12,13,0),
+    motor_word(sw_op_sub(),6,6,12,0),
+    # Compare total expected gain with the one-time price, scaled by n.
+    # A zero gap gives zero gain even for free trials. Ties skip probing.
+    motor_word(sw_op_add(),14,1,6,0),
+    motor_word(sw_op_sub(),15,10,6,0),
+    motor_word(sw_op_mul(),15,15,6,0),
+    motor_word(sw_op_mul(),15,15,4,0),
+    motor_word(sw_op_mul(),10,10,5,0),
+    motor_word(sw_op_slt(),13,10,15,0),
+    motor_word(sw_op_mul(),12,14,13,0),
+    motor_word(sw_op_halt(),0,8,0,0)]
+}
+
+# Execute the fixed program in private memory. Preserve both diagnostics
+# of any enclosing Softwell run, including on a failed execution.
+skill rt_work_cpu(low,high,request,remaining,price) -> Any {
+  let words = work_program()
+  let start = rt_untag(sw_code_base())
+  let count = peek(words+8)
+  let end = start+8*count
+  let ram = rt_alloc(end)
+  let regs = rt_alloc(256)
+  let part = rt_alloc(64)
+  let out = rt_alloc(32)
+  do rt_sw_zero(regs,256)
+  do rt_sw_zero(part,64)
+  do poke(part,start)
+  do poke(part+8,end)
+  for i in range(0,count) { do poke(ram+start+8*i,rt_untag(peek(words+16+8*i))) }
+  do poke(regs+8,rt_untag(low))
+  do poke(regs+16,rt_untag(high))
+  do poke(regs+24,rt_untag(request))
+  do poke(regs+32,rt_untag(remaining))
+  do poke(regs+40,rt_untag(price))
+  let previous = peek(gaddr(10))
+  let halt = peek(gaddr(11))
+  let status = rt_sw_exec_loop(rt_tag(regs),rt_tag(ram),rt_tag(count),rt_tag(start),rt_tag(0),rt_tag(part),rt_tag(out))
+  let choice = peek(gaddr(11))
+  let probe = peek(regs+96)
+  do poke(gaddr(10),previous)
+  do poke(gaddr(11),halt)
+  if rt_untag(status) != 0 or choice < 1 or choice > 6 or probe < 0 or probe > 6 { return 0 }
+  let result = rt_list_new(3)
+  do poke(result+16,rt_tag(choice))
+  do poke(result+24,rt_tag(probe))
+  do poke(result+32,rt_tag(peek(out+24)))
+  return result
+}
+
+# Remaining includes the current request. Probe is the trial weight or 0.
+# A trial consumes no request. After one trial use the updated choice
+# and ignore further trial recommendations for this delivery.
+skill work_policy(low,high,request,remaining,price) -> Any {
+  if typeof(low) != "int" or low < 1 or low > 6 { return null }
+  if typeof(high) != "int" or high < low or high > 6 { return null }
+  if typeof(request) != "int" or request < 2 or request > 6 { return null }
+  if typeof(remaining) != "int" or remaining < 1 or remaining > 12 { return null }
+  if typeof(price) != "int" or price < 0 or price > 99 { return null }
+  let m = mark()
+  let result = rt_work_cpu(low,high,request,remaining,price)
+  if result == null { return release(m,null) }
+  return release(m,{"choice":result[0],"probe":result[1],"steps":result[2]})
+}

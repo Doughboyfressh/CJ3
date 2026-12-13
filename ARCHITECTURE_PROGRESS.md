@@ -45,7 +45,17 @@ additional actions to check a prediction and use the result to select
 the next load. Later episodes can use a corrected program. Physical
 state and the pending decision survive a managed restart. The trigger,
 verification rule and cargo options are supplied. The experiment covers
-one follow-up load at a six-unit starting limit.
+a six-unit starting limit and an optional follow-up load.
+
+[Continuous routes](docs/embodiment.md#continue-working-in-the-same-world)
+carry that same episode through up to 48 jobs. Softwell compares the
+expected benefit of one rested test with its price before each job.
+Across five simulated strengths it earned 34 net cargo units versus
+31 when checking whenever informative and 20 without testing. Skipping
+tests took the fewest ticks. The price rule and uniform prior are supplied.
+Pi can resume pending work after restart and use a taught repetition
+pattern to request several deliveries. The [language examples](docs/embodiment.md#give-a-learned-instruction)
+test transfer to unseen combinations of words and a fixed loop pattern.
 
 ## Earlier integration
 

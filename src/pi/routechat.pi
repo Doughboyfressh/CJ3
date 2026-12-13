@@ -1,0 +1,96 @@
+import "bodymemory.pi"
+import "routetongue.pi"
+
+skill route_usage(st) -> Any {
+  return ["After a lift experiment, try 'Body route 4 6 2' for four requests of six units at two units per test. Use 1 to 12 jobs, 2 to 6 units and a price from 0 to 99.",st,false]
+}
+
+# Explain the first decision from its original evidence. A later test
+# must not retroactively narrow the range used to justify that choice.
+skill route_reason(report) -> Any {
+  let lo = report["initial"][0]
+  let hi = report["initial"][1]
+  let n = hi-lo+1
+  let t = min(report["request"],lo+n//2)
+  if t <= lo { return "I already knew the largest load I could deliver for this request." }
+  let value = (t-lo)*(hi-t+1)*report["count"]
+  let why = "I treated strengths " ++ str(lo) ++ " through " ++ str(hi) ++ " as equally likely. For "
+    ++ str(report["count"]) ++ (if report["count"] == 1 { " job" } else { " jobs" })
+    ++ ", a " ++ str(t) ++ "-unit test had an expected gain of " ++ str(value) ++ "/" ++ str(n)
+    ++ " cargo units at a price of " ++ str(report["price"]) ++ "."
+  if report["jobs"][0]["probe"] == 0 { return why ++ " I skipped the test." }
+  if len(report["jobs"]) == 1 { return why ++ " I ran the test." }
+  return why ++ " I ran the test and reconsidered the cost before each later job."
+}
+
+skill route_reply(st,scene,trace) -> Any {
+  let report = scene["route"]
+  if trace { return [json_text(report),st,false] }
+  let jobs = report["jobs"]
+  let job = jobs[len(jobs)-1]
+  let phrase = if job["lifted"] == 1 { "I lifted " } else { "I could not lift " }
+  let units = if job["choice"] == 1 { " unit" } else { " units" }
+  let text = phrase ++ str(job["choice"]) ++ units ++ " on job " ++ str(len(jobs)) ++ " of " ++ str(report["count"])
+    ++ ". Total cargo " ++ str(report["cargo"]) ++ ". Total test cost " ++ str(report["spent"]) ++ "."
+  if report["closed"] == 1 { let text = text ++ " Manual movement closed this route." }
+  else if report["remaining"] == 0 { let text = text ++ " Route complete." }
+  else { let text = text ++ " Try 'Body continue' or 'Body finish'." }
+  let why = route_reason(report)
+  let measured = []
+  for trial in jobs {
+    if trial["probe"] > 0 {
+      let measured = append(measured,str(trial["probe"]) ++ if trial["result"] == 1 { " lifted" } else { " too heavy" })
+    }
+  }
+  if len(measured) > 0 { let why = why ++ " Rested tests on this route found " ++ join(measured,", ") ++ "." }
+  let b = report["bounds"]
+  let why = why ++ if b[0] == b[1] { " My rested limit is " ++ str(b[0]) ++ " units." }
+    else { " My rested limit is between " ++ str(b[0]) ++ " and " ++ str(b[1]) ++ " units." }
+  return [text,put(st,"evidence_reason",why),false]
+}
+
+skill route_save(st,original,book,scene,trace,manual) -> Any {
+  let failure = ["I could not verify the route. No changes made.",st,false]
+  if scene == null { return failure }
+  let book = put(book,"scene",scene)
+  let checked = body_decode(body_encode(book))
+  if checked == null or checked["scene"] != scene or not body_save(original,book) { return failure }
+  if manual { return [body_summary(scene) ++ " The route is closed.",st,false] }
+  return route_reply(st,scene,trace)
+}
+
+skill route_turn(st,original,book,fields) -> Any {
+  let scene = book["scene"]
+  let cmd = fields[1]
+  let n = len(fields)
+  let trace = n == 3 and fields[2] == "trace"
+  if scene == null or scene["episode"] == null { return route_usage(st) }
+  if cmd == "route" and (n == 2 or trace) {
+    if scene["route"] == null { return route_usage(st) }
+    return route_reply(st,scene,trace)
+  }
+  if chat_checkpoint_busy(st) { return ["I can move after the background job finishes.",st,false] }
+  let amount = 1
+  if cmd == "route" {
+    let trace = n == 6 and fields[5] == "trace"
+    if n != 5 and not trace { return route_usage(st) }
+    let scene = route_open(scene,route_number(fields[2]),route_number(fields[3]),route_number(fields[4]))
+    if scene == null {
+      return ["I couldn't start that route. Check the numbers, finish pending work or start a new episode after manual movement or 48 jobs.",st,false]
+    }
+  } else {
+    let report = scene["route"]
+    if report == null or report["remaining"] == 0 or report["closed"] == 1 { return ["No pending route. Try 'Body route 4 6 2' after a lift experiment.",st,false] }
+    if cmd == "say" {
+      let trace = false
+      let amount = route_language_count(st,join(slice(fields,2,n)," "))
+      if amount == null or amount > report["remaining"] {
+        return ["I can only carry out a learned phrase for continuing the remaining deliveries. No moves made.",st,false]
+      }
+    } else {
+      if n != 2 and not trace { return route_usage(st) }
+      if cmd == "finish" { let amount = report["remaining"] }
+    }
+  }
+  return route_save(st,original,book,route_advance(scene,amount),trace,false)
+}

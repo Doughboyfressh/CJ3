@@ -197,6 +197,18 @@ class EpisodeChat(unittest.TestCase):
         self.assertEqual(self.chat(*queries), before)
         self.assertEqual(state.read_bytes(), original)
 
+    def test_unchanged_first_challenge_is_remembered_during_a_route(self):
+        self.chat("Body episode 2 0 1", "Body route 3 6 2")
+        before, active, message = self.chat(MODEL, "Body route trace", "Body challenge")
+        self.assertIn("unchanged", message)
+        checked, after, repeated = self.chat(MODEL, "Body route trace", "Body challenge trace")
+        self.assertEqual(json.loads(checked), dict(json.loads(before), checked=24, added=0, revisions=[]))
+        self.assertEqual(checked, repeated)
+        self.assertEqual(active, after)
+        finished, evidence = self.chat("Body finish trace", MODEL)
+        self.assertEqual(json.loads(finished)["cargo"], 18)
+        self.assertEqual(evidence, checked)
+
     def test_rehearsals_and_rollback_preserve_pending_cargo(self):
         self.chat("Body learn", "Body invent", "Body challenge deep")
         before = self.snapshot("Body episode 12 1 5 trace")

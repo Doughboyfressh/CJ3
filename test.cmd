@@ -113,7 +113,7 @@ python tools\test_work_policy.py out\workcheck.exe
 if errorlevel 1 set fail=1
 python tools\test_trust_transfer.py out\trustcheck.exe
 if errorlevel 1 set fail=1
-python tools\test_guest_execution.py out\guestcheck.exe
+python tools\test_guest_execution.py out\guestcheck.exe out\t_g2.exe
 if errorlevel 1 set fail=1
 python tools\test_object_transfer.py out\objectcheck.exe
 if errorlevel 1 set fail=1

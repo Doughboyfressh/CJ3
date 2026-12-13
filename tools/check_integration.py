@@ -1,8 +1,8 @@
 """Audit native Pi imports and private Softwell entry points without a build.
 
 This measures source inclusion, not branch coverage. The compiler injects
-rt.pi separately into every native executable. Staged research, generated
-outputs and scripts are deliberately outside the executable roots.
+rt.pi only into host executables. Softwell programs have their own target
+marker. Staged research, generated outputs and scripts are outside the roots.
 """
 import argparse
 from collections import deque
@@ -18,6 +18,9 @@ CHAT = "examples/native/chat.pi"
 COMPILER = "examples/pic.pi"
 RUNTIME = "examples/native/rt.pi"
 GUEST = "src/pi/swguest.pi"
+SOFTWELL = "# target softwell"
+GUEST_PROGRAMS = {f"examples/native/{name}.pi"
+                  for name in ("pkgtest", "pkgtest2", "swops", "swmatvec", "swlayer0")}
 IMPORT = re.compile(r'^[ \t]*import\b([^\n]*)', re.M)
 LITERAL = re.compile(r' [ \t]*"([^"]+)"\s*(?:#.*)?')
 # pic.lex accepts both quote styles and line-leading // comments. Elsewhere
@@ -55,9 +58,11 @@ def imports(files, errors):
     return graph
 
 
-def paths(graph, entry):
-    """A shortest import path from a native entry point to each dependency."""
-    reached = {entry: [entry], RUNTIME: [entry, RUNTIME]}
+def paths(graph, entry, host=True):
+    """A shortest import path from an entry point to each dependency."""
+    reached = {entry: [entry]}
+    if host:
+        reached[RUNTIME] = [entry, RUNTIME]
     pending = deque(reached)
     while pending:
         path = pending.popleft()
@@ -104,13 +109,27 @@ def audit(files):
     errors = []
     graph = imports(files, errors)
     code = {path: NONCODE.sub(" ", files[path]) for path in graph}
-    # Mirror chat_source: only top-level native names with their own main
-    # can be launched by chat. A library importing a core file is no root.
-    native = [p for p, text in code.items() if re.fullmatch(r"examples/native/[a-z0-9_]+\.pi", p)
-              and re.search(r"^skill main\(", text, re.M)]
+    # Match chat_source's exact line prefix and first-line target marker.
+    # A library shim with a parameterized main is not a launchable program.
+    native = []
+    guests = []
+    for path, text in code.items():
+        if not re.fullmatch(r"examples/native/[a-z0-9_]+\.pi", path):
+            continue
+        main = re.search(r"^skill main\(\)", text, re.M)
+        if files[path].partition("\n")[0].strip() == SOFTWELL:
+            if not main:
+                errors.append(f"{path}: missing Softwell main()")
+            else:
+                guests.append(path)
+        elif main:
+            native.append(path)
+    for path in sorted(GUEST_PROGRAMS - set(guests)):
+        errors.append(f"{path}: expected first line '{SOFTWELL}' and a main()")
+    guests.sort()
     if CHAT not in native:
         errors.append(f"{CHAT}: missing native main")
-    if not re.search(r"^skill main\(", code.get(COMPILER, ""), re.M):
+    if not re.search(r"^skill main\(\)", code.get(COMPILER, ""), re.M):
         errors.append(f"{COMPILER}: missing compiler main")
     if RUNTIME not in graph or not re.search(r'^\s*let rt\s*=\s*read_file\("examples/native/rt\.pi"\)',
                                             files.get(COMPILER, ""), re.M):
@@ -120,10 +139,13 @@ def audit(files):
     modules = {p: {"targets": [], "path": []} for p in graph if p.startswith("src/pi/")}
     # Prefer a chat witness when possible. Keep all target names so users
     # can distinguish a native test driver from a deployed worker.
-    for entry in [CHAT, *workers, COMPILER]:
+    for entry in [CHAT, *workers, COMPILER, *guests]:
         if entry not in graph:
             continue
-        for path, chain in paths(graph, entry).items():
+        reached = paths(graph, entry, host=entry not in guests)
+        if entry in guests and RUNTIME in reached:
+            errors.append(f"{entry}: Softwell program depends on host runtime")
+        for path, chain in reached.items():
             if path in modules:
                 info = modules[path]
                 info["targets"].append(entry)
@@ -131,17 +153,20 @@ def audit(files):
                     info["path"] = chain
     for path, info in modules.items():
         if not info["targets"]:
-            errors.append(f"{path}: unreachable from any native main or compiler")
+            errors.append(f"{path}: unreachable from any host, Softwell or compiler main")
     stats = {
         "core": len(modules),
         "chat": sum(CHAT in m["targets"] for m in modules.values()),
-        "worker_only": sum(bool(m["targets"]) and CHAT not in m["targets"]
-                           and COMPILER not in m["targets"] for m in modules.values()),
+        "worker_only": sum(bool(m["targets"]) and set(m["targets"]).issubset(workers)
+                           for m in modules.values()),
+        "host_mains": len(native),
         "workers": len(workers),
+        "guest_programs": len(guests),
         "guest_clients": len(clients),
     }
     return {"stats": stats, "errors": errors, "modules": modules, "imports": graph,
-            "injected_runtime": RUNTIME, "workers": workers, "guest_clients": clients}
+            "injected_runtime": RUNTIME, "workers": workers, "guest_programs": guests,
+            "guest_clients": clients}
 
 
 def main():
@@ -156,7 +181,8 @@ def main():
             print("FAIL", message, file=sys.stderr)
         print(("FAIL" if report["errors"] else "ok"), "  Pi integration",
               "{core} core modules, {chat} in chat, {worker_only} worker-only, "
-              "{workers} native jobs, {guest_clients} private guest callers".format(**report["stats"]))
+              "{host_mains} host mains ({workers} jobs plus chat), {guest_programs} Softwell programs, "
+              "{guest_clients} private guest callers".format(**report["stats"]))
     return int(bool(report["errors"]))
 
 

@@ -47,6 +47,22 @@ class JobCache(unittest.TestCase):
     def build(self, name, target=HOST):
         return self.invoke(self.pic, self.src, "out/" + name, target, "--cache")
 
+    def test_guest_sources_and_library_shims_do_not_enter_the_host_cache(self):
+        native = self.root / "examples/native"
+        for name in ("pkgtest", "wordlib"):
+            shutil.copy2(ROOT / "examples/native" / (name + ".pi"), native)
+        # Also test a new name and Windows line endings. Target selection
+        # follows the source declaration, independent of file name.
+        (native / "alt.pi").write_bytes(b"# target softwell\r\nskill main() -> Any { return 7 }\r\n")
+        (native / "bad.pi").write_text("skill main(args) -> Any { return null }\n")
+        self.assertEqual(self.invoke(CHAT, "ask", "List programs").splitlines()[-1], "probe")
+        self.assertEqual(self.invoke(CHAT, "ask", "List guests").splitlines()[-1], "alt, pkgtest")
+        for name in ("alt", "pkgtest"):
+            self.assertIn("Softwell guest", self.invoke(CHAT, "ask", "Run program " + name))
+        for name in ("bad", "wordlib"):
+            self.assertIn("Unknown native program", self.invoke(CHAT, "ask", "Run program " + name))
+        self.assertFalse((self.out / "pi_compiles.txt").exists())
+
     def test_chat_reuses_code_only_and_never_runs_a_stale_program(self):
         def ask(arg):
             return self.invoke(CHAT, "ask", "Run program probe | " + arg)

@@ -1,4 +1,4 @@
-"""Exercise the private Softwell runner with a live enclosing executor."""
+"""Exercise the private Softwell runner and optionally compile guest images."""
 import json
 from pathlib import Path
 import subprocess
@@ -8,6 +8,9 @@ import unittest
 
 
 CHECK = Path(sys.argv.pop(1)).resolve() if __name__ == "__main__" and len(sys.argv) > 1 else None
+COMPILER = None
+if CHECK and len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
+    COMPILER = Path(sys.argv.pop(1)).resolve()
 BASE = 4096
 
 
@@ -18,6 +21,31 @@ def word(op, dst=0, a=0, b=0, imm=0):
 
 def run(words, inputs=(), entry=0, budget=64, extra=0):
     return ["registers", words, inputs, entry, budget, extra]
+
+
+@unittest.skipUnless(COMPILER, "supply the compiler after guestcheck")
+class GuestCompilation(unittest.TestCase):
+    def test_softwell_images_match_golden(self):
+        native = Path(__file__).resolve().parents[1] / "examples" / "native"
+        # The two installable packages are linked at Softwell system slot 0.
+        # The remaining standalone kernels use the compiler's default base.
+        slot_zero = str(0x10009000)
+        cases = [
+            ("pkgtest", "swpkg-pkgtest.sw", [slot_zero]),
+            ("pkgtest2", "swpkg-pkgtest2.sw", [slot_zero]),
+            ("swops", "swops-compiled.sw", []),
+            ("swmatvec", "swmatvec-compiled.sw", []),
+            ("swlayer0", "swlayer0-compiled.sw", []),
+        ]
+        with tempfile.TemporaryDirectory() as root:
+            for name, golden, args in cases:
+                with self.subTest(source=name):
+                    source = native / (name + ".pi")
+                    self.assertEqual(source.read_bytes().splitlines()[0], b"# target softwell")
+                    image = Path(root) / (name + ".sw")
+                    subprocess.check_output([COMPILER, source, image, "softwell", *args],
+                                            cwd=root, timeout=60)
+                    self.assertEqual(image.read_bytes(), (native / "golden" / golden).read_bytes())
 
 
 @unittest.skipUnless(CHECK, "supply the native guestcheck executable")

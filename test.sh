@@ -200,7 +200,7 @@ fi
   python3 tools/test_object_chat.py "$profile/chat"
   python3 tools/test_object_language.py "$profile/chat"
   python3 tools/test_trust_transfer.py "$profile/trustcheck"
-  python3 tools/test_guest_execution.py "$profile/guestcheck"
+  python3 tools/test_guest_execution.py "$profile/guestcheck" out/t_g2
   python3 tools/test_trust_chat.py "$profile/chat"
   python3 tools/test_trust_history.py "$profile/chat"
   python3 tools/test_walk_energy.py "$profile/chat"

@@ -34,6 +34,9 @@ those files. Repair history is imported into the same profile on launch, includi
 `./build.sh examples/native/chat.pi out/pi-chat` (Windows:
 `build.cmd examples/native/chat.pi out/pi-chat.exe`).
 
+Ask `List programs` to see native jobs or `List guests` to see [programs
+for the virtual CPU](shared-tasks.md#host-programs-and-softwell-guests).
+
 ## Choosing what to measure
 
 Start a conversation with `./pi` and enter these lines one at a time.

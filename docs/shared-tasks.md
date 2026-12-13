@@ -160,6 +160,20 @@ observations and saved state with the corresponding individual commands.
 The full platform suites also check the compiler, language, probes, body
 and checkpoint recovery.
 
+## Host programs and Softwell guests
+
+The native directory also holds sources for the virtual CPU. `List programs`
+shows host jobs that declare `skill main()`. `List guests` shows programs
+marked with `# target softwell` on the first line. A guest expects a VM
+driver to prepare its memory. Chat declines to launch it as a host process.
+A library shim such as `wordlib.pi` belongs in imports only.
+
+To compile a guest from the repository root on Linux, run the following.
+
+```sh
+sh build.sh examples/native/swops.pi out/swops.sw softwell
+```
+
 Standalone workers, test drivers, the reference implementation and archived
 research keep their own entry points. The audit does not treat research
 artifacts as chat code. Nothing runs continuously while Pi is closed.

@@ -607,6 +607,10 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
     return ["My candidate programs disagree. What is the answer to: " ++ ask ++ "?",st,false]
   }
   let tree = trees[0]
+  if cached == null { let call = world_model_call(search,0) }
+  if not world_ready(lib,call,frame[1]) {
+    return ["I need another observation to verify the intermediate calculations.",st,false]
+  }
   if not cog_verified(tree,rows) { return ["The independent Mind verifier rejected this proposed program.",st,false] }
   let native = sev(cog_mind(tree),null,frame[1],null,[])
   if native != cog_eval(tree,frame[1],0) { return ["The proposal and Mind execution disagree; I am withholding this prediction.",st,false] }

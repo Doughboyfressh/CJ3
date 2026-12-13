@@ -52,7 +52,7 @@ skill rt_sw_window(words,inputs,entry_word,budget,first,width) -> Any {
 # A fixed program is a pure zero-argument assembler. Only its native
 # entry address is stable across requests. Never retain a closure, inputs,
 # guest registers or a pointer into the releasable Pi heap.
-skill sw_assemble(build) -> Any { return build() }
+skill sw_assemble(sw_guest_builder_fn) -> Any { return sw_guest_builder_fn() }
 
 # The same verifier handles fixed and generated code. Each block holds
 # [assembler address, word count, divisor mask, raw instructions...].

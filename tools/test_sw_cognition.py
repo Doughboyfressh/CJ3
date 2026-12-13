@@ -139,6 +139,50 @@ class CognitiveDecision(ManagedChat):
         self.chat("Rollback Pi")
         self.assertIn("Task stopped.", self.inspect("Body act " + route)[0])
 
+    def test_disputed_input_to_a_nested_rule_blocks_every_prediction(self):
+        # Both charge laws fit every charge and square observation. At
+        # (1, 0) the two charges are 3 and 4, so charge² - 4 is 5 or 12.
+        diagonal = [(i, i) for i in range(1, 6)]
+        goal = "square 1 beams with 0 struts"
+        route = "route 6 2 for square @station beams with 0 struts"
+        estimate = ("Assume 1 beams", "Assume 0 struts", "How many parcels?")
+        queries = (goal, "Imagine: " + goal, *estimate)
+        self.chat(*seq.examples(seq.WEIGH, seq.SOURCES, seq.weight),
+                  seq.WEIGH.format(a=5, b=4),
+                  *seq.examples("charge {a} beams with {b} struts", diagonal,
+                                lambda a, b: seq.weight(a, b) - 7),
+                  "charge 1 beams with 0 struts",
+                  *seq.examples("square {a} beams with {b} struts", diagonal,
+                                lambda a, b: (seq.weight(a, b) - 7)**2 - 4),
+                  goal, "Use square to estimate parcels", "Body episode 1 0 1")
+        before = self.inspect(*queries, "Body plan " + route)
+        self.assertEqual(before[0], "5")
+        self.assertIn("prediction: 5", before[1])
+        self.assertIn("Estimated 5 parcels", before[-2])
+        self.assertIn("job 1 of 5", before[-1])
+
+        self.chat(*seq.examples("score {a} beams with {b} struts", seq.SOURCES,
+                                lambda a, b: seq.weight(a, b) + a - b),
+                  "score 5 beams with 4 struts")
+        blocked = self.inspect(*queries, "Body act " + route)
+        self.assertIn("I need", blocked[0])
+        self.assertNotIn("Simulated prediction", blocked[1])
+        self.assertNotIn("Estimated", blocked[-2])
+        self.assertIn("Task stopped.", blocked[-1])
+        models, futures = self.inspect(
+            "Compare models: " + goal,
+            "Compare futures: square 1 beams with 0 to 1 struts | 1 step | budget 1 | minimize")
+        self.assertIn("cannot verify", models)
+        self.assertIn("No recommendation", futures)
+
+        # Only the intermediate result is supplied, never the requested answer.
+        self.chat("Example: charge 0 beams with 1 struts => 1")
+        # The pending estimate can answer as soon as an assumption is
+        # repeated. Compare the four decisions, not acknowledgements.
+        after = self.inspect(*queries, "Body plan " + route)
+        self.assertEqual(after[:2] + after[-2:], before[:2] + before[-2:])
+        self.assertIn("1 of 5", self.chat("Body act " + route)[0])
+
     def test_ordinary_prediction_and_delivery_use_the_same_calculation(self):
         first = self.chat(*PACK, "pack 11 crates with 7 extras", "Why?")
         self.assertEqual(first[-2], "126")

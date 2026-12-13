@@ -1,12 +1,9 @@
 # A named operation can run at different inputs within one calculation.
 # Trace each invocation with its actual inputs. The verified call graph
 # bounds recursion. Keep the same order for both sides of an intervention.
-skill world_trace(lib,name,xs,forced) -> Any {
-  let entry = lib[name]
-  let call = entry["call"]
+skill world_sources(lib,call,xs,forced) -> Any {
   let steps = []
   let sources = {}
-  let y = forced[name]
   if call != null {
     let inputs = xs
     if call[0] == "then" { let inputs = sequence_first(call,xs) }
@@ -25,6 +22,26 @@ skill world_trace(lib,name,xs,forced) -> Any {
       }
     }
   }
+  return [steps,sources]
+}
+
+# A flattened expression can still produce an integer when a named
+# ingredient has two answers. Check the actual intermediate inputs
+# before publishing a result or ranking a hypothetical branch.
+skill world_ready(lib,call,xs) -> Any {
+  if call == null or discovery_depth(call,lib) < 2 { return true }
+  let m = mark()
+  return release(m,world_sources(lib,call,xs,{}) != null)
+}
+
+skill world_trace(lib,name,xs,forced) -> Any {
+  let entry = lib[name]
+  let call = entry["call"]
+  let trace = world_sources(lib,call,xs,forced)
+  if trace == null { return null }
+  let steps = trace[0]
+  let sources = trace[1]
+  let y = forced[name]
   if y == null {
     # A later lesson can explain the same examples. Check each invocation
     # at its actual inputs before using it in a simulation or delivery.
@@ -285,7 +302,12 @@ skill world_search(state,data,pattern,rows) -> Any {
   # could otherwise "explain" the task by calling it through another name.
   let others = world_others(state["library"],pattern)
   let lib = cog_library(put(state,"library",others),data)
-  return cog_candidates(state,lib,pattern,rows)
+  return [cog_candidates(state,lib,pattern,rows),lib]
+}
+
+skill world_model_call(search,i) -> Any {
+  if contains(["operation composition","operation threshold"],search[2]) { return search[3][i] }
+  return null
 }
 
 # Run precisely the same bounded search as a new question, without asking,
@@ -297,20 +319,26 @@ skill world_compare(prompt) -> Any {
   let data = read_file(chat_data("demonstrations.txt"))
   let rows = cog_rows(data,frame[0])
   if len(rows) < 5 or len(rows) > 128 { return "I need between 5 and 128 observations to compare models." }
-  let search = world_search(state,data,frame[0],rows)
+  let candidates = world_search(state,data,frame[0],rows)
+  let search = candidates[0]
   let trees = search[0]
   if len(trees) == 0 { return "No verified program fits these observations within my current search limits." }
   let question = cog_question(trees,rows,frame[1],cog_fitting(search[2]))
   let lines = ["Simulated models for " ++ prompt ++ ". No observation recorded."]
   if question != null { let lines = append(lines,"Proposed test: " ++ demo_fill(frame[0],question) ++ ".") }
   let point = if question == null { frame[1] } else { question }
+  for i in range(0,len(trees)) {
+    let call = world_model_call(search,i)
+    if not world_ready(candidates[1],call,point) or (point != frame[1] and not world_ready(candidates[1],call,frame[1])) {
+      return "I cannot verify the source operations for those inputs."
+    }
+  }
   let forecasts = world_forecasts(trees,frame,point,rows)
   if forecasts == null { return "I cannot verify the comparison for those inputs." }
   for j in range(0,len(forecasts[0])) {
     let pair = forecasts[0][j]
     let i = forecasts[1][j]
-    let call = null
-    if contains(["operation composition","operation threshold"],search[2]) { let call = search[3][i] }
+    let call = world_model_call(search,i)
     let line = "Prediction " ++ str(pair[1])
     if question != null { let line = line ++ ", test reading " ++ str(pair[0]) }
     let description = feature_formula(cog_mind(trees[i]),call)

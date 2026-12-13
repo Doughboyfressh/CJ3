@@ -38,6 +38,10 @@ class GuestCompilation(unittest.TestCase):
 import "../../src/pi/swguest.pi"
 import "../../src/pi/json.pi"
 
+# A global skill takes precedence over a local callable of the same name.
+# This decoy must never replace the assembler supplied to the loader.
+skill build() -> Any { return [] }
+
 # Use a file only in this diagnostic, to count assembly across releases.
 skill ratio() -> Any {
   do write_file("calls",read_file("calls") ++ "x")

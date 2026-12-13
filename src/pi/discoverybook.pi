@@ -303,11 +303,10 @@ skill observation_rows(data,pattern) -> Any {
     if len(r) != 5 or r[4] != "end" or not contains(["answer","formula","instrument"],r[0]) { continue }
     let f = demo_frame(r[1])
     if f == null or f[0] != pattern or len(f[1]) != 2 { continue }
-    # Hash each matching source version once per scan. The next scan
-    # starts fresh, even if the journal itself has not changed.
     if r[0] == "instrument" {
-      if current[r[2]] == null { let current = put(current,r[2],discovery_source_current(r[2])) }
-      if not current[r[2]] { continue }
+      let replay = pair_replay(current,r,f)
+      let current = replay[0]
+      if not replay[1] { continue }
     }
     let y = hm_number(r[3])
     # A worked fraction cannot support a competing integer rule.
@@ -335,10 +334,9 @@ skill discovery_rows(data,pattern) -> Any {
 # Instrument evidence is valid only for the exact table version measured.
 skill discovery_source_current(stamp) -> Any {
   let parts = split(stamp,":")
-  if len(parts) != 2 or len(parts[0]) == 0 or len(parts[0]) > 80 { return false }
-  for c in chars(parts[0]) { if not contains("abcdefghijklmnopqrstuvwxyz0123456789-",c) { return false } }
-  let raw = read_file("examples/native/measurements/" ++ parts[0] ++ ".pair")
-  return raw != null and rt_sw_sha256_hex(raw) == parts[1]
+  if len(parts) != 2 { return false }
+  let m = mark()
+  return release(m,pair_open(parts[0])["stamp"] == stamp)
 }
 
 # Latest complete snapshot. A truncated append cannot erase a committed state.

@@ -68,7 +68,7 @@ export function launch(opts: {
   captions: Record<Phase, string>;
   kblocks: number;
   macs: number;
-}): { events: DieEvent[]; cycles: number } {
+}, from = 0): { events: DieEvent[]; cycles: number } {
   const k = Math.max(1, opts.kblocks);
   const costs: Record<Phase, number> = {
     hbm: 80 * k * Math.max(1, Math.ceil(opts.cells / 16)),
@@ -78,7 +78,7 @@ export function launch(opts: {
   };
   return spanEvents({
     cells: opts.cells,
-    from: 0,
+    from,
     spans: {
       hbm: { cycles: costs.hbm, bytes: 0, addr: null },
       tmem: { cycles: costs.tmem, bytes: 0, addr: null },

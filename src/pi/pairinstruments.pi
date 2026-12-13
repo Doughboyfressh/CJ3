@@ -1,3 +1,5 @@
+import "instrumentreader.pi"
+
 # Simulated two-input instruments use the same inventory/call interface as
 # existing measurement tools. The selector cannot see unread answers.
 skill pair_inventory() -> Any {
@@ -8,31 +10,8 @@ skill pair_inventory() -> Any {
   for file in sort(files) {
     if not ends(file,".pair") { continue }
     let name = slice(file,0,len(file)-5)
-    let safe = len(name) > 0 and len(name) <= 80
-    for c in chars(name) { if not contains("abcdefghijklmnopqrstuvwxyz0123456789-",c) { let safe = false } }
-    if not safe { continue }
-    let raw = read_file(folder ++ file)
-    if raw == null { continue }
-    let lines = split(trim(raw),"\n")
-    let pattern = trim(lines[0])
-    let sample = demo_frame(demo_fill(pattern,[2,3]))
-    if sample == null or sample[0] != pattern or len(sample[1]) != 2 { continue }
-    let values = {}
-    let valid = true
-    for line in slice(lines,1,len(lines)) {
-      let cells = split(trim(line))
-      if len(cells) != 3 { let valid = false break }
-      let a = hm_number(cells[0])
-      let b = hm_number(cells[1])
-      let y = hm_number(cells[2])
-      if a == null or b == null or y == null or a < 0 or b < 0 { let valid = false break }
-      let key = cells[0] ++ " " ++ cells[1]
-      if values[key] != null { let valid = false break }
-      let values = put(values,key,y)
-    }
-    if not valid or len(keys(values)) == 0 or len(keys(values)) > 128 { continue }
-    let tool = {"id":"pair/" ++ name,"kind":"pair","input":pattern,"output":"observed integer","source":folder ++ file,"stamp":name ++ ":" ++ rt_sw_sha256_hex(raw),"settings":sort(keys(values)),"data":values,"read":instrument_measure}
-    let found = append(found,tool)
+    let tool = pair_open(name)
+    if tool != null { let found = append(found,tool) }
   }
   return found
 }

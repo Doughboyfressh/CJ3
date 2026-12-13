@@ -1164,9 +1164,34 @@ class Cognition(unittest.TestCase):
         self.assertIn("30 joules.",r)
         self.assertIn("plan power open",self.chat("Imagine: "+q))
         self.assertIn("Reused channel 2",self.chat("Please make the ribbon flutter"))
+        # The bench bytes still match, but channel one reports "blocked"
+        # as a success. A read-only simulation cannot repair the record.
+        original = sensor.read_bytes()
+        sensor.write_bytes(b"0" + original[1:])
+        self.assertIn("need a saved sensor calibration",self.chat("Imagine: "+q))
+        self.assertEqual(sensor.read_bytes(),b"0" + original[1:])
+        repaired = self.chat(q,"Why?")
+        self.assertIn("Matched channel 2",repaired)
+        self.assertIn("plan power open",repaired)
+        self.assertEqual(sensor.read_bytes(),original)
         sensor.unlink()
         self.assertIn("need a saved sensor calibration",self.chat("Imagine: "+q))
         self.assertFalse(sensor.exists())
+
+    def test_bench_rejects_a_changed_reading_with_the_right_source_stamp(self):
+        self.action_world()
+        self.assertIn("plan prime lift",self.chat(self.query))
+        original = self.probes.read_bytes()
+        damaged = original.replace(b"\n0 prime\n",b"\n1 prime\n")
+        self.assertNotEqual(damaged,original)
+        self.probes.write_bytes(damaged)
+        for prefix in ("Imagine: ", ""):
+            reply = self.chat(prefix+self.query)
+            self.assertIn("Sources disagree",reply)
+            self.assertNotIn("Minimum estimated",reply)
+            self.assertEqual(self.probes.read_bytes(),damaged)
+        self.probes.write_bytes(original)
+        self.assertIn("plan prime lift",self.chat("Imagine: "+self.query))
 
     def test_future_paths_match_exhaustive_sequences_in_both_directions(self):
         # Use known laws and enumerate complete sequences independently of
@@ -1539,6 +1564,32 @@ class Cognition(unittest.TestCase):
         result=self.chat("pack 11 crates with 7 extras")
         self.assertIn("Measured pair/packing",result)
         self.assertTrue(result.endswith("198\n"),result)
+
+    def test_pair_replay_checks_the_pattern_setting_and_value_under_a_live_stamp(self):
+        self.chain_table("weigh",seq.SOURCES,seq.weight)
+        self.chat(*(f"Read instrument pair/weigh | {a} {b}" for a,b in seq.SOURCES))
+        journal = self.profile/"demonstrations.txt"
+        original = journal.read_bytes()
+        query = "Compare models: weigh 5 beams with 4 struts"
+        self.assertIn("Prediction 126",self.chat(query))
+        stamp = original.decode().split("|")[2]
+        for name,shift,bias in (("other",0,0),("weigh",1,0),("weigh",0,2)):
+            with self.subTest(name=name,shift=shift,bias=bias):
+                rows = [f"instrument|{name} {a+shift} beams with {b} struts|{stamp}|{seq.weight(a,b)+bias}|end"
+                        for a,b in seq.SOURCES]
+                damaged = ("\n".join(rows)+"\n").encode()
+                journal.write_bytes(damaged)
+                reply = self.chat(query.replace("weigh",name))
+                self.assertIn("I need between 5 and 128 observations",reply)
+                self.assertEqual(journal.read_bytes(),damaged)
+        # A shorter lesson cannot borrow another question's stamp to
+        # teach the direct arithmetic path either.
+        journal.write_bytes((f"instrument|pack 2 crates with 3 extras|{stamp}|5|end\n"
+                             f"instrument|pack 3 crates with 4 extras|{stamp}|7|end\n").encode())
+        self.assertNotEqual(self.chat("pack 11 crates with 7 extras"),"18\n")
+        self.assertIn("I need a two-input example or instrument",self.chat("Use pack to estimate parcels"))
+        journal.write_bytes(original)
+        self.assertIn("Prediction 126",self.chat(query))
 
     def test_ambiguous_instrument_binding_does_not_measure(self):
         self.instrument(lambda a,b:(a+b)*b,"packing")

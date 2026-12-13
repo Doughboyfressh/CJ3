@@ -11,12 +11,13 @@ from nonlinear import propose
 
 HERE = Path(__file__).resolve().parent
 P = 11
+SEEDS = range(2, 10)
 
 
 def load_seed(seed):
-    saved = np.load(HERE / "nonlinear-checkpoint.npz")
-    first = saved["first"]
-    with np.load(HERE / "intervention-checkpoints.npz") as archive:
+    with np.load(HERE / "nonlinear-checkpoint.npz", allow_pickle=False) as saved:
+        first = saved["first"]
+    with np.load(HERE / "intervention-checkpoints.npz", allow_pickle=False) as archive:
         return first, archive[f"seed_{seed}"]
 
 
@@ -46,21 +47,28 @@ def commitment(first, tail):
 
 
 def write_json(name,value):
-    (HERE/name).write_text(json.dumps(value,indent=2,sort_keys=True)+"\n")
+    # The reuse experiment checks the exact bytes across platforms.
+    (HERE/name).write_bytes((json.dumps(value,indent=2,sort_keys=True)+"\n").encode())
 
 
 def freeze():
-    records = {str(s):commitment(*load_seed(s)) for s in range(2,10)}
-    assert all(records.values())
+    records = {str(s):commitment(*load_seed(s)) for s in SEEDS}
+    if not all(records.values()):
+        raise ValueError("missing weights-only proposal")
     write_json("frozen-interventions.json",records)
 
 
 def score_patch(first,tail,entry):
-    assert entry["checkpoint"] == fingerprint(first,tail)
+    # A matching checkpoint hash alone cannot tie the lookup tables to the
+    # claimed words. Rebuild the proposal before observing any donor outputs.
+    proposal = commitment(first, tail)
+    if proposal is None or json.dumps(entry, sort_keys=True) != json.dumps(proposal, sort_keys=True):
+        raise ValueError("frozen intervention disagrees with weights-only proposal")
     order = np.array(entry["physical_labels"])
     observed_first = run_donor(first,*np.indices((P,P)))
     natural_h = np.array(entry["natural_h"])
-    assert np.array_equal(order[natural_h],observed_first)
+    if not np.array_equal(order[natural_h],observed_first):
+        raise ValueError("upstream donor disagrees with frozen label mapping")
     h,c = np.indices((P,P))
     expected = np.array(entry["forced_y"])
     actual = run_donor(tail,order[h],c)
@@ -125,7 +133,8 @@ def decoy_audit(tail,entry,seed):
             return (value @ tail[2].T).argmax(axis=-1)
         baseline=evaluate(old,old)
         original=run_donor(tail,order[old],c)
-        assert np.array_equal(baseline,original)
+        if not np.array_equal(baseline,original):
+            raise ValueError("decoy changed the unpatched donor")
         effects=[]
         for i in range(2):
             perturbed=evaluate(new,old) if i==0 else evaluate(old,new)
@@ -144,7 +153,7 @@ def null_audit():
     # only if it passes the same complete finite-domain donor fidelity gate.
     tests={"random":[],"shuffle_upstream":[],"shuffle_downstream":[]}
     a,b,c=np.indices((P,P,P))
-    for seed in range(2,10):
+    for seed in SEEDS:
         first,tail=load_seed(seed)
         for rep in range(8):
             rng=np.random.default_rng(9000+100*seed+rep)
@@ -170,9 +179,11 @@ def null_audit():
 
 
 def audit():
-    frozen_path=HERE/"frozen-interventions.json"
-    records=json.loads(frozen_path.read_text())
-    result={"commit_sha256":hashlib.sha256(frozen_path.read_bytes()).hexdigest(),"donors":{}}
+    frozen=(HERE/"frozen-interventions.json").read_bytes()
+    records=json.loads(frozen)
+    if set(records) != {str(seed) for seed in SEEDS}:
+        raise ValueError("expected intervention seeds 2 through 9")
+    result={"commit_sha256":hashlib.sha256(frozen).hexdigest(),"donors":{}}
     for s,entry in records.items():
         first,tail=load_seed(int(s))
         result["donors"][s]=dict(patches=score_patch(first,tail,entry),

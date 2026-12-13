@@ -119,6 +119,16 @@ class Deployment(unittest.TestCase):
         self.assertEqual(self.worker("recover"), "unverified")
         self.assertEqual(self.attempts(), 6)
 
+    def test_frontier_score_from_before_profile_isolation_is_incomparable(self):
+        self.score(9)
+        prior = self.read(self.ledger.read_text().strip())
+        prior["solver"] = "crep-v9"
+        self.ledger.write_bytes((frame(prior) + "\n").encode())
+        self.publish()
+        self.assertIn("No comparable", self.score(1))
+        self.assertEqual(self.receipt()["phase"], "unverified")
+        self.assertEqual(self.attempts(), 6)
+
     def test_legacy_and_damaged_rows_cannot_authorize_reversion(self):
         self.score(9)
         bad = self.ledger.read_bytes().replace(b'"solved":9', b'"solved":8')

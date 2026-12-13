@@ -21,9 +21,16 @@ skill recall_flags(lib,active) -> Any {
   let trial = []
   for i in range(0,len(lib)) {
     let flag = active[i]
-    if not flag and lib[i][1] == "L" and contains(["L","I"],lib[i][2]) {
+    if not flag and contains(["L","I"],lib[i][2]) {
       let implicit = input_ty(lib[i][0],lib)
-      if implicit == "" or implicit == "L" { let flag = true }
+      if implicit == "" or implicit == "L" {
+        # A learned list operation can accept its element function before
+        # or after the list, or use the task's list as an implicit input.
+        let types = wtypes(lib[i])
+        let callback = false
+        for ty in types { if function_slot(ty) { let callback = true } }
+        let flag = types == ["L"] or (callback and (implicit == "L" or contains(types,"L")) and not contains(types,"G"))
+      }
     }
     let trial = append(trial,flag)
   }

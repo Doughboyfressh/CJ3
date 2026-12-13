@@ -36,6 +36,9 @@ skill word_merge_size(t,want,params,callback,ops,lib,prior,depth) -> Any {
   let key = t[1]
   if tag == "p" {
     if len(t) != 2 or typeof(key) != "int" or key < 0 or key >= len(params) or params[key] != want { return null }
+    # An accumulator belongs to this literal callback. It contributes a
+    # token but cannot duplicate any argument of the enclosing word.
+    if callback == "F2" { return [1,1,"",0,0] }
     return if key == 0 { [1,1,"",1,0] } else { [1,1,"",0,1] }
   }
   # Inside a function literal, e is the element and a fold's p0 is
@@ -69,7 +72,7 @@ skill word_merge_size(t,want,params,callback,ops,lib,prior,depth) -> Any {
   let ambient = ""
   let expanded = 1
   if tag == "w" {
-    if typeof(key) != "int" or key < 0 or key >= len(prior) or lib[key][2] != want { return null }
+    if typeof(key) != "int" or key < 0 or key >= len(prior) or prior[key] == null or lib[key][2] != want { return null }
     let args = wtypes(lib[key])
     let expanded = expanded+prior[key][1]
     let ambient = prior[key][2]
@@ -77,7 +80,11 @@ skill word_merge_size(t,want,params,callback,ops,lib,prior,depth) -> Any {
   } else if tag == "op" {
     if typeof(key) != "text" or ops[key] == null or ops[key][2] != want { return null }
     let args = ops[key][1]
-    if key == "rec2" { let ambient = "I" }
+    if key == "rec2" {
+      # Like a reference to n, a recurrence needs the ambient integer.
+      if callback != "" { return null }
+      let ambient = "I"
+    }
   } else { return null }
   if len(args) != len(t[2]) { return null }
   let direct = 1
@@ -100,25 +107,34 @@ skill word_merge_size(t,want,params,callback,ops,lib,prior,depth) -> Any {
   return [direct,expanded,ambient,uses0,uses1]
 }
 
-# Per-word type, shape and expansion limits apply to every source. The
-# aggregate budget belongs to exchange. A host can learn past it locally.
-skill word_library_valid(lib,exchange) -> Any {
-  if typeof(lib) != "list" or (exchange and len(lib) > 128) { return false }
-  if len(lib) == 0 { return true }
+skill word_merge_ops() -> Any {
   let ops = {}
   # These three primitives carry literal colours or change tables.
   for op in optable() ++ [["rc",["I","literal","literal"],"I"],["cm",["I","table"],"I"],["lrule",["G","table"],"G"]] {
     let ops = put(ops,op[0],op)
   }
+  return ops
+}
+
+skill word_summary(word,ops,lib,prior) -> Any {
+  if typeof(word) != "list" or len(word) != 3 or typeof(word[1]) != "text" or len(word[1]) > 5 { return null }
+  if not contains(["I","L","G","C"],word[2]) { return null }
+  let params = wtypes(word)
+  if len(params) < 1 or len(params) > 2 or join(params,",") != word[1] { return null }
+  for kind in params { if not contains(["I","L","G","C","F","P","F2"],kind) { return null } }
+  return word_merge_size(word[0],word[2],params,"",ops,lib,prior,0)
+}
+
+# Per-word type, shape and expansion limits apply to every source. The
+# aggregate budget belongs to exchange. A host can learn past it locally.
+skill word_library_valid(lib,exchange) -> Any {
+  if typeof(lib) != "list" or (exchange and len(lib) > 128) { return false }
+  if len(lib) == 0 { return true }
+  let ops = word_merge_ops()
   let prior = []
   let bytes = len(lib)-1
   for word in lib {
-    if typeof(word) != "list" or len(word) != 3 or typeof(word[1]) != "text" or len(word[1]) > 5 { return false }
-    if not contains(["I","L","G","C"],word[2]) { return false }
-    let params = wtypes(word)
-    if len(params) < 1 or len(params) > 2 or join(params,",") != word[1] { return false }
-    for kind in params { if not contains(["I","L","G","C","F","P","F2"],kind) { return false } }
-    let size = word_merge_size(word[0],word[2],params,"",ops,lib,prior,0)
+    let size = word_summary(word,ops,lib,prior)
     if size == null { return false }
     if exchange {
       let bytes = bytes+len(save_lib([word]))

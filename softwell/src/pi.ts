@@ -441,7 +441,6 @@ type Machine = {
   issues: string[];
   chip: Chip;
   macs: number;
-  cycles: number;
   b300Measured: number | null;
   fp8MaxAbs: number | null;
   note: string;
@@ -555,6 +554,14 @@ function noteB300(m: Machine, measured: number) {
   m.b300Measured = m.b300Measured == null ? measured : Math.max(m.b300Measured, measured);
 }
 
+// The high-level tensor words model phase costs without simulating bus
+// addresses. They occupy the same GPU clock as an explicit grid.
+function scheduleTensor(m: Machine, opts: Parameters<typeof launch>[0]) {
+  const { events } = launch(opts, m.chip.cycle);
+  for (const event of events) m.chip.stall(event.cycles, event.phase);
+  m.events.push(...events);
+}
+
 function recordGemm(m: Machine, label: string, g: GemmResult, baseline: GemmResult, shape: string) {
   addProof(m, label, g.measured, g.boundMax, g.holds);
   noteB300(m, baseline.measured);
@@ -563,7 +570,7 @@ function recordGemm(m: Machine, label: string, g: GemmResult, baseline: GemmResu
   const cells = g.c.length * (g.c[0]?.length ?? 0);
   const k = g.macs / Math.max(1, cells);
   const kblocks = Math.ceil(k / PI_BLOCK);
-  const sched = launch({
+  scheduleTensor(m, {
     cells,
     kblocks,
     macs: g.macs,
@@ -574,8 +581,6 @@ function recordGemm(m: Machine, label: string, g: GemmResult, baseline: GemmResu
       epilogue: `${label} — store, then check the residual against B300's block ${B300_BLOCK}`,
     },
   });
-  m.events.push(...sched.events);
-  m.cycles += sched.cycles;
   m.isa.push(
     `// ${label}  ${shape}`,
     `pi.quant.block${PI_BLOCK}       kblocks=${kblocks}  bits=5.0`,
@@ -625,6 +630,10 @@ function evalExpr(e: Expr, frame: Frame, m: Machine): unknown {
       }
       const l = evalExpr(e.l, frame, m);
       const r = evalExpr(e.r, frame, m);
+      if (e.op === "++") {
+        if (Array.isArray(l) && Array.isArray(r)) return [...l, ...r];
+        return fmtVal(l) + fmtVal(r);
+      }
       if (e.op === "+") {
         if (typeof l === "string" || typeof r === "string") return String(l) + String(r);
         if (Array.isArray(l) && Array.isArray(r)) return [...l, ...r];
@@ -644,7 +653,7 @@ function evalExpr(e: Expr, frame: Frame, m: Machine): unknown {
       }
       if (e.op === "%") {
         if (rn === 0) throw new PiFail("modulo by zero", e.line);
-        return ln % rn;
+        return ln - rn * Math.floor(ln / rn);
       }
       if (e.op === "^") {
         const exp = Math.trunc(rn);
@@ -652,10 +661,6 @@ function evalExpr(e: Expr, frame: Frame, m: Machine): unknown {
         let acc = 1;
         for (let i = 0; i < exp; i++) acc *= ln;
         return acc;
-      }
-      if (e.op === "++") {
-        if (Array.isArray(l) && Array.isArray(r)) return [...l, ...r];
-        return fmtVal(l) + fmtVal(r);
       }
       if (e.op === "==") return ln === rn ? 1 : 0;
       if (e.op === "!=") return ln !== rn ? 1 : 0;
@@ -710,9 +715,6 @@ function runGpu(s: Extract<Stmt, { k: "gpu" }>, frame: Frame, m: Machine) {
   if (!Array.isArray(iter)) throw new PiFail("gpu for expects a list", s.line);
   const dot0 = m.dots.length;
   const tile0 = m.tiles.length;
-  const beat0 = m.chip.beats.length;
-  const stall0 = m.chip.stalls.length;
-  const cycle0 = m.chip.cycle;
   m.inGpu++;
   const results: unknown[] = [];
   try {
@@ -748,6 +750,11 @@ function runGpu(s: Extract<Stmt, { k: "gpu" }>, frame: Frame, m: Machine) {
     noteB300(m, b300);
   }
   const cells = results.length;
+  // Any tensor helpers evaluated in the body have already been charged.
+  // Only the bus transfers and stalls of this grid belong to its spans.
+  const beat0 = m.chip.beats.length;
+  const stall0 = m.chip.stalls.length;
+  const cycle0 = m.chip.cycle;
   const hits0 = m.chip.tmemHits;
   const miss0 = m.chip.tmemMisses;
   const grid = tiles.length > 0 ? issueTiles(m.chip, tiles) : dots.length > 0 ? issueGrid(m.chip, dots) : { unique: 0 };
@@ -774,7 +781,6 @@ function runGpu(s: Extract<Stmt, { k: "gpu" }>, frame: Frame, m: Machine) {
     },
   });
   m.events.push(...sched.events);
-  m.cycles = m.chip.cycle;
   m.kind = "text";
   m.note =
     tiles.length > 0
@@ -971,15 +977,13 @@ const BUILTINS: Record<string, (args: unknown[], m: Machine, line: number) => un
     addProof(m, "tc_reduce", r.measured, r.bound, r.holds);
     noteB300(m, baseline.measured);
     m.macs += args[0].length;
-    m.fp8MaxAbs = r.fp8MaxAbs;
-    const sched = launch({
+    m.fp8MaxAbs = m.fp8MaxAbs == null ? r.fp8MaxAbs : Math.max(m.fp8MaxAbs, r.fp8MaxAbs);
+    scheduleTensor(m, {
       cells: Math.min(args[0].length, 256),
       kblocks: Math.ceil(args[0].length / PI_BLOCK),
       macs: args[0].length,
       captions: captionsReduce(),
     });
-    m.events.push(...sched.events);
-    m.cycles += sched.cycles;
     m.isa.push(
       `// tc_reduce  n=${args[0].length}`,
       `pi.quant.block${PI_BLOCK}       blocks=${Math.ceil(args[0].length / PI_BLOCK)}`,
@@ -1038,7 +1042,6 @@ export function runPi(source: string): ProgramResult {
       issues: [],
       chip: new Chip(),
       macs: 0,
-      cycles: 0,
       b300Measured: null,
       fp8MaxAbs: null,
       note: "Host interpreter only. No SM was scheduled.",
@@ -1050,7 +1053,7 @@ export function runPi(source: string): ProgramResult {
       entry: "none",
       board: new Board(),
     };
-    const heap = machine.board.pageIn(source.length);
+    const heap = machine.board.pageIn(new TextEncoder().encode(source).byteLength);
     machine.chip.seat(heap);
     machine.chip.cycle += machine.board.ssdCycles;
     let value: unknown = null;
@@ -1087,8 +1090,8 @@ export function runPi(source: string): ProgramResult {
     const ptx =
       machine.issues.length > 0
         ? `${machine.entry === "mma" ? PTX_MMA : PTX_KERNEL}\n${machine.issues.join("\n")}\n`
-        : "// no gpu for\n// the clock stayed at 0\n";
-    machine.isa = ptx.split("\n");
+        : "// no gpu for\n";
+    machine.isa = machine.isa.concat(ptx.split("\n"));
     return {
       ok: true,
       prints: machine.prints,
@@ -1103,7 +1106,7 @@ export function runPi(source: string): ProgramResult {
       ptx,
       isa: machine.isa,
       macs: machine.macs,
-      cycles: machine.chip.cycle || machine.cycles,
+      cycles: machine.chip.cycle,
       gpuCycles: machine.chip.beats.reduce((sum, beat) => sum + beat.cycles, 0) + machine.chip.stalls.reduce((sum, stall) => sum + stall.cycles, 0),
       busBytes: machine.chip.bytes,
       busBeats: machine.chip.beats.length,

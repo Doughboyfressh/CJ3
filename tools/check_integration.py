@@ -1,16 +1,22 @@
 """Audit native Pi imports and private Softwell entry points without a build.
 
-This checks imports and named calls. Runtime tests exercise decisions.
+Check imports and possible direct and indirect calls. Runtime tests exercise decisions.
 The compiler injects rt.pi only into host executables. Softwell programs have their own target
-marker. Staged research, generated outputs and scripts are outside the roots.
+marker. Include the staged Mind reuse driver with the same shim as its test.
 """
 import argparse
 from collections import deque
+import gc
 import json
 from pathlib import Path
 import posixpath
 import re
 import sys
+
+if __package__:
+    from .pi_calls import Reader, trace
+else:
+    from pi_calls import Reader, trace
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +24,8 @@ CHAT = "examples/native/chat.pi"
 COMPILER = "examples/pic.pi"
 RUNTIME = "examples/native/rt.pi"
 GUEST = "src/pi/swguest.pi"
+REUSE = "research/eating/pi-mind-reuse/mind-reuse.pi"
+FORCED = "research/eating/pi-cold-interventions/force-hidden.pi"
 SOFTWELL = "# target softwell"
 GUEST_PROGRAMS = {f"examples/native/{name}.pi"
                   for name in ("pkgtest", "pkgtest2", "swops", "swmatvec", "swlayer0")}
@@ -29,7 +37,7 @@ NONCODE = re.compile(r"""^[ \t]*//[^\n]*|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\
 
 
 def sources():
-    files = [path for folder in ("src/pi", "examples/native")
+    files = [path for folder in ("src/pi", "examples/native", "research/eating", "softwell/pi")
              for path in (ROOT / folder).rglob("*.pi")]
     files.extend((ROOT / "examples").glob("*.pi"))
     return {p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8") for p in sorted(files)}
@@ -38,7 +46,8 @@ def sources():
 def imports(files, errors):
     # Resolve against the importing directory, as in pic.expand. Only pull
     # top-level examples into the audit when required (pic imports grown).
-    pending = deque(p for p in files if p.startswith(("src/pi/", "examples/native/")) or p == COMPILER)
+    pending = deque(p for p in files if p.startswith(("src/pi/", "examples/native/")) or p == COMPILER
+                    or p.startswith(("research/eating/", "softwell/pi/")))
     graph = {}
     while pending:
         path = pending.popleft()
@@ -49,6 +58,8 @@ def imports(files, errors):
             literal = LITERAL.fullmatch(match[1])
             if literal:
                 target = posixpath.normpath(posixpath.join(posixpath.dirname(path), literal[1]))
+                if path == REUSE and literal[1] == "mindcore.pi":
+                    target = "examples/native/mindcore.pi"
                 if target in files:
                     graph[path].append(target)
                     pending.append(target)
@@ -98,7 +109,7 @@ def guest_clients(code, graph, errors):
             errors.append(f"{path}: shared executor bypasses {GUEST}")
         if path != GUEST and re.search(r"\brt_sw_load\b", text):
             errors.append(f"{path}: use a checked register interface in {GUEST}")
-        calls = sorted(set(re.findall(r"\b(rt_sw_registers|rt_sw_window|rt_sw_isolated)\s*\(", text)))
+        calls = sorted(set(re.findall(r"\b(rt_sw_registers|rt_sw_window|rt_sw_isolated)\b", text)))
         if path != GUEST and calls:
             clients[path] = calls
             if GUEST not in graph[path]:
@@ -119,14 +130,49 @@ def guest_clients(code, graph, errors):
     return clients
 
 
-# Follow named Pi calls from the deployed entry, separately for each binary.
-# An import or a test-only main is not evidence that a reader uses a check.
-# Calls through function values and branch feasibility require execution tests.
-SKILL = re.compile(r"^[ \t]*skill\s+(\w+)\s*\((.*?)(?=^[ \t]*skill\s+|\Z)", re.M | re.S)
-CALL = re.compile(r"\b([a-zA-Z_]\w*)\s*\(")
+# These drivers use data instead of a function in optional slots. The two
+# offline solvers pass examples to search directly. The three policy tests
+# supply assembled words. Only chat and ask can run a new rate comparison.
+def optional(entry, site):
+    if site == "discovery_resolve.compare":
+        return entry not in ("chat", "ask")
+    if site == "examples_of.f":
+        return entry in ("arcmind", "oeis")
+    return site == "sw_assemble.sw_guest_builder_fn" and entry in (
+        "objectcheck", "procedurecheck", "workcheck")
 
 
-def shared_paths(code, graph, errors):
+def executable_paths(files, graph, native, guests, errors):
+    modules = {p: Reader(files[p]).skills for p in graph}
+    builtins = files.get(COMPILER, "").partition("skill builtins()")[2].partition("skill ")[0]
+    primitives = set(re.findall(r'"(\w+)":\s*\[', builtins))
+    programs = {}
+    indirect = {}
+    extra = [p for p in graph if p.startswith(("research/eating/", "softwell/pi/"))
+             and "main" in modules[p]]
+    for path in (REUSE, FORCED):
+        if path not in extra:
+            errors.append(f"{path}: missing research main")
+    for path in [*native, *guests, COMPILER, *extra]:
+        name = Path(path).stem
+        if name in programs:
+            errors.append(f"{path}: duplicate program name {name}")
+            continue
+        host = path not in guests and not path.startswith("softwell/pi/")
+        skills = {fn: skill for dep in paths(graph, path, host)
+                  for fn, skill in modules.get(dep, {}).items()}
+        calls, sites = trace(skills, builtins=primitives)
+        if "main" not in calls:
+            errors.append(f"{path}: no executable main")
+        for site, choices in sites.items():
+            if not choices and not optional(name, site):
+                errors.append(f"{path}: no callback target for {site}")
+        programs[name] = calls
+        indirect[name] = sites
+    return programs, indirect
+
+
+def shared_paths(programs, indirect, errors):
     readers = {
         "chat": ["chat_converse", "chat_ask"],
         "ask": ["chat_ask"],
@@ -138,10 +184,13 @@ def shared_paths(code, graph, errors):
     # branch cannot stand in for a required caller, e.g. practice vs restore.
     common = {
         "load_lessons": ["lesson_tree", "hm_book"],
-        "memory_restore": ["memory_program", "memory_operations", "verify"],
-        "discovery_ingest": ["memory_program", "memory_operations", "transfer_programs"],
+        "memory_restore": ["memory_program", "memory_operations", "memory_same_program", "memory_task_rows", "verify"],
+        "discovery_ingest": ["memory_program", "memory_operations", "transfer_programs", "memory_same_program"],
         "memory_operations": ["discovery_operations", "world_alternatives"],
         "transfer_programs": ["transfer_bind"],
+        "pair_replay": ["instrument_matches"],
+        "instrument_matches": ["instrument_call"],
+        "memory_task_rows": ["examples_of", "held_inputs", "extra_inputs", "memory_executable", "check_candidate", "verify"],
     }
     questions = {
         "situated_answer": ["history_programs", "flat_energy", "profile_word_report", "sw_clock_current"],
@@ -155,6 +204,8 @@ def shared_paths(code, graph, errors):
     dialogue = {
         "chat_session_turn": ["situated_answer", "task_budget_visit", "task_turn", "transfer_fit",
                               "chat_open_probe", "world_trial", "walk_study_agree"],
+        "chat_mind_turn": ["chat_poll_wait", "chat_run", "chat_spawn"],
+        "discovery_resolve": ["rates_compare"],
         "task_turn": ["task_preview", "task_execute"],
         "task_execute": ["task_route_count"],
         "task_preview": ["task_route_count"],
@@ -166,26 +217,29 @@ def shared_paths(code, graph, errors):
     }
     practice = {
         "live_state": ["practice_curriculum"],
-        "mind_checkpoint_restore": ["memory_restore", "memory_profile_wake", "word_wake"],
+        "mind_checkpoint_restore": ["memory_restore", "memory_profile_wake", "memory_uses_chat", "word_wake"],
         "word_wake": ["word_merge"],
         "memory_profile_wake": ["discovery_ingest"],
-        "live_night": ["discovery_ingest"],
+        "live_night": ["memory_uses_chat", "discovery_ingest"],
+        "memory_apply": ["memory_uses_chat", "memory_restore"],
         "memory_trace_start": ["sw_clock_current"],
         "live_day": ["sw_mind_schedule"],
     }
-    modules = {}
-    result = {}
+    contracts = {}
     for name, entries in readers.items():
-        path = f"examples/native/{name}.pi"
-        calls = {}
-        for module in paths(graph, path):
-            if module not in modules:
-                modules[module] = {fn: sorted(set(CALL.findall(body)))
-                                   for fn, body in SKILL.findall(code.get(module, ""))}
-            calls.update(modules[module])
         needs = {"main": [*entries, "load_lessons"], **common}
         if name in ("mind", "mindsvc"):
             needs.update(practice)
+            needs["main"].extend(["live_finish", "mind_report"])
+            needs["mind_report"] = ["score_sequential"]
+            needs["score_sequential"] = ["score_unseen"]
+            needs["score_unseen"] = ["score_unit"]
+            needs["score_unit"] = ["judge_with_genome", "crep_replay_search", "attempt_task_g"]
+            needs["crep_replay_search"] = ["crep_verify"]
+            needs["crep_verify"] = ["word_decode_program", "memory_shape", "memory_executable", "check_candidate"]
+            if name == "mind":
+                needs["shard_main"] = ["read_mind_state", "score_unit"]
+                needs["read_mind_state"] = ["word_decode_local", "memory_shape"]
             needs[entries[0]] = ["live_state", "live_day", "live_night", "mind_checkpoint_restore",
                                  "memory_trace_start", "word_export"]
         else:
@@ -196,6 +250,82 @@ def shared_paths(code, graph, errors):
                 needs.update(dialogue)
                 for entry in entries:
                     needs[entry] = ["chat_session_turn"]
+        contracts[name] = needs
+
+    # Independent experiments share the verifier and scorer, keeping their
+    # own examples. Check each driver separately, including locked trials.
+    selection = {
+        "judge_practice": ["practice_curriculum", "memory_shape", "memory_task_rows"],
+        "memory_task_rows": common["memory_task_rows"],
+    }
+    for name in ("improve", "population", "hyperspeed"):
+        entry = "judge_evidence" if name == "improve" else "evaluate"
+        contracts[name] = {"main": [entry], entry: ["judge_run"],
+                           "judge_run": ["judge_practice", "live", "judge_with_genome", "attempt_task_g"], **selection}
+    contracts["frontier"] = {"main": ["run_arm"], "run_arm": ["live", "judge_practice"], **selection}
+    for name in ("replay", "swmind4"):
+        contracts[name] = {
+            "main": ["replay_life", "replay_evaluate"],
+            "replay_life": ["replay_needs_chat", "replay_complete", "live_day", "live_night", "live_finish"],
+            "replay_cache_populate": ["replay_needs_chat", "replay_complete"],
+            "live_day": ["attempt_cached"],
+            "live_night": ["attempt_cached"],
+            "attempt_cached": ["cache_verified", "attempt_task_g"],
+            "cache_verified": ["memory_shape", "memory_task_rows"],
+            "replay_evaluate": ["judge_practice", "judge_with_genome"],
+            **selection,
+        }
+    contracts["generations"] = {"main": ["live", "attempt_task_g", "load_lessons"]}
+    contracts["mind-reuse"] = {"main": ["solve_recall", "memory_check_library", "sev", "examples_of"]}
+    contracts["force-hidden"] = {"main": ["forced"]}
+    contracts["agent"] = {"converse_with": ["handle"], "handle": ["answer", "add_fact"]}
+    for name in ("heed", "heedsvc"):
+        contracts[name] = {"main": ["attempt_task_g", "examples_of"]}
+    for name in ("learn", "listlearn", "induce"):
+        contracts[name] = {"main": ["verify"]}
+
+    # A direct call elsewhere cannot discharge the callback obligation.
+    def require(name, site, *providers):
+        choices = indirect.get(name, {}).get(site, [])
+        got = {v.partition("@")[0] for v in choices}
+        for provider in providers:
+            if provider not in got:
+                errors.append(f"{name}: {site} does not invoke a callback from {provider}")
+
+    require("mind", "mind_report.evaluate_life", "eval_scores")
+    require("mindsvc", "mind_report.evaluate_life", "score_sequential")
+    require("agent", "converse_with.respond", "handle")
+    for name in ("chat", "ask"):
+        require(name, "discovery_resolve.compare", "cog_library")
+        require(name, "instrument_call.read", "instrument_bench")
+    for name in readers:
+        require(name, "instrument_call.read", "instrument_measure")
+        require(name, "sw_assemble.sw_guest_builder_fn", "body_motor_program", "swbody_state_program",
+                "swtrial_change_program", "swworld_walk")
+    for name in ("improve", "hyperspeed", "population"):
+        require(name, "examples_of.f", "own_exam")
+    require("frontier", "examples_of.f", "frontier_tasks", "frontier_tasks_from_text")
+    require("generations", "examples_of.f", "hard_tasks")
+    require("heed", "hd_agrees.f", "hd_new_lists")
+    for name in ("learn", "listlearn"):
+        require(name, "examples_of.f", "problems", "unseen")
+    for site in ("ex1.f", "ex2.f"):
+        require("induce", site, "main")
+
+    result = {}
+    for name, needs in contracts.items():
+        calls = programs.get(name, {})
+        path = {"mind-reuse": REUSE, "force-hidden": FORCED}.get(name, f"examples/native/{name}.pi")
+        if name not in ("agent", "learn", "listlearn", "induce", "force-hidden"):
+            require(name, "examples_of.f", "list_tasks")
+            require(name, "apply_values.action", "value_action")
+            for loop in ("element_values", "fold_run", "rec2_run"):
+                require(name, loop + ".step", "step_for", "prepare_eval")
+            if name not in ("chat", "ask", "self"):
+                needs["solve_recall"] = ["recall_flags", "recall_verified"]
+                needs["recall_verified"] = ["check_candidate"]
+        if name == "mind-reuse" and "sev" not in calls.get("main", ()):
+            errors.append(f"{path}: the evaluation driver must call sev directly")
         result[name] = {}
         for origin, targets in needs.items():
             chains = paths(calls, origin, host=False)
@@ -269,8 +399,12 @@ def audit(files):
             module = f"src/pi/{dep}.pi"
             if target not in modules.get(module, {}).get("targets", []):
                 errors.append(f"{target}: missing shared Softwell dependency {module}")
-    checks = shared_paths(code, graph, errors)
+    programs, indirect = executable_paths(files, graph, native, guests, errors)
+    checks = shared_paths(programs, indirect, errors)
     stats = {
+        "programs": len(programs),
+        "bound": sum(bool(v) for sites in indirect.values() for v in sites.values()),
+        "unbound": sum(not v for sites in indirect.values() for v in sites.values()),
         "shared_paths": sum(len(routes) for reader in checks.values() for routes in reader.values()),
         "core": len(modules),
         "chat": sum(CHAT in m["targets"] for m in modules.values()),
@@ -283,14 +417,20 @@ def audit(files):
     }
     return {"stats": stats, "errors": errors, "modules": modules, "imports": graph,
             "injected_runtime": RUNTIME, "workers": workers, "guest_programs": guests,
-            "guest_clients": clients, "shared_paths": checks}
+            "call_edges": programs, "indirect_calls": indirect, "guest_clients": clients, "shared_paths": checks}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--json", action="store_true", help="include import paths, targets and shared named call paths")
+    parser.add_argument("--json", action="store_true", help="include import paths, targets and direct and indirect call paths")
     args = parser.parse_args()
-    report = audit(sources())
+    # The per-entry worklists are short lived and acyclic. Avoid repeated
+    # collections of the shared source graph while building the report.
+    gc.disable()
+    try:
+        report = audit(sources())
+    finally:
+        gc.enable()
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
@@ -299,7 +439,8 @@ def main():
         print(("FAIL" if report["errors"] else "ok"), "  Pi integration",
               "{core} core modules, {chat} in chat, {worker_only} worker-only, "
               "{host_mains} host mains ({workers} jobs plus chat), {guest_programs} Softwell programs, "
-              "{guest_clients} private guest callers, {shared_paths} shared call paths".format(**report["stats"]))
+              "{guest_clients} private guest callers, {shared_paths} shared call paths, "
+              "{programs} programs, {bound} callback bindings, {unbound} optional slots".format(**report["stats"]))
     return int(bool(report["errors"]))
 
 

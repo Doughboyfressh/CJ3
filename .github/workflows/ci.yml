@@ -8,7 +8,7 @@ on:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       # The seed compiler builds the compiler, which rebuilds itself to a byte-identical
@@ -28,3 +28,8 @@ jobs:
       # compared with seed/pic.exe, and the same golden files.
       - name: Self-compile fixpoint and golden programs
         run: bash test.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check the standalone Softwell clock and Pi operators
+        run: node --test softwell/timing.test.mjs

@@ -392,8 +392,10 @@ class Checkpoints(unittest.TestCase):
                         self.assertIn("Tom", (self.profile / "chat_facts.txt").read_text())
 
     def install_launcher(self):
+        # Keep this fixture's sources stable across restarts. The launcher
+        # checks their timestamps on every call, even with a test binary.
         for name in ["tools", "src", "examples"]:
-            link_or_copy(ROOT / name, self.root / name)
+            shutil.copytree(ROOT / name, self.root / name)
         shutil.copy2(ROOT / "pi", self.root / "pi")
         binary = self.root / "out" / ("pi-chat.exe" if os.name == "nt" else "pi-chat")
         shutil.copy2(CHAT, binary)
@@ -465,6 +467,39 @@ class Checkpoints(unittest.TestCase):
         self.assertNotIn("Bob is Ann's parent.", paths[0].read_text())
         self.assertIn(prompt, self.launch(turns=["24"]))
         self.assertIn("384.", self.launch("ask", "What's the product of nells for 2, 4, and 6?"))
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_run_program_ask_uses_the_active_dialogue_and_checkpoint(self):
+        self.install_launcher()
+        query = "Who is Ann's grandparent?"
+        self.assertIn("Usage: pi ask QUESTION", self.launch("ask", "run program ask"))
+        reply = self.launch(turns=[
+            "Tom is Bob's parent.", "Run program ASK | Bob is | Ann's parent.", query,
+            "Run program ask | The sum of nells for 2 and 3 is 10.",
+            "What do you need?", "24",
+            "Run program ask | What is the product of nells for 2 and 3?", "Checkpoint Pi",
+        ])
+        self.assertIn("Tom is Ann's grandparent.", reply)
+        self.assertEqual(reply.count("What is product of nells on 2,3?"), 2)
+        self.assertIn("product is 24", self.launch("ask", "Why?"))
+        self.assertIn("after reduction", self.launch("ask", "No, it should be 12."))
+        self.assertIn("40.", self.launch("ask", "What is the product of nells for 4 and 5?"))
+        self.assertIn("restored", self.launch("ask", "run program ask | Rollback Pi"))
+        self.assertIn("product is 24", self.launch("ask", "Why?"))
+        self.assertIn("Tom is Ann's grandparent.", self.launch("ask", query))
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_run_program_ask_shares_standalone_facts_and_questions(self):
+        self.install_launcher()
+        reply = subprocess.check_output([CHAT], cwd=self.root, text=True, timeout=30, input=(
+            "Tom is Bob's parent.\nRun program ask | Bob is Ann's parent.\n"
+            "Who is Ann's grandparent?\nThe sum of nells for 2 and 3 is 10.\n"
+            "Run program ask | 24\nWhat do you need?\n"
+            "What is the product of nells for 3 and 4?\n"))
+        self.assertIn("Tom is Ann's grandparent.", reply)
+        self.assertIn("no pending", reply)
+        self.assertIn("48.", reply)
+        self.assertIn("Tom is Ann's grandparent.", self.launch("ask", "Who is Ann's grandparent?"))
 
     @unittest.skipUnless(CHAT, "native chat not supplied")
     def test_running_heed_can_settle_a_question_in_the_same_chat(self):
@@ -953,6 +988,27 @@ with store.session():
             self.assertNotIn("chat:invoice @a beams with @b struts",memory)
             self.assertIn("chat:rate @a grams with @b struts",memory)
             self.assertNotIn("Measured",self.dialogue("Sleep"))
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_host_mind_requests_finish_in_order_on_one_schedule(self):
+        self.install_launcher()
+        test_compiler(self.root / "out")
+        (self.profile / "pi.genome").write_text(
+            "days 2\nattempts 1\ncap 40\nshards 1\ndreams 0\nnightwords 0\n")
+        reply = self.launch(turns=[
+            "Curiosity off", "Sleep", "Live a day",
+            "Run program mind | .pi-profile/pi_vocab.txt | half | nodream",
+            "Checkpoint Pi",
+        ], timeout=180)
+        self.assertLess(reply.index("Job 1 (mind) done."), reply.index("Started job 2 (mind)"))
+        self.assertLess(reply.index("Job 2 (mind) done."), reply.index("day 5 ("))
+        self.assertIn("Pi checkpoint saved.", reply)
+        # Two days, one day, then two more. All three requests completed
+        # before the bookmark and the next available day is six.
+        folder, _ = self.store.verify(self.store.read("ANCHOR"))
+        state = native_value((folder / "files" / "pi_mind.state").read_text())
+        self.assertEqual(state["day"], 6)
+        self.assertEqual(state["end"], 5)
 
     @unittest.skipUnless(CHAT, "native chat not supplied")
     def test_managed_sleep_job_is_joined_and_resumes_on_the_next_day(self):

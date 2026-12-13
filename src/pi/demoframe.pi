@@ -15,3 +15,12 @@ skill demo_frame(text) -> Any {
   if len(args) < 2 or len(words) <= len(args) { return null }
   return [join(words," "),args]
 }
+
+skill demo_fill(pattern,args) -> Any {
+  let words = []
+  for word in split(pattern) {
+    let i = {"@a":0,"@b":1,"@c":2}[word]
+    let words = append(words,if i == null { word } else { str(args[i]) })
+  }
+  return join(words," ")
+}

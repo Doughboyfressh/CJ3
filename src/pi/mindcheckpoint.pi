@@ -78,7 +78,7 @@ skill mind_checkpoint_restore(st,value) -> Any {
       if not contains(mind_domains(),rec[2]) or not memory_shape(rec[1],data["lib"],mask,0,0) { do fail("mind: malformed checkpoint dream") }
     } else { let real = append(real,rec) }
   }
-  let checked = memory_restore(real,data["lib"],st["tasks"],st["pre"])
+  let checked = memory_restore(real,data["lib"],st["tasks"],st["pre"],memory_uses_chat(st["g"]))
   let withdrawn = false
   if checked["rejected"] != 0 {
     # A complete historical snapshot is not authority over changed evidence.

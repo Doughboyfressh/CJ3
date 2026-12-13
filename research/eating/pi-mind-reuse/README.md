@@ -32,6 +32,8 @@ The runner also exercises all public list practice tasks in list_tasks() under t
 
 The Python runner uses only the standard library (Python 3.10+). Build the native driver in a CJ3 checkout, using its normal source lookup, then invoke the runner with the binary path and a fresh output directory. The driver itself uses no Python.
 
+Before writing any results, the runner checks the digest of the [frozen intervention proposals](../pi-cold-interventions/frozen-interventions.json) and compares both words against all eight donors. For a standalone copy, pass `--commitment PATH` to point to that JSON file. The reuse test needs no model checkpoints.
+
 Linux x64, from the CJ3 checkout:
 
     cp /path/to/package/mind-reuse.pi examples/native/

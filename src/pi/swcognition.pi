@@ -125,26 +125,33 @@ skill swc_project(t,lib,params,element,depth,fuel) -> Any {
     return if key == "e" { element } else { null }
   }
   if t[0] == "p" { return if key >= 0 and key < len(params) { params[key] } else { null } }
-  if t[0] == "op" and key == "map" {
-    let source = swc_project(t[2][1],lib,params,element,depth+1,fuel)
-    if source == null or source[0] != "items" { return null }
-    let outputs = []
-    for item in source[1] {
-      let y = swc_project(t[2][0],lib,params,item,depth+1,fuel)
-      if y == null or y[0] == "items" { return null }
-      let outputs = append(outputs,y)
-    }
-    return ["items",outputs]
-  }
   let args = []
   for child in t[2] {
+    # As in sev, pass a literal callback unevaluated. A parameter in a
+    # function slot forwards the callback already supplied by its caller.
+    if is_fpw(t,len(args),lib) and child[0] != "p" {
+      let args = append(args,["callback",child])
+      continue
+    }
     let part = swc_project(child,lib,params,element,depth+1,fuel)
     if part == null { return null }
     let args = append(args,part)
   }
-  if t[0] == "w" {
-    for ty in wtypes(lib[key]) { if function_slot(ty) { return null } }
-    return swc_project(lib[key][0],lib,args,element,depth+1,fuel)
+  if t[0] == "w" { return swc_project(lib[key][0],lib,args,element,depth+1,fuel) }
+  if key == "map" or key == "fold" {
+    let source = args[len(args)-1]
+    if source[0] != "items" or args[0][0] != "callback" { return null }
+    let folding = key == "fold"
+    let acc = if folding { args[1] } else { null }
+    let outputs = []
+    for item in source[1] {
+      # A callback binds its own e and, for fold, its own accumulator p0.
+      let scope = if folding { [acc] } else { [] }
+      let y = swc_project(args[0][1],lib,scope,item,depth+1,fuel)
+      if y == null or y[0] == "items" { return null }
+      if folding { let acc = y } else { let outputs = append(outputs,y) }
+    }
+    return if folding { acc } else { ["items",outputs] }
   }
   if len(args) == 1 and args[0][0] == "items" {
     let items = args[0][1]

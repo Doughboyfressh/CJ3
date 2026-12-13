@@ -53,12 +53,26 @@ skill word_decode_line(line,lib) -> Any {
     if typeof(w) != "list" or len(w) != 3 or typeof(w[1]) != "text" or typeof(w[2]) != "text" { return null }
     return w
   }
-  # parse_at assumes all arguments are present. Check arities before
-  # descending, using the already decoded prefix for multi-argument calls.
   let tokens = split(line," ")
   if len(tokens) < 3 or len(tokens) > 256 { return null }
+  let tree = word_prefix_tree(tokens,2,lib)
+  if tree == null { return null }
+  return [tree,tokens[0],tokens[1]]
+}
+
+# Lessons, cached programs and legacy shard snapshots have no word header.
+skill word_decode_program(text,lib) -> Any {
+  if typeof(text) != "text" or text == "" or len(text) > 65536 { return null }
+  let tokens = split(text," ")
+  if len(tokens) > 254 { return null }
+  return word_prefix_tree(tokens,0,lib)
+}
+
+skill word_prefix_tree(tokens,start,lib) -> Any {
+  # parse_at assumes all arguments are present. Check arities before
+  # descending, using the already decoded prefix for multi-argument calls.
   let needed = 1
-  for k in slice(tokens,2,len(tokens)) {
+  for k in slice(tokens,start,len(tokens)) {
     if needed == 0 or k == "" { return null }
     let needed = needed-1
     if contains(["x","n","e","g","p0","p1"],k) { continue }
@@ -74,9 +88,9 @@ skill word_decode_line(line,lib) -> Any {
     } else { let needed = needed+nargs(k) }
   }
   if needed != 0 { return null }
-  let parsed = parse_at(tokens,2,lib)
+  let parsed = parse_at(tokens,start,lib)
   if parsed[1] != len(tokens) { return null }
-  return [parsed[0],tokens[0],tokens[1]]
+  return parsed[0]
 }
 
 skill word_decode_library(text,exchange) -> Any {

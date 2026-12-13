@@ -1,5 +1,6 @@
 """Native improvement jobs continue deterministic trials across chat sessions."""
 from pathlib import Path
+import json
 import os
 import re
 import shutil
@@ -43,17 +44,64 @@ class Improve(unittest.TestCase):
         return subprocess.run([IMPROVE, path, str(rounds)], cwd=self.root,
                               text=True, capture_output=True, timeout=45, check=check)
 
-    def test_per_task_validation_final_and_verified_practice_gates(self):
-        helper = self.root / "out" / ("improvecheck.exe" if os.name == "nt" else "improvecheck")
-        build = subprocess.run([PIC, "examples/native/improvecheck.pi", helper], cwd=ROOT,
+    def teach(self):
+        points = [(2, 3), (3, 4), (4, 2), (5, 3), (6, 4), (7, 2)]
+        turns = [f"Example: pack {a} crates with {b} extras => {(a+b)*b}" for a, b in points]
+        turns.append("pack 11 crates with 7 extras")
+        replies = subprocess.check_output([CHAT], cwd=self.root, input="\n".join(turns) + "\n",
+                                          text=True, timeout=45)
+        self.assertIn("126\n", replies)
+        saved = (self.profile / "cognition.txt").read_bytes().strip().splitlines()[-1]
+        pattern = "pack @a crates with @b extras"
+        tree = json.loads(saved[:-4])["library"][pattern]["mind"]
+        return ["chat:" + pattern, tree, "lists", 1, 1, 0, 0]
+
+    def build_helper(self, name):
+        helper = self.root / "out" / (name + (".exe" if os.name == "nt" else ""))
+        build = subprocess.run([PIC, f"examples/native/{name}.pi", helper], cwd=ROOT,
                                text=True, capture_output=True, timeout=120)
         self.assertTrue(build.returncode == 0 and helper.is_file(), build.stdout + build.stderr)
-        run = subprocess.run([helper], cwd=self.root, text=True, capture_output=True, timeout=45)
+        return helper
+
+    def test_certificate_round_trip_matches_the_live_scorer(self):
+        helper = self.build_helper("crepcheck")
+        report = subprocess.check_output([helper, "quick"], cwd=self.root, text=True, timeout=45)
+        self.assertIn("CREP CHECK PASS", report)
+        self.assertNotIn("FAIL", report)
+        self.assertFalse((self.root / "out" / "crep.txt").exists())
+
+    def test_per_task_validation_final_and_verified_practice_gates(self):
+        helper = self.build_helper("improvecheck")
+        n = ["v", "n"]
+        records = [self.teach(), ["x^2", ["op", "*", [n, n]], "numbers", 1, 1, 0, 0],
+                   ["taught: parcel count", n, "numbers", 1, 1, 0, 0]]
+        memory = self.root / "out" / "practice.txt"
+        memory.write_bytes(("\n".join(map(json.dumps, records)) + "\n").encode())
+        trace = ROOT / "examples/native/golden/replay-trace.txt"
+        run = subprocess.run([helper, memory, trace], cwd=self.root,
+                             text=True, capture_output=True, timeout=45)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn("improvecheck PASS", run.stdout)
         self.assertNotIn("LOCKED TEST", run.stdout)
         self.assertFalse(self.history.exists())
         self.assertEqual(self.genome.read_bytes(), SHORT.encode())
+
+    def test_chat_discoveries_cannot_change_validation_or_final_comparison(self):
+        def trial():
+            path = self.root / "out" / "trial.genome"
+            history = path.with_suffix(".genome.improve")
+            history.unlink(missing_ok=True)
+            path.write_bytes(WINNER.encode())
+            report = self.worker(path, 2).stdout
+            self.assertIn("LOCKED TEST", report)
+            return report, path.read_bytes(), history.read_bytes()
+
+        baseline = trial()
+        self.teach()
+        journal = self.profile / "cognition.txt"
+        saved = journal.read_bytes()
+        self.assertEqual(trial(), baseline)
+        self.assertEqual(journal.read_bytes(), saved)
 
     def test_chat_advances_and_checkpoint_replays_next_proposal(self):
         for name in ("examples", "src", "tools"):

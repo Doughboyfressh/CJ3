@@ -1,6 +1,7 @@
 import "swcognition.pi"
 import "mindrecall.pi"
 import "demoframe.pi"
+import "instrumentreader.pi"
 import "polynomialvalue.pi"
 
 skill demo_value(code,args,order) -> Any {
@@ -23,11 +24,16 @@ skill demo_value(code,args,order) -> Any {
 skill demo_arithmetic(rows,arity,target,infer) -> Any {
   let observations = {}
   let formulas = {}
+  let sources = {}
   for row in rows {
     if len(row) != 5 or row[4] != "end" or not contains(["formula","answer","instrument"],row[0]) { continue }
-    if row[0] == "instrument" and not discovery_source_current(row[2]) { continue }
     let input = demo_frame(row[1])
     if input == null or len(input[1]) != arity { continue }
+    if row[0] == "instrument" {
+      let replay = pair_replay(sources,row,input)
+      let sources = replay[0]
+      if not replay[1] { continue }
+    }
     let name = input[0]
     let ex = [input[1],row[3]]
     let seen = observations[name]
@@ -105,7 +111,8 @@ skill transfer_examples(data) -> Any {
   let excluded = {}
   for line in split(data,"\n") {
     let parts = split(line,"|")
-    if len(parts) != 5 or parts[4] != "end" { continue }
+    # Pair instruments cannot supply or invalidate a three-slot example.
+    if len(parts) != 5 or parts[4] != "end" or parts[0] == "instrument" { continue }
     let frame = demo_frame(parts[1])
     if frame == null or len(frame[1]) != 3 { continue }
     let name = frame[0]

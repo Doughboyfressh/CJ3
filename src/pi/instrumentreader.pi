@@ -1,0 +1,63 @@
+import "demoframe.pi"
+
+# Only locally constructed instruments supply a reader. Stored observations
+# name an input and an expected output, never a function to execute.
+skill instrument_call(tool,input) -> Any {
+  let read = tool["read"]
+  if typeof(read) != "fn" { return null }
+  return read(tool["data"],input)
+}
+
+skill instrument_measure(values,setting) -> Any { return values[setting] }
+
+skill instrument_matches(tool,input,expected) -> Any {
+  return expected != null and instrument_call(tool,input) == expected
+}
+
+# Chat, history and both workers use exactly the same table parser. Only
+# measurements from a valid two-input instrument can support a learned rule.
+skill pair_open(name) -> Any {
+  if len(name) == 0 or len(name) > 80 { return null }
+  for c in chars(name) { if not contains("abcdefghijklmnopqrstuvwxyz0123456789-",c) { return null } }
+  let path = "examples/native/measurements/" ++ name ++ ".pair"
+  let raw = read_file(path)
+  if raw == null { return null }
+  let lines = split(trim(raw),"\n")
+  let pattern = trim(lines[0])
+  let sample = demo_frame(demo_fill(pattern,[2,3]))
+  if sample == null or sample[0] != pattern or len(sample[1]) != 2 { return null }
+  let values = {}
+  for line in slice(lines,1,len(lines)) {
+    let cells = split(trim(line))
+    if len(cells) != 3 { return null }
+    let a = hm_number(cells[0])
+    let b = hm_number(cells[1])
+    let y = hm_number(cells[2])
+    if a == null or b == null or y == null or a < 0 or b < 0 { return null }
+    let key = cells[0] ++ " " ++ cells[1]
+    if values[key] != null or len(values) >= 128 { return null }
+    let values = put(values,key,y)
+  }
+  if len(values) == 0 { return null }
+  return {"id":"pair/" ++ name,"kind":"pair","input":pattern,"output":"observed integer",
+          "source":path,"stamp":name ++ ":" ++ rt_sw_sha256_hex(raw),
+          "settings":sort(keys(values)),"data":values,"read":instrument_measure}
+}
+
+# A digest identifies the table, not the setting or reading. Open each
+# named source once per journal scan. Check only the recorded setting.
+skill pair_replay(sources,row,frame) -> Any {
+  let parts = split(row[2],":")
+  if len(parts) != 2 or len(frame[1]) != 2 { return [sources,false] }
+  let name = parts[0]
+  let tool = sources[name]
+  if tool == null {
+    let m = mark()
+    let tool = release(m,pair_open(name))
+    if tool == null { let tool = {} }
+    let sources = put(sources,name,tool)
+  }
+  if tool["stamp"] != row[2] or tool["input"] != frame[0] { return [sources,false] }
+  let key = str(frame[1][0]) ++ " " ++ str(frame[1][1])
+  return [sources,instrument_matches(tool,key,hm_number(row[3]))]
+}

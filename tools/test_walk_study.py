@@ -1,4 +1,5 @@
 """Study walking energy in a real managed chat and replay its measurements."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -176,6 +177,20 @@ class WalkStudy(ManagedChat):
         self.assertIn(b"walk from 3 to 4|body-energy|2|end", self.journal.read_bytes())
         self.assertIn(b"walk from 3 to 4||99|end", self.journal.read_bytes())
         self.unchanged("Body study 6")
+
+    def test_only_a_replayable_pair_reading_can_block_a_walking_study(self):
+        self.chat(START)
+        source = self.root / "examples/native/measurements/steps.pair"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(b"walk from @a to @b\n3 4 2\n")
+        stamp = "steps:" + hashlib.sha256(source.read_bytes()).hexdigest()
+        row = f"instrument|walk from 3 to 4|{stamp}|2|end\n"
+        self.journal.write_bytes(row.encode())
+        self.assertIn("conflict", self.unchanged("Body study 1")[0])
+        self.journal.write_bytes(row.replace("|2|", "|99|").encode())
+        self.assertIn("1 trip", self.chat("Body study 1")[0])
+        self.assertEqual(json.loads(self.unchanged(STUDY)[0])["observations"], 1)
+        self.assertIn("walk from 3 to 4|body-energy|2|end", self.journal.read_text())
 
     def test_invalid_counts_pending_cargo_and_corrupt_records_never_move(self):
         self.chat(START)

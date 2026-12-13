@@ -50,6 +50,18 @@ skill main() -> Any {
     }
     return "done"
   }
+  # Evaluate a supplied list of inputs with the same Mind evaluator as
+  # the exhaustive triple audit. The inputs carry no answer labels.
+  if mode == "evaluate-inputs" {
+    let tree = json_parse(read_file(arg(3)))
+    let inputs = json_parse(read_file(arg(4)))
+    for xs in inputs {
+      let m = mark()
+      print(json_text(sev(tree, null, xs, null, lib)))
+      do release(m, 0)
+    }
+    return "done"
+  }
   if mode == "evaluate" {
     let tree = json_parse(read_file(arg(3)))
     let limit = num(arg(4))

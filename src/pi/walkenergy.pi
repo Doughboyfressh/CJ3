@@ -56,6 +56,7 @@ skill walk_energy_batch(samples,data) -> Any {
 
 skill walk_energy_prepare(samples,data,study) -> Any {
   let known = []
+  let sources = {}
   if data != null {
     let owned = walk_energy_owned(data)
     for line in split(data,"\n") {
@@ -63,7 +64,11 @@ skill walk_energy_prepare(samples,data,study) -> Any {
       if len(row) != 5 or row[4] != "end" or not contains(["answer","formula","instrument"],row[0]) { continue }
       let frame = demo_frame(row[1])
       if frame == null or frame[0] != "walk from @a to @b" { continue }
-      if row[0] == "instrument" and not discovery_source_current(row[2]) { continue }
+      if row[0] == "instrument" {
+        let replay = pair_replay(sources,row,frame)
+        let sources = replay[0]
+        if not replay[1] { continue }
+      }
       # Automatic experiments may only extend the body's own journal.
       # Even a matching user example needs explicit manual adoption.
       if study {

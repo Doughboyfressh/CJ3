@@ -31,6 +31,7 @@ import "wordlib.pi"
 import "induce.pi"
 import "mindcore.pi"
 import "judge.pi"
+import "mindreport.pi"
 
 # ---- seeding / loading ----
 
@@ -92,9 +93,11 @@ skill md_build_state(g, tasks) -> Any {
   let checkpoint = fs_read("mind.state")
   if checkpoint == null and fs_stat("mind.state") != null { do fail("minddriver: complete checkpoint is unreadable") }
   let value = if checkpoint == null { null } else { checkpoint_parse(swmem_bytes_text(checkpoint)) }
-  if value != null and g["__managed_image"] == 1 {
+  # The persisted policy and checkpoint must describe the same life,
+  # including when a standalone run branches a managed image.
+  if checkpoint != null {
     let stored = md_load_genome()
-    if stored == null or value["genome"] != genome_text(put(stored,"days",0)) {
+    if typeof(value) != "map" or stored == null or value["genome"] != genome_text(put(stored,"days",0)) {
       do fail("minddriver: checkpoint and stored genome disagree")
     }
   }
@@ -211,14 +214,12 @@ skill md_admit_night(st) -> Any {
 # saved is {name: json line}. Returns [saved, appended] or -1.
 skill md_save_episodes(st, saved) -> Any {
   let appended = 0
-  # On restart there is no in-memory save map. A corrected task may
-  # belong to any domain. Remove withdrawn records from the disk index
-  # before compaction so the image and its logical checkpoint agree.
-  let managed = st["g"]["__managed_image"] == 1
+  # Reconcile every domain on restart. A standalone branch can lose a
+  # profile-only lesson just as a managed run can withdraw a correction.
   if len(keys(saved)) == 0 {
-    for domain in (if managed { mind_domains() } else { ["lists"] }) {
+    for domain in mind_domains() {
       for record in db_load(domain) {
-        if (managed or slice(record[0],0,5) == "chat:") and st["episodes"][record[0]] == null {
+        if st["episodes"][record[0]] == null {
           if db_forget(record[0]) != 0 { return 0-1 }
         }
       }
@@ -226,7 +227,7 @@ skill md_save_episodes(st, saved) -> Any {
   }
   let current = {}
   for name in keys(saved) {
-    if (managed or slice(name,0,5) == "chat:") and st["episodes"][name] == null {
+    if st["episodes"][name] == null {
       if db_forget(name) != 0 { return 0-1 }
     } else { let current = put(current,name,saved[name]) }
   }
@@ -456,90 +457,8 @@ skill md_save_image(path) -> Any {
 
 # ---- finishing a life (live()'s ending + mind.pi's suffix, verbatim) ----
 
-# The full diary string for a finished life: live()'s surprises/gene
-# triggers lines and final trace record, then mind.pi's "what Pi knows"
-# + never-practised eval. Takes the state after the day loop.
+# The service cannot launch itself as a shard. It evaluates the same
+# score units sequentially and uses the shared life and diary builders.
 skill md_finish(st, g, tasks) -> Any {
-  let out = st["out"] ++ "surprises (clear prediction errors): " ++ str(st["surprises"]) ++ "\n"
-  let mean_err = 0
-  if st["predictions"] > 0 { let mean_err = st["pred_abs_err"] // st["predictions"] }
-  let triggers = {"predictions": st["predictions"], "pred_expected_success": st["pred_expected_success"], "pred_expected_failure": st["pred_expected_failure"], "pred_uncertain": st["pred_uncertain"], "pred_mean_abs_err": mean_err, "surprises": st["surprises"], "surprise_success": st["surprise_success"], "surprise_failure": st["surprise_failure"], "surprise_granted": st["surprise_granted"], "surprise_consumed": st["surprise_consumed"], "surprise_retries": st["surprise_retries"], "surprise_retry_work": st["surprise_retry_work"], "surprise_retry_won": st["surprise_retry_won"], "hyper_days": st["hyper_days"], "hyper_unknown_days": st["hyper_unknown_days"], "hyper_granted": st["hyper_granted"], "hyper_consumed": st["hyper_consumed"], "hyper_cap_days": st["hyper_cap_days"], "hyper_cut_bound_days": st["hyper_cut_bound_days"], "mono_days": st["mono_days"], "inter_days": st["inter_days"], "domain_switches": st["domain_switches"], "domains_touched": st["domains_touched"], "queue_gt_budget_days": st["queue_gt_budget_days"], "cap_bound_searches": st["cap_bound_searches"], "cap_over_base_searches": st["cap_over_base_searches"], "retrieval_tried": st["retrieval_tried"], "retrieval_won": st["retrieval_won"], "retrieval_failed": st["retrieval_failed"]}
-  let out = out ++ "gene triggers: " ++ trigger_text(triggers) ++ "\n"
-  do trace_write(st["g"], {"k": "final", "lib": trace_text_lines(save_lib(st["lib"])), "active": st["active"], "consts": st["consts"], "counts": prior_counts(st["g"], st["fcounts"], st["sigcounts"]), "triggers": triggers, "solved": solved_list(st["episodes"], st["taskdom"], st["sigof"]), "work": st["work"]})
-  let life = {"out": out, "lib": st["lib"], "active": st["active"], "consts": st["consts"], "episodes": st["episodes"], "work": st["work"], "pl": st["pl"], "pre": st["pre"], "counts": prior_counts(st["g"], st["fcounts"], st["sigcounts"]), "taskdom": st["taskdom"], "triggers": triggers, "solved": solved_list(st["episodes"], st["taskdom"], st["sigof"]), "analogy": {"tried": st["ana_tried"], "won": st["ana_won"], "by": st["ana_by"]}, "comp_tried": st["comp_tried"]}
-  let lib = life["lib"]
-  let active = life["active"]
-  let consts = life["consts"]
-  let episodes = life["episodes"]
-  let pl = life["pl"]
-  let pre = life["pre"]
-  let domains = mind_domains()
-  let out = out ++ "\nwhat Pi knows, in its own words:\n"
-  for d in domains {
-    for t in tasks[d] {
-      let r = episodes[t[0]]
-      if r == null { let out = out ++ "  " ++ t[0] ++ ": not yet\n" } else { let out = out ++ "  " ++ t[0] ++ ": " ++ show(r) ++ "\n" }
-    }
-  }
-  if g["analogy"] == 1 and life["solved"] != null { let g = put(g, "__solved", life["solved"]) }
-  let out = out ++ "\nnever practised:\n"
-  let tot0 = 0
-  let tot1 = 0
-  let totn = 0
-  # Sequential eval, not eval_scores: the sharded path re-invokes the
-  # binary (arg(0)) as a shard worker, and the shard machinery lives in
-  # mind.pi — the driver binary has no shard_main. The sequential path
-  # is documented exact (judge.pi: score_unit "must match score_unseen's
-  # per-task logic exactly"), so the diary is identical; it only costs
-  # wall time in the verify run, never the suite (which runs day 1 only).
-  let scores = []
-  for d in domains { let scores = append(scores, [d, score_unseen(life, g, d)]) }
-  for pair in scores {
-    let d = pair[0]
-    let sc = pair[1]
-    let out = out ++ sc[5]
-    let tot0 = tot0 + sc[0]
-    let tot1 = tot1 + sc[1]
-    let totn = totn + sc[2]
-    let out = out ++ "  [" ++ d ++ "] never practised without " ++ str(sc[0]) ++ "/" ++ str(sc[2]) ++
-      " (effort " ++ str(sc[3]) ++ "), with " ++ str(sc[1]) ++ "/" ++ str(sc[2]) ++ " (effort " ++ str(sc[4]) ++ ")\n"
-  }
-  do tlog(g, "phase|eval done|" ++ str(ticks()))
-  if g["analogy"] == 1 {
-    let rep = "analogy report\nlife: tried " ++ str(life["analogy"]["tried"]) ++ " won " ++ str(life["analogy"]["won"]) ++ "\n"
-    for dd in domains {
-      let rep = rep ++ "  life " ++ dd ++ ": " ++ str(life["analogy"]["by"][dd]) ++ "\n"
-    }
-    for pair in scores {
-      let rep = rep ++ "  eval " ++ pair[0] ++ ": transported " ++ str(pair[1][6]) ++ " of " ++ str(pair[1][2]) ++ "\n"
-    }
-    do write_file("out/analogy-report.txt", rep)
-  }
-  if g["comp"] == 1 {
-    let rep = "compositional practice report\n"
-    let tot_solved = 0
-    let tot_tried = 0
-    let tot_composed = 0
-    for dd in domains {
-      let ct = comp_tasks(dd)
-      let s = 0
-      let tr = 0
-      let co = 0
-      for t in ct {
-        if life["comp_tried"][t[0]] != null { let tr = tr + 1 }
-        if episodes[t[0]] != null {
-          let s = s + 1
-          let ws = tree_words(episodes[t[0]], [])
-          if len(ws) >= 2 { let co = co + 1 }
-        }
-      }
-      let rep = rep ++ "  " ++ dd ++ ": solved " ++ str(s) ++ "/" ++ str(len(ct)) ++ ", tried " ++ str(tr) ++ ", composed " ++ str(co) ++ "\n"
-      let tot_solved = tot_solved + s
-      let tot_tried = tot_tried + tr
-      let tot_composed = tot_composed + co
-    }
-    let rep = rep ++ "total: solved " ++ str(tot_solved) ++ ", tried " ++ str(tot_tried) ++ ", composed " ++ str(tot_composed) ++ "\n"
-    do write_file("out/comp-report.txt", rep)
-  }
-  return out ++ "never practised -- without Pi's words: " ++ str(tot0) ++ " of " ++ str(totn) ++ ", with them: " ++ str(tot1) ++ " of " ++ str(totn)
+  return mind_report(live_finish(st),g,tasks,score_sequential)
 }

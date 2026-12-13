@@ -22,10 +22,14 @@ skill memory_shape(t,lib,valid,params,depth) -> Any {
   } else { return false }
   if arity == null or len(t[2]) != arity { return false }
   for i in range(0,len(t[2])) {
-    # A fold/recurrence callback owns p0 as its accumulator even when the
-    # surrounding episode is not a parameterized library word.
-    let scope = if i < len(types) and types[i] == "F2" { max(params,1) } else { params }
-    if not memory_shape(t[2][i],lib,valid,scope,depth+1) { return false }
+    # A whole function parameter is forwarded from the enclosing word.
+    # A literal callback has its own scope, with only a possible accumulator.
+    let arg = t[2][i]
+    let scope = params
+    if i < len(types) and function_slot(types[i]) and typeof(arg) == "list" and len(arg) > 0 and arg[0] != "p" {
+      let scope = if types[i] == "F2" { 1 } else { 0 }
+    }
+    if not memory_shape(arg,lib,valid,scope,depth+1) { return false }
   }
   return true
 }
@@ -115,11 +119,43 @@ skill memory_program(pattern,state,data,operations,pre) -> Any {
   return if verify(entry["mind"],rows,[],pre) { entry["mind"] } else { null }
 }
 
+# Shape checks resolve addresses and arity. Before running a saved call
+# also check operand types, literal tables and bounded substitution. Old
+# episode files use x, n and g interchangeably for the task input.
+skill memory_executable(tree,d,lib) -> Any {
+  let input = V(if d == "numbers" { "n" } else if d == "grids" { "g" } else { "x" })
+  let body = subst_in(tree,input)
+  let result = ttype(body,lib)
+  if body[0] == "op" and body[1] == "lrule" { let result = "G" }
+  # A missing slot invalidates callers, not unrelated episodes. Retain
+  # its address as a null summary so later references cannot shift.
+  let ops = word_merge_ops()
+  let prior = []
+  for word in lib { let prior = append(prior,word_summary(word,ops,lib,prior)) }
+  let summary = word_merge_size(body,result,[],"",ops,lib,prior,0)
+  return summary != null and (summary[2] == "" or summary[2] == ttype(input,lib))
+}
+
+# The journal has already verified the current program. A transfer can
+# use an older equivalent slot. A local abbreviation of a pair rule must
+# expand to that rule and still run: expansion can erase a failing argument.
+skill memory_same_program(old,tree,pattern,lib,indices,data,pre) -> Any {
+  if old == tree { return true }
+  if contains(pattern,"@c") {
+    return indices != null and word_remap_tree(old,indices) == tree
+  }
+  if not memory_shape(old,lib,memory_word_mask(lib),0,0) or not memory_executable(old,"lists",lib) { return false }
+  if expand(old,lib) != tree { return false }
+  let rows = discovery_rows(data,pattern)
+  return len(rows) > 0 and check_candidate(old,rows,rows,lib,pre)
+}
+
 # These records are proposals to episodic memory, never library admissions.
 # Import happens before live_night constructs its real-memory consolidation
 # inputs. Only learn_g and the existing effort gate can create library words.
 skill discovery_ingest(st) -> Any {
   if not profile_active() { return st }
+  let prior = st
   let state = discovery_load()
   let data = read_file(chat_data("demonstrations.txt"))
   let operations = memory_operations(state,data,st["pre"])
@@ -141,6 +177,7 @@ skill discovery_ingest(st) -> Any {
   let seen = {}
   let imported = 0
   let transfers = transfer_programs(data,st["lib"],st["pre"])
+  let indices = null
   for pattern in sort(keys(state["library"])) ++ sort(keys(transfers)) {
     if imported >= 32 { break }
     let tree = transfers[pattern]
@@ -155,6 +192,22 @@ skill discovery_ingest(st) -> Any {
     if seen[identity] != null { continue }
     let seen = put(seen,identity,true)
     let name = "chat:" ++ pattern
+    let old = prior["episodes"][name]
+    if old != null {
+      if old != tree and transfers[pattern] != null and indices == null {
+        let indices = word_index(st["lib"],null)["indices"]
+      }
+      let m = mark()
+      if release(m,memory_same_program(old,tree,pattern,st["lib"],indices,data,st["pre"])) {
+        let episodes = put(episodes,name,old)
+        let taskdom = put(taskdom,name,"lists")
+        for field in ["episode_age","episode_retrieved","task_tried","task_won"] {
+          let st = put(st,field,put(st[field],name,prior[field][name]))
+        }
+        imported += 1
+        continue
+      }
+    }
     let episodes = put(episodes,name,tree)
     let taskdom = put(taskdom,name,"lists")
     let st = put(st,"episode_age",put(st["episode_age"],name,0))
@@ -166,7 +219,23 @@ skill discovery_ingest(st) -> Any {
   return put(put(put(st,"episodes",episodes),"taskdom",taskdom),"chat_imported",imported)
 }
 
-skill memory_restore(records,lib,tasks,pre) -> Any {
+# Only the profile workers and explicit observation checks have a
+# journal to consult. An experimental life may be running alongside
+# them, even in the same working directory or with its own episode file.
+skill memory_uses_chat(g) -> Any {
+  return g["__profile_discoveries"] == 1 or g["__managed_image"] == 1
+}
+
+# Practice credit and memory restoration require the same three sets of
+# examples. Retain the training rows for a successful task's signature.
+skill memory_task_rows(task,d,tree,lib,pre) -> Any {
+  if not memory_executable(tree,d,lib) { return null }
+  let train = examples_of(task[1],train_inputs(d))
+  let checks = train ++ examples_of(task[1],held_inputs(d)) ++ examples_of(task[1],extra_inputs(d))
+  return if check_candidate(tree,checks,checks,lib,pre) { train } else { null }
+}
+
+skill memory_restore(records,lib,tasks,pre,use_chat) -> Any {
   let m = {"episodes":{},"taskdom":{},"task_tried":{},"task_won":{},"episode_age":{},"episode_retrieved":{},"sigof":{},"tried":{},"won":{},"restored":0,"rejected":0}
   for d in mind_domains() {
     let m = put(m,"tried",put(m["tried"],d,0))
@@ -178,31 +247,36 @@ skill memory_restore(records,lib,tasks,pre) -> Any {
     let latest = put(latest,rec[0],rec)
   }
   let mask = memory_word_mask(lib)
-  let state = discovery_load()
-  let data = read_file(chat_data("demonstrations.txt"))
+  let state = null
+  let data = null
   let operations = null
   let transfers = null
+  let transfer_indices = null
   let identities = []
   let curriculum = all_tasks(false)
   for name in sort(keys(latest)) {
     let rec = latest[name]
     let d = rec[2]
-    let ok = contains(mind_domains(),d) and len(name) <= 256
+    let chat = slice(name,0,5) == "chat:"
+    let ok = (not chat or use_chat) and contains(mind_domains(),d) and len(name) <= 256
     for i in [3,4,5,6] { if typeof(rec[i]) != "int" or rec[i] < 0 or rec[i] > 1000000 { let ok = false } }
     if ok and rec[4] > rec[3] { let ok = false }
     if not memory_shape(rec[1],lib,mask,0,0) { let ok = false }
     let signature = null
     let identity = null
     if ok {
-      if slice(name,0,5) == "chat:" {
+      if chat {
+        if state == null {
+          let state = discovery_load()
+          let data = read_file(chat_data("demonstrations.txt"))
+        }
         let pattern = slice(name,5,len(name))
+        let tree = null
         if contains(pattern,"@c") {
           if transfers == null { let transfers = transfer_programs(data,lib,pre) }
           let tree = transfers[pattern]
-          let ok = d == "lists" and tree != null and rec[1] == tree
-          if ok {
-            let identity = ser(tree)
-            let ok = not contains(identities,identity)
+          if tree != null and rec[1] != tree and transfer_indices == null {
+            let transfer_indices = word_index(lib,null)["indices"]
           }
         } else {
           let entry = state["library"][pattern]
@@ -210,24 +284,21 @@ skill memory_restore(records,lib,tasks,pre) -> Any {
             let operations = memory_operations(state,data,pre)
           }
           let tree = memory_program(pattern,state,data,operations,pre)
-          let ok = d == "lists" and tree != null
-          if ok {
-            # A local word may abbreviate the current program. Merely
-            # matching the same observations can hide a different branch.
-            let identity = ser(tree)
-            let scratch = mark()
-            let ok = release(scratch,not contains(identities,identity) and
-              (rec[1] == tree or expand(rec[1],lib) == tree))
-          }
+        }
+        let ok = d == "lists" and tree != null
+        if ok {
+          let identity = ser(tree)
+          let scratch = mark()
+          let ok = release(scratch,not contains(identities,identity) and
+            memory_same_program(rec[1],tree,pattern,lib,transfer_indices,data,pre))
         }
       } else {
         let task = find_task(tasks[d],name)
         if task == null { let task = find_task(curriculum[d],name) }
         let ok = task != null
         if ok {
-          let train = examples_of(task[1],train_inputs(d))
-          let checks = train ++ examples_of(task[1],held_inputs(d)) ++ examples_of(task[1],extra_inputs(d))
-          let ok = verify(rec[1],checks,lib,pre)
+          let train = memory_task_rows(task,d,rec[1],lib,pre)
+          let ok = train != null
           if ok { let signature = task_sig(train) }
         }
       }
@@ -250,7 +321,7 @@ skill memory_restore(records,lib,tasks,pre) -> Any {
 }
 
 skill memory_apply(st,records) -> Any {
-  let restored = memory_restore(records,st["lib"],st["tasks"],st["pre"])
+  let restored = memory_restore(records,st["lib"],st["tasks"],st["pre"],memory_uses_chat(st["g"]))
   for field in ["episodes","taskdom","task_tried","task_won","episode_age","episode_retrieved","sigof","tried","won"] { let st = put(st,field,restored[field]) }
   let st = put(put(st,"memory_restored",restored["restored"]),"memory_rejected",restored["rejected"])
   if len(records) > 0 {
@@ -268,10 +339,9 @@ skill memory_profile_wake(st,withdrawn) -> Any {
   let added = 0
   for name in keys(fresh["episodes"]) {
     if slice(name,0,5) != "chat:" { continue }
-    if st["episodes"][name] == null { let added = added + 1 continue }
-    for field in ["episodes","episode_age","episode_retrieved","task_tried","task_won"] {
-      let fresh = put(fresh,field,put(fresh[field],name,st[field][name]))
-    }
+    # The journal can change between restoration and this second read.
+    # A correction may replace a rule without changing its name.
+    if st["episodes"][name] != fresh["episodes"][name] { let added = added + 1 }
   }
   if added > 0 {
     let unit = if added == 1 { "memory" } else { "memories" }
@@ -283,7 +353,7 @@ skill memory_profile_wake(st,withdrawn) -> Any {
   # and any explicit lessons resolved on this same wake.
   let removed = []
   for name in keys(st["episodes"]) {
-    if slice(name,0,5) == "chat:" and fresh["episodes"][name] == null {
+    if slice(name,0,5) == "chat:" and fresh["episodes"][name] != st["episodes"][name] {
       let removed = append(removed,st["episodes"][name])
     }
   }

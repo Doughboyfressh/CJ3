@@ -1,10 +1,13 @@
 """Check watch rehearsals through native chat and isolated saved profiles."""
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+
+from profile_checkpoint import ProfileStore
 
 
 CHAT = Path(sys.argv.pop(1)).resolve() if __name__ == "__main__" else None
@@ -13,6 +16,10 @@ JOBS = (19,) * 8
 
 def request(change, setting, history=JOBS, jobs=JOBS):
     return " ".join(map(str, ["Body watch", change, setting, *history, "|", *jobs]))
+
+
+def shift(change, setting, history=JOBS, jobs=JOBS):
+    return request(change, setting, history, jobs).replace("Body watch", "Body shift")
 
 
 @unittest.skipUnless(CHAT, "supply native chat")
@@ -152,6 +159,159 @@ class BodyWatch(unittest.TestCase):
         self.check_run(json.loads(self.chat(custom)[0]), 7, 4, 9, jobs)
         self.assertEqual(before, self.snapshot())
         self.assertEqual(self.chat(*queries), initial)
+
+    def test_cargo_shares_a_shipment_with_confirmation_and_search(self):
+        self.chat("Body learn", "Body name heavy", "Body start 12 6", "Body auto")
+        before = self.snapshot()
+        summary, why, raw = self.chat("Body shift 4 9", "Why?", "Body shift 4 9 trace")
+        self.assertIn("moved 23 units", summary)
+        self.assertIn("second station", why)
+        self.assertEqual(before, self.snapshot())
+        run = json.loads(raw)
+        check, = run["checks"]
+        self.assertEqual((check["job"], check["reason"], check["updated"]), (4, "cargo", 9))
+        trials = check["trials"]
+        self.assertEqual([t["delivered"] for t in trials], [7, 7, 9, 0, 0])
+        self.assertEqual([t["phase"] for t in trials[:2]], ["check", "confirm"])
+        self.assertEqual([t["at"] for t in trials[:2]], [1, 2])
+        self.assertEqual([t["expected"] for t in trials[:2]], [0, None])
+        # Releasing, retracting and walking to station two does not reset
+        # the body. Fatigue from the first lift requires a rest.
+        self.assertEqual((trials[0]["fatigue"], trials[1]["rests"]), (26, 1))
+        self.assertEqual([t["actions"] for t in trials], [3, 8, 5, 5, 3])
+        self.assertEqual(run["jobs"][3]["loads"], [7, 7, 9, 7, 9, 9])
+        self.assertEqual((run["work_attempts"], run["check_attempts"], run["attempts"]),
+                         (23, 2, 25))
+
+    def test_exact_delivery_can_finish_before_confirmation(self):
+        self.chat("Body learn", "Body adapt 11")
+        jobs = (12,) * 8
+        run = json.loads(self.chat(shift(1, 12, jobs, jobs))[0])
+        first, second = run["checks"][0]["trials"]
+        self.assertEqual((first["cargo"], second["cargo"]), (1, 0))
+        self.assertEqual((first["delivered"], second["delivered"]), (12, 0))
+        self.assertEqual((second["outcome"], second["phase"]), ("lifted", "confirm"))
+        self.assertEqual(run["jobs"][3]["loads"], [12])
+        self.assertEqual(run["jobs"][3]["actions"], 0)
+        self.assertEqual((run["updated"], run["check_attempts"]), (12, 1))
+
+    def test_failed_probe_is_not_proof_of_a_loss_or_of_no_change(self):
+        self.chat("Body learn")
+        stable, hidden, loss = map(json.loads, self.chat(
+            "Body shift 1 6 trace", "Body shift 5 12 trace", "Body shift 4 3 trace"))
+        self.assertEqual(stable, hidden)
+        self.assertEqual(stable["checks"], loss["checks"][:1])
+        self.assertEqual(stable["updated"], 6)
+        self.assertEqual(stable["check_attempts"], 1)
+        first, recovery = loss["checks"]
+        self.assertEqual((first["updated"], recovery["updated"]), (6, 3))
+        self.assertEqual((recovery["trigger"], recovery["trials"][0]["load"]), (6, 6))
+        self.assertEqual(recovery["trials"][0]["phase"], "confirm")
+        self.assertEqual(loss["jobs"][3]["overloads"], 1)
+        self.assertEqual(sum(loss["jobs"][3]["loads"]), 48)
+
+    def test_recovery_uses_the_actual_failed_load_and_only_remaining_goods(self):
+        self.chat("Body learn", "Body adapt 12")
+        partial, smaller, tight = map(json.loads, self.chat(shift(3, 8), "Body shift 3 4 trace", shift(3, 7)))
+        self.assertEqual(partial["jobs"][2]["loads"], [7, 8, 4])
+        check, = partial["checks"]
+        self.assertEqual((check["trigger"], check["proved"], check["delivered"]), (12, 7, 8))
+        self.assertEqual([t["delivered"] for t in check["trials"]], [0, 0, 8])
+        self.assertTrue(all(t["load"] > 7 for t in tight["checks"][0]["trials"]))
+        self.assertEqual(tight["updated"], 7)
+        check, = smaller["checks"]
+        self.assertEqual((check["trigger"], check["updated"]), (6, 4))
+        self.assertEqual(check["trials"][0]["load"], 6)
+        self.assertTrue(all(t["load"] < 6 for t in check["trials"][1:]))
+        self.assertEqual(smaller["jobs"][2]["loads"], [2, 4])
+
+    def test_small_jobs_abstain_and_invalid_shifts_do_not_change_saved_body(self):
+        self.assertIn("Body learn", self.chat("Body shift 4 9")[0])
+        self.chat("Body learn")
+        before = self.snapshot()
+        tiny = (1, 2, 3, 4, 5, 6, 3, 2)
+        easy, unchanged = map(json.loads, self.chat(shift(1, 12, tiny, tiny),
+                                                    shift(1, 6, tiny, tiny)))
+        self.assertEqual(easy, unchanged)
+        self.assertEqual(easy["checks"], [])
+        for reply in self.chat(shift(0, 8), shift(2, 13), shift(1, 5, ()),
+                               shift(1, 9, (48,) * 97), shift(1, 3, tiny, tiny[:-1])):
+            self.assertIn("Body shift", reply)
+        self.assertEqual(before, self.snapshot())
+
+    def test_practice_uses_observations_and_never_labels_an_unchecked_shift(self):
+        self.chat("Body learn")
+        tiny = shift(1, 12, (6,), (3,) * 8).replace("shift", "practice")
+        light, initial, late, steady, early, loss, final = map(json.loads, self.chat(
+            tiny, "Body outlook trace", "Body practice 8 12 trace", "Body practice 1 6 trace",
+            "Body practice 1 12 trace", "Body practice 1 3 trace", "Body outlook trace"))
+        self.assertIsNone(light["reading"])
+        self.assertEqual(initial, {"limit": 6, "records": [], "per_mille": None})
+        self.assertEqual(late, steady)
+        self.assertEqual(early["reading"], 4)
+        self.assertEqual([c["reason"] for c in loss["checks"]], ["overload"])
+        self.assertEqual((loss["checks"][0]["job"], loss["assigned"]), (1, 4))
+        self.assertEqual(final["records"], [-4, -4, 4, -4])
+
+    def test_practiced_policy_is_opt_in_and_cannot_train_on_a_test_shift(self):
+        self.chat("Body learn")
+        before = self.snapshot()
+        probe = shift(1, 9)
+        save = probe.replace("shift", "economy")
+        self.assertIn("Body practice", self.chat(save)[0])
+        lines = [probe] + ["Body practice 8 9"] * 4 + [
+            "Body outlook trace", save, "Body outlook trace", probe, "Body economy 1 9", "Why?"]
+        replies = self.chat(*lines)
+        self.assertEqual(replies[0], replies[-3])
+        self.assertEqual(replies[-6], replies[-4])
+        self.assertEqual(json.loads(replies[0])["updated"], 9)
+        trained = json.loads(replies[-5])
+        self.assertEqual((trained["gain_per_mille"], trained["checks"]), (296, []))
+        self.assertIn("29.6%", replies[-1])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_offered_practice_example_can_collect_evidence_for_every_limit(self):
+        self.chat("Body learn")
+        for old in range(1, 12):
+            self.chat(f"Body adapt {old}")
+            hint = self.chat("Body economy 1 9")[0].split("'")[1]
+            reply, outlook = self.chat(hint, "Body outlook trace")
+            self.assertIsNotNone(json.loads(reply)["reading"], (old, hint))
+            self.assertEqual(len(json.loads(outlook)["records"]), 1)
+        self.chat("Body adapt 12")
+        self.assertIn("no gain to estimate", self.chat("Body outlook")[0])
+
+    def test_practice_memory_is_bounded_and_partitioned_by_rested_limit(self):
+        lines = ["Body learn", "Body practice 1 9"] + ["Body practice 8 9"] * 96
+        lines += ["Body outlook trace", "Body adapt 5", "Body outlook trace",
+                  "Body practice 1 8", "Body practice reset", "Body outlook trace",
+                  "Body adapt 6", "Body outlook trace", "Body practice 9 2", "Body outlook trace"]
+        replies = self.chat(*lines)
+        self.assertEqual(json.loads(replies[-10])["records"], [-4] * 96)
+        self.assertEqual(json.loads(replies[-8])["records"], [])
+        self.assertEqual(json.loads(replies[-5])["records"], [])
+        self.assertEqual(replies[-10], replies[-3])
+        self.assertEqual(replies[-3], replies[-1])
+
+    def test_practice_and_decision_survive_managed_restart_and_rollback(self):
+        tools = Path(__file__).resolve().parent
+        try:
+            (self.root / "tools").symlink_to(tools, target_is_directory=True)
+        except OSError:
+            shutil.copytree(tools, self.root / "tools")
+        queries = ["Body outlook trace", "Body economy 4 9 trace"]
+        with ProfileStore(self.root).session():
+            self.chat("Body learn", "Body practice 1 8")
+            expected = self.chat(*queries)
+            self.assertEqual(json.loads(expected[0])["records"], [4])
+            self.assertIn("Pi checkpoint saved", "\n".join(self.chat("Checkpoint Pi")))
+            pose = (self.profile / "body.state").read_bytes()
+            self.chat("Body practice 7 8", "Body practice 1 3")
+            self.assertNotEqual(self.chat(*queries), expected)
+            self.assertEqual(self.chat("Rollback Pi", *queries)[-2:], expected)
+            self.assertEqual((self.profile / "body.state").read_bytes(), pose)
+        with ProfileStore(self.root).session():
+            self.assertEqual(self.chat(*queries), expected)
 
     def test_incomplete_prior_invalid_input_and_history_limits(self):
         self.assertIn("Body learn", self.chat("Body watch 4 9")[0])

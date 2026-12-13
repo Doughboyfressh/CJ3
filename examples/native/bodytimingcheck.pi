@@ -4,11 +4,19 @@ import "../../src/pi/bodytiming.pi"
 import "json.pi"
 
 skill timing_check(input_row) -> Any {
-  if typeof(input_row) != "list" or len(input_row) != 3 { return null }
+  let practice = arg(1) == "practice"
+  if typeof(input_row) != "list" or len(input_row) != (if practice { 4 } else { 3 }) { return null }
   let jobs = input_row[2]
   if typeof(jobs) != "list" or len(jobs) != 8 { return null }
-  let policy = if arg(1) == "net" { body_timing_net(input_row[0],input_row[1]) }
-    else { body_timing(input_row[0],input_row[1]) }
+  let policy = null
+  let rate = null
+  if practice {
+    let rate = body_gain_rate(input_row[3])
+    if rate == null { return null }
+    let policy = body_timing_fit(input_row[0],input_row[1],true,rate)
+  } else if arg(1) == "net" { let policy = body_timing_net(input_row[0],input_row[1]) }
+  else if arg(1) == "cargo" { let policy = body_timing_cargo(input_row[0],input_row[1]) }
+  else { let policy = body_timing(input_row[0],input_row[1]) }
   if policy == null { return null }
   let slot = null
   for i in range(0,8) {
@@ -16,7 +24,8 @@ skill timing_check(input_row) -> Any {
     if due == null { return null }
     if due and slot == null { let slot = i }
   }
-  return if slot == null { 8 } else { slot }
+  if slot == null { let slot = 8 }
+  return if practice { [rate,slot] } else { slot }
 }
 
 skill main() -> Any {

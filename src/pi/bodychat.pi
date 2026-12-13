@@ -17,14 +17,50 @@ skill body_batch_value(raw) -> Any {
   return total
 }
 
+skill body_practice_info(st,fields,limit,records) -> Any {
+  if len(fields) == 3 and fields[2] == "trace" {
+    let rate = if len(records) == 0 { null } else { body_gain_rate(records) }
+    return [json_text({"limit":limit,"records":records,"per_mille":rate}),st,false]
+  }
+  if len(fields) != 2 { return ["Try 'Body outlook' or 'Body outlook trace'.",st,false] }
+  let message = if limit == 12 { "At the maximum limit there is no gain to estimate." }
+    else { body_rate_summary(records) }
+  return [message,put(st,"evidence_reason",body_rate_why()),false]
+}
+
+skill body_practice_reply(st,report,records,trace) -> Any {
+  let reading = body_rate_reading(report)
+  if reading != null {
+    if len(records) == 96 { let records = slice(records,1,96) }
+    let records = append(records,reading)
+    let rates = if st["body_rates"] == null { {} } else { st["body_rates"] }
+    let st = put(st,"body_rates",put(rates,report["old"],records))
+  }
+  if trace { return [json_text(put(report,"reading",reading)),st,false] }
+  let result = if reading == null { "No eligible check. The estimate did not change. " }
+    else { "Practice complete. " }
+  if report["old"] == 12 { let result = "At the maximum limit there is no gain to estimate." }
+  else { let result = result ++ body_rate_summary(records) }
+  return [result,put(st,"evidence_reason",body_rate_why()),false]
+}
+
 skill body_watch_reply(st,book,fields) -> Any {
-  let usage = ["Try 'Body watch 4 9' to change strength before job 4 of 8. Use a job from 1 to 8 and strength from 1 to 12.",st,false]
+  let cmd = fields[1]
+  let cargo = cmd != "watch"
+  let usage = ["Try 'Body " ++ cmd ++ " 4 9' to change strength before job 4 of 8. Use a job from 1 to 8 and strength from 1 to 12.",st,false]
   let n = len(fields)
+  if body_next(book["bounds"]) != null { return body_reply(st,book,"First finish calibrating with 'Body learn'.") }
+  let limit = book["bounds"][0]
+  let rates = if st["body_rates"] == null { {} } else { st["body_rates"] }
+  let records = if rates[limit] == null { [] } else { rates[limit] }
+  if cmd == "outlook" { return body_practice_info(st,fields,limit,records) }
+  if cmd == "practice" and n == 3 and fields[2] == "reset" {
+    return ["Cleared the practice history for limit " ++ str(limit) ++ ".",put(st,"body_rates",put(rates,limit,[])),false]
+  }
   if n < 4 { return usage }
   let change = body_number(fields[2])
   let setting = body_number(fields[3])
   if change == null or change > 8 or setting == null { return usage }
-  if body_next(book["bounds"]) != null { return body_reply(st,book,"First finish calibrating with 'Body learn'.") }
   let history = [20,32,30,44,45,30,31,28]
   let jobs = [12,14,6,48,19,6,23,35]
   if n > 4 and not (n == 5 and fields[4] == "trace") {
@@ -39,18 +75,43 @@ skill body_watch_reply(st,book,fields) -> Any {
       else { let jobs = append(jobs,total) }
     }
   }
-  let report = body_watch(book["bounds"][0],book["setting"],history,jobs,change,setting)
+  # Practice and ordinary shifts keep the original collection policy.
+  # Spending fewer attempts can cost missed gains, so the estimate is
+  # applied only when the user asks for an economy shift.
+  let rate = if cargo { 1000 } else { null }
+  if cmd == "economy" and limit < 12 {
+    if len(records) == 0 { return ["First collect a reading. " ++ body_rate_hint(),st,false] }
+    let rate = body_gain_rate(records)
+  }
+  let report = body_shift(limit,book["setting"],history,jobs,change,setting,rate,cmd == "practice")
   if report == null { return ["Rehearsal stopped. No changes made.",st,false] }
+  if cmd == "practice" { return body_practice_reply(st,report,records,n > 4) }
+  if cmd == "economy" and limit < 12 { let report = put(report,"gain_per_mille",rate) }
   if n > 4 { return [json_text(report),st,false] }
   let message = "All eight simulated jobs finished. I made " ++ str(report["work_attempts"])
     ++ " work attempts and " ++ str(report["check_attempts"]) ++ " test attempts. "
   for check in report["checks"] {
+    if check["reason"] == "cargo" {
+      let message = message ++ "At job " ++ str(check["job"]) ++ " I tried " ++ str(check["old"]+1) ++ " units. "
+      if check["delivered"] == 0 {
+        let message = message ++ "That was too heavy. It tells me only that I had not grown stronger yet. "
+      } else {
+        let message = message ++ "The check moved " ++ str(check["delivered"]) ++ " units of cargo. " ++ body_change_summary(check) ++ " "
+      }
+      continue
+    }
     let cause = if check["reason"] == "scheduled" { "Scheduled check" } else { "Overload check" }
     let message = message ++ cause ++ " at job " ++ str(check["job"]) ++ ". " ++ body_change_summary(check) ++ " "
   }
   if len(report["checks"]) == 0 { let message = message ++ "I skipped the extra check. " }
   let message = message ++ "Final estimate " ++ str(report["updated"]) ++ " units. This rehearsal leaves the saved body unchanged."
   let why = "I used past job sizes to estimate how many lifts a strength gain could save. I can spend one check in eight jobs when the expected savings exceed the trial cost. An unexpected overload triggers a separate check."
+  if cargo {
+    let why = "I used past job sizes to compare checking now with waiting. I can try one unit above my limit when the shipment is large enough. A lift that moves cargo counts once. A surprise needs confirmation at a second station. A failed ordinary lift triggers a separate check."
+  }
+  if cmd == "economy" and limit < 12 {
+    let why = body_rate_summary(records) ++ " I used that estimate to save attempts, even if I miss a gain. " ++ why
+  }
   if report["old"] == 12 { let why = "At maximum known strength there is no gain to look for. I recheck only after an unexpected overload." }
   return [message,put(st,"evidence_reason",why),false]
 }
@@ -107,7 +168,7 @@ skill body_reply(st,book,message) -> Any {
 }
 
 skill body_help() -> Any {
-  return "Simulated body. Try 'Body explore', 'Body learn', 'Body predict 5', 'Body choose 5 8', 'Body adapt 3', 'Body audit', 'Body work 19', 'Body watch 4 9', 'Body memory' or 'Body trace'. For manual control use 'Body start STATION LOAD', then Body followed by left, right, reach, grip, lift, lower, release, retract, rest or auto. Use 'Body sense' to inspect the sensors. After a rested lift attempt, try 'Body name WORD' and 'Body means WORD LOAD'."
+  return "Simulated body. Try 'Body explore', 'Body learn', 'Body predict 5', 'Body choose 5 8', 'Body adapt 3', 'Body audit', 'Body work 19', 'Body watch 4 9', 'Body shift 4 9', 'Body practice 4 9', 'Body outlook', 'Body economy 4 9', 'Body memory' or 'Body trace'. For manual control use 'Body start STATION LOAD', then Body followed by left, right, reach, grip, lift, lower, release, retract, rest or auto. Use 'Body sense' to inspect the sensors. After a rested lift attempt, try 'Body name WORD' and 'Body means WORD LOAD'."
 }
 
 skill body_turn(st,text) -> Any {
@@ -130,7 +191,7 @@ skill body_turn(st,text) -> Any {
     if book["audit"] == null { return ["No change check yet. Try 'Body learn' and then 'Body adapt'.",st,false] }
     return body_reply(st,book,json_text(book["audit"]["report"]))
   }
-  if cmd == "watch" { return body_watch_reply(st,book,fields) }
+  if contains(["watch","shift","practice","outlook","economy"],cmd) { return body_watch_reply(st,book,fields) }
   if cmd == "work" and (n == 3 or (n == 4 and fields[3] == "trace")) {
     return body_rehearse(st,book,fields)
   }

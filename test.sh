@@ -181,6 +181,7 @@ fi
   python3 tools/test_body_chat.py "$profile/chat"
   python3 tools/test_body_adapt_chat.py "$profile/chat"
   python3 tools/test_body_timing.py "$profile/bodytimingcheck" "$profile/bodyadaptcheck"
+  python3 tools/test_body_shift_timing.py "$profile/bodytimingcheck" "$profile/bodyadaptcheck"
   python3 tools/test_body_watch.py "$profile/chat"
   python3 tools/test_body_replay.py "$profile/chat"
   python3 tools/benchmark_calibration.py "$profile/chat" --demo >/dev/null

@@ -1,0 +1,62 @@
+# One reading per informative practice shift. +j means the rested body
+# had improved by job j, -j means it had not improved by then. Absence
+# of a reading says nothing. No simulator labels enter the estimate.
+skill body_gain_rate(records) -> Any {
+  if typeof(records) != "list" or len(records) < 1 or len(records) > 96 { return null }
+  for r in records {
+    if typeof(r) != "int" or r < -8 or r > 8 or r == 0 { return null }
+  }
+  let m = mark()
+  let total = 0.0
+  let weighted = 0.0
+  # Uniform prior over 33 possible rates. Conditional on a gain, its
+  # time is uniform over the eight jobs. With p=k/32 a positive reading
+  # has likelihood k*j/256. The common denominator cancels. At most
+  # 256^96 per path fits in a double without intermediate normalization.
+  for k in range(0,33) {
+    let weight = 1.0
+    for r in records {
+      let factor = if r > 0 { k*r } else { 256+k*r }
+      let weight = weight*factor
+    }
+    let total = total+weight
+    let weighted = weighted+weight*k
+  }
+  return release(m,int(1000.0*weighted/(32.0*total)+0.5))
+}
+
+# An ordinary failure before the planned check proves that the single
+# possible change was a loss. With no eligible slot there is no sample.
+# Recovery after a negative screen must not create a second observation.
+skill body_rate_reading(report) -> Any {
+  let slot = report["assigned"]
+  if slot == null { return null }
+  for check in report["checks"] {
+    if check["reason"] == "overload" and check["job"] <= slot { return 0-slot }
+    if check["reason"] == "cargo" and check["job"] == slot {
+      return if check["updated"] > check["old"] { slot } else { 0-slot }
+    }
+  }
+  return null
+}
+
+# These jobs provide a measurement opportunity at every limit below 12.
+skill body_rate_hint() -> Any {
+  return "Try 'Body practice 4 9 48 | 48 48 48 48 48 48 48 48' to simulate a heavy shift."
+}
+
+skill body_rate_summary(records) -> Any {
+  if len(records) == 0 {
+    return "No informative practice shifts yet. " ++ body_rate_hint()
+  }
+  let found = 0
+  for r in records { if r > 0 { found += 1 } }
+  let rate = body_gain_rate(records)
+  let count = if len(records) == 1 { " informative practice shift." } else { " informative practice shifts." }
+  return "I found gains in " ++ str(found) ++ " of " ++ str(len(records)) ++ count
+    ++ " Estimated chance of a gain by shift end is " ++ str(rate//10) ++ "." ++ str(rate%10) ++ "%."
+}
+
+skill body_rate_why() -> Any {
+  return "An early check can miss a later gain, so I give a negative result more weight when it comes later. I assume one possible change at a uniformly chosen job. With no eligible shipment I learn nothing about the rate."
+}

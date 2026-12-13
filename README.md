@@ -10,8 +10,8 @@ Pi runs locally. It has [its own language](LANGUAGE.md), a
 programs Pi learns.
 
 Pi's current goal is [embodied learning](docs/embodiment.md). It can find
-a simulated crate, learn its lifting limit and decide when to check for a
-change during a shift. Try `Body learn`, `Body watch 4 9`, then `Why?`.
+a simulated crate, learn its lifting limit and test for changes while
+moving cargo. Try `Body learn`, `Body shift 4 9`, then `Why?`.
 
 ## Run Pi
 

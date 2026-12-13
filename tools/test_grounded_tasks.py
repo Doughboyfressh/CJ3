@@ -128,6 +128,8 @@ class GroundedTasks(ManagedChat):
         learned = self.inspect(SUMMARY)[0]
         report = self.state.with_name("pi_report.txt")
         report.write_text("A completed job.\n", encoding="utf-8")
+        # Preserve the exact bytes written on this platform, including CRLF.
+        original = report.read_bytes()
         with self.store.session():
             result = subprocess.check_output([CHAT, "ask", SUMMARY], cwd=self.root,
                                              encoding="utf-8", timeout=60)
@@ -137,7 +139,7 @@ class GroundedTasks(ManagedChat):
         self.assertEqual(summary, "A completed job.")
         self.assertNotIn("station 6", where)
         self.assertNotEqual(action, "find 箱")
-        self.assertEqual(report.read_bytes(), b"A completed job.\n")
+        self.assertEqual(report.read_bytes(), original)
 
 
 if __name__ == "__main__":

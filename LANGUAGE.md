@@ -1,10 +1,9 @@
 # The Pi language
 
-Pi is a compiled language written in itself. `examples/pic.pi` is the compiler, a Pi program that compiles Pi
-source to a native x64 executable for Windows or Linux, and it compiles itself. `examples/native/rt.pi` is the runtime
-(memory, text, lists, maps, numbers, files, printing), also Pi, compiled into every program. There is no Rust
-and no interpreter: the Rust interpreter that bootstrapped Pi was retired on 2026-10-31 (it is kept, not run,
-in `C:\Users\Dough\pi_removed\pi_native\`).
+Pi is a compiled language written in itself. The [compiler](examples/pic.pi) builds itself
+and generates x64 executables for Windows and Linux. Each native executable includes
+[Pi's runtime](examples/native/rt.pi). The compiler can also emit a Softwell guest module
+for the virtual CPU. The native host supplies its memory and runs its instructions.
 
 ## Building and testing
 
@@ -19,13 +18,12 @@ test.cmd                      the test suite
 On Linux the same five are `./build.sh`, `./build.sh prog.pi`, `./build.sh prog.pi out/name`, `./build.sh reseed`
 and `./test.sh`; programs are `out/prog`, and the seed is `seed/pic`.
 
-- `seed\pic.exe` is the compiler that starts every build. It is the self-reproducing fixpoint: compiled from
-  `examples\pic.pi`, it rebuilds itself byte for byte.
-- `test.cmd` does two things:
-  - It checks that fixpoint, building the compiler three times in a row and requiring the last two builds to
-    be identical.
-  - It compiles every program that has a golden file in `examples\native\golden\` and compares its output
-    byte for byte. The golden outputs were recorded while the interpreter still existed, and matched it.
+- On Windows, `seed\pic.exe` starts each build. This compiler rebuilds itself byte for byte from
+  `examples\pic.pi`.
+- The checks in `test.cmd` include the following steps.
+  - Build the compiler three times and check that the last two builds are identical.
+  - Compile the programs with golden files in `examples\native\golden\` and compare the outputs
+    byte for byte.
 - A compiled program prints what `main` returns, then exits 0. `fail(msg)` prints the message and exits 1.
 - **Two systems, one source.** `pic SOURCE OUTPUT` compiles for the system it runs on; a third word, `windows` or
   `linux`, compiles for that one instead. The two compilers are the same program:
@@ -37,7 +35,71 @@ and `./test.sh`; programs are `out/prog`, and the seed is `seed/pic`.
   - `listdir` gives names in the same order on both (as Windows sorts them).
   - `rt_now()` is local time on both; Linux reads the zone from `/etc/localtime`.
   - `spawn` starts a program by its path; a bare name (`"python3 x.py"`) goes to `/bin/sh` on Linux.
-  - Softwell is the only GPU, CPU, SSD, and RAM Pi needs. It is the machine on both hosts: 64 KB of RAM, an 8 MB SSD in 4 KB pages copied in at 4 bytes a cycle, a 32-byte bus, 4 KB of TMEM beside the RAM, and 256 SMs. For every `n > 0`, the page-in `P = ceil(n/4)` and the bus `B = ceil(n/32)` satisfy `B ≤ P ≤ 8B`. A program of 1,684 bytes takes 421 cycles to page in and 53 on the bus, and `53 ≤ 421 ≤ 424`. A launch adds that bus time for the bytes it touches. `tred` writes its sum into the 4 KB TMEM. `srow` copies a shared row of at most 1,024 floats into that TMEM once. `mvf32` does that for float weights and double vectors, and widens the float32 sum. `mvq8` is Q8_0: each 34-byte block is one binary16 scale and 32 signed bytes, the 32 products are a float32 sum, and the scale multiplies that sum once. The vector is the same shared row. `mvq4` is Q4_K: a 144-byte block of 256 weights, with binary16 `d` and `dmin`, 6-bit scales and mins, and nibbles. Each group of 32 sums `q*x` and `x` in float32, then adds `(d*scale)*sum_q + (-dmin*min)*sum_x`. That total matches the warp when the products fit the float32 mantissa. `mvq6` is Q6_K: a 210-byte block of 256 weights, nibbles plus two high bits, minus 32, times one of 16 signed scales and a binary16 `d`. The 16 products that share a scale are one float32 sum. `mxf32` reads the expert table: launch row `r` is local row `r mod rpe` of expert `E[r / rpe]`, and the input is vector `(r / rpe) / xd`. The dot is the same float32 sum. A vector already in TMEM is not read again. `mxq8` is that table with the Q8_0 dot. `mxq4` is that table with the Q4_K dot. `mxq6` is that table with the Q6_K dot. `vadd` is one double per thread, `Y = A + B` with `add.rn.f64`; a thread at or past `n` writes nothing. `silumul` is `silu(G) * U` on that same index, and `silu` is `x / (1 + exp(-x))` with the listing's exp series. `rmsn` is one block per vector: eight warps stride by 256, the squares are a float32 butterfly, the warp sums add in float64, and `Y = X * rcp(sqrt(sum/n + 1e-6)) * W` with `W` float32. Those nine doubles are 72 bytes. `gnorm` is one head of 128: the same reciprocal square root, then `silu(Z)`, written back over the head. `amax` is one block of 1,024: the largest value and the first index that holds it. `ablate` removes a token's part along a direction, and the scale is a percent. `capd` stores `X - H` of the tokens on the stride, as float32. `qkprep` is one head of 256: the reciprocal square root over 256, a float32 weight, and a rope rotation of the first 64 dimensions. `attn` scores that head against the cached keys, takes the softmax, and multiplies by the sigmoid of the gate. `tokin` decodes one embedding row, Q4_K or Q6_K, into 2,048 doubles, and writes the position's rope. `tokinT` is that decode for several tokens, one block each. `route` is the softmax over 256 experts and the eight largest, ties broken by the smaller index. `attn2` scores one split of a head in float32, and `acomb` merges the splits and applies the gate. `ex2(0)` is 1. `conv` keeps a 192 KB history on the SSD and `combine` keeps eight expert rows there. The chip holds one 4 KB page of that SSD. `dnet4` keeps the 32 heads, 4 MB, on the SSD. One zero token runs every convolution channel, all 32 heads, the router, and every expert element. A zero stays zero. A longer row is not kept, and every row reads it from the bus. An allocation past the end of RAM returns `-700`, and a program past the end of the SSD returns `-800`. `gpu for`, `gpu_mm`, `gpu_seq`, `rt_gpu_seqw`, and `rt_gpu_dotmax` run here. `rt_gpu_launch` runs the audio, picture, training, and volume kernels. `exp2(0.5)` is the f32 bits `1068827891`. A shade call and a CUDA `.shared` array return `-400`. There is no physical GPU, and `gpu_run` of PTX returns `-400`. `screen` is 64 by 64, and `http` fetches `http://`. `https` is not implemented. There is no Mac binary.
+  - On Linux, `screen` reads a 64 × 64 simulated desktop and `http` supports plain HTTP.
+    On Windows, `screen` reads the desktop and `http` uses WinHTTP for HTTP and HTTPS.
+
+## Softwell targets
+
+Use `pic SOURCE OUTPUT softwell [BASE]` for a [guest program](docs/shared-tasks.md#host-programs-and-softwell-guests).
+The output is a `.sw` image without the native runtime. Its default load address is
+4,096 in virtual RAM. In chat, `List guests` shows the standalone guest sources.
+Pi also assembles short [register programs](docs/softwell.md#live-simulation) for decisions,
+body movements and world updates.
+
+On both Windows and Linux, the native runtime provides 512 MiB of virtual RAM,
+a 1 GiB virtual SSD with 4 KiB pages, 16 KiB of tensor memory (TMEM), a 32-byte bus
+and 256 simulated SMs. Ask `Check the chip` for the device limits. The
+[TypeScript model](softwell/README.md) uses smaller memories for its examples.
+
+### Native kernels and costs
+
+For every `n > 0`, loading `n` bytes costs `P = ceil(n/4)` cycles. Transferring them on the bus
+costs `B = ceil(n/32)` cycles. These values satisfy `B ≤ P ≤ 8B`. A program of 1,684 bytes
+takes 421 cycles to page in and 53 on the bus. A launch adds the bus time for the bytes it touches.
+
+`tred` writes its sum into TMEM. `srow` copies a shared row of at most 1,024 floats into that
+TMEM once. `mvf32` does that for float weights and double vectors, and widens the float32 sum.
+`mvq8` uses Q8_0 blocks of 34 bytes. Each block holds one binary16 scale and 32 signed bytes.
+The kernel sums 32 products in float32 and applies the scale once. The vector is the same shared
+row. `mvq4` uses 144-byte Q4_K blocks of 256 weights with binary16 `d` and `dmin`, 6-bit scales
+and mins, and nibbles. Each group of 32 sums `q*x` and `x` in float32, then adds
+`(d*scale)*sum_q + (-dmin*min)*sum_x`. That total matches the warp when the products fit the
+float32 mantissa. `mvq6` uses 210-byte Q6_K blocks of 256 weights. The kernel combines a nibble
+with two high bits, subtracts 32, then multiplies by one of 16 signed scales and a binary16 `d`.
+The 16 products that share a scale are one float32 sum.
+
+`mxf32` reads the expert table. Launch row `r` is local row `r mod rpe` of expert `E[r / rpe]`,
+and the input is vector `(r / rpe) / xd`. The dot is the same float32 sum. A vector already in
+TMEM is not read again. `mxq8` is that table with the Q8_0 dot. `mxq4` is that table with the
+Q4_K dot. `mxq6` is that table with the Q6_K dot.
+
+`vadd` is one double per thread, `Y = A + B` with `add.rn.f64`. A thread at or past `n` writes
+nothing. `silumul` is `silu(G) * U` on that same index, and `silu` is `x / (1 + exp(-x))` with
+the listing's exp series. `rmsn` uses one block per vector. Eight warps stride by 256 and reduce
+squares with a float32 butterfly. The warp sums add in float64. The output is
+`Y = X * rcp(sqrt(sum/n + 1e-6)) * W` with `W` float32. Those nine doubles are 72 bytes. `gnorm` applies
+the same reciprocal square root and then `silu(Z)` to one head of 128, in place. `amax` returns
+the largest value in a block of 1,024 and the first index that holds it. `ablate` removes a
+token's part along a direction, and the scale is a percent. `capd` stores `X - H` of the tokens
+on the stride, as float32.
+
+`qkprep` processes one head of 256 with the reciprocal square root over 256, a float32 weight,
+and a rope rotation of the first 64 dimensions. `attn` scores that head against the cached keys,
+takes the softmax, and multiplies by the sigmoid of the gate. `tokin` decodes one embedding row,
+Q4_K or Q6_K, into 2,048 doubles, and writes the position's rope. `tokinT` is that decode for
+several tokens, one block each. `route` is the softmax over 256 experts and the eight largest,
+ties broken by the smaller index. `attn2` scores one split of a head in float32, and `acomb`
+merges the splits and applies the gate. `ex2(0)` is 1. `conv` keeps a 192 KB history on the SSD
+and `combine` keeps eight expert rows there. The chip holds one 4 KiB page of that SSD. `dnet4`
+keeps the 32 heads, 4 MB, on the SSD. One zero token runs every convolution channel, all 32
+heads, the router, and every expert element. A zero stays zero. The older `dnet` launch returns
+`-400`.
+
+An allocation past the end of RAM returns `-700`, and a program past the end of the SSD returns
+`-800`. `gpu for`, `gpu_mm`, `gpu_seq`, `rt_gpu_seqw`, and `rt_gpu_dotmax` run here.
+`rt_gpu_launch` runs the audio, picture, training, and volume kernels. `exp2(0.5)` is the f32
+bits `1068827891`. A shade call and a CUDA `.shared` array return `-400`. The host simulates the
+GPU. Sending arbitrary PTX to `gpu_run` returns `-400`.
 
 ## Syntax
 
@@ -128,8 +190,8 @@ Some words behave in ways worth knowing:
 
 - **Values.** An integer n is the machine word 2n+1 and `null` is 0. Text, lists, maps, function values and
   reals are pointers to runtime objects.
-- **Code.** It is position-independent, with r15 pointing at the data section. The executable has two
-  sections, `.text` (read and execute) and `.data` (read and write), and imports from kernel32 only.
+- **Code.** It is position-independent, with r15 pointing at the data section. On Windows the executable has
+  two sections, `.text` (read and execute) and `.data` (read and write), and imports from kernel32 only.
 - **Memory.** It comes from a bump allocator with no garbage collector. Regions give it back:
   - `let m = mark()` remembers the allocation point. `let v = release(m, v)` frees everything allocated since
     the mark, keeping only `v` (deep-copied down to the mark, every kind including functions).
@@ -144,7 +206,6 @@ Some words behave in ways worth knowing:
 The retired interpreter also had these, kept as Rust source in `pi_removed` and to be rewritten in Pi:
 - ARC solving
 - the knowledge stores (`fact entity facts holders article relation`)
-- tensors and the GPU
 - web, browser and desktop control
 - the language words (`read parse learn say understand generate`)
 - the `formula zebra pick program` solvers

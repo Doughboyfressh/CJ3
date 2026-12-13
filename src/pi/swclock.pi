@@ -1,0 +1,50 @@
+import "swguest.pi"
+
+# A tick is a physical transition. Guest instructions, reads and replay
+# have a computational cost but do not advance the physical simulation.
+# The guest checks three independent views of the current scene before
+# converting the scene time to the profile's cumulative time.
+skill sw_clock_read(base,scene) -> Any {
+  if base == null { let base = 0 }
+  if typeof(base) != "int" or base < 0 or base > 999999999999999 { return null }
+  let local = 0
+  let sense = 0
+  let frames = 0
+  let moves = 0
+  if scene != null {
+    let local = scene["world"]["tick"]
+    let sense = body_last(scene)["tick"]
+    let frames = len(scene["frames"])-1
+    let moves = len(scene["moves"])
+  }
+  if typeof(local) != "int" or local < 0 or local > 1000000 { return null }
+  let m = mark()
+  let code = [
+    sw_word(sw_op_seq(),6,2,3,0),
+    sw_word(sw_op_seq(),7,2,4,0),
+    sw_word(sw_op_seq(),8,2,5,0),
+    sw_word(sw_op_and(),6,6,7,0),
+    sw_word(sw_op_and(),6,6,8,0),
+    sw_word(sw_op_add(),7,1,2,0),
+    sw_word(sw_op_halt(),0,7,0,0)]
+  let result = rt_sw_registers(code,[base,local,sense,frames,moves],0,len(code),6)
+  if result == null or result[2] != 1 or result[1] != len(code)-1 or result[0] > 999999999999999 {
+    return release(m,null)
+  }
+  return release(m,{"tick":result[0],"scene_tick":local,"base":base,"steps":result[1]})
+}
+
+# Rollover is staged on the book. A failed replacement cannot advance
+# the durable clock. Starting the identical scene twice still counts twice.
+skill sw_clock_roll(book) -> Any {
+  let clock = sw_clock_read(book["clock_base"],book["scene"])
+  if clock == null { return null }
+  return put(book,"clock_base",clock["tick"])
+}
+
+skill sw_clock_number(s) -> Any {
+  if s == null or len(s) < 1 or len(s) > 15 { return null }
+  for c in chars(s) { if not contains("0123456789",c) { return null } }
+  let n = int(s)
+  return if str(n) == s { n } else { null }
+}

@@ -1,5 +1,6 @@
 import "terrainmodel.pi"
 import "bodyadapt.pi"
+import "swclock.pi"
 import "chatprofile.pi"
 import "objecthistory.pi"
 
@@ -42,7 +43,7 @@ skill body_feedback(scene) -> Any {
 }
 
 skill body_record(book,scene) -> Any {
-  if scene == null { return null }
+  if book == null or scene == null { return null }
   if book["objects"] != null and book["scene"] != null and book["scene"]["episode"] != null {
     let book = put(book,"objects",object_archive(book["objects"]))
   }
@@ -76,8 +77,12 @@ skill body_recalibrate(previous,setting) -> Any {
   if old != previous["bounds"][1] { return null }
   let run = body_audit(old,setting,4)
   if run == null { return null }
-  let book = put(body_empty(),"setting",setting)
+  let previous = sw_clock_roll(previous)
+  if previous == null { return null }
+  let book = put(put(body_empty(),"setting",setting),"clock_base",previous["clock_base"])
   for scene in run[1] {
+    let book = sw_clock_roll(book)
+    if book == null { return null }
     let book = body_record(book,scene)
     if book == null { return null }
   }
@@ -133,6 +138,9 @@ skill body_payload(book) -> Any {
     let lines = append(lines,join(path," "))
   }
   if book["objects"] != null { let lines = lines ++ book["objects"]["lines"] }
+  if book["clock_base"] != null {
+    let lines = append(lines,"clock " ++ str(book["clock_base"]) ++ " " ++ str(body_last(book["scene"])["tick"]))
+  }
   let lines = append(lines,"now " ++ body_path_line(book["scene"]))
   return join(lines,"\n")
 }
@@ -226,7 +234,21 @@ skill body_decode(blob) -> Any {
   if blob == null { return body_empty() }
   if len(blob) > 65536 { return null }
   let lines = split(blob,"\n")
-  if len(lines) < 3 or len(lines) > 256 { return null }
+  if len(lines) < 3 or len(lines) > 257 { return null }
+  let data = join(slice(lines,2,len(lines)),"\n")
+  if lines[1] != str(rt_sw_sha256_words(data)) { return null }
+  # The optional clock belongs to the same digest and atomic replacement
+  # as the pose. Older bodies begin with the verified current scene alone.
+  let base = null
+  let row = lines[len(lines)-2]
+  if slice(row,0,6) == "clock " {
+    let fields = split(row)
+    if len(lines) < 4 or len(fields) != 3 { return null }
+    let base = sw_clock_number(fields[1])
+    if base == null or sw_clock_number(fields[2]) == null { return null }
+    let lines = slice(lines,0,len(lines)-2) ++ [lines[len(lines)-1]]
+  }
+  if len(lines) > 256 { return null }
   let planned = lines[0] == "pi-body-5"
   let has_objects = lines[0] == "pi-body-4" or planned
   if not has_objects and (len(blob) > 32768 or len(lines) > 82) { return null }
@@ -234,8 +256,6 @@ skill body_decode(blob) -> Any {
   if not has_objects and not v3 and len(lines) > 50 { return null }
   let v2 = lines[0] == "pi-body-2"
   if not has_objects and not v3 and not v2 and (lines[0] != "pi-body-1" or len(blob) > 16384 or len(lines) > 47) { return null }
-  let data = join(slice(lines,2,len(lines)),"\n")
-  if lines[1] != str(rt_sw_sha256_words(data)) { return null }
   let book = body_empty()
   let start = 2
   if v2 or ((has_objects or v3) and slice(lines[2],0,6) == "audit ") {
@@ -265,7 +285,9 @@ skill body_decode(blob) -> Any {
     if o == null or (o["samples"] != null) != planned { return null }
     let book = put(book,"objects",o)
   }
+  let book = put(book,"clock_base",base)
   if book["scene"] == null or body_payload(book) != data { return null }
+  if sw_clock_read(base,book["scene"]) == null { return null }
   if book["scene"]["world"]["terrain"] != null and terrain_audit(book["scene"]) == null { return null }
   return book
 }
@@ -277,7 +299,23 @@ skill body_read() -> Any {
   return blob
 }
 
+skill sw_clock_current() -> Any {
+  let m = mark()
+  let book = body_decode(body_read())
+  if book == null { return release(m,null) }
+  return release(m,sw_clock_read(book["clock_base"],book["scene"]))
+}
+
+skill sw_clock_tick() -> Any {
+  let clock = sw_clock_current()
+  return if clock == null { null } else { clock["tick"] }
+}
+
 skill body_save(original,book) -> Any {
+  if book == null or book["scene"] == null { return false }
+  let clock = sw_clock_read(book["clock_base"],book["scene"])
+  if clock == null { return false }
+  let book = put(book,"clock_base",clock["base"])
   let path = chat_data("body.state")
   let temp = path ++ ".next-" ++ str(rt_chat_pid())
   let blob = body_encode(book)

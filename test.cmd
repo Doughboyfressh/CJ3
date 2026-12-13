@@ -166,6 +166,16 @@ if errorlevel 1 (set fail=1) else (
     if errorlevel 1 set fail=1
     python tools\test_profile_unity.py out\checkpoint-chat.exe out\profile-self.exe out\t_mind.exe out\t_mindsvc.exe
     if errorlevel 1 set fail=1
+    python tools\test_sw_lifetime.py out\checkpoint-chat.exe out\profile-self.exe out\t_mind.exe out\t_mindsvc.exe
+    if errorlevel 1 set fail=1
+    python tools\test_sw_cognition.py out\t_g2.exe out\checkpoint-chat.exe
+    if errorlevel 1 set fail=1
+    python tools\test_sw_mind.py out\t_g2.exe out\t_mind.exe out\t_mindsvc.exe
+    if errorlevel 1 set fail=1
+    python tools\test_sw_world.py out\t_g2.exe
+    if errorlevel 1 set fail=1
+    python tools\test_sw_body.py out\t_g2.exe
+    if errorlevel 1 set fail=1
     python tools\test_word_transfer.py out\checkpoint-chat.exe out\profile-self.exe
     if errorlevel 1 set fail=1
   )

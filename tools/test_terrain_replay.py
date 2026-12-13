@@ -145,10 +145,16 @@ class TerrainReplay(ManagedChat):
         old = signed("now episode 1 0 1 26 -1 0 1 1 2 0 0 0 / route visit 2 11 0 visit 1 11 0 end")
         self.state.write_bytes(old)
         baseline = self.inspect(TRACE)[0]
-        self.chat("Body episode 1 0 1", "Body terrain rough 2", *OUT_BACK)
+        self.assertEqual(self.state.read_bytes(), old)
+        rough = self.chat("Body episode 1 0 1", "Body terrain rough 2", *OUT_BACK, TRACE)[-1]
         normal = self.chat("Body episode 1 0 1", *OUT_BACK, TRACE)[-1]
         self.assertEqual(normal, baseline)
-        self.assertEqual(self.state.read_bytes(), old)
+        # The new scene clears the pack. Its command journal is still
+        # identical, while the common clock retains both completed scenes.
+        local = len(json.loads(baseline)["frames"]) - 1
+        base = local + len(json.loads(rough)["frames"]) - 1
+        original = old.decode().split("\n", 2)[2]
+        self.assertEqual(self.state.read_bytes(), signed(f"clock {base} {local}\n{original}"))
         for frame in json.loads(normal)["frames"]:
             self.assertTrue({"terrain", "surface", "pack"}.isdisjoint(frame["sense"]))
 

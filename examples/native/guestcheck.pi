@@ -1,10 +1,11 @@
-# Test-only driver. One process alternates between the six callers and
+# Test-only driver. One process alternates between policy callers and
 # direct loader checks while an enclosing executor has live diagnostics.
 import "../../src/pi/bodymotor.pi"
 import "../../src/pi/sensecpu.pi"
 import "../../src/pi/stationpolicy.pi"
 import "../../src/pi/trustguest.pi"
 import "../../src/pi/workpolicy.pi"
+import "../../src/pi/swcontract.pi"
 import "../../src/pi/probeplans.pi"
 import "../../src/pi/swprobe.pi"
 import "json.pi"
@@ -44,7 +45,11 @@ skill rt_guest_fault() -> Any {
 
 skill guest_check(q,pool) -> Any {
   if typeof(q) != "list" or len(q) == 0 { return null }
+  if q[0] == "contract" and len(q) == 7 { return sw_contract(q[1],q[2],q[3],q[4],q[5],q[6]) }
+  if q[0] == "delivery" and len(q) == 3 { return sw_contract_words(q[1],q[2]) }
+  if q[0] == "encode" and len(q) == 6 { return sw_word(q[1],q[2],q[3],q[4],q[5]) }
   if q[0] == "registers" and len(q) == 6 { return rt_sw_registers(q[1],q[2],q[3],q[4],q[5]) }
+  if q[0] == "window" and len(q) == 7 { return rt_sw_window(q[1],q[2],q[3],q[4],q[5],q[6]) }
   if q[0] == "fault" { return rt_guest_fault() }
   if q[0] == "motor" and len(q) == 3 { return body_motor_bounded(q[1],q[2]) }
   if q[0] == "sense" and len(q) == 5 { return sense_exec_bounded(sense_compile(q[1]),q[2],q[3],q[4]) }

@@ -1,16 +1,13 @@
 import "chatprograms.pi"
 import "tonguelib.pi"
+import "swcontract.pi"
 
 # A complete translation can describe a bounded number of deliveries.
 # Never dispatch translated text as another chat command.
 skill route_action_count(meaning) -> Any {
   if meaning == null { return null }
-  let actions = split(meaning)
-  if len(actions) < 1 or len(actions) > 12 { return null }
-  for action in actions {
-    if action != "continue" { return null }
-  }
-  return len(actions)
+  let result = sw_contract_words(split(meaning),64)
+  return if result == null { null } else { result[0] }
 }
 
 skill route_language_count(st,text) -> Any {

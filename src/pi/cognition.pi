@@ -17,15 +17,6 @@ import "solverlayers.pi"
 import "competingrates.pi"
 import "recursiverates.pi"
 
-# Compile discoveries into Mind's existing instruction trees. The independent
-# Pi-in-Pi verifier checks these before admission; ordinary execution uses sev.
-skill cog_mind(t) -> Any {
-  if t[0] == "v" { return O(if t[1] == 0 { "head" } else { "last" },[V("x")]) }
-  if t[0] == "k" { return Q(t[1]) }
-  if t[0] == "if" { return O("ite",[cog_mind(t[1]),cog_mind(t[2]),cog_mind(t[3])]) }
-  return O(if t[0] == "=" { "==" } else { t[0] },[cog_mind(t[1]),cog_mind(t[2])])
-}
-
 skill cog_verified(t,rows) -> Any {
   return cog_verified_with(t,rows,prelude())
 }
@@ -217,15 +208,6 @@ skill cog_search_pool(rows,pool,policy,cap) -> Any {
     }
   }
   return [found,tries]
-}
-
-skill cog_outputs(trees,x) -> Any {
-  let answers = []
-  for t in trees {
-    let value = cog_eval(t,x,0)
-    if not contains(answers,value) { let answers = append(answers,value) }
-  }
-  return answers
 }
 
 # Reopen a disputed polynomial before looking for a shortcut. A later
@@ -529,11 +511,8 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   let method = "forward enumeration"
   let call = null
   if cached != null {
-    let trees = [cached["tree"]]
+    let trees = world_rivals(lib,frame[0],rows,frame[1])
     let call = cached["call"]
-    if call != null and call[0] == "use" and len(keys(lib)) > 2 {
-      let trees = world_rivals(lib,frame[0],rows,frame[1])
-    }
     if cached["method"] != null { let method = cached["method"] }
   }
   else {
@@ -609,10 +588,17 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
     return ["My candidate programs disagree. What is the answer to: " ++ ask ++ "?",st,false]
   }
   let tree = trees[0]
+  if cached == null { let call = world_model_call(search,0) }
+  if not world_ready(lib,call,frame[1]) {
+    return ["I need another observation to verify the intermediate calculations.",st,false]
+  }
   if not cog_verified(tree,rows) { return ["The independent Mind verifier rejected this proposed program.",st,false] }
-  let value = sev(cog_mind(tree),null,frame[1],null,[])
-  if value != cog_eval(tree,frame[1],0) { return ["The proposal and Mind execution disagree; I am withholding this prediction.",st,false] }
-  if value == null { return ["The learned program cannot evaluate these inputs within its limits.",st,false] }
+  let native = sev(cog_mind(tree),null,frame[1],null,[])
+  if native != cog_eval(tree,frame[1],0) { return ["The proposal and Mind execution disagree; I am withholding this prediction.",st,false] }
+  if native == null { return ["The learned program cannot evaluate these inputs within its limits.",st,false] }
+  let execution = swc_execute(tree,frame[1],native,64)
+  if execution == null { return ["Softwell could not confirm this calculation. I am withholding the prediction.",st,false] }
+  let value = execution[0]
   if cached == null {
     let saved = cog_admit(state,lib,data,frame[0],rows,search)
     if saved[0] == null { return [saved[1],st,false] }
@@ -634,6 +620,9 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
     let description = tier_description(tree,frame[1]) ++ ", where @a and @b are your first and second numbers"
   }
   let reason = "Learned " ++ description ++ ". I checked " ++ str(len(rows)) ++ " recorded examples (last two reserved during selection). Source: demonstrations.txt. Search method: " ++ method ++ ". Predictions beyond these observations remain conditional."
+  if execution[1] != null {
+    let reason = reason ++ " Softwell retired " ++ str(execution[1]) ++ " instructions for this prediction."
+  }
   if layer_method_fit(method) {
     let reason = reason ++ paired_reason(lib[frame[0]]["fit"],frame[0],rows)
   }

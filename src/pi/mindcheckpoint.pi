@@ -2,6 +2,7 @@
 # pointers and process-local evaluators are reconstructed, never serialized.
 import "checkpoint.pi"
 import "wordexchange.pi"
+import "bodymemory.pi"
 
 skill mind_checkpoint_tasks(tasks) -> Any {
   let identity = {}

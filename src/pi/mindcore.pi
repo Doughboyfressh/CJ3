@@ -9,6 +9,7 @@ import "mindmemory.pi"
 import "mindcheckpoint.pi"
 import "mindrecall.pi"
 import "worddecode.pi"
+import "swmind.pi"
 
 # ---- the language ----------------------------------------------------------------------------------------------
 skill optable() -> Any {
@@ -4804,24 +4805,34 @@ skill live_day(st, day) -> Any {
     # unsolved practice tasks. Learning progress and raw gain are measurements
     # only (updated at the end of the day for the record) and never steer the
     # day. The `lp` genome key is parsed for compatibility but is inert.
+    let managed = managed_dormant_words(g)
+    let steps_before = get(st,"mind_sw_steps",0)
+    let steps = steps_before
     let d = ""
-    let off = 0
-    while d == "" and off < len(domains) {
-      let dd = domains[(rot + off) % len(domains)]
-      let left = 0
-      for t in tasks[dd] {
-        if episodes[t[0]] == null { let left = left + 1 }
+    let idle = false
+    if managed {
+      let schedule = sw_mind_schedule(domains,tasks,episodes,rot,len(nearmiss))
+      let d = domains[schedule[0]]
+      let steps = steps+schedule[1]
+      let rot = schedule[2]
+      let idle = schedule[3] == 1
+    } else {
+      # Independent native control for standalone experiments.
+      let off = 0
+      while d == "" and off < len(domains) {
+        let dd = domains[(rot + off) % len(domains)]
+        for t in tasks[dd] {
+          if episodes[t[0]] == null {
+            let d = dd
+            let rot = (rot + off + 1) % len(domains)
+            break
+          }
+        }
+        let off = off + 1
       }
-      if left > 0 {
-        let d = dd
-        let rot = (rot + off + 1) % len(domains)
-      }
-      let off = off + 1
+      let idle = d == "" and len(nearmiss) == 0
+      if d == "" { let d = domains[0] }
     }
-    # a pending near-miss retry is work too: the day is not idle while one waits
-    let idle = d == "" and len(nearmiss) == 0
-    # on a rest day d is only a placeholder (the queue is all habits); nothing is attempted
-    if d == "" { let d = domains[0] }
     # the day's attempt budget is always the genome's base attempts, and the search
     # cap is always the genome's cap: no progress scalar ever buys or cuts attempts
     # (the `hyperfocus` genome key is inert). Focus comes from the queue order --
@@ -4831,7 +4842,7 @@ skill live_day(st, day) -> Any {
     let day_g = g
     # Managed host and Softwell practice use the same task-local retrieval.
     # Keep probe, admission and evaluation controls on the original solver.
-    if managed_dormant_words(g) { let day_g = put(day_g,"__recall",1) }
+    if managed { let day_g = put(day_g,"__recall",1) }
     # A1: today's solved shapes ride into every attempt as the transport source (rebuilt below as tasks are
     # solved, so a shape learned this morning can transport this afternoon).
     if g["analogy"] == 1 { let day_g = put(day_g, "__solved", solved_list(episodes, taskdom, sigof)) }
@@ -4896,11 +4907,22 @@ skill live_day(st, day) -> Any {
         if tt == null { let tt = 0 }
         let tw = task_won[t[0]]
         if tw == null { let tw = 0 }
-        let p = predict_permille(won[dd], tried[dd], tw, tt)
+        let p = 0
+        let level = 0
+        if managed {
+          let forecast = sw_mind_predict(won[dd],tried[dd],tw,tt)
+          if forecast == null { do fail("mind: Softwell forecast failed") }
+          let p = forecast[0]
+          let steps = steps+forecast[1]
+          let level = forecast[2]
+        } else {
+          let p = predict_permille(won[dd],tried[dd],tw,tt)
+          let level = if p > 666 { 2 } else { if p <= 333 { 0 } else { 1 } }
+        }
         let predictions = predictions + 1
-        if p > 666 { let pred_expected_success = pred_expected_success + 1 }
-        if p <= 333 { let pred_expected_failure = pred_expected_failure + 1 }
-        if p > 333 and p <= 666 { let pred_uncertain = pred_uncertain + 1 }
+        if level == 2 { let pred_expected_success = pred_expected_success + 1 }
+        if level == 0 { let pred_expected_failure = pred_expected_failure + 1 }
+        if level == 1 { let pred_uncertain = pred_uncertain + 1 }
         let fc = null
         if g["prior"] == 1 { let fc = fcounts[dd] }
         if g["prior"] == 2 { let fc = ["bysig", sigcounts] }
@@ -4944,11 +4966,23 @@ skill live_day(st, day) -> Any {
         # FAILURE marks the task a near-miss: at most ONE retry, at the normal cap, in
         # the next rotation cycle. An unexpected success is only counted. The `surprise`
         # genome key is parsed for compatibility but is inert: granted attempts are 0.
-        let unexpected = (got and p <= 333) or (got == false and p > 666)
+        let unexpected = false
+        let enqueue = false
+        if managed {
+          let feedback = sw_mind_feedback(level,if got { 1 } else { 0 },
+            if g["nearmiss"] == 1 { 1 } else { 0 },if nm_done[t[0]] == null { 0 } else { 1 })
+          if feedback == null { do fail("mind: Softwell retry decision failed") }
+          let unexpected = feedback[0] == 1
+          let steps = steps+feedback[1]
+          let enqueue = feedback[2] == 1
+        } else {
+          let unexpected = (got and p <= 333) or (got == false and p > 666)
+          let enqueue = got == false and g["nearmiss"] == 1 and nm_done[t[0]] == null
+        }
         if unexpected {
           let surprises = surprises + 1
           if got { let surprise_success = surprise_success + 1 } else { let surprise_failure = surprise_failure + 1 }
-          if got == false and g["nearmiss"] == 1 and nm_done[t[0]] == null {
+          if enqueue {
             let nearmiss = append(nearmiss, [dd, t])
             let nm_done = put(nm_done, t[0], true)
           }
@@ -5070,7 +5104,13 @@ skill live_day(st, day) -> Any {
     }
     let qnames = []
     for q in queue { let qnames = append(qnames, [q[0], q[1][0]]) }
-    do trace_write(g, {"k": "day", "day": day, "domain": d, "rot_before": rot_before, "rot_after": rot, "next_at_before": next_at_before, "next_at_after": next_at, "queue": qnames, "budget": budget, "attempts": attempts, "gained": gained, "habits": habits})
+    let day_trace = {"k": "day", "day": day, "domain": d, "rot_before": rot_before, "rot_after": rot, "next_at_before": next_at_before, "next_at_after": next_at, "queue": qnames, "budget": budget, "attempts": attempts, "gained": gained, "habits": habits}
+    if managed {
+      let st = put(st,"mind_sw_steps",steps)
+      let day_trace = put(put(day_trace,"mind_sw_steps",steps),"mind_sw_day_steps",steps-steps_before)
+      let day_trace = put(day_trace,"observed_tick",st["observed_tick"])
+    }
+    do trace_write(g,day_trace)
   let st = put(st, "g", g)
   let st = put(st, "mem", mem)
   let st = put(st, "tasks", tasks)

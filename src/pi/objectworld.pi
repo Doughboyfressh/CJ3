@@ -1,3 +1,5 @@
+import "swworld.pi"
+
 # Station numbers and crate marks each run from 1 to 12. A mark belongs
 # to the reusable shell, independent of the weight of its current load.
 skill object_empty() -> Any {
@@ -5,18 +7,10 @@ skill object_empty() -> Any {
   return {"bays":[8,3,11,6,1,9,4,12,5,2,10,7],"seen":empty,"hints":empty,"names":{}}
 }
 
-skill object_index(n) -> Any {
-  return typeof(n) == "int" and n >= 1 and n <= 12
-}
-
 # The simulator alone owns bays. Offstage changes provide no observations.
 skill object_swap(world,a,b) -> Any {
-  if not object_index(a) or not object_index(b) or a == b { return null }
-  let bays = world["bays"]
-  if typeof(bays) != "list" or len(bays) != 12 { return null }
-  let first = bays[a-1]
-  bays[a-1] = bays[b-1]
-  bays[b-1] = first
+  let bays = swworld_swap(world["bays"],a,b)
+  if bays == null { return null }
   return put(world,"bays",bays)
 }
 
@@ -38,17 +32,15 @@ skill object_where(view,id) -> Any {
 # When a replacement came from a known bay, that bay is worth checking
 # for the displaced shell. Only the station touched becomes confirmed.
 skill object_touch(world,at) -> Any {
-  if not object_index(at) { return null }
-  let id = world["bays"][at-1]
-  if not object_index(id) { return null }
-  let seen = world["seen"]
+  let contact = swworld_touch(world["bays"],world["seen"],at)
+  if contact == null { return null }
+  let id = contact[0]
+  let seen = contact[1]
+  let old = contact[2]
+  let prior = contact[3]
   let hints = world["hints"]
-  if typeof(seen) != "list" or len(seen) != 12 or typeof(hints) != "list" or len(hints) != 12 { return null }
-  let old = seen[at-1]
+  if typeof(hints) != "list" or len(hints) != 12 { return null }
   if old == id { return world }
-  let prior = object_where(object_view(world),id)
-  if prior > 0 { seen[prior-1] = 0 }
-  seen[at-1] = id
   for i in range(0,12) {
     if hints[i] == at { hints[i] = 0 }
   }

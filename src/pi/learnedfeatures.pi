@@ -1,3 +1,5 @@
+import "worldtrace.pi"
+
 # The inputs are ordinary two-slot examples. Infer a feature in the
 # smallest supported polynomial space with an exact, unique solution.
 # Terms are generated in increasing total degree, starting with 1.
@@ -155,96 +157,15 @@ skill feature_report(lib) -> Any {
   return join(lines,"\n")
 }
 
-# Cache the training outputs of each operation once, before trying pairs.
-# Each input and the combined value must vary on at least three settings.
-skill feature_values(t,train) -> Any {
-  let values = []
-  let seen = {}
-  for row in train {
-    let v = cog_eval(t,row[0],0)
-    if v == null or abs(v) > 1000000 { return null }
-    let seen = put(seen,v,true)
-    let values = append(values,v)
-  }
-  return if len(keys(seen)) >= 3 { values } else { null }
-}
-
-skill feature_combine(train,values,op,names) -> Any {
-  let samples = []
-  let seen = {}
-  for i in range(0,len(train)) {
-    let x = values[names[0]][i]
-    if op != "use" {
-      let y = values[names[1]][i]
-      if op == "+" { let x = x+y }
-      if op == "-" { let x = x-y }
-      if op == "*" { let x = x*y }
-    }
-    if abs(x) > 1000000 { return null }
-    let seen = put(seen,x,true)
-    let samples = append(samples,[x,[],train[i][1]])
-  }
-  if len(keys(seen)) < 3 { return null }
-  let line = rep_line(samples,1000000,1000000)
-  if line == null or line[0] == 0 { return null }
-  return [op,names,line[0],line[1]]
-}
-
-# A scaled copy and its source can give two spellings of exactly the same
-# rule. Fold consecutive affine calls algebraically. Other competing
-# programs must still be distinguished by observations.
-skill feature_fold(call,lib) -> Any {
-  if call[0] != "use" { return call }
-  for i in range(0,discovery_levels()) {
-    let inner = lib[call[1][0]]["call"]
-    if inner == null or inner[0] != "use" { break }
-    let scale = call[2]*inner[2]
-    let bias = call[2]*inner[3]+call[3]
-    if abs(scale) > 1000000 or abs(bias) > 1000000 { break }
-    let call = ["use",inner[1],scale,bias]
-  }
-  return call
-}
-
 # Keep every fitting alternative in a tier. Partial tiers cannot select
 # a winner. The fourth result carries the recipe aligned with each tree.
 skill feature_reuse(train,valid,lib,used,cap) -> Any {
-  let values = {}
-  let names = []
-  for name in feature_names(lib) {
-    if lib[name]["depth"] >= discovery_levels() { continue }
-    let column = feature_values(lib[name]["tree"],train)
-    if column != null {
-      let values = put(values,name,column)
-      let names = append(names,name)
-    }
-  }
+  let columns = feature_columns(train,lib)
+  let names = columns[0]
   for tier in [1,2] {
-    let found = []
-    let calls = []
-    for i in range(0,len(names)) {
-      let end = if tier == 1 { i+1 } else { len(names) }
-      for j in range(i,end) {
-        let inputs = if tier == 1 { [names[i]] } else { [names[i],names[j]] }
-        let ops = if tier == 1 { ["use"] } else if i == j { ["*"] } else { ["+","-","*"] }
-        for op in ops {
-          if used >= cap { return [[],used,"budget exhausted"] }
-          used += 1
-          let m = mark()
-          let call = release(m,feature_combine(train,values,op,inputs))
-          if call == null { continue }
-          let call = feature_fold(call,lib)
-          let body = discovery_call(call,lib)
-          if not discovery_tree_ok(body,0) { continue }
-          let t = cog_unmind(body)
-          if t == null or not cog_fit(t,train) or not cog_fit(t,valid) or contains(found,t) { continue }
-          if len(found) >= 16 { return [[],used,"too many explanations"] }
-          let found = append(found,t)
-          let calls = append(calls,call)
-        }
-      }
-    }
-    if len(found) > 0 { return [found,used,"operation composition",calls] }
+    let search = feature_compositions(train,valid,lib,columns,tier,used,cap,16)
+    if search[2] != "no operation" { return search }
+    let used = search[1]
   }
   let found = []
   let calls = []

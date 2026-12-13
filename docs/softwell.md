@@ -31,6 +31,86 @@ tracks 4 KiB pages internally and returns byte offsets. A [boundary
 test](../tools/test_chip_capacity.py) writes and reads the last eight
 bytes of each device and checks that a one-byte overrun fails.
 
+### Live simulation
+
+A guest is a program executed by Softwell's virtual CPU. The host is
+the native Pi program that supplies inputs, runs that CPU and commits
+verified results. The two have distinct responsibilities.
+
+| Decision | Softwell guest | Native host |
+| --- | --- | --- |
+| Practice | [Schedule](../src/pi/swmind.pi) a domain, predict success and choose retries | Assemble tasks, search symbolic programs and independently verify them |
+| Learned arithmetic | [Execute](../src/pi/swcognition.pi) supported predictions, counterfactuals and forecasts | Parse questions, select rules and compare independent answers |
+| World | [Resolve](../src/pi/swworld.pi) strides, terrain, collisions, lift outcomes, hidden swaps and contact | Keep private state apart from observations and reconstruct scenes |
+| Lift experiments | [Apply](../src/pi/swtrial.pi) a change in strength or load and select the test weight and rests for both training and live probes | Preserve the original crate and keep hidden parameters out of the observations |
+| Body | [Compute](../src/pi/swbody.pi) poses, sensation, balance, rest needs and changes in physiology | Assemble public frames, preserve earlier observations and reject incomplete moves |
+| Delivery | [Check](../src/pi/swcontract.pi) translated continuations, reservations, remaining jobs and credited cargo | Ground names and phrases, handle ambiguity and stage all actions before saving |
+| Time | [Check](../src/pi/swclock.pi) that sensors, world and movement history agree and compute cumulative time | Replay the saved evidence and replace the clock and body together |
+
+Try these commands in a disposable profile.
+
+```text
+Body episode 4 0 1
+Softwell clock trace
+Checkpoint Pi
+Body visit 6
+What time is it in your world?
+Rollback Pi
+Softwell clock trace
+```
+
+One physical transition advances the simulation by one tick. A second
+episode starts its own local count and carries the previous elapsed time
+forward. Even two identical episodes count separately. Planning, reading,
+replaying and running practice do not add physical ticks. The time report
+uses `tick` for cumulative physical time, `base` for completed scenes,
+`scene_tick` for the current scene and `steps` for the instructions retired
+during that clock check. A HALT fetch does not retire an instruction.
+The workers record `observed_tick` at wake. Their own `mind_sw_steps`
+counts scheduling work. Neither is a wall-clock measurement.
+
+The optional `clock BASE LOCAL` record precedes the current pose in
+`body.state`. The same checksum covers both. Replay checks the stored
+local tick against the reconstructed scene. An older profile has no
+record of elapsed time across discarded scenes. It starts with the time
+visible in its current scene. The checksum detects corruption and cannot
+authenticate a writer who replaces the whole record. The launcher brings
+standalone body and learned policy files into its first profile. A present
+but empty Softwell image stops recovery to protect the saved state.
+When replay fails, both managed workers stop before saving practice or a
+new image. A genuinely absent scene starts at zero. A valid checkpoint
+can still restore the profile.
+
+[Register programs](../src/pi/swguest.pi) run with at most 64 words and
+64 fetches per invocation. The prediction compiler permits at most 13
+inputs and literals combined and a depth of 16. Unsupported expressions
+retain native evaluation. Once an expression is dispatched, a fault,
+timeout or disagreement with its independent check withholds the answer.
+A failed guest invocation returns no partial register window. The clock,
+movement and checkpoint [tests](../tools/test_sw_lifetime.py) cover
+interrupted saves, corrections and restart.
+
+### Reusing fixed guest programs
+
+The native loader keeps up to 16 verified register programs in 8,576
+bytes outside the temporary Pi heap. The body, motor and lift experiments
+pass pure zero-argument assemblers with no captured variables. The key
+is the assembler's code address within this process. Only the instruction
+words, key, length and divisor mask survive between calls. Generated
+programs and any additional builders use temporary storage.
+
+The virtual CPU still executes each instruction. Every call starts with
+fresh registers and checks its inputs, divisors, entry point, output
+window and budget. The [loader tests](../tools/test_guest_execution.py)
+exercise cache hits after memory release, invalid code, rejected inputs,
+budget exhaustion and more assemblers than fit in the store.
+
+To time a change, compile `examples/native/bodyworldcheck.pi` in both
+checkouts and run `python3 tools/bench_sw_body.py BASELINE CANDIDATE`
+with the two executable paths. The benchmark alternates run order and
+requires identical output for all 1,728 combinations of station, load
+and strength. The timing includes process startup and output.
+
 ### Vocabulary exchange
 
 A completed managed host or image publishes a vocabulary snapshot

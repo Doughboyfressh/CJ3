@@ -303,6 +303,26 @@ can resolve the ambiguity. Two phrasings that specify the same action
 can proceed. [Action tests](../tools/test_action_meanings.py) check
 these outcomes and verify that a refusal leaves the body unchanged.
 
+A new lesson can also reopen a previously settled calculation. For example,
+two rules may fit the same five measurements yet imply three and ten jobs
+at station one. Pi can still act at a station where both agree. At station
+one, it withholds the prediction and leaves the body in place until a new
+measurement settles the question. Restoring an earlier checkpoint restores
+the uncertainty too. See the [delivery test](../tools/test_sw_cognition.py).
+
+Walking estimates, budgeted visits and deliveries use a [shared decision
+trace](../src/pi/worldtrace.pi). When two rules predict 12 and 13 energy
+units for a walk, a budget of 12 does not authorize it. A measurement
+on a different walk can resolve the disagreement. The
+[walking test](../tools/test_situated.py) checks chat and the self-check
+before and after that measurement.
+
+A saved rule that scales one other operation is checked against every
+eligible source in the 32-entry graph. A [delivery test](../tools/test_sw_cognition.py)
+places the only dissenting prediction seventeenth, beyond the 16 results
+kept during ordinary discovery. The body stays put on the disputed input
+and can still plan where all sources agree.
+
 On a fresh start or after a completed schedule, the host and Softwell
 [recheck chat discoveries](../tools/test_mind_memory.py) against current
 examples before practice. Each keeps its own vocabulary indices, counters
@@ -315,7 +335,7 @@ observations for walking estimates, search explanations and lesson history.
 | --- | --- |
 | [Task execution](../src/pi/tasks.pi) | Resolve meanings, bind observations to inputs and stage a single update. |
 | [Cognition](../src/pi/cognition.pi) and [Mind](../src/pi/mindcore.pi) | Recheck observations and program dependencies. A supported discovery can enter overnight replay. A saved episode alone does not promote a word. |
-| [Softwell](../src/pi/swguest.pi) | Isolate six private clients. Movement, measurement, travel, search and delivery use a register loader. Probes retain a separate working memory area. |
+| [Softwell](../src/pi/swguest.pi) | Isolate thirteen private clients. Register programs run the [live simulation](softwell.md#live-simulation). Probes retain a separate working memory area. |
 | [Body memory](../src/pi/bodymemory.pi) | Reconstruct the scene, contacts and walks before replacing the current record. |
 | [Profile checkpoints](../tools/profile_checkpoint.py) | Recover the corresponding generation of files together, including lessons and saved machine state. |
 

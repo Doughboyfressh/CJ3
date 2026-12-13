@@ -12,16 +12,6 @@ skill task_library() -> Any {
   return cog_library(cog_load(),read_file(chat_data("demonstrations.txt")))
 }
 
-skill task_value(lib,frame) -> Any {
-  if frame == null or len(frame[1]) != 2 or lib[frame[0]] == null { return null }
-  for x in frame[1] { if x < 0 or x > 1000000 { return null } }
-  let m = mark()
-  let trace = world_trace(lib,frame[0],frame[1],{})
-  if trace == null or len(trace) == 0 { return release(m,null) }
-  let y = trace[len(trace)-1][2]
-  return release(m,if typeof(y) == "int" { y } else { null })
-}
-
 skill task_error(st,why) -> Any {
   return ["Task stopped. " ++ why ++ " No changes made.",st,false]
 }
@@ -128,7 +118,7 @@ skill task_route_count(step,lib,at,visits,scene,pending) -> Any {
     }
     let y = forecast["energy"]
   } else if step["transfer"] != null { let y = transfer_value(step["transfer"],xs) }
-  else { let y = task_value(lib,question[0]) }
+  else { let y = world_value(lib,question[0]) }
   return if object_index(y) { y } else { 0 }
 }
 
@@ -153,14 +143,14 @@ skill task_preview(st,book,plan) -> Any {
     let kind = step["kind"]
     if kind == "continue" {
       if left != null {
-        if step["count"] > left { return task_error(st,"Too few deliveries remain.") }
-        let left = left-step["count"]
+        let left = sw_reserve(left,step["count"])
+        if left == null { return task_error(st,"Too few deliveries remain.") }
       } else {
         # The final count depends on a later contact. Even the largest
         # valid contract must have room for these requested deliveries.
-        if step["count"] > possible { return task_error(st,"Too few deliveries can remain.") }
-        let possible = possible-step["count"]
-        let slots = slots-step["count"]
+        let possible = sw_reserve(possible,step["count"])
+        let slots = sw_reserve(slots,step["count"])
+        if possible == null or slots == null { return task_error(st,"Too few deliveries can remain.") }
       }
       let lines = append(lines,"continue " ++ str(step["count"]))
     } else {
@@ -210,10 +200,10 @@ skill task_preview(st,book,plan) -> Any {
         let count = task_route_count(step,plan["lib"],at,visits,scene,pending)
         if count == 0 { return task_error(st,"The verified result must be 1 to 12 jobs.") }
         let needed = if count == null { 1 } else { count }
-        if needed > slots { return task_error(st,"That would exceed 48 jobs in this episode.") }
-        let slots = slots-needed
+        let slots = sw_reserve(slots,needed)
+        if slots == null { return task_error(st,"That would exceed 48 jobs in this episode.") }
         let possible = min(11,slots)
-        let left = if count == null { null } else { count-1 }
+        let left = if count == null { null } else { sw_reserve(count,1) }
         let label = if count == null { "decide the job count after contact" } else { "start job 1 of " ++ str(count) }
         if count == null and step["terrain"] and pending != null {
           let label = "decide the job count after measuring the walk"

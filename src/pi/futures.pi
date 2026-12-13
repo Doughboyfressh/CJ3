@@ -61,7 +61,10 @@ skill future_action(p,models,state,left,budget,a) -> Any {
   let xs = future_inputs(p,state,a)
   let groups = {}
   for model in models {
-    let y = cog_eval(model[0],xs,0)
+    if not world_ready(p["library"],model[3],xs) { return null }
+    let execution = swc_run(model[2],xs,cog_eval(model[0],xs,0),64)
+    if execution == null { return null }
+    let y = execution[0]
     if y == null or y < 0 or y > 1000000 or sev(model[1],null,xs,null,[]) != y { return null }
     let groups = put(groups,y,append(get(groups,y,[]),model))
   }
@@ -126,13 +129,20 @@ skill future_compare(p) -> Any {
   let data = read_file(chat_data("demonstrations.txt"))
   let rows = cog_rows(data,name)
   if len(rows) < 5 or len(rows) > 128 { return "I need 5 to 128 observations of that two-input rule before comparing futures." }
-  let search = world_search(state,data,name,rows)
+  let candidates = world_search(state,data,name,rows)
+  let search = candidates[0]
+  let p = put(p,"library",candidates[1])
   let trees = search[0]
+  let calls = []
+  for i in range(0,len(trees)) { let calls = append(calls,world_model_call(search,i)) }
   # A still-supported saved interpretation also competes if a new
   # search tier has since become available. Discard stale dependencies.
   if state["library"][name] != null {
     let entry = cog_library(state,data)[name]
-    if entry != null and not contains(trees,entry["tree"]) { let trees = append(trees,entry["tree"]) }
+    if entry != null and not contains(trees,entry["tree"]) {
+      let trees = append(trees,entry["tree"])
+      let calls = append(calls,entry["call"])
+    }
   }
   if len(trees) >= 16 or contains(["budget exhausted","too many explanations"],search[2]) {
     return "The model search reached its limit. I cannot rank these futures."
@@ -143,9 +153,12 @@ skill future_compare(p) -> Any {
   if cost > room { return "This comparison exceeds 8192 model steps. Try fewer steps or a smaller range." }
   let pre = prelude()
   let models = []
-  for tree in trees {
+  for i in range(0,len(trees)) {
+    let tree = trees[i]
     if not cog_verified_with(tree,rows,pre) { return "I could not verify every competing rule." }
-    let models = append(models,[tree,cog_mind(tree)])
+    # Reuse one guest program across all affordable prefixes. Only the
+    # two observations vary, never the selected law.
+    let models = append(models,[tree,cog_mind(tree),swc_compile(tree,2),calls[i]])
   }
   let result = future_solve(p,models,p["start"],p["steps"],p["budget"])
   if result == null { return "I cannot verify every branch within the state range 0 to 1000000. No recommendation." }

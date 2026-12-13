@@ -29,11 +29,19 @@ def prepare_profile():
             staged = Path(tmp) / "profile"
             staged.mkdir()
             legacy = root / "out"
+            # Carry standalone chat's observations and derived state into the
+            # first generation together. Managed images and worker diagnostics
+            # never come from this directory.
             for pattern in ("chat_facts.txt", "chat_questions.txt", "chat_lessons.txt",
                             "demonstrations.txt", "cognition.txt", "pi_vocab.txt", "pi_episodes.txt", "pi.genome", "chat_language.txt", "chat_curve_*.txt", "chat_neuron.log",
-                            "brain_memory.txt", "research.kb", "quantity_observations.txt", "stock_effects.txt", "attributed_facts.txt", "sensor_*.txt", "measurement_*.txt", "probes_*.txt", "cohort_groups.txt"):
+                            "brain_memory.txt", "research.kb", "quantity_observations.txt", "stock_effects.txt", "attributed_facts.txt", "sensor_*.txt", "measurement_*.txt", "probes_*.txt", "cohort_groups.txt",
+                            "body.state", "probe_search.state", "probe_execution.state",
+                            "grid_search.state", "grid_calibration.state", "grid_table_*.state",
+                            "transition_search.state", "transition_programs.state", "cost_*.state",
+                            "rota_request.state"):
                 for source in legacy.glob(pattern):
-                    shutil.copy2(source, staged / source.name)
+                    if source.is_file() and not source.is_symlink():
+                        shutil.copy2(source, staged / source.name)
             (staged / "active").write_text("1\n")
             try:
                 staged.rename(profile)

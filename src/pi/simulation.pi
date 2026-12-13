@@ -1,50 +1,4 @@
-# A named operation can run at different inputs within one calculation.
-# Trace each invocation with its actual inputs. The verified call graph
-# bounds recursion. Keep the same order for both sides of an intervention.
-skill world_trace(lib,name,xs,forced) -> Any {
-  let entry = lib[name]
-  let call = entry["call"]
-  let steps = []
-  let sources = {}
-  let y = forced[name]
-  if call != null {
-    let inputs = xs
-    if call[0] == "then" { let inputs = sequence_first(call,xs) }
-    for source in call[1] {
-      let part = world_trace(lib,source,inputs,forced)
-      if part == null { return null }
-      let steps = steps ++ part
-      let result = part[len(part)-1][2]
-      if call[0] == "then" {
-        if source == call[1][0] {
-          if abs(result) > 1000000 { return null }
-          let inputs = sequence_second(call,xs,result)
-        }
-      } else {
-        let sources = put(sources,source,put(lib[source],"mind",Q(result)))
-      }
-    }
-  }
-  if y == null {
-    if call != null and call[0] == "then" {
-      let y = steps[len(steps)-1][2]
-    } else {
-      let body = cog_mind(entry["tree"])
-      if call != null {
-        let body = discovery_call(call,sources)
-        if body == null { return null }
-        if call[0] == "<" {
-          let branches = entry["mind"][2]
-          let body = O("ite",[body,branches[1],branches[2]])
-        }
-      }
-      let y = cog_eval(cog_unmind(body),xs,0)
-      if y == null or sev(body,null,xs,null,[]) != y { return null }
-    }
-    if len(keys(forced)) == 0 and cog_eval(entry["tree"],xs,0) != y { return null }
-  }
-  return append(steps,[name,xs,y])
-}
+import "worldtrace.pi"
 
 # An exact pattern or an unambiguous leading word identifies an upstream
 # operation. Never silently choose between two operations with the same verb.
@@ -99,8 +53,8 @@ skill world_imagine(prompt) -> Any {
     if position < 0 or position >= axis[0] { return "Choose a position from 0 through " ++ str(axis[0]-1) ++ "." }
     let table = lib[goal]["levels"]
     let body = cycle_branch(Q(position),table,0,len(table))
-    let y = sev(body,null,next,null,[])
-    if y != table[position] { return limit }
+    let y = swc_value(cog_unmind(body),next)
+    if y == null or y != table[position] or sev(body,null,next,null,[]) != y { return limit }
     let changes = put(changes,goal,y)
   }
   let changed = world_trace(lib,goal,next,changes)
@@ -134,7 +88,7 @@ skill world_imagine(prompt) -> Any {
 skill world_predictions(trees,xs) -> Any {
   let values = []
   for tree in trees {
-    let y = cog_eval(tree,xs,0)
+    let y = swc_value(tree,xs)
     if y == null { return null }
     let values = append(values,y)
   }
@@ -176,20 +130,14 @@ skill world_forecasts(trees,frame,point,rows) -> Any {
   let pairs = []
   let indices = []
   let pre = prelude()
+  let target = if frame == null { null } else { frame[1] }
   for i in range(0,len(trees)) {
     let tree = trees[i]
-    let y = cog_eval(tree,point,0)
-    if y == null or not cog_verified_with(tree,rows,pre) { return null }
-    let body = cog_mind(tree)
-    if sev(body,null,point,null,[]) != y { return null }
-    # Self-directed experiments have a test point but no user target.
-    let z = null
-    if frame != null {
-      let z = cog_eval(tree,frame[1],0)
-      if z == null or sev(body,null,frame[1],null,[]) != z { return null }
-    }
-    if not contains(pairs,[y,z]) {
-      let pairs = append(pairs,[y,z])
+    if not cog_verified_with(tree,rows,pre) { return null }
+    let pair = swc_readings(tree,cog_mind(tree),point,target,64)
+    if pair == null { return null }
+    if not contains(pairs,pair) {
+      let pairs = append(pairs,pair)
       let indices = append(indices,i)
     }
   }
@@ -245,40 +193,17 @@ skill world_result(state) -> Any {
   return report ++ " Remaining predictions for " ++ demo_fill(test["pattern"],test["target"]) ++ ": " ++ join(remaining,", ") ++ "."
 }
 
-skill world_others(lib,goal) -> Any {
-  let others = {}
-  for name in keys(lib) { if name != goal { let others = put(others,name,lib[name]) } }
-  return others
-}
-
-# A later lesson can supply a second explanation for an earlier scaled
-# operation. Recheck that tier using at most one proposal per named source.
-# Remove the goal before graph resolution so no descendant can explain it.
-skill world_alternatives(lib,goal,rows) -> Any {
-  let saved = lib[goal]["tree"]
-  let others = discovery_graph(world_others(lib,goal))
-  if len(keys(others)) < 2 { return [saved] }
-  let train = slice(rows,0,len(rows)-2)
-  let valid = slice(rows,len(rows)-2,len(rows))
-  let search = feature_reuse(train,valid,others,0,len(keys(others)))
-  let trees = search[0]
-  return if contains(trees,saved) { trees } else { [saved] }
-}
-
-skill world_rivals(lib,goal,rows,xs) -> Any {
-  let saved = lib[goal]["tree"]
-  let trees = world_alternatives(lib,goal,rows)
-  let answers = cog_outputs(trees,xs)
-  if len(answers) < 2 or contains(answers,null) { return [saved] }
-  return trees
-}
-
 skill world_search(state,data,pattern,rows) -> Any {
   # Rebuild without this task. This also excludes its descendants, which
   # could otherwise "explain" the task by calling it through another name.
   let others = world_others(state["library"],pattern)
   let lib = cog_library(put(state,"library",others),data)
-  return cog_candidates(state,lib,pattern,rows)
+  return [cog_candidates(state,lib,pattern,rows),lib]
+}
+
+skill world_model_call(search,i) -> Any {
+  if contains(["operation composition","operation threshold"],search[2]) { return search[3][i] }
+  return null
 }
 
 # Run precisely the same bounded search as a new question, without asking,
@@ -290,20 +215,26 @@ skill world_compare(prompt) -> Any {
   let data = read_file(chat_data("demonstrations.txt"))
   let rows = cog_rows(data,frame[0])
   if len(rows) < 5 or len(rows) > 128 { return "I need between 5 and 128 observations to compare models." }
-  let search = world_search(state,data,frame[0],rows)
+  let candidates = world_search(state,data,frame[0],rows)
+  let search = candidates[0]
   let trees = search[0]
   if len(trees) == 0 { return "No verified program fits these observations within my current search limits." }
   let question = cog_question(trees,rows,frame[1],cog_fitting(search[2]))
   let lines = ["Simulated models for " ++ prompt ++ ". No observation recorded."]
   if question != null { let lines = append(lines,"Proposed test: " ++ demo_fill(frame[0],question) ++ ".") }
   let point = if question == null { frame[1] } else { question }
+  for i in range(0,len(trees)) {
+    let call = world_model_call(search,i)
+    if not world_ready(candidates[1],call,point) or (point != frame[1] and not world_ready(candidates[1],call,frame[1])) {
+      return "I cannot verify the source operations for those inputs."
+    }
+  }
   let forecasts = world_forecasts(trees,frame,point,rows)
   if forecasts == null { return "I cannot verify the comparison for those inputs." }
   for j in range(0,len(forecasts[0])) {
     let pair = forecasts[0][j]
     let i = forecasts[1][j]
-    let call = null
-    if contains(["operation composition","operation threshold"],search[2]) { let call = search[3][i] }
+    let call = world_model_call(search,i)
     let line = "Prediction " ++ str(pair[1])
     if question != null { let line = line ++ ", test reading " ++ str(pair[0]) }
     let description = feature_formula(cog_mind(trees[i]),call)
@@ -327,7 +258,7 @@ skill world_revision(prior,rows) -> Any {
   for row in old { if not contains(rows,row) { return null } }
   if not cog_verified(prior["tree"],old) { return null }
   for row in rows {
-    let y = cog_eval(prior["tree"],row[0],0)
+    let y = swc_value(prior["tree"],row[0])
     if y != null and y != row[1] and sev(prior["mind"],null,row[0],null,[]) == y {
       return [row[0],y,row[1]]
     }

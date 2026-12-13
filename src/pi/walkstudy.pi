@@ -23,7 +23,7 @@ skill walk_study_status(state,lib,pattern,rows) -> Any {
   let check = trials[n-1]
   let entry = lib[pattern]
   let verified = entry != null and size >= 6 and check["forecasts"] == [check["spent"]] and
-    entry["tree"] == last["tree"] and walk_study_agree(curiosity_models(lib,pattern,rows))
+    entry["tree"] == last["tree"] and walk_study_agree(world_alternatives(lib,pattern,rows))
   return {"observations":len(rows),"trials":trials,"verified":verified}
 }
 
@@ -61,7 +61,7 @@ skill walk_study_stage(book,state,lib,data,pattern,rows,limit) -> Any {
     if not station_ready(book["scene"]) { break }
     let trees = []
     let search = null
-    if lib[pattern] != null { let trees = curiosity_models(lib,pattern,rows) }
+    if lib[pattern] != null { let trees = world_alternatives(lib,pattern,rows) }
     else if len(rows) >= 5 {
       let m = mark()
       let search = release(m,cog_candidates(state,lib,pattern,rows))

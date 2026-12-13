@@ -1,0 +1,242 @@
+# Read-only evaluation shared by the self-check, simulation and action.
+# Resolving a saved rule here must never run a new learning session.
+import "discoverybook.pi"
+import "representation.pi"
+
+# Compile discoveries into Mind's existing instruction trees. The independent
+# Pi-in-Pi verifier checks these before admission. Softwell executes
+# supported predictions with sev and the proposal as independent checks.
+skill cog_mind(t) -> Any {
+  if t[0] == "v" { return O(if t[1] == 0 { "head" } else { "last" },[V("x")]) }
+  if t[0] == "k" { return Q(t[1]) }
+  if t[0] == "if" { return O("ite",[cog_mind(t[1]),cog_mind(t[2]),cog_mind(t[3])]) }
+  return O(if t[0] == "=" { "==" } else { t[0] },[cog_mind(t[1]),cog_mind(t[2])])
+}
+
+skill cog_outputs(trees,x) -> Any {
+  let answers = []
+  for t in trees {
+    let value = swc_value(t,x)
+    if not contains(answers,value) { let answers = append(answers,value) }
+  }
+  return answers
+}
+
+# Cache the training outputs of each operation once, before trying pairs.
+# Each input and the combined value must vary on at least three settings.
+skill feature_values(t,train) -> Any {
+  let values = []
+  let seen = {}
+  for row in train {
+    let v = cog_eval(t,row[0],0)
+    if v == null or abs(v) > 1000000 { return null }
+    let seen = put(seen,v,true)
+    let values = append(values,v)
+  }
+  return if len(keys(seen)) >= 3 { values } else { null }
+}
+
+skill feature_combine(train,values,op,names) -> Any {
+  let samples = []
+  let seen = {}
+  for i in range(0,len(train)) {
+    let x = values[names[0]][i]
+    if op != "use" {
+      let y = values[names[1]][i]
+      if op == "+" { let x = x+y }
+      if op == "-" { let x = x-y }
+      if op == "*" { let x = x*y }
+    }
+    if abs(x) > 1000000 { return null }
+    let seen = put(seen,x,true)
+    let samples = append(samples,[x,[],train[i][1]])
+  }
+  if len(keys(seen)) < 3 { return null }
+  let line = rep_line(samples,1000000,1000000)
+  if line == null or line[0] == 0 { return null }
+  return [op,names,line[0],line[1]]
+}
+
+# A scaled copy and its source can give two spellings of exactly the same
+# rule. Fold consecutive affine calls algebraically. Other competing
+# programs must still be distinguished by observations.
+skill feature_fold(call,lib) -> Any {
+  if call[0] != "use" { return call }
+  for i in range(0,discovery_levels()) {
+    let inner = lib[call[1][0]]["call"]
+    if inner == null or inner[0] != "use" { break }
+    let scale = call[2]*inner[2]
+    let bias = call[2]*inner[3]+call[3]
+    if abs(scale) > 1000000 or abs(bias) > 1000000 { break }
+    let call = ["use",inner[1],scale,bias]
+  }
+  return call
+}
+
+skill feature_columns(train,lib) -> Any {
+  let values = {}
+  let names = []
+  for name in feature_names(lib) {
+    if lib[name]["depth"] >= discovery_levels() { continue }
+    let column = feature_values(lib[name]["tree"],train)
+    if column != null {
+      let values = put(values,name,column)
+      let names = append(names,name)
+    }
+  }
+  return [names,values]
+}
+
+# The ordinary search caps a tier at 16. A saved single-source call
+# can be rechecked exhaustively, with one proposal per source in the
+# bounded discovery graph. Never use partial results for either path.
+skill feature_compositions(train,valid,lib,columns,tier,used,cap,limit) -> Any {
+  let names = columns[0]
+  let values = columns[1]
+  let found = []
+  let calls = []
+  for i in range(0,len(names)) {
+    let end = if tier == 1 { i+1 } else { len(names) }
+    for j in range(i,end) {
+      let inputs = if tier == 1 { [names[i]] } else { [names[i],names[j]] }
+      let ops = if tier == 1 { ["use"] } else if i == j { ["*"] } else { ["+","-","*"] }
+      for op in ops {
+        if used >= cap { return [[],used,"budget exhausted"] }
+        used += 1
+        let m = mark()
+        let call = release(m,feature_combine(train,values,op,inputs))
+        if call == null { continue }
+        let call = feature_fold(call,lib)
+        let body = discovery_call(call,lib)
+        if not discovery_tree_ok(body,0) { continue }
+        let t = cog_unmind(body)
+        if t == null or not cog_fit(t,train) or not cog_fit(t,valid) or contains(found,t) { continue }
+        if len(found) >= limit { return [[],used,"too many explanations"] }
+        let found = append(found,t)
+        let calls = append(calls,call)
+      }
+    }
+  }
+  if len(found) > 0 { return [found,used,"operation composition",calls] }
+  return [[],used,"no operation"]
+}
+
+skill world_others(lib,goal) -> Any {
+  let others = {}
+  for name in keys(lib) { if name != goal { let others = put(others,name,lib[name]) } }
+  return others
+}
+
+# A later lesson can supply a second explanation for an earlier scaled
+# operation. Recheck that tier using at most one proposal per named source.
+# Remove the goal before graph resolution so no descendant can explain it.
+skill world_alternatives(lib,goal,rows) -> Any {
+  let saved = lib[goal]["tree"]
+  let call = lib[goal]["call"]
+  if call == null or call[0] != "use" or len(keys(lib)) < 3 { return [saved] }
+  let others = discovery_graph(world_others(lib,goal))
+  if len(keys(others)) < 2 { return [saved] }
+  let train = slice(rows,0,len(rows)-2)
+  let valid = slice(rows,len(rows)-2,len(rows))
+  let columns = feature_columns(train,others)
+  let n = len(columns[0])
+  let search = feature_compositions(train,valid,others,columns,1,0,n,n)
+  let trees = search[0]
+  return if contains(trees,saved) { trees } else { append(trees,saved) }
+}
+
+skill world_rivals(lib,goal,rows,xs) -> Any {
+  let saved = lib[goal]["tree"]
+  let trees = world_alternatives(lib,goal,rows)
+  if len(trees) == 1 { return trees }
+  return if world_agree(trees,xs) { [saved] } else { trees }
+}
+
+skill world_agree(trees,xs) -> Any {
+  let answers = cog_outputs(trees,xs)
+  return len(answers) == 1 and answers[0] != null
+}
+
+# A named operation can run at different inputs within one calculation.
+# Trace each invocation with its actual inputs. The verified call graph
+# bounds recursion. Keep the same order for both sides of an intervention.
+skill world_sources(lib,call,xs,forced) -> Any {
+  let steps = []
+  let sources = {}
+  if call != null {
+    let inputs = xs
+    if call[0] == "then" { let inputs = sequence_first(call,xs) }
+    for source in call[1] {
+      let part = world_trace(lib,source,inputs,forced)
+      if part == null { return null }
+      let steps = steps ++ part
+      let result = part[len(part)-1][2]
+      if call[0] == "then" {
+        if source == call[1][0] {
+          if abs(result) > 1000000 { return null }
+          let inputs = sequence_second(call,xs,result)
+        }
+      } else {
+        let sources = put(sources,source,put(lib[source],"mind",Q(result)))
+      }
+    }
+  }
+  return [steps,sources]
+}
+
+# A flattened expression can still produce an integer when a named
+# ingredient has two answers. Check the actual intermediate inputs
+# before publishing a result or ranking a hypothetical branch.
+skill world_ready(lib,call,xs) -> Any {
+  if call == null or discovery_depth(call,lib) < 2 { return true }
+  let m = mark()
+  return release(m,world_sources(lib,call,xs,{}) != null)
+}
+
+skill world_trace(lib,name,xs,forced) -> Any {
+  let entry = lib[name]
+  let call = entry["call"]
+  let trace = world_sources(lib,call,xs,forced)
+  if trace == null { return null }
+  let steps = trace[0]
+  let sources = trace[1]
+  let y = forced[name]
+  if y == null {
+    # A later lesson can explain the same examples. Check each invocation
+    # at its actual inputs before using it in a simulation or delivery.
+    if call != null {
+      let m = mark()
+      let unique = release(m,len(world_rivals(lib,name,entry["examples"],xs)) == 1)
+      if not unique { return null }
+    }
+    if call != null and call[0] == "then" {
+      let y = steps[len(steps)-1][2]
+    } else {
+      let body = cog_mind(entry["tree"])
+      if call != null {
+        let body = discovery_call(call,sources)
+        if body == null { return null }
+        if call[0] == "<" {
+          let branches = entry["mind"][2]
+          let body = O("ite",[body,branches[1],branches[2]])
+        }
+      }
+      let y = swc_value(cog_unmind(body),xs)
+      if y == null or sev(body,null,xs,null,[]) != y { return null }
+    }
+    if len(keys(forced)) == 0 and cog_eval(entry["tree"],xs,0) != y { return null }
+  }
+  return append(steps,[name,xs,y])
+}
+
+# Spoken walking costs, budget checks and delivery counts must all
+# withhold a prediction when the trace has no single verified answer.
+skill world_value(lib,frame) -> Any {
+  if frame == null or len(frame[1]) != 2 or lib[frame[0]] == null { return null }
+  for x in frame[1] { if x < 0 or x > 1000000 { return null } }
+  let m = mark()
+  let trace = world_trace(lib,frame[0],frame[1],{})
+  if trace == null or len(trace) == 0 { return release(m,null) }
+  let y = trace[len(trace)-1][2]
+  return release(m,if typeof(y) == "int" { y } else { null })
+}

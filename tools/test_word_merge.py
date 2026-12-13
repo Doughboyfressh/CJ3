@@ -110,6 +110,28 @@ skill main() -> Any {
     }
     return json_text(rewrites)
   }
+  if arg(2) == "rewrite" {
+    let lib = x[0]
+    let word = x[1]
+    let tree = x[2]
+    let rows = x[3]
+    let rewritten = rw(tree,len(lib),word,lib)
+    let next = append(lib,word)
+    let prepared = prepare_eval(rewritten,next,prepare_words(next))
+    let outputs = []
+    for row in rows { let outputs = append(outputs,prepared(null,row[0],null)) }
+    return json_text([rewritten,expand(rewritten,next) == expand(tree,lib),
+      check_candidate(rewritten,rows,rows,next,prelude()),outputs])
+  }
+  if arg(2) == "restore-fold" {
+    let lib = word_decode_local(save_lib(x[0]))
+    if lib != x[0] { return null }
+    let text = save_episodes({"length":x[1]},{"length":"lists"},{"length":2},{"length":1},{"length":7},{})
+    let memory = memory_restore(memory_load(text),lib,all_tasks(false),prelude(),false)
+    if memory["restored"] != 1 { return null }
+    let tree = memory["episodes"]["length"]
+    return json_text([tree,memory["episode_age"]["length"],rw(tree,1,lib[1],lib)])
+  }
   if arg(2) == "scope" {
     let valid = memory_word_mask(x[0])
     return json_text([valid,memory_shape(x[1],x[0],valid,0,0)])
@@ -285,6 +307,51 @@ class WordMerge(unittest.TestCase):
         bad = [call(0, ["op", "+", [["p", 1], ["v", "e"]]], P), "L,I", "I"]
         bare = call(0, P, ["v", "x"])
         self.assertEqual(self.run_case([[forwarded, bad], bare], "scope"), [[1, 0], 0])
+
+    def test_scalar_reuse_in_forwarded_callbacks_preserves_primitive_results(self):
+        # Primitive functions stay in the fixed search pool. Forwarded
+        # expressions can shorten, preserving their element and accumulator.
+        e, xs, one = ["v", "e"], ["v", "x"], ["q", 1]
+        rows = [[[2, 0, -1], [3, 1, 0]], [[7, -6], [8, -5]]]
+        add = ["op", "+", [e, one]]
+        mapper = [["op", "map", [P, xs]], "F", "L"]
+        primitive = ["op", "map", [add, xs]]
+        for tree, expected in [(primitive, primitive), (call(0, add), call(0, call(1, e)))]:
+            self.assertEqual(self.run_case([[mapper], PLUS, tree, rows], "rewrite"),
+                             [expected, 1, 1, [row[1] for row in rows]])
+        seed = ["q", 0]
+        add_to_acc = ["op", "+", [P, one]]
+        fold = [["op", "fold", [P, seed, xs]], "F2", "I"]
+        counts = [[row[0], len(row[0])] for row in rows]
+        primitive = ["op", "fold", [add_to_acc, seed, xs]]
+        for tree, expected in [(primitive, primitive), (call(0, add_to_acc), call(0, call(1, P)))]:
+            self.assertEqual(self.run_case([[fold], PLUS, tree, counts], "rewrite"),
+                             [expected, 1, 1, [3, 2]])
+
+    def test_saved_fold_accumulator_survives_restore_and_scalar_replay(self):
+        xs, seed = ["v", "x"], ["q", 0]
+        fold = [["op", "fold", [P, seed, xs]], "F2", "I"]
+        # A local accumulator can already be abbreviated in an older
+        # episode. Reload it with its original word address and replay it.
+        literal = ["op", "+", [P, ["q", 1]]]
+        for callback in [literal, call(1, P)]:
+            primitive = ["op", "fold", [callback, seed, xs]]
+            for saved, replayed in [(primitive, primitive), (call(0, callback), call(0, call(1, P)))]:
+                with self.subTest(saved=saved):
+                    self.assertEqual(self.run_case([[fold, PLUS], saved], "restore-fold"),
+                                     [saved, 7, replayed])
+
+    def test_rewrite_keeps_a_partial_callback_argument_behind_its_guard(self):
+        e, xs, zero = ["v", "e"], ["v", "x"], ["q", 0]
+        def guarded(x, y):
+            return ["op", "ite", [["op", "==", [x, zero]], zero, y]]
+        word = [guarded(P, ["p", 1]), "I,I", "I"]
+        expr = guarded(e, ["op", "//", [["q", 12], e]])
+        rows = [[[3, 0, 6], [4, 0, 2]]]
+        mapper = [["op", "map", [P, xs]], "F", "L"]
+        for tree in [["op", "map", [expr, xs]], call(0, expr)]:
+            self.assertEqual(self.run_case([[mapper], word, tree, rows], "rewrite"),
+                             [tree, 1, 1, [rows[0][1]]])
 
     def test_indirect_callback_candidates_rewrite_and_verify(self):
         e, xs, one, zero = ["v", "e"], ["v", "x"], ["q", 1], ["q", 0]

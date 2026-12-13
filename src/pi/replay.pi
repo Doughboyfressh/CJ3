@@ -84,12 +84,28 @@ skill replay_chat_rows(rows) -> Any {
 }
 
 skill replay_needs_chat(trace) -> Any {
+  # Only managed Mind records active0. Its dormant-word recall policy
+  # is absent from genome_text, even on a run with no chat episodes.
+  if trace["meta"]["active0"] != null { return true }
   if replay_chat_rows(trace["meta"]["epi0"]) { return true }
   for day in keys(trace["night"]) {
     let night = trace["night"][day]
     if replay_chat_rows(night["sols"]) or replay_chat_rows(night["episodes"]) { return true }
   }
   return false
+}
+
+# The candidate may depart from the recorded policy. It still needs a
+# complete trial. A truncated life must never win by doing less work.
+skill replay_complete(trace) -> Any {
+  let meta = trace["meta"]
+  if meta == null or trace["final"] == null or typeof(meta["days"]) != "int" { return false }
+  let days = meta["days"]
+  if days < 0 or len(keys(trace["day"])) != days or len(keys(trace["night"])) != days { return false }
+  for day in range(1,days+1) {
+    if trace["day"][str(day)] == null or trace["night"][str(day)] == null { return false }
+  }
+  return true
 }
 
 # ---- checkpoint comparison ---------------------------------------------------
@@ -167,7 +183,7 @@ skill replay_prog(ser_text, lib) -> Any {
 skill replay_cache_populate(trace, cand) -> Any {
   let cache = {"map": {}, "hits": 0, "misses": 0}
   let meta = trace["meta"]
-  if meta == null or meta["genome"] == null { return cache }
+  if not replay_complete(trace) or meta["genome"] == null or replay_needs_chat(trace) { return cache }
   let recorded = genome_of(join(meta["genome"], "\n"))
   if recorded["analogy"] == 1 { return cache }
   for k in ["maxsize", "cap", "diffconst", "analogy", "fallback", "prior"] {
@@ -323,8 +339,10 @@ skill replay_life(trace, cand) -> Any {
   let meta = trace["meta"]
   if meta == null { return [null, null, 0, 0, 0, [0, "meta", "no meta record"], null] }
   if replay_needs_chat(trace) {
-    return [null,null,0,0,0,[0,"trace","profile observations are missing from this trace"],null]
+    let reason = if meta["active0"] != null { "managed trace depends on profile recall" } else { "profile observations are missing from this trace" }
+    return [null,null,0,0,0,[0,"trace",reason],null]
   }
+  if not replay_complete(trace) { return [null,null,0,0,0,[0,"trace","incomplete trial"],null] }
   let g = genome_of(join(meta["genome"], "\n"))
   # the candidate overrides the recorded genome: a candidate is the recorded
   # genome with some keys changed (replay_candidates builds it that way). The
@@ -375,8 +393,7 @@ skill replay_life(trace, cand) -> Any {
     let drec = trace["day"][str(day)]
     let nrec = trace["night"][str(day)]
     if drec == null or nrec == null {
-      if div == null { let div = [day, "trace", "missing day/night record"] }
-      break
+      return [null,null,0,0,0,[day,"trace","missing day/night record"],null]
     }
     # day-start checkpoint: rotation and queue pointers before the day.
     if div == null {
@@ -677,7 +694,7 @@ skill replay_pool_load() -> Any {
   if n > 8 { let lo = n - 7 }
   for s in range(lo, n + 1) {
     let tr = trace_read(chat_data("pi_trace_" ++ str(s) ++ ".trace"))
-    if tr["meta"] != null and not replay_needs_chat(tr) { let pool = append(pool, tr) }
+    if replay_complete(tr) and not replay_needs_chat(tr) { let pool = append(pool, tr) }
   }
   # most recent first.
   let out = []

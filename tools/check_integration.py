@@ -253,11 +253,21 @@ def shared_paths(programs, indirect, errors):
         contracts[name] = {"main": [entry], entry: ["judge_run"],
                            "judge_run": ["judge_practice", "live", "attempt_task_g"], **selection}
     contracts["frontier"] = {"main": ["run_arm"], "run_arm": ["live", "judge_practice"], **selection}
-    contracts["replay"] = {"main": ["replay_life", "replay_evaluate"],
-                           "replay_life": ["replay_needs_chat", "live_day", "live_night"],
-                           "replay_evaluate": ["judge_practice"], **selection}
+    for name in ("replay", "swmind4"):
+        contracts[name] = {
+            "main": ["replay_life", "replay_evaluate"],
+            "replay_life": ["replay_needs_chat", "replay_complete", "live_day", "live_night"],
+            "replay_cache_populate": ["replay_needs_chat", "replay_complete"],
+            "live_day": ["attempt_cached"],
+            "live_night": ["attempt_cached"],
+            "attempt_cached": ["cache_verified", "attempt_task_g"],
+            "cache_verified": ["memory_shape", "memory_task_rows"],
+            "replay_evaluate": ["judge_practice"],
+            **selection,
+        }
     contracts["generations"] = {"main": ["live", "attempt_task_g", "load_lessons"]}
     contracts["mind-reuse"] = {"main": ["solve_recall", "memory_check_library", "sev", "examples_of"]}
+    contracts["force-hidden"] = {"main": ["forced"]}
     contracts["agent"] = {"converse_with": ["handle"], "handle": ["answer", "add_fact"]}
     for name in ("heed", "heedsvc"):
         contracts[name] = {"main": ["attempt_task_g", "examples_of"]}
@@ -293,8 +303,8 @@ def shared_paths(programs, indirect, errors):
     result = {}
     for name, needs in contracts.items():
         calls = programs.get(name, {})
-        path = REUSE if name == "mind-reuse" else f"examples/native/{name}.pi"
-        if name not in ("agent", "learn", "listlearn", "induce"):
+        path = {"mind-reuse": REUSE, "force-hidden": FORCED}.get(name, f"examples/native/{name}.pi")
+        if name not in ("agent", "learn", "listlearn", "induce", "force-hidden"):
             require(name, "examples_of.f", "list_tasks")
             require(name, "apply_values.action", "value_action")
             for loop in ("element_values", "fold_run", "rec2_run"):
@@ -302,6 +312,8 @@ def shared_paths(programs, indirect, errors):
             if name not in ("chat", "ask", "self"):
                 needs["solve_recall"] = ["recall_flags", "recall_verified"]
                 needs["recall_verified"] = ["check_candidate"]
+        if name == "mind-reuse" and "sev" not in calls.get("main", ()):
+            errors.append(f"{path}: the evaluation driver must call sev directly")
         result[name] = {}
         for origin, targets in needs.items():
             chains = paths(calls, origin, host=False)

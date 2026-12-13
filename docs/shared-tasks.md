@@ -392,9 +392,12 @@ episode file alone. An explicit lesson file is still a valid input.
 
 Practice scores require a current task, a valid program and agreement on
 training, held and extra inputs. A replay diary can still show the original
-episode count. A trace containing chat programs without their evidence
-cannot be used for independent evaluation. Old frontier scores and search
-certificates must be measured again under these rules.
+episode count. Independent replay requires a complete trial with day,
+night and final records. It rejects traces that rely on managed recall or
+contain chat programs without their evidence. Before Pi counts a cached
+solution, it checks the program against the current task. If that check
+fails, Pi searches again. Old frontier scores and search certificates
+must be measured again under these rules.
 
 ## Host programs and Softwell guests
 

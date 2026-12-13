@@ -2616,6 +2616,28 @@ skill wmatch(body, t, bind, lib) -> Any {
 
 skill is_fp(t, i) -> Any { return t[0] == "op" and (t[1] == "map" or t[1] == "filter" or t[1] == "gmap" or t[1] == "fold" or t[1] == "rec2") and i == 0 }
 
+# A scalar abbreviation inside a callback must depend only on its
+# arguments. The callback keeps its own element and accumulator.
+skill rw_closed(word, lib) -> Any {
+  return (word[2] == "I" or word[2] == "C") and input_ty(word[0],lib) == ""
+}
+
+# A word evaluates its ordinary arguments before entering the body. A
+# conditional only evaluates one arm. Do not move a partial expression
+# (e.g. division by the element) out of a branch that guards it.
+skill rw_required(t,k,lib) -> Any {
+  if t[0] == "p" { return t[1] == k }
+  if t[0] == "v" or t[0] == "q" { return false }
+  let args = t[2]
+  if t[0] == "op" and (t[1] == "ite" or t[1] == "iteL" or t[1] == "iteG") {
+    return rw_required(args[0],k,lib) or (rw_required(args[1],k,lib) and rw_required(args[2],k,lib))
+  }
+  for i in range(0,len(args)) {
+    if not is_fpw(t,i,lib) and rw_required(args[i],k,lib) { return true }
+  }
+  return false
+}
+
 skill rw(t, idx, word, lib) -> Any {
   let h = t[0]
   if h == "v" or h == "q" or h == "p" or word[0][0] == "p" { return t }
@@ -2626,16 +2648,21 @@ skill rw(t, idx, word, lib) -> Any {
       let args = []
       for i in range(0,len(types)) {
         let arg = b[2*i+1]
-        if not function_slot(types[i]) { let arg = rw(arg, idx, word, lib) }
+        let callback = function_slot(types[i])
+        if not callback and (arg[0] == "op" or arg[0] == "w") and not rw_required(word[0],i,lib) { break }
+        if not callback { let arg = rw(arg, idx, word, lib) }
         let args = append(args,arg)
       }
-      return ["w", idx, args]
+      if len(args) == len(types) { return ["w", idx, args] }
     }
   }
   let out = []
   for i in range(0, len(t[2])) {
     let a = t[2][i]
-    if not is_fpw(t, i, lib) { let a = rw(a, idx, word, lib) }
+    # A primitive's literal function is a fixed member of the search
+    # pool. A function passed to a word is part of the caller's tree
+    # and may reuse scalar words within its own lexical scope.
+    if not is_fpw(t,i,lib) or (h == "w" and rw_closed(word,lib)) { let a = rw(a, idx, word, lib) }
     let out = append(out, a)
   }
   return [h, t[1], out]
@@ -4579,7 +4606,7 @@ skill trace_ep_lines(text) -> Any {
 # ---- replay-dreaming outcome cache (R2): library-indexed ----------------------
 # An attempt's outcome is a pure function of its input tuple (solve() is
 # deterministic): (task, domain, search keys, lib, active, consts, counts,
-# __solved, __recall). The key is the canonical JSON of that tuple, versioned "cache-v6"
+# __solved, __recall). The key is the canonical JSON of that tuple, versioned "cache-v7"
 # (bumped on ANY change to solve() / attempt_task_g / the curriculum / pools /
 # prelude / verify — the CREP contract). The search keys are the genome keys
 # that reach a with-library search: maxsize, cap, diffconst, analogy,
@@ -4594,7 +4621,22 @@ skill trace_ep_lines(text) -> Any {
 skill cache_key(g, domain, task, lib, active, consts, counts) -> Any {
   let solved = g["__solved"]
   if solved == null { let solved = [] }
-  return json_canon({"v": "cache-v6", "recall": g["__recall"] == 1, "maxsize": g["maxsize"], "cap": g["cap"], "diffconst": g["diffconst"], "analogy": g["analogy"], "fallback": g["fallback"], "prior": g["prior"], "d": domain, "t": task[0], "lib": trace_text_lines(save_lib(lib)), "active": active, "consts": consts, "counts": counts, "solved": solved})
+  return json_canon({"v": "cache-v7", "recall": g["__recall"] == 1, "maxsize": g["maxsize"], "cap": g["cap"], "diffconst": g["diffconst"], "analogy": g["analogy"], "fallback": g["fallback"], "prior": g["prior"], "d": domain, "t": task[0], "lib": trace_text_lines(save_lib(lib)), "active": active, "consts": consts, "counts": counts, "solved": solved})
+}
+
+# Both recorded traces and Softwell's persistent cache can propose a
+# result. A matching key alone cannot turn its program into a solution.
+# Failed attempts may keep a near miss, but only an executable one.
+skill cache_verified(hit,task,domain,lib,pre) -> Any {
+  if typeof(hit) != "list" or len(hit) != 4 or typeof(hit[1]) != "int" or hit[1] < 0 { return false }
+  if not contains([0,1,2],hit[3]) { return false }
+  let mask = memory_word_mask(lib)
+  if hit[0] == null {
+    if hit[3] == 2 { return false }
+    return hit[2] == null or (memory_shape(hit[2],lib,mask,0,0) and memory_executable(hit[2],domain,lib))
+  }
+  if hit[2] != null or not memory_shape(hit[0],lib,mask,0,0) { return false }
+  return memory_task_rows(task,domain,hit[0],lib,pre) != null
 }
 
 # attempt_cached(cache, task, domain, lib, active, pl, pre, g) ->
@@ -4603,7 +4645,9 @@ skill cache_key(g, domain, task, lib, active, consts, counts) -> Any {
 skill attempt_cached(cache, task, domain, lib, active, pl, pre, g) -> Any {
   let key = cache_key(g, domain, task, lib, active, pl[2], pl[3])
   let hit = cache["map"][key]
-  if hit != null {
+  let m = mark()
+  let valid = hit != null and cache_verified(hit,task,domain,lib,pre)
+  if release(m,valid) {
     let cache = put(cache, "hits", cache["hits"] + 1)
     return [hit, cache]
   }

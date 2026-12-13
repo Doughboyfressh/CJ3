@@ -15,12 +15,33 @@ skill check_isolation(g,path,fixture) -> Any {
   let recorded = genome_of(join(trace["meta"]["genome"],"\n"))
   let result = replay_life(trace,recorded)
   if result[0] == null or result[5] != null { do fail("profile changed an independent replay") }
+  if len(keys(replay_cache_populate(trace,recorded)["map"])) == 0 { do fail("lost independent replay cache") }
+  # A valid spelling is not evidence. Change only the answer for x^2
+  # and require an actual search to repair it before the first night.
+  let attempts = trace["attempt"]["1"]
+  if attempts[0]["task"] != "x^2" { do fail("missing replay control") }
+  let changed = [put(attempts[0],"prog","n")] ++ slice(attempts,1,len(attempts))
+  let wrong = put(trace,"attempt",put(trace["attempt"],"1",changed))
+  let repaired = replay_life(wrong,recorded)
+  if repaired[0] != result[0] or repaired[5] != null or repaired[4] != result[4]+1 {
+    do fail("unverified cache hit changed the replay")
+  }
+  # A partial walk cannot compete with a complete life on effort.
+  for broken in [put(trace,"day",{}),put(trace,"night",{}),put(trace,"final",null)] {
+    if replay_life(broken,recorded)[0] != null or len(keys(replay_cache_populate(broken,recorded)["map"])) != 0 {
+      do fail("admitted an incomplete trial")
+    }
+  }
+  # Managed Mind records active0 even without chat episodes. Its attempts
+  # used profile recall, which is absent from the recorded genome.
+  let managed = put(trace,"meta",put(trace["meta"],"active0",st["active"]))
   # A legacy trace can depend on the profile at wake or only at night.
   let rows = memory_load(read_file(path))
   let wake = put(trace,"meta",put(trace["meta"],"epi0",rows))
   let night = put(trace,"night",{"1":{"sols":rows}})
-  for old in [wake,night] {
+  for old in [managed,wake,night] {
     if replay_life(old,recorded)[0] != null { do fail("replayed a trace without its observations") }
+    if len(keys(replay_cache_populate(old,recorded)["map"])) != 0 { do fail("cached a profile-dependent search") }
   }
   return true
 }

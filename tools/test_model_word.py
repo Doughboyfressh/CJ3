@@ -62,6 +62,27 @@ class FrozenEvidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "seeds|disagree"):
                 verify(source, changed)
 
+    @unittest.skipUnless(COMPILER, "supply native compiler")
+    def test_native_forced_labels_match_every_frozen_donor(self):
+        study = STUDY.parent / "pi-cold-interventions"
+        donors = json.loads((study / "frozen-interventions.json").read_bytes())
+        self.assertEqual(set(donors), {str(seed) for seed in range(2, 10)})
+        # Execute the published two-argument program once per input.
+        # Compare the entire table independently with each donor's labels.
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / ("force-hidden" + COMPILER.suffix)
+            subprocess.check_output([COMPILER, study / "force-hidden.pi", binary], cwd=ROOT, timeout=90)
+            observed = []
+            for h in range(11):
+                row = []
+                for c in range(11):
+                    result = subprocess.check_output([binary, str(h), str(c)], cwd=folder, timeout=10)
+                    row.append(int(result))
+                observed.append(row)
+        for seed, donor in donors.items():
+            with self.subTest(seed=seed):
+                self.assertEqual(observed, donor["forced_y"])
+
     @unittest.skipUnless(find_spec("numpy") and find_spec("scipy"), "requires the donor study dependencies")
     def test_audit_rejects_stale_words_and_predictions_before_scoring(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -188,7 +188,7 @@ skill body_reply(st,book,message) -> Any {
 }
 
 skill body_help() -> Any {
-  return "Simulated body. Try 'Body explore', 'Body learn', 'Body predict 5', 'Body choose 5 8', 'Body adapt 3', 'Body audit', 'Body work 19', 'Body watch 4 9', 'Body shift 4 9', 'Body practice 4 9', 'Body outlook', 'Body economy 4 9', 'Body return 4 9', 'Body memory' or 'Body trace'. Try 'Body invent', 'Body challenge' or 'Body diagnose 2 0 1'. For a live trial use 'Body episode 2 0 1' then 'Body next 6'. For consecutive jobs try 'Body route 4 6 2', 'Body continue', 'Body say PHRASE', 'Body finish' and 'Body route trace'. To teach a walk, try 'Body visit 6', 'Body teach right two', 'Body interpret right two', 'Body follow right two' and 'Body stations'. Use 'Body current 3' for this episode. Name a crate with 'Body call caja', then try 'Body where caja', 'Body find caja' and 'Body objects'. For manual control use 'Body start STATION LOAD', then Body followed by left, right, reach, grip, lift, lower, release, retract, rest or auto. Use 'Body sense' to inspect the sensors. After a rested lift attempt, try 'Body name WORD' and 'Body means WORD LOAD'."
+  return "Simulated body. Try 'Body explore', 'Body learn', 'Body predict 5', 'Body choose 5 8', 'Body adapt 3', 'Body audit', 'Body work 19', 'Body watch 4 9', 'Body shift 4 9', 'Body practice 4 9', 'Body outlook', 'Body economy 4 9', 'Body return 4 9', 'Body memory' or 'Body trace'. Try 'Body invent', 'Body challenge' or 'Body diagnose 2 0 1'. For a live trial use 'Body episode 2 0 1' then 'Body next 6'. For consecutive jobs try 'Body route 4 6 2', 'Body continue', 'Body say PHRASE', 'Body finish' and 'Body route trace'. To teach a walk, try 'Body visit 6', 'Body teach right two', 'Body interpret right two', 'Body follow right two' and 'Body stations'. Use 'Body current 3' for this episode. Name a crate with 'Body call caja', then try 'Body where caja', 'Body find caja', 'Body objects' and 'Body trust'. For manual control use 'Body start STATION LOAD', then Body followed by left, right, reach, grip, lift, lower, release, retract, rest or auto. Use 'Body sense' to inspect the sensors. After a rested lift attempt, try 'Body name WORD' and 'Body means WORD LOAD'."
 }
 
 skill body_turn(st,text) -> Any {
@@ -202,6 +202,7 @@ skill body_turn(st,text) -> Any {
   let book = body_decode(original)
   if book == null { return ["I could not verify the saved body. No changes made.",st,false] }
   let scene = book["scene"]
+  if cmd == "trust" { return trust_reply(st,book,fields) }
   if contains(["objects","where","call","swap","find","verb","do"],cmd) {
     return object_turn(st,original,book,fields)
   }

@@ -1,0 +1,80 @@
+import "trustpolicy.pi"
+import "routehistory.pi"
+
+# Archive the last eight decisive readings, never a fitted probability or
+# an asserted route. During the current episode replay derives every row.
+skill trust_lines(samples) -> Any {
+  if samples == null { return [] }
+  let lines = ["trust " ++ str(len(samples))]
+  for row in samples {
+    let line = "case"
+    for n in row { let line = line ++ " " ++ str(n) }
+    let lines = append(lines,line)
+  }
+  return lines
+}
+
+skill trust_base(rows,i,names) -> Any {
+  let header = split(rows[i])
+  if len(names) == 0 or len(header) != 2 or header[0] != "trust" { return null }
+  let count = route_number(header[1])
+  if count == null or count > 8 or i+count >= len(rows) { return null }
+  let marks = []
+  for word in keys(names) { let marks = append(marks,names[word]) }
+  let samples = []
+  for j in range(i+1,i+1+count) {
+    let fields = split(rows[j])
+    if len(fields) != 5 or fields[0] != "case" { return null }
+    let row = []
+    for k in range(1,5) { let row = append(row,route_number(fields[k])) }
+    if not contains(marks,row[0]) { return null }
+    let samples = append(samples,row)
+  }
+  if not trust_valid(samples) { return null }
+  return samples
+}
+
+# Choose at most once during a search. The original location still has
+# priority. A contradictory contact can create a clue for the next leg.
+# A clue left over from an earlier episode can already be present at start.
+skill trust_prepare(o,at) -> Any {
+  let search = o["search"]
+  if search == null or o["samples"] == null or search["start"] != null { return o }
+  let view = object_view(o)
+  let id = search["mark"]
+  let hint = view["hints"][id-1]
+  if hint == 0 or object_where(view,id) != 0 or contains(search["checked"],hint) { return o }
+  let plan = trust_plan(o["samples"],at,hint,search["checked"],12-o["index"])
+  if plan == null { return null }
+  let plan = put(put(put(plan,"mark",id),"at",at),"checked",search["checked"])
+  let plan = put(put(plan,"result","unresolved"),"witness",null)
+  let search = put(search,"start",o["index"])
+  return put(put(o,"search",search),"last",plan)
+}
+
+# The chosen route stays fixed for this search, even if a later visit
+# changes the estimate. Old unprefixed requests keep their original rule.
+skill trust_target(o,at) -> Any {
+  let search = o["search"]
+  if search["start"] == null { return object_next(object_view(o),search["mark"],at,search["checked"]) }
+  let plan = o["last"]
+  let path = if plan["clue"] == 1 { plan["clue_path"] } else { plan["near_path"] }
+  let i = o["index"]-search["start"]
+  return if i >= 0 and i < len(path) { path[i] } else { 0 }
+}
+
+# Finding the requested mark elsewhere also tests the prediction. Stop
+# counting at the first conclusive contact. An unfinished search that
+# reached neither the target nor the clue gives no information.
+skill trust_contact(o,at,observed) -> Any {
+  if o["search"]["start"] == null or o["last"]["result"] != "unresolved" { return o }
+  let plan = o["last"]
+  let id = plan["mark"]
+  let hint = plan["hint"]
+  if at != hint and observed != id { return o }
+  let samples = trust_observe(o["samples"],id,hint,at,observed)
+  if samples == null { return null }
+  let outcome = if at == hint and observed == id { "hit" } else { "miss" }
+  let plan = put(put(plan,"result",outcome),"witness",samples[len(samples)-1])
+  return put(put(o,"samples",samples),"last",plan)
+}

@@ -1,0 +1,91 @@
+import "objectworld.pi"
+import "trustguest.pi"
+
+# Each row records the requested mark, the proposed station, the station
+# touched and the mark felt there. A different mark elsewhere settles
+# nothing. Finding the target elsewhere disproves a skipped clue.
+skill trust_valid(samples) -> Any {
+  if typeof(samples) != "list" or len(samples) > 8 { return false }
+  for row in samples {
+    if typeof(row) != "list" or len(row) != 4 { return false }
+    for n in row { if not object_index(n) { return false } }
+    if row[1] != row[2] and row[0] != row[3] { return false }
+  }
+  return true
+}
+
+skill trust_hits(samples) -> Any {
+  if not trust_valid(samples) { return null }
+  let hits = 0
+  for row in samples {
+    if row[1] == row[2] and row[0] == row[3] { hits += 1 }
+  }
+  return hits
+}
+
+skill trust_observe(samples,wanted,hint,at,observed) -> Any {
+  if not trust_valid(samples) { return null }
+  let row = [wanted,hint,at,observed]
+  for n in row { if not object_index(n) { return null } }
+  if at != hint and wanted != observed { return samples }
+  if len(samples) == 8 { let samples = slice(samples,1,8) }
+  return append(samples,row)
+}
+
+# Compare whole walks with the same remaining budget. A blank view lets
+# object_next apply its usual nearest-station rule after the first choice.
+# Before each step every location still possible incurs its cost. A target
+# beyond the budget pays for the entire prefix and remains a miss.
+skill trust_walk(at,hint,checked,budget,first,clue_weight,other_weight) -> Any {
+  let empty = [0,0,0,0,0,0,0,0,0,0,0,0]
+  let blank = {"seen":empty,"hints":empty}
+  let remaining = 12-len(checked)
+  let misses = clue_weight+(remaining-1)*other_weight
+  let path = []
+  let cost = 0
+  for i in range(0,min(remaining,budget)) {
+    let next = if first and i == 0 { hint } else { object_next(blank,1,at,checked) }
+    # Use seven handling units per visit and one per stride. Actual
+    # recovery time still comes from the body during execution.
+    cost += misses*(7+abs(next-at))
+    let weight = if next == hint { clue_weight } else { other_weight }
+    let misses = misses-weight
+    let checked = append(checked,next)
+    let path = append(path,next)
+    let at = next
+  }
+  return {"path":path,"misses":misses,"cost":cost}
+}
+
+# With h hits in n resolved searches, assign (2h+1)/(2n+2) to the
+# proposed station and spread the rest equally over the alternatives.
+# Multiply through by their common denominator for exact integer scores.
+skill trust_plan(samples,at,hint,checked,budget) -> Any {
+  let hits = trust_hits(samples)
+  if hits == null or not object_index(at) or not object_index(hint) or not object_index(budget)
+      or typeof(checked) != "list" or len(checked) < 1 or len(checked) >= 12 { return null }
+  let seen = {}
+  for station in checked {
+    if not object_index(station) or seen[station] != null or station == hint { return null }
+    let seen = put(seen,station,true)
+  }
+  if seen[at] == null { return null }
+  let m = mark()
+  let total = len(samples)
+  let others = 11-len(checked)
+  # One remaining station is certain even if earlier clues were wrong.
+  let clue_weight = if others == 0 { 1 } else { (2*hits+1)*others }
+  let other_weight = 2*(total-hits)+1
+  let clue = trust_walk(at,hint,checked,budget,true,clue_weight,other_weight)
+  let near = trust_walk(at,hint,checked,budget,false,clue_weight,other_weight)
+  # Before the first result keep the original clue-first behavior.
+  let decision = {"clue":1,"steps":0}
+  if total > 0 {
+    let decision = trust_guest(clue["misses"],near["misses"],clue["cost"],near["cost"])
+    if decision == null { return release(m,null) }
+  }
+  return release(m,{"hits":hits,"total":total,"clue":decision["clue"],"steps":decision["steps"],
+    "hint":hint,"budget":budget,"clue_path":clue["path"],"near_path":near["path"],
+    "clue_misses":clue["misses"],"near_misses":near["misses"],
+    "clue_cost":clue["cost"],"near_cost":near["cost"]})
+}

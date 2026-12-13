@@ -1,5 +1,5 @@
 import "objectlanguage.pi"
-import "routehistory.pi"
+import "trusthistory.pi"
 
 # Only the active episode needs a movement journal. At an episode boundary
 # retain the layout, beliefs and vocabulary separately. Never reconstruct
@@ -16,12 +16,13 @@ skill object_snapshot(world) -> Any {
   for verb in keys(world["verbs"]) {
     let lines = append(lines,"action " ++ verb ++ " " ++ world["verbs"][verb])
   }
-  return lines
+  return lines ++ trust_lines(world["samples"])
 }
 
 skill object_archive(world) -> Any {
   let next = {"bays":world["bays"],"seen":world["seen"],"hints":world["hints"],
     "names":world["names"],"verbs":get(world,"verbs",{})}
+  if world["samples"] != null { let next = put(next,"samples",world["samples"]) }
   return put(put(next,"lines",object_snapshot(next)),"observations",[])
 }
 
@@ -74,6 +75,11 @@ skill object_base(rows) -> Any {
     }
     if not witness { return null }
   }
+  if i < len(rows) and slice(rows[i],0,6) == "trust " {
+    let samples = trust_base(rows,i,names)
+    if samples == null { return null }
+    let world = put(world,"samples",samples)
+  }
   return object_archive(put(put(world,"names",names),"verbs",verbs))
 }
 
@@ -123,7 +129,7 @@ skill object_arrive(o,scene,tick) -> Any {
       # The legs of one search cannot straddle a cargo order.
       if len(search["checked"]) > 1 and entry["after"] != visits[i-1]["after"] { return null }
       let prior = object_recent(o)[1]
-      let expected = object_next(object_view(o),search["mark"],prior,search["checked"])
+      let expected = trust_target(o,prior)
       if expected != at or entry["visit"]["from"] != prior { return null }
     }
     let i = i+1
@@ -133,6 +139,8 @@ skill object_arrive(o,scene,tick) -> Any {
   let id = o["seen"][at-1]
   let reading = [tick,at,id]
   if search != null {
+    let o = trust_contact(o,at,id)
+    if o == null { return null }
     if id == search["mark"] {
       if search["direct"] { let found = search["noun"] }
       let search = null
@@ -142,13 +150,19 @@ skill object_arrive(o,scene,tick) -> Any {
   let o = put(put(put(o,"index",i),"search",search),"found",found)
   let o = put(o,"observations",append(o["observations"],reading))
   let line = "touch " ++ str(tick) ++ " " ++ str(at) ++ " " ++ str(id)
-  return put(o,"lines",append(o["lines"],line))
+  return trust_prepare(put(o,"lines",append(o["lines"],line)),at)
 }
 
 # The event interpreter is shared by chat and recovery. A search stores
 # its words before the walks, so replay must infer the same next station
 # from just the evidence available at that point in time.
 skill object_event(o,fields) -> Any {
+  let line = join(fields," ")
+  let planned = len(fields) > 0 and fields[0] == "plan"
+  if planned {
+    if len(fields) < 3 or not contains(["find","do"],fields[1]) { return null }
+    let fields = slice(fields,1,len(fields))
+  }
   let n = len(fields)
   let recent = object_recent(o)
   if n < 2 or recent == null or o["search"] != null { return null }
@@ -169,8 +183,10 @@ skill object_event(o,fields) -> Any {
   } else if (cmd == "find" and n == 2) or (cmd == "do" and n == 3) {
     let noun = if cmd == "find" { word } else { object_parse(o["verbs"],o["names"],slice(fields,1,3)) }
     if noun == null or o["names"][noun] == null or o["names"][noun] == recent[2] or o["index"] >= 12 { return null }
+    if not planned and o["samples"] != null { return null }
+    if planned and o["samples"] == null { let o = put(o,"samples",[]) }
     let search = {"noun":noun,"mark":o["names"][noun],"checked":[at],"direct":cmd == "find"}
-    let o = put(o,"search",search)
+    let o = trust_prepare(put(o,"search",search),at)
   } else if cmd == "verb" and n == 3 {
     let verbs = object_teach(o["verbs"],o["names"],o["found"],slice(fields,1,3))
     if verbs == null { return null }
@@ -178,7 +194,7 @@ skill object_event(o,fields) -> Any {
   } else { return null }
   if o == null { return null }
   if cmd != "swap" { let o = put(o,"found",null) }
-  return put(o,"lines",append(o["lines"],join(fields," ")))
+  return put(o,"lines",append(o["lines"],line))
 }
 
 skill object_restore(rows,scene) -> Any {

@@ -103,7 +103,7 @@ class ObjectLanguage(ManagedChat):
             with self.subTest(change=new):
                 self.assertIn(old, payload)
                 changed = signed(payload.replace(old, new, 1))
-                self.state.write_bytes(changed.replace(b"pi-body-1", b"pi-body-4", 1))
+                self.state.write_bytes(changed.replace(b"pi-body-1", original.splitlines()[0], 1))
                 self.assertIn("could not verify", self.inspect(OBJECTS)[0])
         self.state.write_bytes(original)
         self.assertEqual(self.inspect("Interpret 箱 busca"), ["find 箱"])

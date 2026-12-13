@@ -71,8 +71,13 @@ and learn a word for finding the same crate again. It can apply the word
 to another crate after restart. When an unexpected replacement appears,
 its old station is a clue. Across 246 offscreen swaps that clue reduced
 search visits from 1,422 to 492. Across 978 three-crate rotations it
-increased visits from 5,793 to 6,159. The search order is supplied.
-Learning when to trust this clue remains open.
+increased visits from 5,793 to 6,159. The [learned choice](docs/embodiment.md#learn-when-to-trust-a-clue)
+now uses eight recent outcomes to choose between two supplied routes.
+Softwell compares their estimated chance of success and cost. In a
+separate 16-seed study the learner saved 8.2% of planned cost over
+always following the clue on rotations with 12 visits. With only three
+visits and alternating blocks of changes it missed 76 more targets
+across 3,936 searches. A short search can leave a clue untested.
 
 ## Earlier integration
 

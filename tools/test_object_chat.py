@@ -239,11 +239,11 @@ class ObjectChat(ManagedChat):
     def reject_edit(self, *changes):
         valid = self.state.read_bytes()
         version, _, payload = valid.decode().split("\n", 2)
-        self.assertEqual(version, "pi-body-4")
+        self.assertIn(version, ("pi-body-4", "pi-body-5"))
         for old, new in changes:
             self.assertIn(old, payload)
             payload = payload.replace(old, new, 1)
-        self.state.write_bytes(signed(payload).replace(b"pi-body-1", b"pi-body-4", 1))
+        self.state.write_bytes(signed(payload).replace(b"pi-body-1", version.encode(), 1))
         try:
             for reply in self.inspect(OBJECTS, "Body visit 5"):
                 self.assertIn("could not verify", reply)

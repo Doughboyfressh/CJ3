@@ -969,8 +969,8 @@ Pi does not carry the shell while walking. The [world](../src/pi/objectworld.pi)
 keeps the layout separate from the observations given to search.
 A visit, a learned walk or a search updates memory on contact. Mere
 proximity does not reveal a mark. The [search](../src/pi/objectchat.pi)
-uses the last observed station, a clue if available, then the nearest
-unchecked station, breaking ties toward lower numbers. Finish pending
+uses the last observed station and can [learn when to follow a clue](#learn-when-to-trust-a-clue).
+Ties between equally near stations favor lower numbers. Finish pending
 orders first. When the 12 visits run out, the search stops. Start a
 new episode and ask again to use the surviving evidence.
 
@@ -1008,6 +1008,155 @@ and [language tests](../tools/test_object_language.py) separately run the
 physical controller, check motor frames, change strength and verify
 restart and rollback.
 
+## Learn when to trust a clue
+
+What happens if a useful clue keeps sending Pi the wrong way? In a
+fresh profile, name one crate, visit another, then demonstrate a search.
+
+```text
+Body episode 2 0 1
+Body call luna
+Body visit 6
+Body find luna
+Body verb busca luna
+Body episode 12 0 1
+```
+
+Now move three crates outside Pi's view. At station 2 it will touch the
+crate that used to be at 6. That suggests looking at 6, but *luna* has
+moved again, to 1. Run the following block **twice**. The last six lines
+restore the layout and refresh the two locations for the next trial.
+They leave the results of the search in memory.
+
+```text
+Body swap 2 6
+Body swap 6 1
+Body find luna
+Why?
+Body trust
+Body episode 12 0 1
+Body swap 6 1
+Body swap 2 6
+Body visit 6
+Body visit 2
+Body episode 12 0 1
+```
+
+Close and reopen Pi. Repeat the same hidden change and use the learned
+verb this time.
+
+```text
+Body swap 2 6
+Body swap 6 1
+Body do busca luna
+Why?
+Body trust trace
+Body stations trace
+```
+
+The first two searches each visited 2, 6, 5, 4, 3 and 1. The third
+visited 2 and 1. All started at station 12 with the same body and load.
+The numbers below come from the simulated clock during each search.
+The final two rows show a reversal. Reset the layout again, then exchange
+only stations 2 and 6 for each search. Now the clue is right.
+
+| Trial | Hidden change | Stations visited | Strides | Ticks |
+| --- | --- | --- | ---: | ---: |
+| 1 | Rotation | 2 → 6 → 5 → 4 → 3 → 1 | 19 | 61 |
+| 2 | Rotation | 2 → 6 → 5 → 4 → 3 → 1 | 19 | 61 |
+| 3 | Rotation | 2 → 1 | 11 | 25 |
+| 4 | Swap | 2 → 1 → 3 → 4 → 5 → 6 | 16 | 58 |
+| 5 | Swap | 2 → 6 | 14 | 28 |
+
+### How a search changes the next one
+
+Pi still checks a remembered location first. If it encounters a replacement
+with a known former location, it has a clue. On the first such occasion Pi
+follows the clue. Later it compares two routes. One starts at the proposed
+station, then takes the nearest unchecked station at every step. The other
+starts with the nearest unchecked station and follows the same rule.
+
+The [planner](../src/pi/trustpolicy.pi) uses the last eight resolved clues
+across named crates. With *h* hits among *n* results it estimates the
+chance of a correct clue as `(2h + 1) / (2n + 2)`. It spreads the remaining
+probability equally among other unchecked stations. If only the proposed
+station remains, it gets all the weight. The [Softwell guest](../src/pi/trustguest.pi)
+compares the estimated chance of missing the target before visits run out.
+It breaks ties by estimated cost, charging seven units per stop plus one
+per stride. This is a planning approximation. The body still pays the
+actual costs of walking, lifting and resting. The two route templates,
+costs and eight-result window are supplied.
+
+A search scores the clue once, at the first decisive contact. Feeling
+the wrong mark at the proposed station or finding the target elsewhere
+counts as a miss. Touching the target at the proposed station counts as
+a hit. Running out of visits before either test leaves the clue unresolved.
+Commands that change the hidden layout supply no feedback. A search keeps
+its chosen route until it succeeds or runs out of visits.
+
+`Body trust` summarizes the results. `Body trust trace` gives the ordered
+samples as `[wanted mark, proposed station, station touched, mark felt]`.
+The `last` field describes the most recent clue decision in this episode,
+including the evidence counts **before** the choice, both candidate paths,
+weighted miss and cost totals, and any later contact that settled the
+question. Compare the totals within that decision. They use a common
+integer scale and are not clock ticks. Use `Body stations trace` for the
+actual stops. `Why?` after a search explains its choices.
+
+[Replay](../src/pi/trusthistory.pi) rebuilds the active search history
+from observations. Earlier journal versions still load. The first new
+search involving travel upgrades the record to version 5. Old searches
+keep their original routes and add no retrospective evidence. A new
+episode retains the eight most recent results. A checkpoint and rollback
+include the evidence, body and world together.
+
+### Compare against fixed searches
+
+Build the native comparison program and run the [paired benchmark](../tools/benchmark_search_trust.py).
+Use `build.cmd` and `out/trustcheck.exe` on Windows.
+
+```sh
+sh build.sh examples/native/trustcheck.pi out/trustcheck
+python3 tools/benchmark_search_trust.py out/trustcheck --seeds 16
+```
+
+Each row covers 3,936 searches across 16 seeds starting at 20261212.
+Each stream starts with empty memory. The 246 distinct combinations of
+observer, old location and clue each occur once per stream. Every policy
+faces the same hidden change. For rotations a third station is sampled
+outside the field of view. Blocks switch between swaps and rotations every
+24 searches. The shuffled stream contains equal numbers of each.
+
+With 12 visits every policy found every target. The table gives total
+planner cost, including the initial trip to the remembered station.
+The benchmark simulates contacts and counts steps, excluding setup,
+lifting and recovery. The [managed tests](../tools/test_trust_chat.py)
+separately exercise actual movement, delayed feedback and transfer to
+another noun and a weaker body.
+
+| Changes | Always clue first | Always nearest first | Learned choice |
+| --- | ---: | ---: | ---: |
+| Swaps | 93,184 | 216,416 | 93,184 |
+| Rotations | 236,413 | 217,231 | 217,100 |
+| Blocks | 162,182 | 217,116 | 159,277 |
+| Shuffled | 163,341 | 216,762 | 162,611 |
+
+With three visits, finding the crate is the main concern. These are
+**missed targets**, including searches that ran out of visits before
+testing the clue.
+
+| Changes | Always clue first | Always nearest first | Learned choice |
+| --- | ---: | ---: | ---: |
+| Swaps | 0 | 2,544 | 0 |
+| Rotations | 2,937 | 2,559 | 2,588 |
+| Blocks | 1,416 | 2,549 | 1,492 |
+| Shuffled | 1,455 | 2,559 | 1,458 |
+
+The learner can be slow to notice a change. With three visits in blocks
+it missed 76 more targets than the original policy. Of those 3,936
+searches, 710 ended without a decisive contact. The recent results can
+therefore be a biased sample of all clues.
+
 ## Five capabilities and the next tests
 
 | Capability | First working version | Next evidence to require |
@@ -1016,7 +1165,7 @@ restart and rollback.
 | Senses | Four-cell visibility, directional sound, contact, pressure and joint position | Find an occluded object with misleading cues and report uncertainty when evidence conflicts. |
 | Physiology | Energy, heat, fatigue, balance and causal recovery from an undifferentiated failure | Detect gradual changes and learn the recovery horizon from raw episodes rather than supplied records. |
 | Control | [A fixed feedback program](../src/pi/bodymotor.pi) on the Softwell virtual CPU | Learn a new movement strategy and outperform this controller on held-out tasks with the same action budget. |
-| Continuity and language | [Replayable experiences](../src/pi/bodymemory.pi), named crates, learned search words and walk commands | Learn when to trust a clue after different kinds of changes. |
+| Continuity and language | [Replayable experiences](../src/pi/bodymemory.pi), named crates, learned search words and walk commands | Recognize a change when a short search leaves clues unresolved. |
 
 **Next experiment.** Vary the initial lifting limit and recovery law.
 Test whether the learned instrument can tell when its measurements no

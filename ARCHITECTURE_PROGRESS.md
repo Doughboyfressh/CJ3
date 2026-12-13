@@ -23,8 +23,18 @@ rest-and-retry as a causal test: 114 held-out streams produced no false stable
 revisions or missed detectable losses, while using 53.5% fewer rests than an
 always-recover baseline on loss streams. The cost was 41.1% more lift attempts.
 The [causal recovery comparison](docs/embodiment.md#causal-recovery-without-fatigue-labels)
-records both results. Next, Pi should learn its recovery horizon from raw
-episodes and transfer it across routes before gradual strength drift is added.
+records both results.
+
+Pi can now [learn a lift test](docs/embodiment.md#invent-a-lift-test)
+by measuring the consequences of actions in the simulator. It revises
+the procedure when rested observations disprove a prediction, compiles
+the result for Softwell and retains it in the chat profile. After three
+counterexamples it matched both rested predictions in all 2,100 cases
+across 70 additional preparation histories. A fixed short rule also
+matched all cases and used fewer total actions. This experiment starts
+at six units and uses a supplied set of possible tests. The next question
+is whether the measurement strategy survives different starting limits
+and changes to the recovery law.
 
 ## Earlier integration
 

@@ -1,0 +1,35 @@
+# One JSON array per line. Only the diagnostic interface can submit
+# synthetic training rows or an arbitrary bounded model.
+import "../../src/pi/sense.pi"
+import "json.pi"
+
+skill sense_check(q) -> Any {
+  if typeof(q) != "list" or len(q) < 1 { return null }
+  let n = len(q)
+  if q[0] == "learn" and n == 2 { return sense_learn(q[1]) }
+  if q[0] == "fit" and n == 1 { return sense_fit() }
+  if q[0] == "challenge" and n == 1 { return sense_challenge(sense_fit(),false) }
+  if q[0] == "deep" and n == 1 { return sense_challenge(sense_fit(),true) }
+  if q[0] == "route" and n == 7 {
+    return sense_run(q[1],sense_route(q[2],q[3],q[4],q[5],q[6]))
+  }
+  if q[0] == "cpu" and n == 4 { return sense_exec(sense_compile(q[1]),q[2],q[3]) }
+  if q[0] == "budget" and n == 5 { return sense_exec_bounded(sense_compile(q[1]),q[2],q[3],q[4]) }
+  if q[0] == "measure" and n == 5 {
+    let f = sense_start(q[1],q[2],q[3],q[4])
+    if f == null { return null }
+    return sense_measure(f)
+  }
+  if q[0] == "run" and n == 6 { return sense_run(q[1],sense_start(q[2],q[3],q[4],q[5])) }
+  return null
+}
+
+skill main() -> Any {
+  while true {
+    let m = mark()
+    let line = input()
+    if line == null { do exit(0) }
+    do print(json_text(sense_check(json_parse(line))))
+    do release(m,null)
+  }
+}

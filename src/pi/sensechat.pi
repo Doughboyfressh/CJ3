@@ -1,0 +1,125 @@
+import "sense.pi"
+import "bodymemory.pi"
+import "json.pi"
+
+skill sense_task(op) -> Any {
+  let object = if op < 4 { "the original crate" } else { "a " ++ str(op//4) ++ "-unit reference" }
+  let wait = op%4
+  if wait == 0 { return "try " ++ object ++ " immediately" }
+  return "rest " ++ str(wait) ++ (if wait == 1 { " step" } else { " steps" }) ++ " and try " ++ object
+}
+
+skill sense_answer(label) -> Any {
+  if label == 0 { return "I expect both objects to lift after recovery. The failure looks temporary." }
+  if label == 1 { return "I expect neither object to lift after recovery. The body may be weaker." }
+  if label == 2 { return "I expect only the six-unit reference to lift after recovery. The original may be heavier." }
+  return "I cannot distinguish these outcomes from the evidence."
+}
+
+skill sense_plan(model) -> Any {
+  let text = "First, " ++ sense_task(model[0]) ++ "."
+  for bit in range(0,2) {
+    let follow = model[1+bit]
+    let text = text ++ (if bit == 0 { " If the first lift fails, " } else { " If the first lift succeeds, " })
+    if follow == -1 { let text = text ++ "stop. " ++ sense_answer(model[3+2*bit]) }
+    else { let text = text ++ sense_task(follow) ++ "." }
+  }
+  return text
+}
+
+skill sense_reply(st,text,why) -> Any {
+  return [text,put(st,"evidence_reason",why),false]
+}
+
+# A caller can supply just the answers from a simulated episode. This
+# path never builds a fixture or consults a simulator or teacher.
+skill sense_consult(st,fields,report) -> Any {
+  let invalid = ["Use 'Body consult' followed by the outcomes so far, 0 for failed or 1 for lifted.",st,false]
+  if len(fields) > 4 { return invalid }
+  for i in range(2,len(fields)) {
+    if not contains(["0","1"],fields[i]) { return invalid }
+  }
+  if report == null { return ["Run 'Body invent' first.",st,false] }
+  let code = sense_compile(report["model"])
+  let x = if len(fields) > 2 { int(fields[2]) } else { -1 }
+  let op = sense_exec(code,x,-1)
+  if op == null { return invalid }
+  let why = "I applied the learned test to the supplied lift outcomes only."
+  if op[0] >= 0 and len(fields) < 4 {
+    let text = "In the simulation, " ++ sense_task(op[0]) ++ "."
+    let prefix = if x == -1 { "Body consult" } else { "Body consult " ++ str(x) }
+    return sense_reply(st,text ++ " Use '" ++ prefix ++ " 0' for failure or '" ++ prefix ++ " 1' for success.",why)
+  }
+  if op[0] < 0 and len(fields) == 4 { return invalid }
+  let y = if len(fields) == 4 { int(fields[3]) } else { 0 }
+  let leaf = sense_exec(code,x,y)
+  if leaf == null { return invalid }
+  return sense_reply(st,sense_answer(leaf[0]),why)
+}
+
+skill sense_chat(st,fields) -> Any {
+  let cmd = fields[1]
+  let n = len(fields)
+  let usage = ["Try 'Body invent', 'Body instrument', 'Body challenge', 'Body diagnose 2 0 1' 'Body consult' or 'Body forget instrument'.",st,false]
+  if cmd == "forget" {
+    if n != 3 or fields[2] != "instrument" { return usage }
+    return ["Cleared my simulated lift test.",put(st,"lift_instrument",null),false]
+  }
+  if cmd == "consult" { return sense_consult(st,fields,st["lift_instrument"]) }
+  let deep = cmd == "challenge" and n > 2 and fields[2] == "deep"
+  let diagnose = cmd == "diagnose"
+  let count = if diagnose { 5 } else { if deep { 3 } else { 2 } }
+  let trace = n == count+1 and fields[n-1] == "trace"
+  if n != count and not trace { return usage }
+  let report = st["lift_instrument"]
+  let create = cmd == "invent" and report == null
+  if create {
+    let report = sense_fit()
+    if report == null { return ["The lift test failed verification. I kept the old instrument.",st,false] }
+    let st = put(st,"lift_instrument",report)
+  }
+  if report == null { return ["Run 'Body invent' to learn a lift test first.",st,false] }
+  if typeof(report) != "map" or sense_compile(report["model"]) == null {
+    return ["I couldn't verify the saved lift test. Use 'Body forget instrument' and then 'Body invent' to rebuild it.",st,false]
+  }
+  if diagnose {
+    let at = body_number(fields[2])
+    let kind = if fields[3] == "0" { 0 } else { body_number(fields[3]) }
+    let delta = body_number(fields[4])
+    let f = sense_start(at,kind,delta,0)
+    if f == null { return ["Try 'Body diagnose STATION CHANGE SIZE'. Use station 1-12, change 0-2 and size 1-5.",st,false] }
+    let run = sense_run(report["model"],f)
+    if run == null { return ["I couldn't run this lift test.",st,false] }
+    if trace { return [json_text(run),st,false] }
+    let observations = []
+    for i in range(0,len(run["ops"])) {
+      let result = if run["bits"][i] == 1 { "lifted" } else { "failed" }
+      let observations = append(observations,sense_task(run["ops"][i]) ++ " (" ++ result ++ ")")
+    }
+    let text = "Simulated test. Two lifts succeeded before a failure. " ++ sense_answer(run["prediction"])
+    let why = "My test was to " ++ join(observations,", then ") ++ ". Softwell saw only these lift outcomes. This prediction assumes a six-unit starting limit."
+    return sense_reply(st,text,why)
+  }
+  let why = "I compared up to two lifts per test and learned to predict two later rested lifts. I favored tests that resolved more cases, then fewer grip, lift and rest commands. I learned on simulated copies at station one."
+  let title = "My simulated lift test. "
+  if create { let title = "I learned a test from 12 rehearsals and verified it on Softwell. " }
+  if cmd == "challenge" {
+    let revised = sense_challenge(report,deep)
+    if revised == null { return ["I couldn't verify a replacement. I kept the previous test.",st,false] }
+    if revised == report { let title = "My test passed this challenge unchanged. " }
+    else {
+      let report = revised
+      let st = put(st,"lift_instrument",report)
+      let title = "I revised the test after finding conflicting evidence. It now passes all " ++ str(report["checked"]) ++ " challenge cases. "
+    }
+  }
+  if trace { return [json_text(report),st,false] }
+  if report["example"] != null {
+    let example = report["example"]
+    let results = ["both would lift","neither would lift","only the reference would lift"]
+    let why = why ++ " On another route I predicted " ++ results[example["prediction"]]
+      ++ ". Rested tests showed " ++ results[example["observed"]] ++ ". I added "
+      ++ str(report["added"]) ++ " conflicting " ++ (if report["added"] == 1 { "example." } else { "examples." })
+  }
+  return sense_reply(st,title ++ sense_plan(report["model"]),why)
+}

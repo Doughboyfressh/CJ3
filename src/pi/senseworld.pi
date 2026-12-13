@@ -1,0 +1,100 @@
+import "bodyworld.pi"
+
+# The fixture is private to the simulator. Keep the original object even
+# after a reference weight replaces it. The learner sees only lift bits.
+skill sense_route(at,route,kind,delta,matched) -> Any {
+  if typeof(at) != "int" or at < 1 or at > 12 or
+      typeof(route) != "text" or len(route) < 1 or len(route) > 64 or
+      typeof(kind) != "int" or kind < 0 or kind > 2 or
+      typeof(delta) != "int" or delta < 1 or delta > 5 or
+      typeof(matched) != "int" or matched < 0 or matched > 1 { return null }
+  let m = mark()
+  let w = body_world_strength(at,6,6)
+  let command = {"R":"right","L":"left","A":"reach","B":"retract","G":"grip",
+    "D":"release","U":"lift","H":"lower","X":"rest"}
+  let expected = {"R":"walked","L":"walked","A":"touched","B":"retracted",
+    "G":"gripped","D":"released","U":"lifted","H":"lowered","X":"rested"}
+  let successes = 0
+  for c in chars(route) {
+    if command[c] == null { return release(m,null) }
+    let w = body_step(w,command[c])
+    if w == null or w["event"] != expected[c] { return release(m,null) }
+    if c == "U" { successes += 1 }
+  }
+  if successes < 2 or w["raised"] != 0 or w["grip"] != 1 { return release(m,null) }
+  # The same route must also end in a failed six-unit lift when nothing
+  # changes. Reject a missed command or a stop before the load was tried.
+  let base = body_step(w,"lift")
+  if base["raised"] != 0 or base["effort"] != 6 { return release(m,null) }
+  # Change the body or the object immediately before the common failure.
+  if kind == 1 { let w = put(w,"strength",6-delta) }
+  if kind == 2 { let w = put(w,"mass",6+delta) }
+  let w = body_step(w,"lift")
+  if w["raised"] != 0 or w["grip"] != 0 or w["effort"] != w["mass"] {
+    return release(m,null)
+  }
+  # On matched trials erase the physiological clue left by a heavier
+  # failed lift. Keep the actual current strength and object for probing.
+  if matched == 1 {
+    for key in ["energy","temperature","fatigue"] { let w = put(w,key,base[key]) }
+  }
+  return release(m,[w,w["mass"]])
+}
+
+# Standard approach. Longer walks need a rest before the two successes.
+skill sense_start(at,kind,delta,matched) -> Any {
+  if typeof(at) != "int" or at < 1 or at > 12 { return null }
+  let route = slice("RRRRRRRRRRR",0,at-1) ++ if at >= 3 { "AXGUHUH" } else { "AGUHUH" }
+  return sense_route(at,route,kind,delta,matched)
+}
+
+# Object 0 is the original, 1..6 are reference weights. Always issue the
+# grip and lift commands. A missed grip and a failed lift both read zero.
+skill sense_do(fixture,op) -> Any {
+  if typeof(fixture) != "list" or len(fixture) != 2 or typeof(fixture[0]) != "map"
+      or typeof(fixture[1]) != "int" or fixture[1] < 6 or fixture[1] > 11
+      or typeof(op) != "int" or op < 0 or op >= 28 { return null }
+  let w = fixture[0]
+  if w["raised"] == 1 { let w = body_step(w,"lower") }
+  if w["grip"] == 1 { let w = body_step(w,"release") }
+  let object = op//4
+  let w = put(w,"mass",if object == 0 { fixture[1] } else { object })
+  for i in range(0,op%4) { let w = body_step(w,"rest") }
+  let w = body_step(w,"grip")
+  let w = body_step(w,"lift")
+  return [[w,fixture[1]],w["raised"]]
+}
+
+# The target is a pair of future observations, measured on independent
+# copies after three rest actions each. Never read the hidden change.
+skill sense_teacher(fixture) -> Any {
+  let m = mark()
+  let original = sense_do(fixture,3)
+  let reference = sense_do(fixture,27)
+  if original == null or reference == null { return release(m,null) }
+  if reference[1] == 0 { return release(m,if original[1] == 0 { 1 } else { null }) }
+  return release(m,if original[1] == 1 { 0 } else { 2 })
+}
+
+# During training replay every prefix from the same post-failure state.
+# A second measurement inherits the effects of its first measurement.
+skill sense_measure(fixture) -> Any {
+  let target = sense_teacher(fixture)
+  if target == null { return null }
+  let firsts = []
+  let seconds = []
+  for a in range(0,28) {
+    let m = mark()
+    let first = sense_do(fixture,a)
+    let row = []
+    for b in range(0,28) {
+      let n = mark()
+      let second = sense_do(first[0],b)
+      let row = append(row,release(n,second[1]))
+    }
+    let pair = release(m,[first[1],row])
+    let firsts = append(firsts,pair[0])
+    let seconds = append(seconds,pair[1])
+  }
+  return [target,firsts,seconds]
+}

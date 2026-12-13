@@ -1,5 +1,6 @@
 # Pi chat guide
 
+[Combine learned words, calculations and physical actions](shared-tasks.md) ·
 [Simulated body](embodiment.md) ·
 [Instruments](#discover-and-use-local-instruments) ·
 [Investigations](#choosing-what-to-measure) ·

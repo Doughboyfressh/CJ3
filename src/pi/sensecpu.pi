@@ -1,4 +1,4 @@
-import "bodymotor.pi"
+import "swguest.pi"
 
 # The seven nodes are the initial action, two follow-ups and four
 # predictions in binary order. A follow-up of -1 stops probing. A
@@ -11,23 +11,23 @@ skill sense_compile(model) -> Any {
     let lo = if i == 0 { 0 } else { -1 }
     let hi = if i < 3 { 27 } else { 2 }
     if typeof(answer) != "int" or answer < lo or answer > hi { return null }
-    let words = append(words,motor_word(sw_op_li(),15,0,0,answer))
-    let words = append(words,motor_word(sw_op_halt(),0,15,0,0))
+    let words = append(words,sw_word(sw_op_li(),15,0,0,answer))
+    let words = append(words,sw_word(sw_op_halt(),0,15,0,0))
   }
   # r1 and r2 are the two observed bits. A negative value means the
   # corresponding measurement hasn't happened. No world state enters.
   let one = sw_code_base()+8*(len(words)+7)
   let select = [
-    motor_word(sw_op_slt(),3,1,0,0),
-    motor_when(sw_op_jnz(),3,0),
-    motor_word(sw_op_slt(),3,2,0,0),
-    motor_word(sw_op_jnz(),0,1,0,one),
-    motor_when(sw_op_jnz(),3,1),
-    motor_when(sw_op_jz(),2,3),
-    motor_when(sw_op_jnz(),2,4),
-    motor_when(sw_op_jnz(),3,2),
-    motor_when(sw_op_jz(),2,5),
-    motor_when(sw_op_jnz(),2,6)]
+    sw_word(sw_op_slt(),3,1,0,0),
+    sw_branch_pair(sw_op_jnz(),3,0),
+    sw_word(sw_op_slt(),3,2,0,0),
+    sw_word(sw_op_jnz(),0,1,0,one),
+    sw_branch_pair(sw_op_jnz(),3,1),
+    sw_branch_pair(sw_op_jz(),2,3),
+    sw_branch_pair(sw_op_jnz(),2,4),
+    sw_branch_pair(sw_op_jnz(),3,2),
+    sw_branch_pair(sw_op_jz(),2,5),
+    sw_branch_pair(sw_op_jnz(),2,6)]
   return [model,words ++ select]
 }
 
@@ -46,41 +46,12 @@ skill sense_checked(code,x,y,budget) -> Any {
   return built[1]
 }
 
-# The guest runs in a private register file and code partition. Preserve
-# both executor counters on HALT, preemption or rejection.
-skill rt_sense_cpu(code,x,y,budget) -> Any {
-  let words = sense_checked(code,x,y,budget)
-  if words == 0 { return 0 }
-  let start = rt_untag(sw_code_base())
-  let end = start+8*peek(words+8)
-  let entry = start+16*7
-  let ram = rt_alloc(end)
-  let regs = rt_alloc(256)
-  let part = rt_alloc(64)
-  let out = rt_alloc(32)
-  do rt_sw_zero(regs,256)
-  do rt_sw_zero(part,64)
-  do poke(part,start)
-  do poke(part+8,end)
-  for i in range(0,peek(words+8)) { do poke(ram+start+8*i,rt_untag(peek(words+16+8*i))) }
-  do poke(regs+8,rt_untag(x))
-  do poke(regs+16,rt_untag(y))
-  let steps = peek(gaddr(10))
-  let halt = peek(gaddr(11))
-  let status = rt_sw_exec_loop(rt_tag(regs),rt_tag(ram),budget,rt_tag(entry),rt_tag(0),rt_tag(part),rt_tag(out))
-  let answer = peek(gaddr(11))
-  do poke(gaddr(10),steps)
-  do poke(gaddr(11),halt)
-  if rt_untag(status) != 0 { return 0 }
-  let result = rt_list_new(2)
-  do poke(result+16,rt_tag(answer))
-  do poke(result+24,rt_tag(peek(out+24)))
-  return result
-}
-
 skill sense_exec_bounded(code,x,y,budget) -> Any {
   let m = mark()
-  return release(m,rt_sense_cpu(code,x,y,budget))
+  let words = sense_checked(code,x,y,budget)
+  if words == null { return release(m,null) }
+  # Execution starts after the seven two-word return blocks.
+  return release(m,rt_sw_registers(words,[x,y],14,budget,0))
 }
 
 # The longest path retires eight instructions and fetches HALT.

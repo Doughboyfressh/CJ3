@@ -1,54 +1,22 @@
-import "bodymotor.pi"
+import "swguest.pi"
 
 # r1 holds the current station, r2 the learned direction and r3 the stride.
 # Resolve direction and both station limits inside the guest.
 skill station_program() -> Any {
   return [
     # 2*action-3 maps left (1) to -1 and right (2) to +1.
-    motor_word(sw_op_add(),4,2,2,0),
-    motor_word(sw_op_li(),5,0,0,3),
-    motor_word(sw_op_sub(),4,4,5,0),
-    motor_word(sw_op_mul(),4,4,3,0),
-    motor_word(sw_op_add(),4,1,4,0),
+    sw_word(sw_op_add(),4,2,2,0),
+    sw_word(sw_op_li(),5,0,0,3),
+    sw_word(sw_op_sub(),4,4,5,0),
+    sw_word(sw_op_mul(),4,4,3,0),
+    sw_word(sw_op_add(),4,1,4,0),
     # Keep the target only when 0 < target < 13. Otherwise return 0.
-    motor_word(sw_op_li(),5,0,0,13),
-    motor_word(sw_op_slt(),6,0,4,0),
-    motor_word(sw_op_slt(),7,4,5,0),
-    motor_word(sw_op_and(),6,6,7,0),
-    motor_word(sw_op_mul(),4,4,6,0),
-    motor_word(sw_op_halt(),0,4,0,0)]
-}
-
-# Run only the fixed program in private registers and memory. Restore
-# the enclosing executor's step and halt counters even on a guest fault.
-skill rt_station_cpu(at,action,stride) -> Any {
-  let words = station_program()
-  let start = rt_untag(sw_code_base())
-  let count = peek(words+8)
-  let end = start+8*count
-  let ram = rt_alloc(end)
-  let regs = rt_alloc(256)
-  let part = rt_alloc(64)
-  let out = rt_alloc(32)
-  do rt_sw_zero(regs,256)
-  do rt_sw_zero(part,64)
-  do poke(part,start)
-  do poke(part+8,end)
-  for i in range(0,count) { do poke(ram+start+8*i,rt_untag(peek(words+16+8*i))) }
-  do poke(regs+8,rt_untag(at))
-  do poke(regs+16,rt_untag(action))
-  do poke(regs+24,rt_untag(stride))
-  let previous = peek(gaddr(10))
-  let halt = peek(gaddr(11))
-  let status = rt_sw_exec_loop(rt_tag(regs),rt_tag(ram),rt_tag(count),rt_tag(start),rt_tag(0),rt_tag(part),rt_tag(out))
-  let target = peek(gaddr(11))
-  do poke(gaddr(10),previous)
-  do poke(gaddr(11),halt)
-  if rt_untag(status) != 0 or target < 0 or target > 12 { return 0 }
-  let result = rt_list_new(2)
-  do poke(result+16,rt_tag(target))
-  do poke(result+24,rt_tag(peek(out+24)))
-  return result
+    sw_word(sw_op_li(),5,0,0,13),
+    sw_word(sw_op_slt(),6,0,4,0),
+    sw_word(sw_op_slt(),7,4,5,0),
+    sw_word(sw_op_and(),6,6,7,0),
+    sw_word(sw_op_mul(),4,4,6,0),
+    sw_word(sw_op_halt(),0,4,0,0)]
 }
 
 skill station_policy(at,action,stride) -> Any {
@@ -56,7 +24,8 @@ skill station_policy(at,action,stride) -> Any {
   if typeof(action) != "int" or action < 1 or action > 2 { return null }
   if typeof(stride) != "int" or stride < 1 or stride > 11 { return null }
   let m = mark()
-  let result = rt_station_cpu(at,action,stride)
-  if result == null { return release(m,null) }
+  let words = station_program()
+  let result = rt_sw_registers(words,[at,action,stride],0,len(words),0)
+  if result == null or result[0] < 0 or result[0] > 12 { return release(m,null) }
   return release(m,{"target":result[0],"steps":result[1]})
 }

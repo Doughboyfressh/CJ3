@@ -22,6 +22,7 @@ import "costresearch.pi"
 import "methods.pi"
 import "probegames.pi"
 import "bodychat.pi"
+import "tasklanguage.pi"
 import "notes.pi"
 
 # Read a list-word statement or question, leaving unrelated English to the fact engine.
@@ -127,6 +128,7 @@ skill chat_record_answer(turn) -> Any {
 skill chat_handle(st,line) -> Any {
   let text = lower(trim(line))
   if ends(text,".") or ends(text,"?") { let text = trim(slice(text,0,len(text)-1)) }
+  let text = walk_energy_query(text)
   let st = neuron_start(st)
   if text == "" { return ["",st,false] }
   let current = st["current_answer"]
@@ -267,6 +269,14 @@ skill chat_dispatch(st,line,text) -> Any {
   }
   let finding = chat_research(st,trim(line))
   if finding != null { return finding }
+  if text == "what did you learn" {
+    let summary = chat_body_lessons()
+    if summary != null {
+      let reply = chat_learning_report(summary)
+      let why = "I replayed the saved simulation and counted the verified lessons and observations."
+      return [reply,put(st,"evidence_reason",why),false]
+    }
+  }
   let program = chat_program_turn(st,trim(line))
   if program != null { return [program[0],put(program[1],"program_result",program[0]),false] }
   let transform = chat_transform(st,text)
@@ -436,6 +446,51 @@ skill chat_learned_math(st,text,meaning) -> Any {
   return null
 }
 
+skill chat_body_lessons() -> Any {
+  let book = body_decode(body_read())
+  if book == null or book["scene"] == null { return null }
+  let lines = []
+  if len(book["proofs"]) > 0 {
+    let lines = append(lines,"In the baseline simulation, " ++ lower(body_limit(book)))
+  }
+  let o = book["objects"]
+  let walks = get(book,"walks",[])
+  if len(walks) > 0 or o != null {
+    let items = []
+    for pair in [[walks,"walk demonstration"],[get(o,"names",{}),"crate name"],[get(o,"verbs",{}),"search word"]] {
+      let n = len(pair[0])
+      let items = append(items,str(n) ++ " " ++ if n == 1 { pair[1] } else { plural(pair[1]) })
+    }
+    let lines = append(lines,"I remember " ++ items[0] ++ ", " ++ items[1] ++ " and " ++ items[2] ++ " from the simulation.")
+    let samples = get(o,"samples",[])
+    if len(samples) == 1 {
+      let lines = append(lines,"The replacement clue I checked was " ++ if trust_hits(samples) == 1 { "right." } else { "wrong." })
+    } else if len(samples) > 1 {
+      let lines = append(lines,"I confirmed " ++ str(trust_hits(samples)) ++ " of the last " ++ str(len(samples)) ++ " replacement clues I checked.")
+    }
+  }
+  return if len(lines) == 0 { null } else { join(lines," ") }
+}
+
+# A bare phrase may recall a demonstrated meaning, never request a move.
+# Ordinary facts, calculations and language lessons have already had priority.
+skill chat_body_recall(st,words) -> Any {
+  let where = len(words) == 3 and words[0] == "where" and words[1] == "is"
+  if len(words) != 2 and not where { return null }
+  let original = body_read()
+  if original == null { return null }
+  let book = body_decode(original)
+  if book == null { return null }
+  if where {
+    if book["objects"] == null or book["objects"]["names"][words[2]] == null { return null }
+    return object_turn(st,original,book,["body","where",words[2]])
+  }
+  let choices = task_groundings(book,words)
+  if len(choices) != 1 { return null }
+  if choices[0]["kind"] == "find" { return object_gloss(st,book,words) }
+  return station_explain(st,words,station_rows(book["walks"]),choices[0]["motion"])
+}
+
 skill chat_grounded(st,text,line) -> Any {
   let parts = split(text," on ")
   if len(parts) > 1 {
@@ -460,12 +515,16 @@ skill chat_grounded(st,text,line) -> Any {
   if meaning != null { return [meaning,put(st,"program_result",meaning),false] }
   let words = split(text)
   if len(words) == 0 { return null }
-  if not ends(trim(line),"?") and not contains(["who","what","when","where","which","how","why"],words[0]) { return null }
+  if not ends(trim(line),"?") and not contains(["who","what","when","where","which","how","why"],words[0]) {
+    return chat_body_recall(st,words)
+  }
   let item = research_recall(text)
   if item != null {
     let reply = item[1] ++ "\nevidence: " ++ item[3] ++ "\nsource: " ++ item[2]
     return [reply,put(st,"program_result",reply),false]
   }
+  let recalled = chat_body_recall(st,words)
+  if recalled != null { return recalled }
   let notes = mem_find(text,3)
   if len(notes) == 0 { return null }
   let reply = "Related notebook entries:\n" ++ join(notes,"\n")

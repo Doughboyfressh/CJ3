@@ -4,6 +4,8 @@ Our goal is for Pi to learn about its own body and its world through action.
 It should notice when its abilities change, explain the evidence, and use
 what it learned in another task or language. Try [teaching words through movement](#learn-words-by-walking) or
 [finding a crate after it moves](#find-a-crate-after-it-moves).
+The [shared task walkthrough](shared-tasks.md) connects these actions to
+ordinary numeric learning, verified programs and delivery planning.
 
 ## Try a lift
 

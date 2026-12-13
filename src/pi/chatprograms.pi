@@ -199,6 +199,18 @@ skill pi_report_append(text) -> Any {
   return rt_append_file(chat_data("pi_report.txt"), text)
 }
 
+# Keep the job log separate from the body. Recompute its contribution to
+# the answer after a rollback instead of copying it into the append log.
+skill chat_learning_report(body) -> Any {
+  let report = read_file(chat_data("pi_report.txt"))
+  if report == null or trim(report) == "" {
+    if body != null { return body }
+    return "Nothing has been reported yet. Say 'sleep' to run a night, and I'll report what it learned."
+  }
+  if len(report) > 4000 { let report = "...\n" ++ slice(report,len(report)-4000,len(report)) }
+  return if body == null { trim(report) } else { trim(report) ++ "\n" ++ body }
+}
+
 # A job's log is the whole organ output; the report keeps the lines that say
 # what it learned or decided, plus the conclusion.
 skill job_summary(job) -> Any {
@@ -313,12 +325,7 @@ skill chat_program_turn(st, line) -> Any {
   }
   if bare == "check yourself" { return [chat_run("self",[]), st] }
   if slice(text,0,16) == "check the world " { return chat_world_check(st, trim(slice(text,16,len(text)))) }
-  if bare == "what did you learn" {
-    let report = read_file(chat_data("pi_report.txt"))
-    if report == null or trim(report) == "" { return ["Nothing has been reported yet. Say 'sleep' to run a night, and I'll report what it learned.", st] }
-    if len(report) > 4000 { let report = "...\n" ++ slice(report, len(report) - 4000, len(report)) }
-    return [trim(report), st]
-  }
+  if bare == "what did you learn" { return [chat_learning_report(null),st] }
   if bare == "what's running" or bare == "whats running" or bare == "what is running" {
     let jobs = read_file(chat_data("pi_jobs.txt"))
     if jobs == null or trim(jobs) == "" { return ["No jobs have been started.", st] }

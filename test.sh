@@ -66,6 +66,7 @@ if cmp -s out/t_g2 seed/pic; then echo "ok   seed is current"; else echo "note s
 bootstrap out/t_g2 out/t_gw.exe windows
 if cmp -s out/t_gw.exe seed/pic.exe; then echo "ok   the Windows compiler built here is seed/pic.exe"; else echo "note seed/pic.exe is not what this source builds: run ./build.sh reseed"; fi
 python3 tools/test_bootstrap.py || exit 1
+python3 tools/check_integration.py || exit 1
 # The golden loop, 4 at a time. mind runs first: it is the long pole (a full
 # life, ~13 min) and starting it first hides its latency under the rest of
 # the programs. Results are reported below in golden-file order, exactly as
@@ -170,7 +171,7 @@ fi
   python3 tools/test_softwell_pool.py "$profile/chat" "$profile/probecheck"
   python3 tools/test_softwell_schedule.py
   python3 tools/test_softwell_transfer.py "$profile/chat" "$profile/probecheck"
-  for program in bodyworldcheck bodymotorcheck bodycheck bodyadaptcheck bodyworkcheck bodytimingcheck bodyfatiguecheck sensecheck episodecheck workcheck stationcheck objectcheck trustcheck; do
+  for program in bodyworldcheck bodymotorcheck bodycheck bodyadaptcheck bodyworkcheck bodytimingcheck bodyfatiguecheck sensecheck episodecheck workcheck stationcheck objectcheck trustcheck guestcheck; do
     out/t_g2 "examples/native/$program.pi" "$profile/$program" >/dev/null
   done
   python3 tools/test_bodyworld.py "$profile/bodyworldcheck"
@@ -199,8 +200,13 @@ fi
   python3 tools/test_object_chat.py "$profile/chat"
   python3 tools/test_object_language.py "$profile/chat"
   python3 tools/test_trust_transfer.py "$profile/trustcheck"
+  python3 tools/test_guest_execution.py "$profile/guestcheck"
   python3 tools/test_trust_chat.py "$profile/chat"
   python3 tools/test_trust_history.py "$profile/chat"
+  python3 tools/test_walk_energy.py "$profile/chat"
+  python3 tools/test_walk_budget.py "$profile/chat"
+  python3 tools/test_grounded_tasks.py "$profile/chat"
+  python3 tools/test_shared_tasks.py "$profile/chat"
   python3 tools/test_body_watch.py "$profile/chat"
   python3 tools/test_body_replay.py "$profile/chat"
   python3 tools/benchmark_calibration.py "$profile/chat" --demo >/dev/null

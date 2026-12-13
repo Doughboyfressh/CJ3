@@ -4,6 +4,10 @@ Run the commands in this guide from the repository root. To start a conversation
 
 ## Quick start
 
+Use `python3 tools/check_integration.py` for a native dependency check.
+Add `--json` to list entry points and import paths for each module.
+See [shared tasks](shared-tasks.md) for a full cross-domain example.
+
 From the repository root, build Heed and give it two lessons using a fresh lesson file. The sum alone leaves several explanations for “ravels.” The product distinguishes doubling each element from doubling the final result.
 
 **Linux x64**

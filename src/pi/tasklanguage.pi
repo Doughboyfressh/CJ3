@@ -1,0 +1,46 @@
+import "stationhistory.pi"
+import "objectlanguage.pi"
+import "routetongue.pi"
+
+# Keep all possible readings, even walks that would run off the edge.
+# Feasibility in this scene cannot settle the meaning of the words.
+skill task_groundings(book,words) -> Any {
+  if len(words) != 2 { return [] }
+  let choices = []
+  let walks = get(book,"walks",[])
+  if len(walks) > 0 {
+    let motions = station_readings(station_rows(walks),words)
+    if typeof(motions) == "list" {
+      for motion in motions {
+        let choices = append(choices,{"kind":"walk","words":words,"motion":motion})
+      }
+    }
+  }
+  let o = book["objects"]
+  if o != null {
+    let noun = object_parse(o["verbs"],o["names"],words)
+    if noun != null { let choices = append(choices,{"kind":"find","words":words,"noun":noun}) }
+  }
+  return choices
+}
+
+# Resolve one clause against the verified demonstrations and current
+# language lessons. A translation may reach a demonstration directly.
+# Never interpret a further translation, a command or part of a phrase.
+skill task_phrase(book,text) -> Any {
+  if book == null or typeof(text) != "text" or trim(text) == "" { return null }
+  let m = mark()
+  let direct = task_groundings(book,split(text))
+  let meaning = chat_meaning(text)
+  if meaning == null {
+    if len(direct) == 1 { return release(m,direct[0]) }
+    return release(m,null)
+  }
+  if len(direct) != 0 { return release(m,null) }
+  let translated = lower(meaning)
+  let choices = task_groundings(book,split(translated))
+  let count = route_action_count(meaning)
+  if count != null { let choices = append(choices,{"kind":"continue","count":count}) }
+  if len(choices) != 1 or chat_meaning(translated) != null { return release(m,null) }
+  return release(m,choices[0])
+}

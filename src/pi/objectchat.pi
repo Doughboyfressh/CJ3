@@ -1,8 +1,12 @@
 import "bodymemory.pi"
 import "trustchat.pi"
 
+skill object_help() -> Any {
+  return "In a lift episode, use 'Body call luna' to name the crate in contact. Try 'Body visit 11', 'Body where luna', 'Body find luna', then 'Body verb busca luna'. Use 'Body objects' to review observations."
+}
+
 skill object_usage(st) -> Any {
-  return ["In a lift episode, use 'Body call luna' to name the crate in contact. Try 'Body visit 11', 'Body where luna', 'Body find luna', then 'Body verb busca luna'. Use 'Body objects' to review observations.",st,false]
+  return [object_help(),st,false]
 }
 
 skill object_recall(o,noun) -> Any {
@@ -37,37 +41,51 @@ skill object_report(st,book,trace,text,why) -> Any {
 
 skill object_save(st,original,book,o,scene,trace,text,why) -> Any {
   let book = put(put(book,"objects",o),"scene",scene)
-  let m = mark()
-  let checked = body_decode(body_encode(book))
-  let valid = checked != null and checked["scene"] == scene and checked["objects"] == o
-  if not release(m,valid) or not body_save(original,book) {
+  if not body_commit(original,book) {
     return ["I could not verify and save the crate history. No changes made.",st,false]
   }
   return object_report(st,book,trace,text,why)
 }
 
-# Restrict the planner to remembered marks. Every attempted station goes
-# through the same Softwell destination check and physical motor as a visit.
-skill object_find(st,original,book,command,trace) -> Any {
+skill object_active_station(scene) -> Any {
+  if scene == null or scene["episode"] == null or len(scene["episode"]["tail"]) != 0 or
+      len(get(scene,"manual",[])) != 0 or len(scene["frames"]) == 0 { return 0 }
+  let at = object_contact(body_last(scene))
+  return if object_index(at) { at } else { 0 }
+}
+
+# Simulate the entire search without publishing a partial journey. The
+# caller may continue working with the returned book before saving it.
+skill object_seek(book,command) -> Any {
+  if typeof(book) != "map" or typeof(command) != "list" or
+      not ((len(command) == 2 and command[0] == "find") or
+           (len(command) == 3 and command[0] == "do")) { return {"error":object_help()} }
   let scene = book["scene"]
   let o = book["objects"]
+  if o == null or scene == null or scene["episode"] == null { return {"error":object_help()} }
+  let at = object_active_station(scene)
+  if at == 0 { return {"error":"I need contact with a station crate in an active episode."} }
+  let failed = {"error":"I could not verify that search. No changes made."}
+  let recent = object_recent(o)
+  if recent == null or recent[1] != at or recent[2] != o["seen"][at-1] or o["search"] != null { return failed }
   let noun = if command[0] == "find" { command[1] } else {
     object_parse(o["verbs"],o["names"],slice(command,1,3)) }
-  if noun == null or o["names"][noun] == null {
-    return ["I need a known crate name and, for 'Body do', a demonstrated search word.",st,false]
+  if not object_word(noun) or o["names"][noun] == null {
+    return {"error":"I need a known crate name and, for 'Body do', a demonstrated search word."}
   }
   let id = o["names"][noun]
-  let at = object_contact(body_last(scene))
   if o["seen"][at-1] == id {
-    return object_report(st,book,trace,"I am already touching " ++ noun ++ " at station " ++ str(at) ++ ".",
-      "The mark matches. I made no search to teach from.")
+    return {"book":book,"found":true,"noun":noun,"stops":[],
+      "text":"I am already touching " ++ noun ++ " at station " ++ str(at) ++ ".",
+      "why":"The mark matches. I made no search to teach from."}
   }
-  if not station_ready(scene) { return ["Finish deliveries or start another episode before searching.",st,false] }
+  if not station_ready(scene) { return {"error":"Finish deliveries or start another episode before searching."} }
   let o = object_event(o,["plan"] ++ command)
-  let failed = ["I could not verify that search. No changes made.",st,false]
   if o == null { return failed }
   let stops = []
   let evidence = []
+  # Only remembered marks guide the planner. Each stop uses the same
+  # Softwell destination check and physical motor as an ordinary visit.
   while o["search"] != null {
     let view = object_view(o)
     let target = trust_target(o,at)
@@ -85,17 +103,29 @@ skill object_find(st,original,book,command,trace) -> Any {
     let o = object_arrive(o,scene,body_last(scene)["tick"])
     if o == null { return failed }
     let at = object_recent(o)[1]
-    let stops = append(stops,str(at))
+    let stops = append(stops,at)
     let evidence = append(evidence,"At station " ++ str(at) ++ " (" ++ reason ++ ") I felt mark " ++ str(object_recent(o)[2]) ++ ".")
   }
-  let text = "I checked " ++ join(stops,", ") ++ ". "
-  if object_recent(o)[2] == id {
+  let labels = []
+  for stop in stops { let labels = append(labels,str(stop)) }
+  let text = "I checked " ++ join(labels,", ") ++ ". "
+  let found = object_recent(o)[2] == id
+  if found {
     let text = text ++ "I found " ++ noun ++ " at station " ++ str(at) ++ " by its mark " ++ str(id) ++ "."
   } else {
     let text = text ++ "I used all 12 visits. " ++ object_recall(o,noun)
   }
   let why = "I looked for mark " ++ str(id) ++ ". " ++ join(evidence," ")
-  return object_save(st,original,book,o,scene,trace,text,why)
+  let book = put(put(book,"objects",o),"scene",scene)
+  return {"book":book,"found":found,"text":text,"why":why,"noun":noun,"stops":stops}
+}
+
+skill object_find(st,original,book,command,trace) -> Any {
+  let result = object_seek(book,command)
+  if result["error"] != null { return [result["error"],st,false] }
+  let book = result["book"]
+  if len(result["stops"]) == 0 { return object_report(st,book,trace,result["text"],result["why"]) }
+  return object_save(st,original,book,book["objects"],book["scene"],trace,result["text"],result["why"])
 }
 
 skill object_turn(st,original,book,fields) -> Any {
@@ -110,18 +140,17 @@ skill object_turn(st,original,book,fields) -> Any {
   if cmd == "objects" { return object_report(st,book,trace,"",why) }
   if cmd == "where" { return object_report(st,book,false,object_recall(o,fields[2]),why) }
   if chat_checkpoint_busy(st) { return ["I can act after the background job finishes.",st,false] }
+  let command = slice(fields,1,n)
+  if cmd == "find" or cmd == "do" { return object_find(st,original,book,command,trace) }
   if scene == null or scene["episode"] == null { return object_usage(st) }
-  let s = body_last(scene)
-  let at = object_contact(s)
-  if at == 0 or len(scene["episode"]["tail"]) != 0 or len(get(scene,"manual",[])) != 0 {
+  if object_active_station(scene) == 0 {
     return ["I need contact with a station crate in an active episode.",st,false]
   }
+  let s = body_last(scene)
   if o == null {
     let o = object_arrive(object_archive(object_empty()),scene,s["tick"])
     if o == null { return object_usage(st) }
   }
-  let command = slice(fields,1,n)
-  if cmd == "find" or cmd == "do" { return object_find(st,original,book,command,trace) }
   if cmd == "verb" and object_recent(o)[0] != s["tick"] {
     return ["Demonstrate a search with 'Body find NAME' immediately before naming the action.",st,false]
   }

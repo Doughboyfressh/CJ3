@@ -53,8 +53,7 @@ skill route_save(st,original,book,scene,trace,manual) -> Any {
   let failure = ["I could not verify the route. No changes made.",st,false]
   if scene == null { return failure }
   let book = put(book,"scene",scene)
-  let checked = body_decode(body_encode(book))
-  if checked == null or checked["scene"] != scene or not body_save(original,book) { return failure }
+  if not body_commit(original,book) { return failure }
   if manual { return [body_summary(scene) ++ " The route is closed.",st,false] }
   return route_reply(st,scene,trace)
 }

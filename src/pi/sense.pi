@@ -1,0 +1,179 @@
+import "senselearn.pi"
+import "senseworld.pi"
+import "sensecpu.pi"
+
+# Counts only deliberate rests, grips and lift commands. Preparing the
+# next object automatically lowers and releases a successful first lift.
+# All probes in one test act on one continuous simulator state.
+skill sense_run(model,fixture) -> Any {
+  if fixture == null { return null }
+  let code = sense_compile(model)
+  if code == null { return null }
+  let m = mark()
+  let first = sense_exec(code,-1,-1)
+  if first == null { return release(m,null) }
+  let a = first[0]
+  let p = sense_do(fixture,a)
+  if p == null { return release(m,null) }
+  let x = p[1]
+  let next = sense_exec(code,x,-1)
+  if next == null { return release(m,null) }
+  let b = next[0]
+  let ops = [a]
+  let bits = [x]
+  let cost = 2+a%4
+  # Both leaves of a stopped branch must agree. The guest selects the
+  # left copy without charging or simulating a second measurement.
+  let y = 0
+  if b >= 0 {
+    let q = sense_do(p[0],b)
+    if q == null { return release(m,null) }
+    let y = q[1]
+    let ops = append(ops,b)
+    let bits = append(bits,y)
+    let cost = cost+2+b%4
+  } else if model[3+2*x] != model[4+2*x] { return release(m,null) }
+  let answer = sense_exec(code,x,y)
+  if answer == null or answer[0] != sense_predict(model,x,y) { return release(m,null) }
+  return release(m,{"ops":ops,"bits":bits,"prediction":answer[0],"cost":cost,
+    "steps":first[1]+next[1]+answer[1]})
+}
+
+# Fit a procedure on measured outcomes. Station, change kind, magnitude
+# and the control flag stay in the harness. Replay the selected procedure
+# in the guest and verify its answers and costs before admitting it.
+skill sense_material() -> Any {
+  let m = mark()
+  let rows = []
+  let trials = []
+  for delta in [1,3] {
+    for matched in [0,1] {
+      for kind in range(0,3) {
+        let f = sense_start(1,kind,delta,matched)
+        if f == null { return release(m,null) }
+        let row = sense_measure(f)
+        if row == null { return release(m,null) }
+        let rows = append(rows,row)
+        let trials = append(trials,f)
+      }
+    }
+  }
+  return release(m,[rows,trials])
+}
+
+skill sense_admit(rows,trials) -> Any {
+  let m = mark()
+  let report = sense_learn(rows)
+  if report == null or report["resolved"] != len(rows) { return release(m,null) }
+  let cost = 0
+  let count = 0
+  for i in range(0,len(rows)) {
+    let run = sense_run(report["model"],trials[i])
+    if run == null or run["prediction"] != rows[i][0] { return release(m,null) }
+    let cost = cost+run["cost"]
+    let count = count+len(run["ops"])
+  }
+  if cost != report["cost"] or count != report["probes"] { return release(m,null) }
+  return release(m,report)
+}
+
+skill sense_fit() -> Any {
+  let m = mark()
+  let data = sense_material()
+  if data == null { return release(m,null) }
+  return release(m,sense_admit(data[0],data[1]))
+}
+
+# Freeze the learner and the initial tasks before varying the approach.
+# A teacher only gets to score a prediction AFTER both guest decisions.
+# Only a contradictory episode pays for a new full table. No prediction
+# is allowed to replace the saved procedure without passing every case.
+skill sense_challenge(saved,deep) -> Any {
+  let m = mark()
+  let tests = []
+  for at in [2,3] {
+    for delta in [1,3] {
+      for matched in [0,1] {
+        for kind in range(0,3) {
+          let f = sense_start(at,kind,delta,matched)
+          if f == null { return release(m,null) }
+          let tests = append(tests,f)
+        }
+      }
+    }
+  }
+  # Generate different workloads by putting down the object and
+  # reaching again between the second success and the failure.
+  # The change size, not the chosen probe, is controlled by the world.
+  if deep {
+    let route = "AGUHUHD"
+    for repeats in range(0,12) {
+      for delta in [1,3,5] {
+        for matched in [0,1] {
+          for kind in range(0,3) {
+            let f = sense_route(1,route ++ "G",kind,delta,matched)
+            if f == null { return release(m,null) }
+            let tests = append(tests,f)
+          }
+        }
+      }
+      let route = route ++ "BA"
+    }
+    # A long approach can leave enough fatigue after recovery that
+    # testing one crate changes whether the other can be lifted.
+    let long = "RAGUHUHXUHXUHUHDBAGXUHDBLR"
+    for i in range(0,15) { let long = long ++ "AB" }
+    for delta in range(1,6) {
+      for matched in [0,1] {
+        for kind in range(0,3) {
+          let f = sense_route(2,long ++ "AG",kind,delta,matched)
+          if f == null { return release(m,null) }
+          let tests = append(tests,f)
+        }
+      }
+    }
+  }
+  let report = saved
+  let data = null
+  let added = 0
+  let revisions = []
+  # Reconstruct the same evidence in the same order for deeper runs.
+  # Original rows plus at most 52 counterexamples fit the learner.
+  if deep and saved["checked"] != null and saved["checked"] < len(tests) {
+    let report = sense_fit()
+    if report == null { return release(m,null) }
+  }
+  for pass in range(0,53) {
+    let missed = null
+    for i in range(0,len(tests)) {
+      let f = tests[i]
+      let n = mark()
+      let run = sense_run(report["model"],f)
+      if run == null { return release(m,null) }
+      let observed = sense_teacher(f)
+      if observed == null { return release(m,null) }
+      if observed != run["prediction"] {
+        let missed = f
+        let evidence = put(put(put(run,"observed",observed),"model",report["model"]),"case",i+1)
+        let revisions = append(revisions,release(n,evidence))
+        break
+      }
+      do release(n,null)
+    }
+    if missed == null {
+      if added == 0 { return release(m,saved) }
+      let report = put(put(report,"added",added),"checked",len(tests))
+      return release(m,put(report,"revisions",revisions))
+    }
+    if added >= 52 { return release(m,null) }
+    if data == null { let data = sense_material() }
+    if data == null { return release(m,null) }
+    let row = sense_measure(missed)
+    if row == null { return release(m,null) }
+    let data = [append(data[0],row),append(data[1],missed)]
+    let added = added+1
+    let report = sense_admit(data[0],data[1])
+    if report == null { return release(m,null) }
+  }
+  return release(m,null)
+}

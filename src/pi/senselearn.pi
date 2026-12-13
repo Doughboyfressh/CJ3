@@ -1,0 +1,86 @@
+# Each row is [target, first outcomes, second outcomes after each first
+# action]. The learner sees only these bits and the target to predict.
+# An action costs one grip, one lift and its chosen number of rests.
+skill sense_bit_row(bits) -> Any {
+  if typeof(bits) != "list" or len(bits) != 28 { return false }
+  for bit in bits { if typeof(bit) != "int" or bit < 0 or bit > 1 { return false } }
+  return true
+}
+
+# A leaf must agree on every training example. Missing evidence and
+# conflicting evidence both abstain. A unanimous branch can stop early.
+# Return [resolved, cost, probes, second action, label on 0, label on 1].
+skill sense_branch(group,first) -> Any {
+  let n = len(group)
+  if n == 0 { return [0,0,0,-1,-1,-1] }
+  let target = group[0][0]
+  for row in group {
+    if row[0] != target { let target = -1 break }
+  }
+  if target >= 0 { return [n,0,0,-1,target,target] }
+  let best = [0,0,0,-1,-1,-1]
+  for action in range(0,28) {
+    let count = 0
+    let zero = null
+    let one = null
+    for row in group {
+      if row[2][first][action] == 0 {
+        if zero == null { let zero = row[0] }
+        else if zero != row[0] { let zero = -1 }
+        count += 1
+      } else {
+        if one == null { let one = row[0] }
+        else if one != row[0] { let one = -1 }
+      }
+    }
+    if zero == null { let zero = -1 }
+    if one == null { let one = -1 }
+    let resolved = (if zero < 0 { 0 } else { count }) + (if one < 0 { 0 } else { n-count })
+    let cost = n*(2+action%4)
+    if resolved > best[0] or (resolved == best[0] and cost < best[1]) {
+      let best = [resolved,cost,n,action,zero,one]
+    }
+  }
+  return best
+}
+
+# Costs and coverage add across the branches. Optimizing each branch
+# independently searches all 28 * 29 * 29 plans, including both stops.
+# Strict comparisons keep the earliest plan on an exact tie.
+skill sense_learn(rows) -> Any {
+  if typeof(rows) != "list" or len(rows) < 1 or len(rows) > 64 { return null }
+  for row in rows {
+    if typeof(row) != "list" or len(row) != 3 or typeof(row[0]) != "int"
+        or row[0] < 0 or row[0] > 2 or not sense_bit_row(row[1])
+        or typeof(row[2]) != "list" or len(row[2]) != 28 { return null }
+    for bits in row[2] { if not sense_bit_row(bits) { return null } }
+  }
+  let best = null
+  for first in range(0,28) {
+    let m = mark()
+    let left = []
+    let right = []
+    for row in rows {
+      if row[1][first] == 0 { let left = append(left,row) }
+      else { let right = append(right,row) }
+    }
+    let a = sense_branch(left,first)
+    let b = sense_branch(right,first)
+    let resolved = a[0]+b[0]
+    let cost = len(rows)*(2+first%4)+a[1]+b[1]
+    let probes = len(rows)+a[2]+b[2]
+    if best == null or resolved > best["resolved"] or (resolved == best["resolved"]
+        and (cost < best["cost"] or (cost == best["cost"] and probes < best["probes"]))) {
+      let model = [first,a[3],b[3],a[4],a[5],b[4],b[5]]
+      let best = {"model":model,"resolved":resolved,"cost":cost,"probes":probes}
+    }
+    let best = release(m,best)
+  }
+  return best
+}
+
+skill sense_predict(model,x,y) -> Any {
+  if typeof(model) != "list" or len(model) != 7 or typeof(x) != "int" or x < 0 or x > 1
+      or typeof(y) != "int" or y < 0 or y > 1 { return null }
+  return model[3+2*x+y]
+}

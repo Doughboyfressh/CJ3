@@ -1,5 +1,6 @@
 import "bodymemory.pi"
 import "bodywatch.pi"
+import "sensechat.pi"
 
 skill body_change_summary(report) -> Any {
   let prior = report["old"]
@@ -184,7 +185,7 @@ skill body_reply(st,book,message) -> Any {
 }
 
 skill body_help() -> Any {
-  return "Simulated body. Try 'Body explore', 'Body learn', 'Body predict 5', 'Body choose 5 8', 'Body adapt 3', 'Body audit', 'Body work 19', 'Body watch 4 9', 'Body shift 4 9', 'Body practice 4 9', 'Body outlook', 'Body economy 4 9', 'Body return 4 9', 'Body memory' or 'Body trace'. For manual control use 'Body start STATION LOAD', then Body followed by left, right, reach, grip, lift, lower, release, retract, rest or auto. Use 'Body sense' to inspect the sensors. After a rested lift attempt, try 'Body name WORD' and 'Body means WORD LOAD'."
+  return "Simulated body. Try 'Body explore', 'Body learn', 'Body predict 5', 'Body choose 5 8', 'Body adapt 3', 'Body audit', 'Body work 19', 'Body watch 4 9', 'Body shift 4 9', 'Body practice 4 9', 'Body outlook', 'Body economy 4 9', 'Body return 4 9', 'Body memory' or 'Body trace'. To learn a new test, try 'Body invent', 'Body challenge' or 'Body diagnose 2 0 1'. For manual control use 'Body start STATION LOAD', then Body followed by left, right, reach, grip, lift, lower, release, retract, rest or auto. Use 'Body sense' to inspect the sensors. After a rested lift attempt, try 'Body name WORD' and 'Body means WORD LOAD'."
 }
 
 skill body_turn(st,text) -> Any {
@@ -193,6 +194,7 @@ skill body_turn(st,text) -> Any {
   let n = len(fields)
   if n < 2 or text == "body help" { return [body_help(),st,false] }
   let cmd = fields[1]
+  if contains(["invent","instrument","challenge","diagnose","consult","forget"],cmd) { return sense_chat(st,fields) }
   let original = body_read()
   let book = body_decode(original)
   if book == null { return ["I could not verify the saved body. No changes made.",st,false] }

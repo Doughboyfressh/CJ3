@@ -392,6 +392,171 @@ out/t_g2 examples/native/bodyfatiguecheck.pi out/bodyfatiguecheck
 python3 tools/test_body_fatigue.py out/bodyfatiguecheck
 ```
 
+## Invent a lift test
+
+Try these prompts in a fresh session under `./pi` or `pi.cmd`.
+
+```text
+Body invent
+Body diagnose 2 0 1
+Why?
+Body challenge
+Body diagnose 2 0 1
+Body challenge deep
+Why?
+Body instrument
+```
+
+A six-unit body lifts the same six-unit crate twice and then fails.
+Pi must predict what would happen after recovery to the original crate
+and a separate six-unit reference. The first procedure gets the station
+two example wrong. It thinks only the reference will lift. The challenge
+uncovers that both will lift and revises the procedure. The deeper
+challenge exposes additional mistakes.
+
+| Command | Effect |
+| --- | --- |
+| `Body invent` | Learn from 12 station-one rehearsals, or recall the existing procedure. |
+| `Body instrument` | Describe the current procedure. |
+| `Body challenge` | Check 24 cases on two additional approaches. Learn from contradictions. |
+| `Body challenge deep` | Run all 270 cases, including repeated reaches and a long approach that exhausts the body. |
+| `Body diagnose 2 2 5` | Run a simulated trial at station 2 with a five-unit increase in the original crate's mass. |
+| `Body consult` | Ask for the next measurement without opening the simulator. After the deep challenge try `Body consult 0`, then `Body consult 0 1`. One means lifted and zero means failed. |
+| `Body forget instrument` | Remove just this procedure from the chat profile. |
+
+For `Body diagnose STATION CHANGE SIZE`, use stations 1–12 and sizes 1–5.
+Change 0 keeps both limits unchanged and ignores size. Change 1 lowers
+strength. Change 2 increases the mass of the original crate. Only the
+simulator gets the settings. The procedure is specific to a six-unit
+starting limit. These rehearsals leave the active scene, names, calibration
+and practice history unchanged. The managed chat saves the procedure
+across launches and includes it in checkpoint and rollback.
+
+Append `trace` to invent, instrument, challenge or diagnose for JSON.
+Each operation number divided by four gives the object (integer quotient,
+zero for the original or 1–6 for a reference) and the remainder gives
+the number of rest steps. A model contains the first operation, follow-ups
+on failure and success, then predictions for 00, 01, 10 and 11. A stopped
+branch repeats its prediction. A value of −1 means stop for a follow-up
+or unknown for a prediction. Predictions 0, 1 and 2 mean both lift,
+neither lifts and only the reference lifts, respectively.
+
+### How the test is learned
+
+The [simulator](../src/pi/senseworld.pi) measures the two target outcomes
+on separate copies of the failed scene after three rest steps each.
+It also tries each of 28 operations, then each of 28 continuations from
+the state left by the first probe. Each training row costs 812 simulated
+probe attempts plus two target measurements. Matched controls remove
+the extra heat, energy and fatigue changes caused by failing with a
+heavier crate. The [learner](../src/pi/senselearn.pi) receives only the
+binary outcome tables and measured targets. It never sees station,
+failure labels, force, physiology or which change the simulator made.
+
+The search covers 28 × 29 × 29 possible plans by optimizing the two
+branches independently. It first maximizes the number of examples
+resolved without conflict. Ties favor fewer grip, lift and rest commands,
+then fewer probes and earlier operation numbers. Empty or conflicting
+leaves abstain. The [compiler](../src/pi/sensecpu.pi) translates the
+seven integers to 24 Softwell words. The guest takes only previous lift
+bits and returns the next operation or prediction. The host executes
+movements and accounts for their cost. Saved data cannot supply arbitrary
+machine code.
+
+The [challenge](../src/pi/sense.pi) scores each prediction against the
+two rested observations. Each counterexample contributes a new full
+measurement table. A replacement has to replay all its training examples
+in Softwell and pass the entire challenge. Starting with changes of one
+and three units, the first challenge adds one example. The deep challenge
+replays the search from the original 12 examples, varies repeated reaches
+and includes changes up to five units. Its trace retains the earlier model,
+probe results and rested observation at each of four revisions.
+
+| Challenge case | What the previous test predicted | What lifted after recovery |
+| ---: | --- | --- |
+| 1 | Only the reference | Both |
+| 39 | Neither | Only the reference |
+| 93 | Neither | Only the reference |
+| 241 | Only the reference | Both |
+
+The test after three revisions passed the first 240 cases. Then we found
+a 58-action route that left the body at 95 fatigue after failure. The
+reference lifted after three rests, but lifting it tired the body enough
+to spoil the immediate retry. The original crate had never changed.
+We added 30 variants of this route. The fourth counterexample changed
+the order of the measurements.
+
+1. Rest three steps and try the original crate. If it lifts, stop. The
+   failure looks temporary.
+2. If it fails, rest one step and try a known six-unit reference. A
+   success suggests the crate became heavier. Another failure suggests
+   the body became weaker.
+
+The search chose this order and timing. We supplied the measurements,
+possible actions, cost rule and three interpretations. Under these rules
+three rests leave at most 10 fatigue, at least 90 energy and a temperature
+of 20. Even after trying the heaviest allowed crate and failing, one more
+rest and a grip leave at most 17 fatigue and enough energy to test the
+reference at full strength.
+
+### What transfers
+
+The [route tests](../tools/test_sense_transfer.py) cover 198 combinations
+at stations 2–12, but there are only 20 distinct post-failure physical
+states. A walk followed by rest often erases differences in the approach.
+The first correction changes 192 correct trials to 197, yet both procedures
+get 19 of the 20 states right. The mistake moves from a temporary failure
+to a heavier crate.
+
+The [stress tests](../tools/test_sense_stress.py) include 40 development
+histories with three scenarios each. We selected
+[70 additional histories](../tools/sense_holdout.jsonl) across seven
+fatigue bands before discovering the fourth counterexample. No resulting
+energy, heat and fatigue triple overlaps training, challenge or development
+cases. Each additional history has five change magnitudes, two control
+settings and three scenarios, giving 2,100 cases and 1,118 distinct starting
+states. Cases sharing a history are related. Both sets are now public
+regression tests.
+
+| Procedure | Correct on 120 development cases | Correct on 2,100 new cases | Rests on new cases | Total actions on new cases |
+| --- | ---: | ---: | ---: | ---: |
+| First learned test | 84 | 1,772 | 4,200 | 13,728 |
+| After one counterexample | 112 | 2,016 | 5,600 | 12,600 |
+| After three counterexamples | 120 | 2,100 | 6,300 | 16,100 |
+| After four counterexamples | 120 | 2,100 | 7,700 | 14,700 |
+| Original first, two rests before each attempt | 119 | 2,100 | 7,000 | 14,000 |
+| Original first, three rests before each attempt | 120 | 2,100 | 10,500 | 17,500 |
+
+Both fixed tests stop if the original lifts. The final test used 5% more
+actions than the two-rest rule on the 2,100 cases. On another 150 cases
+at fatigue levels 90 through 94, the third revision missed 10 and the
+fourth got all 150 right. Total
+actions include lowering and releasing a successful first lift before
+changing crates, which the learning cost leaves out. The table excludes
+common preparation, training, grading and guest execution time. The
+diagnosis trace reports guest instructions separately. The comparisons
+do not establish transfer to new physics or an unknown starting limit.
+
+An optional [wider replay](../tools/sense_sweep.py) generates 8,547
+preparations under a limited set of movement sequences up to 64 actions.
+It includes cases already seen above and omits the extreme approach
+that broke the third revision. The 256,410 trials cover 107,718 distinct
+starting states. Counting repeated cases, the final test got all right
+in 1,794,870 actions. The two-rest rule missed 110 cases in 1,709,840
+actions. The three-rest rule got all right in 2,136,750 actions.
+
+To reproduce from the repository root on Linux, run
+
+```sh
+./build.sh examples/native/sensecheck.pi out/sensecheck
+python3 tools/test_sense_learning.py out/sensecheck
+python3 tools/test_sense_transfer.py out/sensecheck
+python3 tools/test_sense_stress.py out/sensecheck
+python3 tools/sense_sweep.py out/sensecheck  # optional, several minutes
+./build.sh examples/native/chat.pi out/pi-chat
+python3 tools/test_sense_chat.py out/pi-chat
+```
+
 ## Five capabilities and the next tests
 
 | Capability | First working version | Next evidence to require |
@@ -402,11 +567,10 @@ python3 tools/test_body_fatigue.py out/bodyfatiguecheck
 | Control | [A fixed feedback program](../src/pi/bodymotor.pi) on the Softwell virtual CPU | Learn a new movement strategy and outperform this controller on held-out tasks with the same action budget. |
 | Continuity and language | [Replayable experiences](../src/pi/bodymemory.pi), stable labels and transfer to batch plans | Learn when previously useful experience is stale during a task. |
 
-**Next experiment.** Replace the supplied recovery-count records with episodes
-Pi measures itself, then test whether the intervention transfers to held-out
-stations and routes. After that, introduce gradual strength drift; the current
-experiment covers stable bodies and one persistent downward step only. Keep the
-same hidden-field audit and compare total attempts as well as rest breaks.
+**Next experiment.** Vary the initial lifting limit and recovery law.
+Test whether the learned instrument can tell when its measurements no
+longer apply. Score wrong predictions, abstentions and all physical actions,
+including object exchanges. Test gradual strength changes separately.
 
 This is a discrete model of one activity. It has no access to real sensors
 or actuators. It does not model a complete human body. A persistent record of

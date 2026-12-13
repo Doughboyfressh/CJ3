@@ -92,6 +92,9 @@ skill task_preview(st,book,plan) -> Any {
   let possible = 0
   let at = object_active_station(scene)
   let visits = len(object_log(scene))
+  # The exact count becomes unknown after a search. Keep a lower bound
+  # for feasibility, never as a substitute for the observed @visits.
+  let minimum = visits
   let left = if scene["route"] == null { 0 } else { scene["route"]["remaining"] }
   let lines = []
   for step in plan["steps"] {
@@ -117,13 +120,16 @@ skill task_preview(st,book,plan) -> Any {
           let lines = append(lines,"keep contact with " ++ step["noun"])
           continue
         }
-        if visits == 12 {
+        if minimum == 12 {
           if held != null { return task_error(st,"No visits remain for this search.") }
           # The last planned walk has not supplied its contact yet.
           let lines = append(lines,"check that I am touching " ++ step["noun"] ++ " at the last stop")
           let held = id
           continue
         }
+        # A known different mark forces at least one more visit. A
+        # planned walk with unknown contact could already reach this mark.
+        if held != null { minimum += 1 }
         let held = id
         let lines = append(lines,"find " ++ step["noun"] ++ " by touch")
         let at = null
@@ -138,10 +144,9 @@ skill task_preview(st,book,plan) -> Any {
           let at = target["target"]
           let label = label ++ " to station " ++ str(at)
         }
-        if visits != null {
-          if visits >= 12 { return task_error(st,"No visits remain.") }
-          visits += 1
-        }
+        if minimum >= 12 { return task_error(st,"No visits remain.") }
+        minimum += 1
+        if visits != null { visits += 1 }
         let lines = append(lines,label)
       } else {
         let count = task_route_count(step,plan["lib"],at,visits)
@@ -251,12 +256,14 @@ skill task_budget_visit(st,original,book,fields) -> Any {
   if at == 0 or target == null or budget == null or at == target {
     return task_error(st,"Choose another station in an active episode and a walking budget from 0 to 99.")
   }
-  let pair = sort([at,target])
-  let estimate = task_value(task_library(),["walk from @a to @b",pair])
+  # Use the same direction as an ordinary question. Only recorded body
+  # energy gives us permission to treat the two directions as equivalent.
+  let query = "walk from " ++ str(at) ++ " to " ++ str(target)
+  let estimate = task_value(task_library(),demo_frame(walk_energy_query(query)))
   if estimate == null or estimate < 1 {
     return task_error(st,"I need a verified walking energy rule. Record direct visits and ask about their energy first.")
   }
-  let reason = "The verified rule for walking between " ++ str(pair[0]) ++ " and " ++ str(pair[1]) ++
+  let reason = "The verified rule for walking from " ++ str(at) ++ " to " ++ str(target) ++
     " predicted " ++ str(estimate) ++ " energy units. The budget covers walking only."
   if estimate > budget { return task_error(put(st,"evidence_reason",reason),"The prediction of " ++ str(estimate) ++ " exceeds the walking budget.") }
   let command = ["visit",if target < at { 1 } else { 2 },abs(target-at),0]

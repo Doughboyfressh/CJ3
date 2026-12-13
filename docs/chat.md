@@ -136,6 +136,11 @@ Use `Curiosity status`, `Curiosity off` or `Curiosity on`. The setting
 survives restarts. With curiosity off, a direct question can still use
 the normal measurement budget. See [how Pi chooses an experiment](../ARCHITECTURE_PROGRESS.md#autonomous-experiments).
 
+Movement requires a separate opt-in. In an active episode, `Body curiosity on`
+allows Pi to [test walking costs](shared-tasks.md#let-pi-choose-the-walks)
+before the night starts. To try it once, use `Body study 6`. Check the
+last batch with `Body study trace`.
+
 ## Learning from numeric demonstrations
 
 Give Pi a new wording and an observed answer in chat:

@@ -60,6 +60,17 @@ class WalkBudget(ManagedChat):
         self.chat("Example: walk from 4 to 6 => 20")
         self.assertIn("No changes made.", self.inspect("Body visit 9 within 14")[0])
 
+    def test_budget_preserves_direction_for_a_user_taught_rule(self):
+        self.chat("Body episode 9 0 1",
+                  *(f"Example: walk from {min(a,b)} to {max(a,b)} => {min(a,b)+2*max(a,b)}"
+                    for a, b in zip(PATH, PATH[1:])))
+        self.assertEqual(self.chat("walk from 1 to 9?", "walk from 9 to 1?"), ["19", "11"])
+        self.assertIn("simulated steps", self.inspect("Body visit 1 within 15")[0])
+        reply, why = self.chat("Body visit 1 within 16", "Why?")
+        self.assertIn("Predicted 11 walking energy units. Spent 16 of 16", reply)
+        self.assertIn("from 9 to 1", why)
+        self.assertIn("prediction of 19", self.inspect("Body visit 9 within 16")[0])
+
 
 if __name__ == "__main__":
     unittest.main()

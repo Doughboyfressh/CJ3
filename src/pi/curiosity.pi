@@ -1,3 +1,5 @@
+import "walkstudy.pi"
+
 # A new numeric lesson can start an experiment on that topic. Before a
 # night, choose a topic across the local tables. Neither path issues a
 # synthetic chat question or changes the user's outstanding prediction.
@@ -10,6 +12,37 @@ skill curiosity_control(text) -> Any {
   }
   if state["curiosity"] == false { return "Curiosity off. I can still measure when you ask a question." }
   return "Curiosity on. I can explore one local pair table after examples or before sleep, with up to eight readings. Ask 'What did you learn?' for the record."
+}
+
+# Ordinary curiosity is on by default. Permission to move in an episode
+# is a separate opt-in, saved and restored with the conversation.
+skill body_curiosity_control(st,text) -> Any {
+  if not checkpoint_managed() { return ["Start Pi through ./pi to use body curiosity.",st,false] }
+  if text == "body curiosity on" or text == "body curiosity off" {
+    let st = put(st,"body_curiosity",text == "body curiosity on")
+  }
+  if st["body_curiosity"] != true {
+    return ["Body curiosity off. 'Sleep' and 'Live a day' will leave the simulated body in place.",st,false]
+  }
+  if cog_load()["curiosity"] == false {
+    return ["Body curiosity on. Automatic walks are paused while curiosity is off.",st,false]
+  }
+  return ["Body curiosity on. Before 'Sleep' or 'Live a day', I may use up to six visits in the active simulation to measure walking energy.",st,false]
+}
+
+skill curiosity_pending(st) -> Any {
+  for key in ["qty_wait","qty_pending_unit","demo_probe","lesson_probe","goal_request","prob_pending","sharing_question","stock_probe"] {
+    if st[key] != null { return true }
+  }
+  return false
+}
+
+# A physical study must also wait for personal counts, open forecasts
+# and interactive investigations that still need a reading.
+skill body_curiosity_pending(st) -> Any {
+  if curiosity_pending(st) or st["stock_await_number"] { return true }
+  if st["qty_objective"] != null or st["future"] != null or st["probe_game"] != null { return true }
+  return stock_pending_check(st,stock_history()[1]) != null
 }
 
 # Planning sees available inputs and recorded evidence only. Prefer a
@@ -39,16 +72,22 @@ skill curiosity_plan(settings,rows,trees,method,measured) -> Any {
   return [key,if len(trees) == 0 { "extend" } else { "test" }]
 }
 
+# Reopen competing compositions even when the existing program still fits.
+skill curiosity_models(lib,pattern,rows) -> Any {
+  let entry = lib[pattern]
+  if entry["call"] != null and entry["call"][0] == "use" {
+    return world_alternatives(lib,pattern,rows)
+  }
+  return [entry["tree"]]
+}
+
 skill curiosity_topic(state,lib,pattern,settings,rows,assigned) -> Any {
   let trees = []
   let method = null
   let entry = lib[pattern]
   if entry != null {
-    let trees = [entry["tree"]]
+    let trees = curiosity_models(lib,pattern,rows)
     let method = entry["method"]
-    if entry["call"] != null and entry["call"][0] == "use" {
-      let trees = world_alternatives(lib,pattern,rows)
-    }
   } else {
     if len(keys(lib)) >= 32 { return null }
     if len(rows) >= 5 {
@@ -139,13 +178,14 @@ skill curiosity_experiment(state,topic) -> Any {
 }
 
 skill curiosity_run(st,focus,before) -> Any {
-  if not profile_active() or chat_checkpoint_busy(st) { return "" }
-  for key in ["qty_wait","qty_pending_unit","demo_probe","lesson_probe","goal_request","prob_pending","sharing_question","stock_probe"] {
-    if st[key] != null { return "" }
-  }
+  if not profile_active() or chat_checkpoint_busy(st) or curiosity_pending(st) { return "" }
   let state = cog_load()
   if state["curiosity"] == false or state["pending"] != null { return "" }
   if focus == null {
+    if st["body_curiosity"] == true {
+      let study = walk_study_night(st)
+      if study[0] != "" { return study[0] }
+    }
     let report = meter_research(true)
     if report != "" { return report }
   }

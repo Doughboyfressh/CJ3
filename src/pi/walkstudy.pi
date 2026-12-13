@@ -1,0 +1,195 @@
+import "walkpolicy.pi"
+import "walkenergy.pi"
+
+# The last study is an explanation, never a source of readings. A saved
+# success stops further exploration only while its evidence and the exact
+# program are still supported by the ordinary discovery journal.
+skill walk_study_status(state,lib,pattern,rows) -> Any {
+  let last = state["walk_study"]
+  let empty = {"observations":len(rows),"trials":[],"verified":false}
+  if typeof(last) != "map" or typeof(last["trials"]) != "list" or
+      typeof(last["rows"]) != "list" or len(last["rows"]) > 66 { return empty }
+  let trials = last["trials"]
+  let n = len(trials)
+  let size = len(last["rows"])
+  if n < 1 or n > 8 or n > size { return empty }
+  for row in last["rows"] { if not contains(rows,row) { return empty } }
+  for i in range(0,n) {
+    let t = trials[i]
+    if typeof(t) != "map" or not object_index(t["from"]) or not object_index(t["to"]) or
+        last["rows"][size-n+i] != [sort([t["from"],t["to"]]),t["spent"]] { return empty }
+  }
+  let check = trials[n-1]
+  let entry = lib[pattern]
+  let verified = entry != null and size >= 6 and check["forecasts"] == [check["spent"]] and
+    entry["tree"] == last["tree"] and walk_study_agree(curiosity_models(lib,pattern,rows))
+  return {"observations":len(rows),"trials":trials,"verified":verified}
+}
+
+# Choose the setting and freeze the independent prediction before taking a
+# single step. Only the sensor delta from the resulting path becomes data.
+skill walk_study_trial(book,rows,trees) -> Any {
+  let at = object_active_station(book["scene"])
+  let choice = walk_study_choice(at,rows,trees)
+  if choice == null { return null }
+  let pair = choice[0]
+  let forecasts = curiosity_forecast(trees,rows,pair)
+  if forecasts == null { return null }
+  let to = if pair[0] == at { pair[1] } else { pair[0] }
+  let command = ["study",if to < at { 1 } else { 2 },abs(to-at),0]
+  let book = task_walk(book,command)
+  if book == null { return null }
+  let scene = book["scene"]
+  let log = object_log(scene)
+  let entry = log[len(log)-1]
+  let spent = walk_energy_reading(scene,entry)
+  if spent == null or entry["visit"]["from"] != at or entry["visit"]["to"] != to { return null }
+  let trial = {"from":at,"to":to,"forecasts":forecasts,"spent":spent,"reason":choice[1]}
+  return [book,trial,[pair,spent]]
+}
+
+# Stage a bounded series of physical visits. Rebuild the supported library
+# after a miss, which can invalidate both a shortcut and its dependants.
+skill walk_study_stage(book,state,lib,data,pattern,rows,limit) -> Any {
+  let trials = []
+  let initial = data
+  let lines = []
+  let tree = null
+  let generation = null
+  for i in range(0,limit) {
+    if not station_ready(book["scene"]) { break }
+    let trees = []
+    let search = null
+    if lib[pattern] != null { let trees = curiosity_models(lib,pattern,rows) }
+    else if len(rows) >= 5 {
+      let m = mark()
+      let search = release(m,cog_candidates(state,lib,pattern,rows))
+      let trees = search[0]
+    }
+    let m = mark()
+    let result = release(m,walk_study_trial(book,rows,trees))
+    if result == null { break }
+    let book = result[0]
+    let trial = result[1]
+    let sample = result[2]
+    let batch = walk_energy_prepare([[sample[0],str(sample[1])]],data,true)
+    if batch == null or len(batch) != 1 { return null }
+    let lines = append(lines,batch[0])
+    let trials = append(trials,trial)
+    let rows = append(rows,sample)
+    let data = initial ++ "\n" ++ join(lines,"\n") ++ "\n"
+    if discovery_rows(data,pattern) != rows { return null }
+    if len(trees) == 0 { continue }
+    if trial["forecasts"] != [sample[1]] {
+      let lib = cog_library(state,data)
+      continue
+    }
+    # A constant observation at one distance cannot establish transfer.
+    let varied = false
+    for row in rows { if row[1] != sample[1] { let varied = true break } }
+    let predictor = if search == null { lib[pattern]["tree"] } else { trees[0] }
+    if not varied or not walk_study_agree(trees) or not cog_verified(predictor,rows) { continue }
+    if search != null {
+      # Admit the actual predictor from before contact, never a replacement
+      # fitted after seeing the answer to this test.
+      let prepared = cog_prepare(state,lib,data,pattern,rows,search)
+      if prepared[0] == null { break }
+      let state = prepared[0]
+      let generation = prepared[1]
+    }
+    let supported = cog_library(state,data)[pattern]
+    if supported == null or supported["tree"] != predictor { return null }
+    let tree = predictor
+    break
+  }
+  if len(trials) == 0 { return null }
+  let record = {"trials":trials,"rows":rows,"tree":tree}
+  return {"book":book,"state":put(state,"walk_study",record),"suffix":slice(data,len(initial),len(data)),
+    "generation":generation}
+}
+
+# Managed chat restores the last completed generation after an interrupted
+# turn. Stop before another command or night can commit a partial write.
+skill walk_study_publish(original,result,before,cognition) -> Any {
+  let path = chat_data("demonstrations.txt")
+  let journal = chat_data("cognition.txt")
+  let data = (if before == null { "" } else { before }) ++ result["suffix"]
+  let snapshot = (if cognition == null { "" } else { cognition }) ++ "\n" ++ json_text(result["state"]) ++ "|end\n"
+  if not chat_checkpoint_commit(chat_checkpoint_pipes())[0] { return false }
+  if read_file(path) != before or read_file(journal) != cognition or not body_commit(original,result["book"]) { return false }
+  if read_file(path) != before or not rt_append_file(path,result["suffix"]) or read_file(path) != data or
+      read_file(journal) != cognition or not cog_save(result["state"]) or read_file(journal) != snapshot {
+    do fail("Walking study interrupted. Restart ./pi to recover the previous generation.")
+  }
+  return true
+}
+
+skill walk_study_explain(trials) -> Any {
+  let reasons = []
+  for trial in trials {
+    if len(trial["forecasts"]) == 0 { continue }
+    let text = "From " ++ str(trial["from"]) ++ " to " ++ str(trial["to"]) ++ " I predicted "
+      ++ str(trial["forecasts"]) ++ " and measured " ++ str(trial["spent"]) ++ "."
+    let reasons = append(reasons,trial["reason"] ++ " " ++ text)
+  }
+  if len(reasons) == 0 { let reasons = [trials[len(trials)-1]["reason"]] }
+  return join(reasons," ") ++ " I counted energy drops on walking steps only."
+}
+
+skill walk_study_turn(st,original,book,fields) -> Any {
+  let inspect = len(fields) == 2 or (len(fields) == 3 and fields[2] == "trace")
+  let limit = if len(fields) == 3 { body_number(fields[2]) } else { null }
+  if not inspect and (limit == null or limit > 8) {
+    return ["Try 'Body study 6' with a visit limit from 1 to 8, or 'Body study trace'.",st,false]
+  }
+  if not checkpoint_managed() { return ["Start Pi through ./pi to study walking energy.",st,false] }
+  if not inspect and chat_checkpoint_busy(st) { return ["I can study after the background job finishes.",st,false] }
+  let pattern = "walk from @a to @b"
+  let before = read_file(chat_data("demonstrations.txt"))
+  let cognition = read_file(chat_data("cognition.txt"))
+  if (before == null and contains(listdir(chat_data("")),"demonstrations.txt")) or
+      (cognition == null and contains(listdir(chat_data("")),"cognition.txt")) {
+    return ["I could not read the learning records. No changes made.",st,false]
+  }
+  let data = if before == null { "" } else { before }
+  if walk_energy_prepare([],data,true) == null {
+    if inspect and len(fields) == 3 {
+      return [json_text({"observations":0,"trials":[],"verified":false,"conflict":true}),st,false]
+    }
+    return ["The walking examples conflict or include a different lesson. No changes made.",st,false]
+  }
+  let rows = discovery_rows(data,pattern)
+  let state = cog_load()
+  let lib = cog_library(state,data)
+  let status = walk_study_status(state,lib,pattern,rows)
+  if inspect and len(fields) == 3 { return [json_text(status),st,false] }
+  if status["verified"] { return ["I already verified the walking rule on a new trip. I did not move.",st,false] }
+  if inspect { return ["I have " ++ str(len(rows)) ++ " walking measurements. Try 'Body study 6' to test a rule.",st,false] }
+  if state["pending"] != null or body_curiosity_pending(st) { return ["Finish the open question before studying walking energy.",st,false] }
+  if not station_ready(book["scene"]) or object_active_station(book["scene"]) == 0 {
+    return ["I need an active episode with a free visit and no unfinished delivery. Try 'Body episode 4 0 1'.",st,false]
+  }
+  if lib[pattern] == null and len(keys(lib)) >= 32 { return ["The discovery library is full. I did not move.",st,false] }
+  let result = walk_study_stage(book,state,lib,data,pattern,rows,limit)
+  if result == null { return ["I could not verify a new walking experiment. No changes made.",st,false] }
+  if not walk_study_publish(original,result,before,cognition) {
+    return ["I could not verify and save the study. No changes made.",st,false]
+  }
+  let record = result["state"]["walk_study"]
+  if result["generation"] != null { do cog_admission_report(result["state"],result["generation"],pattern,record["rows"]) }
+  let why = walk_study_explain(record["trials"])
+  let count = len(record["trials"])
+  let summary = "I studied walking energy on " ++ str(count) ++ (if count == 1 { " trip. " } else { " trips. " })
+  let summary = summary ++ if record["tree"] == null { "I still need evidence." } else { "I verified the rule on a new trip." }
+  do pi_report_append(summary ++ " " ++ why ++ "\n")
+  return [summary,put(st,"evidence_reason",why),false,true]
+}
+
+# A skipped study leaves the ordinary instrument and meter work eligible.
+skill walk_study_night(st) -> Any {
+  let original = body_read()
+  let book = body_decode(original)
+  if book == null or not station_ready(book["scene"]) { return ["",st,false] }
+  let result = walk_study_turn(st,original,book,["body","study","6"])
+  return if result[3] { result } else { ["",st,false] }
+}

@@ -1,0 +1,71 @@
+import "pairinstruments.pi"
+import "simulation.pi"
+
+# Equivalent programs may have different trees. Compare their answers on
+# every legal pair, including those unreachable from the current station.
+skill walk_study_prediction(trees,pair) -> Any {
+  let values = world_predictions(trees,pair)
+  if values == null or len(values) == 0 { return null }
+  for value in values {
+    if typeof(value) != "int" or value <= 0 or value != values[0] { return null }
+  }
+  return values[0]
+}
+
+skill walk_study_agree(trees) -> Any {
+  if typeof(trees) != "list" or len(trees) == 0 { return false }
+  for lo in range(1,12) {
+    for hi in range(lo+1,13) {
+      if walk_study_prediction(trees,[lo,hi]) == null { return false }
+    }
+  }
+  return true
+}
+
+# The selector sees only recorded examples, candidate programs and the
+# current station. Enumerate nearby destinations first, breaking ties left.
+skill walk_study_choice(at,rows,trees) -> Any {
+  if typeof(at) != "int" or at < 1 or at > 12 or typeof(rows) != "list" or
+      len(rows) > 66 or typeof(trees) != "list" { return null }
+  let inputs = []
+  let lengths = []
+  let costs = []
+  for row in rows {
+    if typeof(row) != "list" or len(row) != 2 or typeof(row[1]) != "int" or row[1] <= 0 { return null }
+    let pair = row[0]
+    if typeof(pair) != "list" or len(pair) != 2 or typeof(pair[0]) != "int" or typeof(pair[1]) != "int"
+        or pair[0] < 1 or pair[0] >= pair[1] or pair[1] > 12 or contains(inputs,pair) { return null }
+    let inputs = append(inputs,pair)
+    let lengths = append(lengths,pair[1]-pair[0])
+    if not contains(costs,row[1]) { let costs = append(costs,row[1]) }
+  }
+  let settings = []
+  let pairs = {}
+  let test = null
+  let varied = null
+  for distance in range(1,12) {
+    for next in [at-distance,at+distance] {
+      if next < 1 or next > 12 { continue }
+      let pair = sort([at,next])
+      if contains(inputs,pair) { continue }
+      let key = str(pair[0]) ++ " " ++ str(pair[1])
+      let settings = append(settings,key)
+      let pairs = put(pairs,key,pair)
+      if test == null and len(trees) > 0 {
+        let value = walk_study_prediction(trees,pair)
+        if value != null and not contains(costs,value) { let test = pair }
+      }
+      if varied == null and not contains(lengths,distance) { let varied = pair }
+    }
+  }
+  if len(settings) == 0 { return null }
+  if len(trees) > 1 {
+    let key = pair_select(settings,trees,inputs,null)
+    if key != null { return [pairs[key],"This walk separates competing predictions."] }
+  }
+  if test != null { return [test,"This walk tests a predicted cost I have never measured."] }
+  if len(costs) == 1 and varied != null {
+    return [varied,"Every reading so far is the same. I chose a different distance."]
+  }
+  return [pairs[settings[0]],"I chose the nearest unmeasured pair of stations."]
+}

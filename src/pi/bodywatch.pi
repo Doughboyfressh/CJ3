@@ -76,29 +76,32 @@ skill body_job(limit,total,setting,job,scheduled,cargo) -> Any {
 # The simulator owns the change schedule. A policy gets only past work,
 # the previous estimate, the current index and the current job size.
 skill body_watch(limit,initial,history,jobs,change,setting) -> Any {
-  return body_shift(limit,initial,history,jobs,change,setting,null,false)
+  return body_shift(limit,initial,history,jobs,change,setting,null,false,false)
 }
 
-skill body_shift(limit,initial,history,jobs,change,setting,rate,practice) -> Any {
+skill body_shift(limit,initial,history,jobs,change,setting,rate,practice,returning) -> Any {
   let cargo = rate != null
-  if typeof(jobs) != "list" or len(jobs) != 8 or change < 1 or change > 8 { return null }
+  if typeof(jobs) != "list" or change < 1 or change > 8 { return null }
+  if len(jobs) == 16 {
+    if not cargo or practice { return null }
+  } else if len(jobs) != 8 or returning { return null }
   let policy = null
   if limit != 12 {
-    let policy = body_timing_fit(history,limit,true,rate)
+    let policy = body_timing_plan(history,limit,true,rate,returning)
   }
   if policy == null and limit != 12 { return null }
   let assignment = null
   let old = limit
   let rows = []
   let checks = []
-  for i in range(0,8) {
+  for i in range(0,len(jobs)) {
     let total = jobs[i]
     if typeof(total) != "int" or total < 1 or total > 48 { return null }
     let scheduled = false
     # During practice, keep tracking the original assignment even when
     # an earlier confirmed loss has cancelled the voluntary check. This
     # avoids sampling only shifts that survived until their assigned job.
-    if policy != null and assignment == null and (practice or len(checks) == 0) {
+    if i < 8 and policy != null and assignment == null and (practice or len(checks) == 0) {
       let due = body_timing_due(policy,i,total)
       if due == null { return null }
       if due {

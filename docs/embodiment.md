@@ -295,6 +295,64 @@ python3 tools/benchmark_body_practice.py out/pi-chat --seed 187103
 python3 tools/benchmark_body_practice.py out/pi-chat --seed 911761
 ```
 
+## When the same body returns
+
+Try this in a fresh chat with the original six-unit body.
+
+```text
+Body learn
+Body shift 8 9
+Body return 8 9
+Why?
+```
+
+Both rehearsals use the same first eight orders. The ordinary shift
+tries seven units on job four, before the increase. It finishes believing
+the limit is six. When Pi expects another shift, it waits until job eight.
+It confirms nine and uses that estimate for the next eight jobs. Both
+rehearsals leave the active body unchanged.
+
+`Body return` values a discovery over eight additional jobs using the
+historical distribution of order sizes. Practice supplies the estimated
+chance of a gain if available. Without practice the planner assumes a gain
+will occur. The simulated body can change once during the first shift.
+Its strength and Pi's estimate carry forward. Each job starts rested.
+Pi can schedule **one voluntary check in the first eight jobs**. An
+unexpected overload can trigger recovery during either shift.
+
+Use `Body return 8 9 trace` to inspect the default pair. For custom trials
+supply 1–48 past sizes followed by two groups of eight orders. The same
+input works with `Body shift` and, after practice, `Body economy`. Both
+plan for eight jobs and then use the resulting estimate on the return.
+
+```text
+Body return 8 9 20 32 30 44 45 30 31 28 | 12 14 6 48 19 6 23 35 | 31 6 12 23 44 18 30 40
+```
+
+The [paired benchmark](../tools/benchmark_body_return.py) uses 96 practice
+shifts and 96 held-out pairs per starting limit from 2 through 11, for
+each gain probability. Loss probability is 10%. Each policy delivers the
+same 46,080 orders. Counts include all attempts during evaluation and
+exclude practice. The planner never receives the return orders in advance.
+
+| Policy | Gains found at 5% | At 45% | At 85% | First shift attempts | Return attempts | Total attempts |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Shift | 29/60 | 206/410 | 386/814 | 129,265 | 130,192 | 259,457 |
+| Economy | 7/60 | 144/410 | 374/814 | 128,621 | 130,771 | 259,392 |
+| Return | 20/60 | 313/410 | 665/814 | 131,581 | 123,246 | 254,827 |
+
+Compared with Shift, Return spent 2,316 more attempts on the first shift
+and saved 6,946 on the second. It found 998 of 1,284 gains, up from 621.
+In the rare-gain group it found nine fewer gains than Shift. Economy
+used the fewest attempts in that group, 92,621
+against 92,659 for Return. All three recovered all 300 losses and left
+every unchanged limit intact. These results depend on strength lasting
+through the second shift and on a shared distribution of orders.
+
+```sh
+python3 tools/benchmark_body_return.py out/pi-chat --seed 774839
+```
+
 ## Five capabilities and the next tests
 
 | Capability | First working version | Next evidence to require |
@@ -305,11 +363,10 @@ python3 tools/benchmark_body_practice.py out/pi-chat --seed 911761
 | Control | [A fixed feedback program](../src/pi/bodymotor.pi) on the Softwell virtual CPU | Learn a new movement strategy and outperform this controller on held-out tasks with the same action budget. |
 | Continuity and language | [Replayable experiences](../src/pi/bodymemory.pi), stable labels and transfer to batch plans | Learn when previously useful experience is stale during a task. |
 
-**Next experiment.** Measure the value of discovering a gain when the
-same body returns for another shift. Compare a policy that values future
-work with both current policies. Charge for every exploratory lift and
-count the cost of carrying an outdated estimate into the next shift.
-Test gradual changes and fatigue across job boundaries separately.
+**Next experiment.** Carry fatigue across job boundaries. Test whether
+Pi can tell a temporary loss of capacity from a change in rested strength.
+Count unnecessary revisions, missed changes, rest breaks and total attempts.
+Test gradual changes separately.
 
 This is a discrete model of one activity. It has no access to real sensors
 or actuators. It does not model a complete human body. A persistent record of

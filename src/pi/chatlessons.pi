@@ -21,6 +21,7 @@ import "actioncosts.pi"
 import "costresearch.pi"
 import "methods.pi"
 import "probegames.pi"
+import "bodychat.pi"
 import "notes.pi"
 
 # Read a list-word statement or question, leaving unrelated English to the fact engine.
@@ -159,6 +160,8 @@ skill chat_dispatch(st,line,text) -> Any {
       or (text == "rollback probe search" and not chat_checkpoint_busy(st))) {
     let st = put(st,"probe_game",null)
   }
+  let embodied = body_turn(st,text)
+  if embodied != null { return embodied }
   let probes = probe_turn(st,text)
   if probes != null { return probes }
   let game = probe_game_turn(st,line,text)

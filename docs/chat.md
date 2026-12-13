@@ -1,5 +1,6 @@
 # Pi chat guide
 
+[Simulated body](embodiment.md) ·
 [Instruments](#discover-and-use-local-instruments) ·
 [Investigations](#choosing-what-to-measure) ·
 [Teaching](#learning-from-numeric-demonstrations) ·

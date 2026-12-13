@@ -1,5 +1,16 @@
 # Integrated architecture continuation
 
+## Current goal — embodied learning
+
+Give Pi a simulated body that can sense its surroundings, coordinate movement
+through Softwell, learn its changing limits, and carry those experiences into
+language and new tasks. The [embodiment roadmap](docs/embodiment.md) connects
+the eight stages below to measurable tests. The first experiment learns a
+rested lifting limit. Next, test whether Pi can recognize a changed body and
+revise its predictions without mistaking fatigue for a permanent change.
+
+## Earlier integration
+
 Resumed from `d0fa584` on `pi/adaptive-prediction`. The previous chat's
 unpublished continuation was unavailable. The representation experiment
 from `c945253` now shares its affine fitting code with ordinary numeric chat.

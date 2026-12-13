@@ -1,0 +1,52 @@
+# Diagnostic driver. Expose only sensors and never write the world to disk.
+import "../../src/pi/bodyworld.pi"
+import "../../src/pi/json.pi"
+
+skill body_test_route(at,mass,strength) -> Any {
+  let w = body_world_strength(at,mass,strength)
+  let frames = [body_observe(w)]
+  for i in range(1,at) {
+    let w = body_step(w,"right")
+    let frames = append(frames,body_observe(w))
+  }
+  for action in ["reach","grip"] {
+    let w = body_step(w,action)
+    let frames = append(frames,body_observe(w))
+  }
+  return [frames,body_observe(body_step(w,"lift"))]
+}
+
+skill body_test_sweep() -> Any {
+  for at in range(1,13) {
+    let baseline = body_test_route(at,1,1)[0]
+    for mass in range(1,13) {
+      for strength in range(1,13) {
+        let m = mark()
+        let run = body_test_route(at,mass,strength)
+        if run[0] != baseline { do fail("hidden parameter in pre-lift observations") }
+        let ready = run[0][len(run[0])-1]
+        let end = run[1]
+        do print(json_text([ready["x"],ready["fresh"],ready["grip"],end["event"],end["effort"],end["raised"],end["grip"]]))
+        do release(m,null)
+      }
+    }
+  }
+  do exit(0)
+}
+
+skill main() -> Any {
+  if arg(1) == "sweep" { return body_test_sweep() }
+  let w = if arg(3) == "default" { body_world(num(arg(1)),num(arg(2))) }
+    else { body_world_strength(num(arg(1)),num(arg(2)),num(arg(3))) }
+  do print(json_text(body_observe(w)))
+  let i = 4
+  while arg(i) != null and w != null {
+    let before = body_observe(w)
+    let after = body_step(w,arg(i))
+    if body_observe(w) != before { do fail("prior state mutated") }
+    do print(json_text(body_observe(after)))
+    let w = after
+    let i = i+1
+  }
+  do exit(0)
+}

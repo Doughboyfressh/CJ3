@@ -1,0 +1,87 @@
+import "bodyworld.pi"
+import "bodymotor.pi"
+
+# The simulator owns the crate and strength. Motor commands receive only
+# observations. The capacity learner receives only force and lift feedback.
+skill body_begin(at,load,strength) -> Any {
+  let w = if strength == null { body_world(at,load) } else { body_world_strength(at,load,strength) }
+  if w == null { return null }
+  let first = {"action":"start","sense":body_observe(w),"steps":0}
+  return {"world":w,"frames":[first],"at":at,"load":load,"moves":[],"steps":0}
+}
+
+skill body_last(scene) -> Any {
+  let frames = scene["frames"]
+  return frames[len(frames)-1]["sense"]
+}
+
+skill body_move(scene,command) -> Any {
+  if scene == null or len(scene["moves"]) >= 64 { return null }
+  let action = command
+  let steps = 0
+  if command == "auto" {
+    let decision = body_motor(body_last(scene))
+    if decision == null or decision[0] == "stop" { return null }
+    let action = decision[0]
+    let steps = decision[1]
+  }
+  let w = body_step(scene["world"],action)
+  if w == null { return null }
+  let frame = {"action":action,"sense":body_observe(w),"steps":steps}
+  return {"world":w,"frames":append(scene["frames"],frame),"at":scene["at"],"load":scene["load"],
+    "moves":append(scene["moves"],command),"steps":scene["steps"]+steps}
+}
+
+# Stop after one observed outcome. Never continue blindly after a controller
+# failure, lack of progress or the action budget. Callers publish only a
+# completed attempt and otherwise retain the preceding scene.
+skill body_attempt(scene) -> Any {
+  for i in range(0,24) {
+    let next = body_move(scene,"auto")
+    if next == null { return null }
+    let scene = next
+    let feedback = body_last(scene)
+    if contains(["lifted","overload"],feedback["event"]) { return scene }
+  }
+  return null
+}
+
+# At full strength, successful lifts bound capacity from below and overloads
+# bound it from above. A tired failure says nothing about rested capacity.
+# The interval includes zero until the first successful observation.
+skill body_update(bounds,prior,observation) -> Any {
+  let outcome = observation["event"]
+  if prior["fresh"] != 1 or not contains(["lifted","overload"],outcome) { return bounds }
+  let effort = observation["effort"]
+  if typeof(effort) != "int" or effort < 1 or effort > 12 { return null }
+  let lo = bounds[0]
+  let hi = bounds[1]
+  if outcome == "lifted" { let lo = max(lo,effort) }
+  else { let hi = min(hi,effort-1) }
+  if lo > hi { return null }
+  return [lo,hi]
+}
+
+skill body_predict(bounds,load) -> Any {
+  if load <= bounds[0] { return 1 }
+  if load > bounds[1] { return 0 }
+  return null
+}
+
+# Split the remaining hypotheses as evenly as possible. The station varies
+# independently so that a particular route cannot identify a load class.
+skill body_next(bounds) -> Any {
+  if bounds[0] == bounds[1] { return null }
+  return [(bounds[0]+bounds[1]+1)//2,1+(bounds[1]-bounds[0]+8)%12]
+}
+
+skill body_learn_attempt(bounds,strength) -> Any {
+  let request = body_next(bounds)
+  if request == null { return null }
+  let scene = body_attempt(body_begin(request[1],request[0],strength))
+  if scene == null { return null }
+  let frames = scene["frames"]
+  let next = body_update(bounds,frames[len(frames)-2]["sense"],body_last(scene))
+  if next == null or next == bounds { return null }
+  return [scene,next]
+}

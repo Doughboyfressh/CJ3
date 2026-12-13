@@ -1,0 +1,131 @@
+import "sensechat.pi"
+
+skill episode_usage(st) -> Any {
+  return ["Try 'Body episode 2 0 1' for an active trial, 'Body episode trace' to inspect it, or 'Body next 6' to move the next load.",st,false]
+}
+
+skill episode_reply(st,scene,trace) -> Any {
+  let report = scene["report"]
+  if trace { return [json_text(report),st,false] }
+  let label = get(report,"observed",report["prediction"])
+  let why = "Softwell chose my test from the lift results alone. I used " ++ str(report["actions"])
+    ++ " actions and " ++ str(report["steps"]) ++ " guest instructions. "
+  if report["observed"] != null {
+    let why = why ++ "A short rest could distort the result, so I spent " ++ str(report["check_actions"])
+      ++ " more actions checking the original and the reference after recovery. "
+    if report["observed"] != report["prediction"] {
+      let initial = ["both crates would lift","neither crate would lift","only the reference would lift"]
+      if report["prediction"] >= 0 { let why = why ++ "I had incorrectly predicted " ++ initial[report["prediction"]] ++ ". " }
+      else { let why = why ++ "The first test was inconclusive. " }
+      if report["revised"] == 1 { let why = why ++ "I revised the saved test and replayed the evidence. " }
+      else { let why = why ++ "I could not verify a better test, so I kept the old one. " }
+    }
+  }
+  let text = sense_answer(label)
+  if report["choice"] != null {
+    let result = if report["lifted"] == 1 { "lifted" } else { "failed to lift" }
+    let text = "I " ++ result ++ " a " ++ str(report["choice"]) ++ "-unit load in the same scene. " ++ text
+    let why = why ++ if report["choice"] == 1 { "I chose one unit because the full limit was uncertain." }
+      else { "The evidence supported the requested load at the original strength." }
+  } else {
+    if report["revised"] == 1 { let text = "The rested checks proved my first prediction wrong. I revised my test. " ++ text }
+    if len(scene["episode"]["tail"]) == 0 { let text = text ++ " Try 'Body next 6' to continue." }
+    else { let text = text ++ " Manual movement closed this cargo decision." }
+  }
+  return sense_reply(st,text,why)
+}
+
+# Do not publish a correction unless the body and its complete replay
+# agree. The managed launcher commits both records in one generation.
+skill episode_commit(st,original,book,scene,updated,trace) -> Any {
+  let failed = ["I could not verify the episode. No changes made.",st,false]
+  if scene == null { return failed }
+  let book = put(book,"scene",scene)
+  let check = body_decode(body_encode(book))
+  if check == null or check["scene"] != scene { return failed }
+  if not body_save(original,book) { return failed }
+  if updated != null { let st = put(st,"lift_instrument",updated) }
+  return episode_reply(st,scene,trace)
+}
+
+skill episode_start(st,original,book,fields,manual) -> Any {
+  if book["setting"] != 6 { return ["This lift test needs a six-unit starting limit. Your current body is unchanged.",st,false] }
+  let prefix = []
+  let world = null
+  let trace = false
+  let at = 0
+  let kind = 3
+  let delta = 0
+  if manual {
+    let scene = book["scene"]
+    if not episode_ready(scene) { return episode_usage(st) }
+    let at = scene["at"]
+    let prefix = scene["moves"]
+    let world = {"scene":scene,"original":6}
+  } else {
+    let trace = len(fields) == 6 and fields[5] == "trace"
+    if len(fields) != 5 and not trace { return episode_usage(st) }
+    let at = body_number(fields[2])
+    let kind = if fields[3] == "0" { 0 } else { body_number(fields[3]) }
+    let delta = body_number(fields[4])
+    let world = episode_begin(at,kind,delta)
+    if world == null { return episode_usage(st) }
+  }
+  let saved = st["lift_instrument"]
+  if saved == null { let saved = sense_fit() }
+  if typeof(saved) != "map" or not episode_experience_ok(saved,saved["model"]) {
+    return ["I could not verify the saved test. No changes made.",st,false]
+  }
+  let run = episode_verify(episode_test(world,saved["model"]))
+  # An experiment must fit together with the next cargo. Otherwise
+  # preserve the ordinary motor's chance to finish a long scene.
+  if manual and (run == null or run[1]["tick"]+5+2*body_last(run[0]["scene"])["raised"] > 64) { return null }
+  if run == null { return ["I could not finish the test within this scene. No changes made.",st,false] }
+  let fit = saved
+  let revised = 0
+  if run[1]["observed"] != null {
+    let fixture = [world["scene"]["world"],world["original"]]
+    let improved = episode_refine(saved,fixture,run[1])
+    if improved != null {
+      let fit = improved
+      if fit["model"] != saved["model"] { let revised = 1 }
+    }
+  }
+  let history = {"at":at,"kind":kind,"delta":delta,"model":saved["model"],
+    "request":0,"revised":revised,"prefix":prefix,"tail":[]}
+  return episode_commit(st,original,book,episode_scene(run,history),fit,trace)
+}
+
+skill episode_next(st,original,book,fields) -> Any {
+  let scene = book["scene"]
+  if scene == null or scene["episode"] == null { return episode_usage(st) }
+  let history = scene["episode"]
+  if history["request"] != 0 or len(history["tail"]) != 0 {
+    return ["The previous decision is closed. Start another trial with 'Body episode 2 0 1'.",st,false]
+  }
+  let trace = len(fields) == 4 and fields[3] == "trace"
+  if len(fields) != 3 and not trace { return episode_usage(st) }
+  let requested = body_number(fields[2])
+  if requested == null or requested < 2 or requested > 6 { return episode_usage(st) }
+  let world = {"scene":scene,"original":if history["kind"] == 2 { 6+history["delta"] } else { 6 }}
+  let run = episode_ship([world,scene["report"]],requested)
+  if run == null { return ["I could not finish this lift. No changes made.",st,false] }
+  let next = episode_scene(run,put(history,"request",requested))
+  return episode_commit(st,original,book,next,null,trace)
+}
+
+# A manual intervention cancels pending cargo. Keep the intervention
+# in the same timeline and outside the stable calibration journal.
+skill episode_manual(st,original,book,cmd) -> Any {
+  let scene = book["scene"]
+  let next = if cmd == "auto" { body_attempt(scene) } else { body_move(scene,cmd) }
+  if next == null { return ["No move completed. Try 'Body status' or start a new scene.",st,false] }
+  let e = scene["episode"]
+  let moves = slice(next["moves"],len(scene["moves"]),len(next["moves"]))
+  let e = put(e,"tail",e["tail"] ++ moves)
+  let updated = put(scene["report"],"tick",body_last(next)["tick"])
+  let next = put(put(next,"episode",e),"report",updated)
+  let book = put(book,"scene",next)
+  if not body_save(original,book) { return ["I could not save the body movement.",st,false] }
+  return [body_summary(next),st,false]
+}

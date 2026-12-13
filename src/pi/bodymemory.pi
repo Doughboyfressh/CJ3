@@ -1,5 +1,6 @@
 import "bodyadapt.pi"
 import "chatprofile.pi"
+import "episodehistory.pi"
 
 # Evidence is a reproducible episode, never an asserted capacity. Keep the
 # first rested trial per load, up to 32 grounded names and one current scene.
@@ -23,6 +24,7 @@ skill body_token(word) -> Any {
 }
 
 skill body_path_line(scene) -> Any {
+  if scene["episode"] != null { return episode_line(scene) }
   let line = str(scene["at"]) ++ " " ++ str(scene["load"])
   if len(scene["moves"]) > 0 { let line = line ++ " " ++ join(scene["moves"]," ") }
   return line
@@ -162,6 +164,12 @@ skill body_restore_row(book,fields,last) -> Any {
     return body_name(book,fields[1],setting,scene)
   }
   if kind != "trial" and not (kind == "now" and last) { return null }
+  if kind == "now" and fields[1] == "episode" {
+    if book["setting"] != 6 { return null }
+    let scene = episode_restore(fields)
+    if scene == null { return null }
+    return put(book,"scene",scene)
+  }
   let scene = body_replay(fields,book["setting"])
   if scene == null or (kind == "trial" and body_feedback(scene) == null) { return null }
   let book = body_record(book,scene)

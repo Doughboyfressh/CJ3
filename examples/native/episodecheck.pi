@@ -1,0 +1,24 @@
+# Compare frozen programs without the extra verification and learning
+# that live chat can choose after the guest has made its prediction.
+import "../../src/pi/episode.pi"
+import "json.pi"
+
+skill episode_check(q) -> Any {
+  if typeof(q) != "list" or (len(q) != 5 and not (len(q) == 6 and q[5] == "verify")) { return null }
+  let world = episode_begin(q[1],q[2],q[3])
+  let run = episode_test(world,q[0])
+  if len(q) == 6 { let run = episode_verify(run) }
+  let result = episode_ship(run,q[4])
+  if result == null { return null }
+  return result[1]
+}
+
+skill main() -> Any {
+  while true {
+    let m = mark()
+    let line = input()
+    if line == null { do exit(0) }
+    do print(json_text(episode_check(json_parse(line))))
+    do release(m,null)
+  }
+}

@@ -38,6 +38,15 @@ at six units and uses a supplied set of possible tests. The next question
 is whether the measurement strategy survives different starting limits
 and changes to the recovery law.
 
+The [active lift experiment](docs/embodiment.md#learn-from-a-failed-lift)
+connects this test to ordinary `Body auto`. After two successful lifts
+and a failure, Pi can use the procedure in the current scene, spend
+additional actions to check a prediction and use the result to select
+the next load. Later episodes can use a corrected program. Physical
+state and the pending decision survive a managed restart. The trigger,
+verification rule and cargo options are supplied. The experiment covers
+one follow-up load at a six-unit starting limit.
+
 ## Earlier integration
 
 Resumed from `d0fa584` on `pi/adaptive-prediction`. The previous chat's

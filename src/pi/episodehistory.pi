@@ -1,0 +1,96 @@
+import "episode.pi"
+
+# Recognize the same observation pattern during ordinary play. This is
+# limited to the six-unit instrument's domain. Use only commanded attempts,
+# preceding grip and lift bits to recognize a failure after two successes.
+skill episode_ready(scene) -> Any {
+  if scene == null or scene["load"] != 6 or scene["episode"] != null { return false }
+  let frames = scene["frames"]
+  if len(frames) < 4 { return false }
+  let n = len(frames)-1
+  if frames[n]["action"] != "lift" or frames[n-1]["sense"]["grip"] != 1
+      or frames[n-1]["sense"]["raised"] != 0 or frames[n]["sense"]["raised"] != 0 { return false }
+  let wins = 0
+  for i in range(1,n) {
+    if frames[i]["action"] == "lift" and frames[i-1]["sense"]["raised"] == 0 {
+      if frames[i]["sense"]["raised"] == 1 { let wins = wins+1 }
+      else { let wins = 0 }
+    }
+  }
+  return wins >= 2
+}
+
+# Persist the starting environment, the program in force at the time,
+# and any later commands. Reconstruct both probes and all subsequent
+# actions on reload. A newer lesson must never rewrite past movements.
+skill episode_scene(run,history) -> Any {
+  let world = run[0]
+  let report = run[1]
+  if report["observed"] != null {
+    if report["prediction"] == report["observed"] and history["revised"] == 1 { return null }
+    let report = put(report,"revised",history["revised"])
+  } else if history["revised"] != 0 { return null }
+  let scene = world["scene"]
+  for cmd in history["tail"] {
+    let scene = body_move(scene,cmd)
+    if scene == null { return null }
+  }
+  let report = put(report,"tick",body_last(scene)["tick"])
+  return put(put(scene,"episode",history),"report",report)
+}
+
+skill episode_line(scene) -> Any {
+  let e = scene["episode"]
+  let fields = ["episode",str(e["at"]),str(e["kind"]),str(e["delta"])]
+  for x in e["model"] { let fields = append(fields,str(x)) }
+  let fields = fields ++ [str(e["request"]),str(e["revised"])]
+  return join(fields ++ e["prefix"] ++ ["/"] ++ e["tail"]," ")
+}
+
+# The record is a bounded line of commands, not a serialized world or
+# free-form executable. Kind 3 resumes an ordinary action prefix.
+skill episode_restore(fields) -> Any {
+  if len(fields) < 15 or len(fields) > 79 { return null }
+  let nums = []
+  for i in range(2,14) {
+    let text = fields[i]
+    if len(text) < 1 or len(text) > 2 or (text != "-1" and str(int(text)) != text) { return null }
+    let nums = append(nums,int(text))
+  }
+  let at = nums[0]
+  let kind = nums[1]
+  let delta = nums[2]
+  let model = slice(nums,3,10)
+  let request = nums[10]
+  let revised = nums[11]
+  if not contains([0,1],revised) or sense_compile(model) == null { return null }
+  let sep = 14
+  while sep < len(fields) and fields[sep] != "/" { let sep = sep+1 }
+  if sep == len(fields) { return null }
+  let prefix = slice(fields,14,sep)
+  let tail = slice(fields,sep+1,len(fields))
+  let world = null
+  if kind == 3 {
+    if delta != 0 { return null }
+    let scene = body_begin(at,6,6)
+    for cmd in prefix {
+      let scene = body_move(scene,cmd)
+      if scene == null { return null }
+    }
+    if not episode_ready(scene) { return null }
+    let world = {"scene":scene,"original":6}
+  } else {
+    if len(prefix) != 0 { return null }
+    let world = episode_begin(at,kind,delta)
+  }
+  let run = episode_verify(episode_test(world,model))
+  if run == null { return null }
+  # Replay the same publication order as the original decision. Map
+  # insertion order participates in Pi's value and checkpoint equality.
+  if run[1]["observed"] != null { let run = [run[0],put(run[1],"revised",revised)] }
+  if request != 0 { let run = episode_ship(run,request) }
+  if run == null { return null }
+  let history = {"at":at,"kind":kind,"delta":delta,"model":model,
+    "request":request,"revised":revised,"prefix":prefix,"tail":tail}
+  return episode_scene(run,history)
+}

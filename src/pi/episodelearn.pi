@@ -1,0 +1,171 @@
+import "sense.pi"
+
+# Retain only the observed outcome and anonymous probe table. The first
+# 28 bits describe single probes. The next 28 blocks describe the second
+# probes after each possible first action, in the same order as training.
+skill episode_pack(row) -> Any {
+  let blocks = []
+  for bits in [row[1]] ++ row[2] {
+    let text = ""
+    for bit in bits { let text = text ++ str(bit) }
+    let blocks = append(blocks,text)
+  }
+  return [row[0],join(blocks,"")]
+}
+
+skill episode_rows(saved) -> Any {
+  if typeof(saved) != "map" { return null }
+  let records = saved["experience"]
+  if records == null { return [] }
+  if typeof(records) != "list" or len(records) > 52 { return null }
+  let rows = []
+  for entry in records {
+    if typeof(entry) != "list" or len(entry) != 2 or typeof(entry[0]) != "int"
+        or entry[0] < 0 or entry[0] > 2 or typeof(entry[1]) != "text"
+        or len(entry[1]) != 28*29 { return null }
+    let blocks = []
+    for i in range(0,29) {
+      let bits = []
+      for c in chars(slice(entry[1],28*i,28*i+28)) {
+        if c != "0" and c != "1" { return null }
+        let bits = append(bits,if c == "1" { 1 } else { 0 })
+      }
+      let blocks = append(blocks,bits)
+    }
+    let rows = append(rows,[entry[0],blocks[0],slice(blocks,1,29)])
+  }
+  return rows
+}
+
+# Past episodes no longer have a simulator. Execute the guest against the
+# recorded bits, revealing the next bit only after it chooses the action.
+skill episode_replay(code,row) -> Any {
+  let first = sense_exec(code,-1,-1)
+  if first == null { return null }
+  let a = first[0]
+  let x = row[1][a]
+  let next = sense_exec(code,x,-1)
+  if next == null { return null }
+  let b = next[0]
+  let cost = 2+a%4
+  let probes = 1
+  let y = 0
+  if b >= 0 {
+    let y = row[2][a][b]
+    let cost = cost+2+b%4
+    let probes = 2
+  } else if code[0][3+2*x] != code[0][4+2*x] { return null }
+  let leaf = sense_exec(code,x,y)
+  if leaf == null or leaf[0] != row[0] { return null }
+  return [cost,probes]
+}
+
+skill episode_experience_ok(saved,model) -> Any {
+  let m = mark()
+  let rows = episode_rows(saved)
+  if rows == null { return release(m,false) }
+  if len(rows) == 0 { return release(m,true) }
+  let code = sense_compile(model)
+  if code == null { return release(m,false) }
+  for row in rows {
+    if episode_replay(code,row) == null { return release(m,false) }
+  }
+  return release(m,true)
+}
+
+# Recover only the previous challenge's recorded counterexamples for
+# fitting. The rest of the challenge remains a regression check.
+skill episode_material(saved) -> Any {
+  let data = sense_material()
+  if data == null { return null }
+  let rows = data[0]
+  let trials = data[1]
+  let tests = []
+  let checked = saved["checked"]
+  let changes = saved["revisions"]
+  if checked != null {
+    if typeof(checked) != "int" or typeof(changes) != "list"
+        or len(changes) != saved["added"] or len(changes) > 52 { return null }
+    let tests = sense_challenge_cases(false)
+    if tests != null and len(tests) < checked { let tests = sense_challenge_cases(true) }
+    if tests == null or len(tests) != checked { return null }
+    for change in changes {
+      if typeof(change) != "map" or typeof(change["case"]) != "int"
+          or change["case"] < 1 or change["case"] > checked
+          or typeof(change["observed"]) != "int" or change["observed"] < 0 or change["observed"] > 2 { return null }
+      let f = tests[change["case"]-1]
+      let row = sense_observations(f,change["observed"])
+      if row == null { return null }
+      let rows = append(rows,row)
+      let trials = append(trials,f)
+    }
+  } else if changes != null or saved["added"] != null { return null }
+  return [rows,trials,tests]
+}
+
+skill episode_admit(rows,trials,past) -> Any {
+  let fit = sense_learn(rows ++ past)
+  if fit == null or fit["resolved"] != len(rows)+len(past) { return null }
+  let code = sense_compile(fit["model"])
+  if code == null { return null }
+  let cost = 0
+  let probes = 0
+  for i in range(0,len(trials)) {
+    let run = sense_run(fit["model"],trials[i])
+    if run == null or run["prediction"] != rows[i][0] { return null }
+    let cost = cost+run["cost"]
+    let probes = probes+len(run["ops"])
+  }
+  for row in past {
+    let used = episode_replay(code,row)
+    if used == null { return null }
+    let cost = cost+used[0]
+    let probes = probes+used[1]
+  }
+  if cost != fit["cost"] or probes != fit["probes"] { return null }
+  return fit
+}
+
+# The live caller supplies the label from two subsequent rested lifts.
+# Only the probe alternatives use copies of the pre-probe fixture. No
+# hidden change, fixture or station is saved or passed to sense_learn.
+skill episode_refine(saved,initial_fixture,report) -> Any {
+  if typeof(saved) != "map" or typeof(report) != "map" { return null }
+  let observed = report["observed"]
+  if typeof(observed) != "int" or observed < 0 or observed > 2 { return null }
+  let outcomes = [[1,1],[0,0],[0,1]]
+  if report["checks"] != outcomes[observed] { return null }
+  let m = mark()
+  let run = sense_run(saved["model"],initial_fixture)
+  if run == null or run["ops"] != report["ops"] or run["bits"] != report["bits"]
+      or run["prediction"] != report["prediction"] { return release(m,null) }
+  let past = episode_rows(saved)
+  if past == null or len(past) >= 52-get(saved,"added",0) { return release(m,null) }
+  let row = sense_observations(initial_fixture,observed)
+  if row == null { return release(m,null) }
+  # A later correction must preserve confirmed successes as well as
+  # mistakes. Deduplicate by measured behavior, not by scenario number.
+  let records = saved["experience"]
+  if records == null { let records = [] }
+  let entry = episode_pack(row)
+  if contains(records,entry) { return release(m,null) }
+  let result = put(saved,"experience",append(records,entry))
+  if observed == report["prediction"] { return release(m,result) }
+  let data = episode_material(saved)
+  if data == null or len(data[0])+len(past) >= 64 { return release(m,null) }
+  let fit = episode_admit(append(data[0],row),append(data[1],initial_fixture),past)
+  if fit == null or fit["model"] == saved["model"] { return release(m,null) }
+  # Preserve the answers of the already verified incumbent on every
+  # checked case. A regression vetoes this update without another refit.
+  for f in data[2] {
+    let n = mark()
+    let before = sense_run(saved["model"],f)
+    let after = sense_run(fit["model"],f)
+    if before == null or after == null or before["prediction"] != after["prediction"] {
+      return release(m,null)
+    }
+    do release(n,null)
+  }
+  for key in ["model","resolved","cost","probes"] { let result = put(result,key,fit[key]) }
+  return release(m,result)
+}

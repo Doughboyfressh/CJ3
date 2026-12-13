@@ -80,7 +80,7 @@ if exist out\t_heed.exe (
   if errorlevel 1 (echo FAIL Heed lesson memory & set fail=1) else (echo ok   Heed transfers corrections across runs)
 )
 rem Simulated body, motor controller and transfer to new loads.
-for %%b in (bodyworldcheck bodymotorcheck bodycheck bodyadaptcheck bodyworkcheck bodytimingcheck bodyfatiguecheck sensecheck) do (
+for %%b in (bodyworldcheck bodymotorcheck bodycheck bodyadaptcheck bodyworkcheck bodytimingcheck bodyfatiguecheck sensecheck episodecheck) do (
   out\t_g2.exe examples\native\%%b.pi out\%%b.exe >nul
   if errorlevel 1 set fail=1
 )
@@ -106,9 +106,13 @@ python tools\test_sense_transfer.py out\sensecheck.exe
 if errorlevel 1 set fail=1
 python tools\test_sense_stress.py out\sensecheck.exe
 if errorlevel 1 set fail=1
+python tools\test_episode_transfer.py out\episodecheck.exe
+if errorlevel 1 set fail=1
 rem Native checkpoint continuation and coordinated profile recovery on Windows.
 out\t_g2.exe examples\native\chat.pi out\checkpoint-chat.exe >nul
 if errorlevel 1 (set fail=1) else (
+  python tools\test_episode_chat.py out\checkpoint-chat.exe
+  if errorlevel 1 set fail=1
   python tools\test_sense_chat.py out\checkpoint-chat.exe
   if errorlevel 1 set fail=1
   python tools\test_body_chat.py out\checkpoint-chat.exe

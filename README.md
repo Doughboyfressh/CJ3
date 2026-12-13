@@ -11,8 +11,8 @@ programs Pi learns.
 
 Pi's current goal is [embodied learning](docs/embodiment.md). It can find
 a simulated crate, learn its lifting limit and test for changes while
-moving cargo. To see Pi [invent a lift test](docs/embodiment.md#invent-a-lift-test),
-try `Body invent`, `Body challenge deep`, then `Why?`.
+moving cargo. To see Pi [learn from a failed lift](docs/embodiment.md#learn-from-a-failed-lift)
+in a fresh profile, try `Body episode 2 0 1`, `Why?`, then `Body next 6`.
 
 ## Run Pi
 

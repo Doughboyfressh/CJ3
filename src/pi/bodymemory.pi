@@ -1,10 +1,11 @@
-import "bodymind.pi"
+import "bodyadapt.pi"
 import "chatprofile.pi"
 
 # Evidence is a reproducible episode, never an asserted capacity. Keep the
 # first rested trial per load, up to 32 grounded names and one current scene.
 skill body_empty() -> Any {
-  return {"bounds":[0,12],"proofs":{},"names":{},"scene":null}
+  return {"bounds":[0,12],"proofs":{},"names":{},"scene":null,
+    "setting":body_standard_strength(),"audit":null}
 }
 
 skill body_number(text) -> Any {
@@ -50,22 +51,70 @@ skill body_record(book,scene) -> Any {
   return put(put(book,"proofs",proofs),"bounds",bounds)
 }
 
+# A word labels the demonstrated outcome. Preserve its original evidence
+# even when the same load later produces the opposite result.
+skill body_name(book,token,setting,scene) -> Any {
+  let pair = body_feedback(scene)
+  if pair == null or not body_token(token) or len(book["names"]) >= 32 or book["names"][token] != null { return null }
+  let result = pair[1]
+  let example = {"load":result["effort"],"answer":if result["event"] == "lifted" { 1 } else { 0 },
+    "setting":setting,"path":body_path_line(scene)}
+  return put(book,"names",put(book["names"],token,example))
+}
+
+# Only commit a new body after replayable trials independently delimit
+# the same threshold as the change detector. Keep the two previous boundary
+# witnesses (one at maximum strength) and the latest audit, without nesting.
+skill body_recalibrate(previous,setting) -> Any {
+  let old = previous["bounds"][0]
+  if old != previous["bounds"][1] { return null }
+  let run = body_audit(old,setting,4)
+  if run == null { return null }
+  let book = put(body_empty(),"setting",setting)
+  for scene in run[1] {
+    let book = body_record(book,scene)
+    if book == null { return null }
+  }
+  let n = run[0]["updated"]
+  if book["bounds"] != [n,n] { return null }
+  let basis = [previous["proofs"][old]]
+  if old < 12 { let basis = append(basis,previous["proofs"][old+1]) }
+  let audit = {"prior":previous["setting"],"basis":basis,"report":run[0]}
+  return put(put(book,"audit",audit),"names",previous["names"])
+}
+
 skill body_payload(book) -> Any {
   let lines = []
+  let audit = book["audit"]
+  if audit != null {
+    let results = ""
+    for trial in audit["report"]["trials"] {
+      let results = results ++ if trial["outcome"] == "lifted" { "L" } else { "O" }
+    }
+    let lines = append(lines,"audit " ++ str(audit["prior"]) ++ " " ++ str(book["setting"]) ++ " " ++ results)
+    for path in audit["basis"] { let lines = append(lines,"prior " ++ path) }
+  }
   for load in keys(book["proofs"]) { let lines = append(lines,"trial " ++ book["proofs"][load]) }
-  for word in keys(book["names"]) { let lines = append(lines,"name " ++ str(book["names"][word]) ++ " " ++ word) }
+  for word in keys(book["names"]) {
+    let entry = book["names"][word]
+    if audit == null { let lines = append(lines,"name " ++ str(entry["load"]) ++ " " ++ word) }
+    else {
+      let lines = append(lines,"label " ++ word ++ " " ++ str(entry["setting"]) ++ " " ++ str(entry["answer"]) ++ " " ++ entry["path"])
+    }
+  }
   let lines = append(lines,"now " ++ body_path_line(book["scene"]))
   return join(lines,"\n")
 }
 
 skill body_encode(book) -> Any {
   let data = body_payload(book)
-  return "pi-body-1\n" ++ str(rt_sw_sha256_words(data)) ++ "\n" ++ data
+  let version = if book["audit"] == null { "pi-body-1" } else { "pi-body-2" }
+  return version ++ "\n" ++ str(rt_sw_sha256_words(data)) ++ "\n" ++ data
 }
 
-skill body_replay(fields) -> Any {
-  if len(fields) < 3 or len(fields) > 67 { return null }
-  let scene = body_begin(body_number(fields[1]),body_number(fields[2]),null)
+skill body_replay(fields,setting) -> Any {
+  if len(fields) < 3 or len(fields) > 67 or setting == null { return null }
+  let scene = body_begin(body_number(fields[1]),body_number(fields[2]),setting)
   if scene == null { return null }
   for i in range(3,len(fields)) {
     let scene = body_move(scene,fields[i])
@@ -74,44 +123,84 @@ skill body_replay(fields) -> Any {
   return scene
 }
 
+# Reconstruct the previous limit from the original actions, then rerun
+# the complete deterministic audit including its independent confirmation.
+skill body_restore_audit(lines) -> Any {
+  let header = split(lines[2])
+  if len(header) != 4 or header[0] != "audit" { return null }
+  let prior = body_number(header[1])
+  let setting = body_number(header[2])
+  if prior == null or setting == null { return null }
+  let book = put(body_empty(),"setting",prior)
+  let i = 3
+  while i < len(lines) and i < 5 {
+    let fields = split(lines[i])
+    if len(fields) < 3 or fields[0] != "prior" { break }
+    let scene = body_replay(fields,prior)
+    if body_feedback(scene) == null { return null }
+    let book = body_record(book,scene)
+    if book == null { return null }
+    i += 1
+  }
+  let book = body_recalibrate(book,setting)
+  if book == null { return null }
+  return [book,i]
+}
+
+skill body_restore_row(book,fields,last) -> Any {
+  if len(fields) < 3 { return null }
+  let kind = fields[0]
+  if kind == "name" and book["audit"] == null {
+    let load = body_number(fields[1])
+    if len(fields) != 3 or load == null or book["proofs"][load] == null { return null }
+    let scene = body_replay(split("trial " ++ book["proofs"][load]),book["setting"])
+    return body_name(book,fields[2],book["setting"],scene)
+  }
+  if kind == "label" and book["audit"] != null {
+    let setting = body_number(fields[2])
+    let scene = body_replay(slice(fields,3,len(fields)),setting)
+    return body_name(book,fields[1],setting,scene)
+  }
+  if kind != "trial" and not (kind == "now" and last) { return null }
+  let scene = body_replay(fields,book["setting"])
+  if scene == null or (kind == "trial" and body_feedback(scene) == null) { return null }
+  let book = body_record(book,scene)
+  if book == null or kind == "now" { return book }
+  return put(book,"scene",null)
+}
+
 # Reject malformed, contradictory, incomplete or noncanonical records.
 # Replaying auto commands also rechecks the policy on the Softwell vCPU.
 skill body_decode(blob) -> Any {
-  let book = body_empty()
-  if blob == null { return book }
-  if len(blob) > 16384 { return null }
+  if blob == null { return body_empty() }
+  if len(blob) > 32768 { return null }
   let lines = split(blob,"\n")
-  if len(lines) < 3 or len(lines) > 47 or lines[0] != "pi-body-1" { return null }
+  if len(lines) < 3 or len(lines) > 50 { return null }
+  let v2 = lines[0] == "pi-body-2"
+  if not v2 and (lines[0] != "pi-body-1" or len(blob) > 16384 or len(lines) > 47) { return null }
   let data = join(slice(lines,2,len(lines)),"\n")
   if lines[1] != str(rt_sw_sha256_words(data)) { return null }
-  for i in range(2,len(lines)) {
-    let fields = split(lines[i])
-    if len(fields) < 3 { return null }
-    if fields[0] == "name" {
-      let load = body_number(fields[1])
-      if len(fields) != 3 or load == null or book["proofs"][load] == null or not body_token(fields[2]) { return null }
-      let book = put(book,"names",put(book["names"],fields[2],load))
-    } else {
-      let m = mark()
-      let scene = body_replay(fields)
-      if scene == null { return release(m,null) }
-      if fields[0] == "trial" {
-        if body_feedback(scene) == null { return release(m,null) }
-        let updated = body_record(book,scene)
-        if updated == null { return release(m,null) }
-        let book = release(m,put(updated,"scene",null))
-      } else if fields[0] == "now" and i == len(lines)-1 {
-        let book = release(m,body_record(book,scene))
-        if book == null { return null }
-      } else { return release(m,null) }
-    }
+  let book = body_empty()
+  let start = 2
+  if v2 {
+    let m = mark()
+    let restored = release(m,body_restore_audit(lines))
+    if restored == null { return null }
+    let book = restored[0]
+    let start = restored[1]
   }
-  if book["scene"] == null or len(book["names"]) > 32 or body_payload(book) != data { return null }
+  if slice(lines[len(lines)-1],0,4) != "now " { return null }
+  for i in range(start,len(lines)) {
+    let m = mark()
+    let book = release(m,body_restore_row(book,split(lines[i]),i == len(lines)-1))
+    if book == null { return null }
+  }
+  if book["scene"] == null or body_payload(book) != data { return null }
   return book
 }
 
 skill body_read() -> Any {
-  let blob = read_at(chat_data("body.state"),0,16385)
+  let blob = read_at(chat_data("body.state"),0,32769)
   # A present but unreadable record must fail verification too.
   if blob == null and contains(listdir(chat_data("")),"body.state") { return "" }
   return blob
@@ -121,7 +210,7 @@ skill body_save(original,book) -> Any {
   let path = chat_data("body.state")
   let temp = path ++ ".next-" ++ str(rt_chat_pid())
   let blob = body_encode(book)
-  if len(blob) > 16384 or original != body_read() { return false }
+  if len(blob) > 32768 or original != body_read() { return false }
   if write_file(temp,blob) == null or read_file(temp) != blob or original != body_read() or not rt_move(temp,path) {
     do rt_chat_unlink(temp)
     return false

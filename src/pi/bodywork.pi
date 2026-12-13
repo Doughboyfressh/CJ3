@@ -1,0 +1,84 @@
+import "bodymind.pi"
+
+# The station replaces a crate only after Pi sets it down and lets go.
+# Start another trace at this same pose. Time and physiology carry over.
+skill body_exchange(scene,load) -> Any {
+  let down = body_move(scene,"lower")
+  if down == null or body_last(down)["event"] != "lowered" { return null }
+  let free = body_move(down,"release")
+  if free == null or body_last(free)["event"] != "released" { return null }
+  let w = put(free["world"],"mass",load)
+  let first = {"action":"start","sense":body_observe(w),"steps":0}
+  return {"world":w,"frames":[first],"at":1,"load":load,"moves":[],"steps":0}
+}
+
+skill body_work_run(loads,strength) -> Any {
+  let scene = body_begin(1,loads[0],strength)
+  if scene == null { return null }
+  let events = []
+  let rests = 0
+  let steps = 0
+  for i in range(0,len(loads)) {
+    let m = mark()
+    if i > 0 { let scene = body_exchange(scene,loads[i]) }
+    if scene == null { return release(m,null) }
+    let scene = body_attempt(scene)
+    if scene == null { return release(m,null) }
+    let frames = scene["frames"]
+    let prior = frames[len(frames)-2]["sense"]
+    let end = body_last(scene)
+    if prior["fresh"] != 1 or end["event"] != "lifted" or end["effort"] != loads[i] { return release(m,null) }
+    let pauses = 0
+    for frame in frames { if frame["action"] == "rest" { pauses += 1 } }
+    let event = {"load":end["effort"],"before":prior["fresh"],"result":end["event"],
+      "energy":end["energy"],"fatigue":end["fatigue"],"temperature":end["temperature"],
+      "rests":pauses,"steps":scene["steps"]}
+    let pair = release(m,[scene,event])
+    let scene = pair[0]
+    let events = append(events,pair[1])
+    let rests = rests+pair[1]["rests"]
+    let steps = steps+scene["steps"]
+  }
+  return {"loads":loads,"rests":rests,"steps":steps,"actions":body_last(scene)["tick"],
+    "scene":scene,"events":events}
+}
+
+# A confirmed limit gives a minimum lift count. Test every placement of
+# the partial crate among the full ones in a model of that known capacity.
+# The actual world strength never enters this comparison.
+skill body_work_plan(limit,total) -> Any {
+  let count = (total+limit-1)//limit
+  let partial = total-limit*(count-1)
+  # Before the final lift there has been one reach, count grips and
+  # count-1 lifts. At least total-limit units were lifted. A rest removes
+  # at most 30 fatigue, and the motor requires at most 25 to start lifting.
+  let fatigue = 2+count+2*(count-1)+3*(total-limit)
+  let required = max(0,(fatigue-25+29)//30)
+  let best = null
+  let cost = null
+  for i in range(0,count) {
+    let loads = []
+    for j in range(0,count) { let loads = append(loads,if j == i { partial } else { limit }) }
+    if partial == limit or count == 1 { return loads }
+    let m = mark()
+    let run = body_work_run(loads,limit)
+    if run == null { return release(m,null) }
+    let rests = release(m,run["rests"])
+    if cost == null or rests < cost {
+      let best = loads
+      let cost = rests
+      if cost == required { break }
+    }
+  }
+  return best
+}
+
+skill body_work(bounds,total,strength) -> Any {
+  if typeof(bounds) != "list" or len(bounds) != 2 or typeof(bounds[0]) != "int" or typeof(bounds[1]) != "int"
+      or bounds[0] < 1 or bounds[0] > bounds[1] or bounds[1] > 12
+      or typeof(total) != "int" or total < 1 or total > 48 { return null }
+  let m = mark()
+  let loads = body_work_plan(bounds[0],total)
+  if loads == null { return release(m,null) }
+  return release(m,body_work_run(loads,strength))
+}

@@ -1,0 +1,17 @@
+# One request per line, [learned interval, batch total, simulated strength].
+# Export the final observation without disclosing private world parameters.
+import "../../src/pi/bodywork.pi"
+import "json.pi"
+
+skill main() -> Any {
+  while true {
+    let m = mark()
+    let line = input()
+    if line == null { do exit(0) }
+    let args = json_parse(line)
+    let run = body_work(args[0],args[1],args[2])
+    if run != null { let run = put(run,"scene",body_last(run["scene"])) }
+    do print(json_text(run))
+    do release(m,null)
+  }
+}

@@ -9,9 +9,9 @@ Pi runs locally. It has [its own language](LANGUAGE.md), a
 [Softwell](softwell/README.md). [Mind](src/pi/mindcore.pi) evaluates the
 programs Pi learns.
 
-Pi's next goal is [embodied learning](docs/embodiment.md). In a simulated
-world, Pi can already follow a sound, find a crate, try to lift it, and
-remember its limits. Try `Body explore`, `Body learn`, then `Body choose 5 8`.
+Pi's current goal is [embodied learning](docs/embodiment.md). It can find
+a simulated crate, learn its lifting limit and plan a batch of lifts. Try
+`Body learn`, `Body work 19`, `Body adapt 3`, then `Body work 19` again.
 
 ## Run Pi
 

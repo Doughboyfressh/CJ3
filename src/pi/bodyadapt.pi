@@ -1,0 +1,77 @@
+import "bodymind.pi"
+import "bodyprobe.pi"
+
+# Check the two loads on either side of a learned threshold. Challenge a
+# contradiction at another station before discarding any older evidence.
+skill body_audit_start(old) -> Any {
+  if typeof(old) != "int" or old < 1 or old > 12 { return null }
+  return {"old":old,"phase":"check","bounds":[old,old],"load":old,"expected":1}
+}
+
+# This transition only knows the previous estimate and two sensor frames.
+# A tired attempt is not a vote for a weaker body. A failed confirmation
+# cannot establish either estimate, so defer the decision.
+skill body_audit_step(state,prior,observed) -> Any {
+  let phase = state["phase"]
+  if not contains(["check","confirm","search"],phase) { return null }
+  if prior["fresh"] != 1 or observed["event"] == "exhausted" { return state }
+  let load = state["load"]
+  if observed["effort"] != load or not contains(["overload","lifted"],observed["event"]) { return null }
+  let old = state["old"]
+  let actual = if observed["event"] == "lifted" { 1 } else { 0 }
+  let bounds = state["bounds"]
+  if phase == "check" {
+    if actual != state["expected"] {
+      return put(put(state,"phase","confirm"),"expected",null)
+    }
+    if load == old and old < 12 {
+      return put(put(state,"load",old+1),"expected",0)
+    }
+  } else {
+    if phase == "confirm" {
+      if body_predict(bounds,load) == actual { return put(state,"phase","uncertain") }
+      let bounds = [0,12]
+    }
+    let bounds = body_update(bounds,prior,observed)
+    if bounds == null { return null }
+  }
+  let next = body_probe_load(bounds)
+  let mode = if bounds[0] == bounds[1] { "done" } else { "search" }
+  return {"old":old,"phase":mode,"bounds":bounds,"load":next,"expected":null}
+}
+
+skill body_audit_row(scene,phase,expected) -> Any {
+  let frames = scene["frames"]
+  let prior = frames[len(frames)-2]["sense"]
+  let end = body_last(scene)
+  return {"phase":phase,"at":scene["at"],"load":end["effort"],"expected":expected,
+    "outcome":end["event"],"fresh":prior["fresh"],"steps":scene["steps"]}
+}
+
+# The setting is private to the simulated world. Location varies independently
+# of it. At most two checks, one confirmation and four search trials.
+skill body_audit(old,setting,seed) -> Any {
+  let state = body_audit_start(old)
+  if state == null { return null }
+  let scenes = []
+  let trials = []
+  for i in range(0,7) {
+    let m = mark()
+    let at = 1+(seed+5*i)%12
+    let scene = body_attempt(body_begin(at,state["load"],setting))
+    if scene == null { return release(m,null) }
+    let frames = scene["frames"]
+    let row = body_audit_row(scene,state["phase"],state["expected"])
+    let next = body_audit_step(state,frames[len(frames)-2]["sense"],body_last(scene))
+    if next == null or next == state or next["phase"] == "uncertain" { return release(m,null) }
+    let result = release(m,[scene,row,next])
+    let scenes = append(scenes,result[0])
+    let trials = append(trials,result[1])
+    let state = result[2]
+    if state["phase"] == "done" {
+      let report = {"old":old,"updated":state["bounds"][0],"trials":trials}
+      return [report,scenes]
+    }
+  }
+  return null
+}

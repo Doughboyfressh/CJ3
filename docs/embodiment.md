@@ -37,6 +37,9 @@ experience. It does not establish fluency in Spanish or Japanese.
 | `Body status` / `Body sense` / `Body trace` | Read a summary, a JSON observation, or the current scene's recorded actions and observations. |
 | `Body name WORD` / `Body means WORD 8` | Label the latest rested lift or overload with one word, then ask if that word applies to a load. |
 | `Body memory` | Review the evidence and labels, including those from earlier sessions. |
+| `Body adapt 3` / `Body adapt` | After calibration, change the simulated strength to 1–12 and run a check, or recheck the current setting. The check starts fresh scenes. |
+| `Body audit` | Inspect the latest check as JSON, including predictions made before each observation. A null prediction means Pi suspended judgment. |
+| `Body work 19` / `Body work 19 trace` | Rehearse moving 1–48 units in batches. Get a summary or a JSON record of lifts, recovery and execution costs. The active scene and saved evidence stay unchanged. |
 
 To see fatigue, run `Body start 12 6`, `Body auto`, `Body lower`, then
 `Body lift`. The second lift fails. Pi leaves the rested estimate alone.
@@ -52,20 +55,65 @@ python3 tools/body_replay.py out/pi-chat out/body.html
 
 On Windows run `python tools/body_replay.py out/pi-chat.exe out/body.html`.
 
+## Change the body and reuse the knowledge
+
+Try these prompts with the original six-unit body.
+
+```text
+Body learn
+Body work 19
+Why?
+Body adapt 3
+Body audit
+Body work 19
+Body work 19 trace
+```
+
+The first plan uses four lifts. Moving the smallest crate first saves a
+rest break. After the change Pi revises the limit to three and takes seven
+lifts. The number in `Body adapt 3` sets the simulator's strength. The
+[decision rule](../src/pi/bodyadapt.pi) sees only the old estimate and
+observations. The user initiates the check. Pi does not yet decide when to
+check on its own.
+
+Pi first retests the largest load it could lift, then the smallest one it
+couldn't if needed. If the result conflicts with its prediction, Pi repeats
+the lift at a different station. It discounts tired attempts and suspends
+the update if the two rested observations disagree. Once confirmed, the
+change tells Pi which side of its old limit to search. Its [search
+policy](../src/pi/bodyprobe.pi) minimizes the expected sum of trials and
+overloads with equal weight for each remaining possible limit.
+
+The [batch planner](../src/pi/bodywork.pi) uses the largest confirmed safe
+load. It simulates placing a partial crate at different points among full
+crates. A lower bound on fatigue lets it stop when no plan with the same
+number of lifts can need fewer rests. The controller lowers and releases
+each crate before the next arrives at the same station. Energy, heat and
+fatigue carry over. The trace counts execution actions and virtual CPU
+steps, excluding time spent comparing plans.
+
+Words keep their original meaning. If a word labeled an overload, it still
+means too heavy after a strength increase, even when Pi can now lift the
+original crate. Existing profiles keep their original format until the first
+check. The new format saves the previous boundary trials, the latest audit
+outcomes, the active scene and the original evidence behind each word. Pi
+replays the audit and checks the results when it loads the profile.
+
 ## Five capabilities and the next tests
 
 | Capability | First working version | Next evidence to require |
 | --- | --- | --- |
 | Movement | [Alternating feet, knees, trunk, coupled arms and grip](../src/pi/bodyworld.pi) on a line | Reach different objects with independent hands and maintain balance on unfamiliar terrain. |
 | Senses | Four-cell visibility, directional sound, contact, pressure and joint position | Find an occluded object with misleading cues and report uncertainty when evidence conflicts. |
-| Physiology | Energy, heat, fatigue, balance and recovery in simulation units | Distinguish temporary exhaustion from a lasting change of strength on unseen sequences. |
+| Physiology | Energy, heat, fatigue, balance, recovery and confirmation of changed rested strength | Detect gradual changes amid fatigue without an explicit request to recalibrate. |
 | Control | [A fixed feedback program](../src/pi/bodymotor.pi) on the Softwell virtual CPU | Learn a new movement strategy and outperform this controller on held-out tasks with the same action budget. |
-| Continuity and language | [Replayable experiences](../src/pi/bodymemory.pi), a rested limit, and user-taught labels | Retain useful experience across sessions, revise stale beliefs, and use a learned concept in a different task. |
+| Continuity and language | [Replayable experiences](../src/pi/bodymemory.pi), stable labels and transfer to batch plans | Learn when previously useful experience is stale during a task. |
 
-**Next experiment.** Change strength partway through a session without
-announcing it. Compare Pi with a controller that keeps the original estimate.
-Measure recovery trials, unnecessary overloads and false changes after fatigue
-alone. Keep every prediction and test on sequences withheld from development.
+**Next experiment.** Hide the timing of changes inside a stream of jobs.
+Give Pi a limited budget for extra checks. Compare a learned decision about
+when to recheck with a fixed schedule and checking only after a failed lift.
+Measure completed work, missed gains in strength, overloads, recovery delay
+and false alarms on unseen schedules. Include long stretches of fatigue alone.
 
 This is a discrete model of one activity. It has no access to real sensors
 or actuators. It does not model a complete human body. A persistent record of
@@ -74,10 +122,10 @@ experience provides no evidence of subjective awareness or a soul.
 ## What the tests establish
 
 The [learner](../src/pi/bodymind.pi) assumes a fixed threshold for a rested
-body. It selects a load between the remaining bounds. Only observed effort
+body during each calibration. It selects a load between the remaining bounds. Only observed effort
 and the outcome of a rested attempt can narrow them. Neither the motor policy
-nor the update rule receives the world's hidden strength. The chat body has
-strength six. The [benchmark](../examples/native/bodycheck.pi) varies it.
+nor the update rule receives the world's hidden strength. The chat body starts
+at strength six. The [benchmark](../examples/native/bodycheck.pi) varies it.
 
 - Across 12 strengths, 12 loads and 12 stations the controller completes
   all 1,728 fresh attempts with the expected lift or overload.
@@ -86,6 +134,18 @@ strength six. The [benchmark](../examples/native/bodycheck.pi) varies it.
 - Before testing, Pi commits to 12 predictions for each body. All 144 agree
   with the outcomes at new load and station combinations. In 98 cases that
   body had never tried the load. This tests transfer within the same physics.
+- The [adaptation test](../tools/test_body_adapt.py) runs all 132 changes and
+  12 unchanged pairs under each of two station schedules. Pi gets all 3,456
+  follow-up predictions right. Keeping the old limit gives 1,144 errors.
+  No unchanged control changes its estimate. All changed cases take at most
+  seven trials. Separate controls check fatigue and a one-off contradiction.
+- Across the 132 changes on one schedule, search after confirmation costs
+  400 trials and 161 overloads. Midpoint search takes 397 trials and 165
+  overloads. The benefit under the chosen cost is small.
+- The [batch test](../tools/test_body_work.py) checks all 576 combinations
+  of 12 strengths and 48 totals. Pi takes 1,323 rests versus 1,494 with full
+  crates first. An independent enumeration of every minimum-lift packing
+  finds no better rest count under these discrete rules.
 
 Run `./test.sh` or `test.cmd` for the mechanics, controller, independent
 [transfer checks](../tools/test_body_transfer.py), chat and replay tests.

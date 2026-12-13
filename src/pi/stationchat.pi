@@ -106,6 +106,8 @@ skill station_turn(st,original,book,fields) -> Any {
   }
   let next = station_travel(scene,command,walks)
   if next == null { return ["I couldn't complete that visit. Stay within stations 1 to 12. No moves made.",st,false] }
+  let book = object_observe_visit(book,next)
+  if book == null { return ["I could not verify the crate. No changes made.",st,false] }
   let load = body_last(next)["effort"]
   let lead = "I walked from station " ++ str(at) ++ " and lifted " ++ str(load) ++ (if load == 1 { " unit. " } else { " units. " })
   return station_publish(st,original,put(book,"scene",next),trace,lead,why)
@@ -117,10 +119,11 @@ skill station_gloss(st,text) -> Any {
   let words = split(text)
   if len(words) != 2 or chat_meaning(text) != null { return null }
   let book = body_decode(body_read())
-  if book == null or book["walks"] == null { return null }
+  if book == null { return null }
+  if book["walks"] == null { return object_gloss(st,book,words) }
   let rows = station_rows(book["walks"])
   let motion = station_meaning(rows,words)
-  if motion == null { return null }
+  if motion == null { return object_gloss(st,book,words) }
   let label = (if motion[0] == 1 { "left " } else { "right " }) ++ str(motion[1])
   # A connecting lesson can disambiguate two words without containing
   # either of them. Remove a row only if the answer remains established.

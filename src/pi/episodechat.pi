@@ -42,6 +42,11 @@ skill episode_reply(st,scene,trace) -> Any {
 skill episode_commit(st,original,book,scene,updated,trace) -> Any {
   let failed = ["I could not verify the episode. No changes made.",st,false]
   if scene == null { return failed }
+  if updated != null and book["objects"] != null {
+    let book = put(book,"objects",object_archive(book["objects"]))
+    let book = object_observe_visit(book,scene)
+    if book == null { return failed }
+  }
   let book = put(book,"scene",scene)
   let check = body_decode(body_encode(book))
   if check == null or check["scene"] != scene { return failed }
@@ -94,7 +99,7 @@ skill episode_start(st,original,book,fields,manual) -> Any {
     }
   }
   let history = {"at":at,"kind":kind,"delta":delta,"model":saved["model"],
-    "request":0,"revised":revised,"prefix":prefix,"tail":[]}
+    "request":0,"revised":revised,"prefix":prefix,"tail":[],"contacts":[run[1]["tick"]]}
   return episode_commit(st,original,book,episode_scene(run,history),fit,trace)
 }
 

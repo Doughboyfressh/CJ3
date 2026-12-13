@@ -31,6 +31,11 @@ skill episode_scene(run,history) -> Any {
     let report = put(report,"revised",history["revised"])
   } else if history["revised"] != 0 { return null }
   let scene = world["scene"]
+  # Rebuild the ticks where a user can first label a crate. Intermediate
+  # motor and probe frames do not count as completed commands.
+  if history["request"] != 0 {
+    let history = put(history,"contacts",append(history["contacts"],body_last(scene)["tick"]))
+  }
   for cmd in history["tail"] {
     let scene = body_move(scene,cmd)
     if scene == null { return null }
@@ -88,9 +93,10 @@ skill episode_restore(fields) -> Any {
   # Replay the same publication order as the original decision. Map
   # insertion order participates in Pi's value and checkpoint equality.
   if run[1]["observed"] != null { let run = [run[0],put(run[1],"revised",revised)] }
+  let contacts = [run[1]["tick"]]
   if request != 0 { let run = episode_ship(run,request) }
   if run == null { return null }
   let history = {"at":at,"kind":kind,"delta":delta,"model":model,
-    "request":request,"revised":revised,"prefix":prefix,"tail":tail}
+    "request":request,"revised":revised,"prefix":prefix,"tail":tail,"contacts":contacts}
   return episode_scene(run,history)
 }

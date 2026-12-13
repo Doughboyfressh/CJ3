@@ -1,6 +1,6 @@
 import "bodyadapt.pi"
 import "chatprofile.pi"
-import "routehistory.pi"
+import "objecthistory.pi"
 
 # Evidence is a reproducible episode, never an asserted capacity. Keep the
 # first rested trial per load, up to 32 grounded names and one current scene.
@@ -42,6 +42,9 @@ skill body_feedback(scene) -> Any {
 
 skill body_record(book,scene) -> Any {
   if scene == null { return null }
+  if book["objects"] != null and book["scene"] != null and book["scene"]["episode"] != null {
+    let book = put(book,"objects",object_archive(book["objects"]))
+  }
   let book = put(book,"scene",scene)
   let pair = body_feedback(scene)
   if pair == null { return book }
@@ -82,6 +85,7 @@ skill body_recalibrate(previous,setting) -> Any {
   let basis = [previous["proofs"][old]]
   if old < 12 { let basis = append(basis,previous["proofs"][old+1]) }
   let audit = {"prior":previous["setting"],"basis":basis,"report":run[0]}
+  if previous["objects"] != null { let book = put(book,"objects",object_archive(previous["objects"])) }
   if previous["walks"] != null { let book = put(book,"walks",previous["walks"]) }
   return put(put(book,"audit",audit),"names",previous["names"])
 }
@@ -127,6 +131,7 @@ skill body_payload(book) -> Any {
     for i in range(2,len(walk)) { let path = append(path,str(walk[i])) }
     let lines = append(lines,join(path," "))
   }
+  if book["objects"] != null { let lines = lines ++ book["objects"]["lines"] }
   let lines = append(lines,"now " ++ body_path_line(book["scene"]))
   return join(lines,"\n")
 }
@@ -135,6 +140,7 @@ skill body_encode(book) -> Any {
   let data = body_payload(book)
   let version = if book["audit"] == null { "pi-body-1" } else { "pi-body-2" }
   if book["walks"] != null { let version = "pi-body-3" }
+  if book["objects"] != null { let version = "pi-body-4" }
   return version ++ "\n" ++ str(rt_sw_sha256_words(data)) ++ "\n" ++ data
 }
 
@@ -173,7 +179,7 @@ skill body_restore_audit(lines) -> Any {
   return [book,i]
 }
 
-skill body_restore_row(book,fields,last) -> Any {
+skill body_restore_row(book,fields,last,objects) -> Any {
   if len(fields) < 3 { return null }
   let kind = fields[0]
   if kind == "walk" {
@@ -200,7 +206,7 @@ skill body_restore_row(book,fields,last) -> Any {
   if kind != "trial" and not (kind == "now" and last) { return null }
   if kind == "now" and fields[1] == "episode" {
     if book["setting"] != 6 { return null }
-    let scene = route_restore(fields,get(book,"walks",[]))
+    let scene = route_restore(fields,get(book,"walks",[]),objects)
     if scene == null { return null }
     return put(book,"scene",scene)
   }
@@ -215,18 +221,20 @@ skill body_restore_row(book,fields,last) -> Any {
 # Replaying auto commands also rechecks the policy on the Softwell vCPU.
 skill body_decode(blob) -> Any {
   if blob == null { return body_empty() }
-  if len(blob) > 32768 { return null }
+  if len(blob) > 65536 { return null }
   let lines = split(blob,"\n")
-  if len(lines) < 3 or len(lines) > 82 { return null }
+  if len(lines) < 3 or len(lines) > 256 { return null }
+  let v4 = lines[0] == "pi-body-4"
+  if not v4 and (len(blob) > 32768 or len(lines) > 82) { return null }
   let v3 = lines[0] == "pi-body-3"
-  if not v3 and len(lines) > 50 { return null }
+  if not v4 and not v3 and len(lines) > 50 { return null }
   let v2 = lines[0] == "pi-body-2"
-  if not v3 and not v2 and (lines[0] != "pi-body-1" or len(blob) > 16384 or len(lines) > 47) { return null }
+  if not v4 and not v3 and not v2 and (lines[0] != "pi-body-1" or len(blob) > 16384 or len(lines) > 47) { return null }
   let data = join(slice(lines,2,len(lines)),"\n")
   if lines[1] != str(rt_sw_sha256_words(data)) { return null }
   let book = body_empty()
   let start = 2
-  if v2 or (v3 and slice(lines[2],0,6) == "audit ") {
+  if v2 or ((v4 or v3) and slice(lines[2],0,6) == "audit ") {
     let m = mark()
     let restored = release(m,body_restore_audit(lines))
     if restored == null { return null }
@@ -234,18 +242,31 @@ skill body_decode(blob) -> Any {
     let start = restored[1]
   }
   if slice(lines[len(lines)-1],0,4) != "now " { return null }
-  for i in range(start,len(lines)) {
+  let last = len(lines)-1
+  let rack = last
+  for i in range(start,last) {
+    if v4 and slice(lines[i],0,5) == "rack " { let rack = i break }
     let m = mark()
-    let book = release(m,body_restore_row(book,split(lines[i]),i == len(lines)-1))
+    let book = release(m,body_restore_row(book,split(lines[i]),false,v4))
     if book == null { return null }
   }
-  if (book["walks"] != null) != v3 { return null }
+  if not v4 and (book["walks"] != null) != v3 { return null }
+  let m = mark()
+  let book = release(m,body_restore_row(book,split(lines[last]),true,v4))
+  if book == null { return null }
+  if v4 {
+    if rack == last { return null }
+    let m = mark()
+    let o = release(m,object_restore(slice(lines,rack,last),book["scene"]))
+    if o == null { return null }
+    let book = put(book,"objects",o)
+  }
   if book["scene"] == null or body_payload(book) != data { return null }
   return book
 }
 
 skill body_read() -> Any {
-  let blob = read_at(chat_data("body.state"),0,32769)
+  let blob = read_at(chat_data("body.state"),0,65537)
   # A present but unreadable record must fail verification too.
   if blob == null and contains(listdir(chat_data("")),"body.state") { return "" }
   return blob
@@ -255,7 +276,8 @@ skill body_save(original,book) -> Any {
   let path = chat_data("body.state")
   let temp = path ++ ".next-" ++ str(rt_chat_pid())
   let blob = body_encode(book)
-  if len(blob) > 32768 or original != body_read() { return false }
+  let limit = if book["objects"] == null { 32768 } else { 65536 }
+  if len(blob) > limit or original != body_read() { return false }
   if write_file(temp,blob) == null or read_file(temp) != blob or original != body_read() or not rt_move(temp,path) {
     do rt_chat_unlink(temp)
     return false

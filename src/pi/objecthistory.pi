@@ -1,0 +1,209 @@
+import "objectlanguage.pi"
+import "routehistory.pi"
+
+# Only the active episode needs a movement journal. At an episode boundary
+# retain the layout, beliefs and vocabulary separately. Never reconstruct
+# beliefs from the current layout, because they can be out of date.
+skill object_snapshot(world) -> Any {
+  let line = "rack"
+  for key in ["bays","seen","hints"] {
+    for value in world[key] { let line = line ++ " " ++ str(value) }
+  }
+  let lines = [line]
+  for word in keys(world["names"]) {
+    let lines = append(lines,"noun " ++ word ++ " " ++ str(world["names"][word]))
+  }
+  for verb in keys(world["verbs"]) {
+    let lines = append(lines,"action " ++ verb ++ " " ++ world["verbs"][verb])
+  }
+  return lines
+}
+
+skill object_archive(world) -> Any {
+  let next = {"bays":world["bays"],"seen":world["seen"],"hints":world["hints"],
+    "names":world["names"],"verbs":get(world,"verbs",{})}
+  return put(put(next,"lines",object_snapshot(next)),"observations",[])
+}
+
+skill object_base(rows) -> Any {
+  let fields = split(rows[0])
+  if len(fields) != 37 or fields[0] != "rack" { return null }
+  let world = object_empty()
+  let p = 1
+  for key in ["bays","seen","hints"] {
+    let values = []
+    for i in range(0,12) {
+      let n = route_number(fields[p])
+      if n == null or n > 12 or (n == 0 and key == "bays") { return null }
+      if n != 0 and contains(values,n) { return null }
+      let values = append(values,n)
+      let p = p+1
+    }
+    let world = put(world,key,values)
+  }
+  for i in range(0,12) {
+    let hint = world["hints"][i]
+    if hint != 0 and (world["seen"][hint-1] != 0 or contains(world["seen"],i+1)) { return null }
+  }
+  let names = {}
+  let verbs = {}
+  let i = 1
+  while i < len(rows) {
+    let fields = split(rows[i])
+    if len(fields) == 0 or not contains(["noun","action"],fields[0]) { break }
+    if len(fields) != 3 or not object_word(fields[1]) { return null }
+    let word = fields[1]
+    if fields[0] == "noun" {
+      let markid = route_number(fields[2])
+      if not object_index(markid) or names[word] != null or len(names) >= 32 or len(verbs) > 0 { return null }
+      let names = put(names,word,markid)
+    } else {
+      let verbs = object_teach(verbs,names,fields[2],[word,fields[2]])
+      if verbs == null { return null }
+    }
+    let i = i+1
+  }
+  # The last contact before archiving is still valid. Hidden swaps
+  # cannot touch the occupied bay. Earlier memories may all be stale.
+  if len(names) == 0 {
+    if world != object_empty() { return null }
+  } else {
+    let witness = false
+    for j in range(0,12) {
+      if world["seen"][j] == world["bays"][j] { let witness = true }
+    }
+    if not witness { return null }
+  }
+  return object_archive(put(put(world,"names",names),"verbs",verbs))
+}
+
+skill object_contact(s) -> Any {
+  if s == null or s["contact"] != 1 or s["target"] != s["x"]+1 { return 0 }
+  return s["target"]
+}
+
+skill object_log(scene) -> Any {
+  if scene["travel"] == null { return [] }
+  return scene["travel"]["log"]
+}
+
+skill object_recent(o) -> Any {
+  let readings = o["observations"]
+  if len(readings) == 0 { return null }
+  return readings[len(readings)-1]
+}
+
+# For every observed mark require a real contact frame. Once tracking
+# starts, every subsequent arrival must have exactly one observation.
+skill object_arrive(o,scene,tick) -> Any {
+  if scene["episode"] == null or tick < 1 or tick >= len(scene["frames"]) { return null }
+  let s = scene["frames"][tick]["sense"]
+  let at = object_contact(s)
+  if at == 0 or s["tick"] != tick { return null }
+  let visits = object_log(scene)
+  let i = get(o,"index",0)
+  let search = o["search"]
+  let found = null
+  if len(o["observations"]) == 0 {
+    # New tracking can start at any completed job or visit. Once a
+    # vocabulary exists, tracking resumes at the first episode contact.
+    let contacts = scene["episode"]["contacts"]
+    if len(o["names"]) != 0 and tick != contacts[0] { return null }
+    while i < len(visits) and visits[i]["visit"]["tick"] <= tick {
+      if visits[i]["input"][0] == "hunt" { return null }
+      let i = i+1
+    }
+    if not contains(contacts,tick) and (i == 0 or visits[i-1]["visit"]["tick"] != tick) { return null }
+  } else {
+    if i >= len(visits) { return null }
+    let entry = visits[i]
+    if entry["visit"]["tick"] != tick or entry["visit"]["to"] != at { return null }
+    if (entry["input"][0] == "hunt") != (search != null) { return null }
+    if search != null {
+      # The legs of one search cannot straddle a cargo order.
+      if len(search["checked"]) > 1 and entry["after"] != visits[i-1]["after"] { return null }
+      let prior = object_recent(o)[1]
+      let expected = object_next(object_view(o),search["mark"],prior,search["checked"])
+      if expected != at or entry["visit"]["from"] != prior { return null }
+    }
+    let i = i+1
+  }
+  let o = object_touch(o,at)
+  if o == null { return null }
+  let id = o["seen"][at-1]
+  let reading = [tick,at,id]
+  if search != null {
+    if id == search["mark"] {
+      if search["direct"] { let found = search["noun"] }
+      let search = null
+    } else if i == 12 { let search = null }
+    else { let search = put(search,"checked",append(search["checked"],at)) }
+  }
+  let o = put(put(put(o,"index",i),"search",search),"found",found)
+  let o = put(o,"observations",append(o["observations"],reading))
+  let line = "touch " ++ str(tick) ++ " " ++ str(at) ++ " " ++ str(id)
+  return put(o,"lines",append(o["lines"],line))
+}
+
+# The event interpreter is shared by chat and recovery. A search stores
+# its words before the walks, so replay must infer the same next station
+# from just the evidence available at that point in time.
+skill object_event(o,fields) -> Any {
+  let n = len(fields)
+  let recent = object_recent(o)
+  if n < 2 or recent == null or o["search"] != null { return null }
+  let at = recent[1]
+  let cmd = fields[0]
+  let word = fields[1]
+  if len(o["names"]) == 0 and cmd != "call" { return null }
+  if cmd == "call" and n == 2 {
+    if o["verbs"][word] != null { return null }
+    let o = object_call(o,at,word)
+  } else if cmd == "swap" and n == 3 {
+    let a = route_number(word)
+    let b = route_number(fields[2])
+    if a == null or b == null or abs(at-1-a) <= 4 or abs(at-1-b) <= 4 or get(o,"swaps",0) >= 32 { return null }
+    let o = object_swap(o,a,b)
+    if o == null { return null }
+    let o = put(o,"swaps",get(o,"swaps",0)+1)
+  } else if (cmd == "find" and n == 2) or (cmd == "do" and n == 3) {
+    let noun = if cmd == "find" { word } else { object_parse(o["verbs"],o["names"],slice(fields,1,3)) }
+    if noun == null or o["names"][noun] == null or o["names"][noun] == recent[2] or o["index"] >= 12 { return null }
+    let search = {"noun":noun,"mark":o["names"][noun],"checked":[at],"direct":cmd == "find"}
+    let o = put(o,"search",search)
+  } else if cmd == "verb" and n == 3 {
+    let verbs = object_teach(o["verbs"],o["names"],o["found"],slice(fields,1,3))
+    if verbs == null { return null }
+    let o = put(o,"verbs",verbs)
+  } else { return null }
+  if o == null { return null }
+  if cmd != "swap" { let o = put(o,"found",null) }
+  return put(o,"lines",append(o["lines"],join(fields," ")))
+}
+
+skill object_restore(rows,scene) -> Any {
+  let o = object_base(rows)
+  if o == null { return null }
+  for i in range(len(o["lines"]),len(rows)) {
+    let fields = split(rows[i])
+    if len(fields) == 0 { return null }
+    if fields[0] == "touch" {
+      if object_recent(o) != null and len(o["names"]) == 0 { return null }
+      if len(fields) != 4 or len(fields[1]) > 4 { return null }
+      let o = object_arrive(o,scene,int(fields[1]))
+    } else { let o = object_event(o,fields) }
+    if o == null { return null }
+  }
+  if o["search"] != null or len(o["names"]) == 0 { return null }
+  if scene["episode"] != null {
+    if object_recent(o) == null or o["index"] != len(object_log(scene)) { return null }
+  } else if object_recent(o) != null { return null }
+  return o
+}
+
+skill object_observe_visit(book,scene) -> Any {
+  if book["objects"] == null { return book }
+  let o = object_arrive(book["objects"],scene,body_last(scene)["tick"])
+  if o == null { return null }
+  return put(book,"objects",o)
+}

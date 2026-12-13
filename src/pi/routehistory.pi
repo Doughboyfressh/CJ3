@@ -37,7 +37,7 @@ skill route_line(scene) -> Any {
   return line ++ " " ++ join(fields ++ ["end"] ++ scene["manual"]," ")
 }
 
-skill route_restore(fields,walks) -> Any {
+skill route_restore(fields,walks,objects) -> Any {
   let n = len(fields)
   let i = 0
   while i < n and fields[i] != "route" { let i = i+1 }
@@ -60,7 +60,7 @@ skill route_restore(fields,walks) -> Any {
     } else {
       let b = route_number(fields[i+2])
       let done = route_number(fields[i+3])
-      if kind == "visit" {
+      if kind == "visit" or (objects and kind == "hunt") {
         if done == null or (done != 0 and known >= 0 and done != known+1) { return null }
         if done != 0 { let known = done }
         let scene = station_travel(scene,[kind,a,b,done],walks)

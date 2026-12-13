@@ -1,0 +1,59 @@
+# Each request starts with a fresh world. Queries see only contact evidence.
+import "../../src/pi/objectworld.pi"
+import "json.pi"
+
+# Compare the same query with and without displacement hints. Every
+# destination must be chosen before the next simulated contact.
+skill object_test_path(world,word,at,hints) -> Any {
+  let id = object_view(world)["names"][word]
+  let empty = object_empty()["hints"]
+  let checked = [at]
+  while len(checked) < 12 {
+    let view = object_view(world)
+    if not hints { let view = put(view,"hints",empty) }
+    let next = object_next(view,id,at,checked)
+    if next == null or next == 0 or contains(checked,next) { return null }
+    let world = object_touch(world,next)
+    if world == null { return null }
+    let checked = append(checked,next)
+    if object_where(object_view(world),id) == next { return checked }
+    let at = next
+  }
+  return null
+}
+
+skill object_check(commands) -> Any {
+  if typeof(commands) != "list" { return null }
+  let world = object_empty()
+  let replies = []
+  for cmd in commands {
+    if typeof(cmd) != "list" or len(cmd) == 0 { return null }
+    let op = cmd[0]
+    let n = len(cmd)
+    if op == "swap" and n == 3 { let world = object_swap(world,cmd[1],cmd[2]) }
+    else if op == "touch" and n == 2 { let world = object_touch(world,cmd[1]) }
+    else if op == "call" and n == 3 { let world = object_call(world,cmd[1],cmd[2]) }
+    else if op == "view" and n == 1 { let replies = append(replies,object_view(world)) }
+    else if op == "where" and n == 2 {
+      let replies = append(replies,object_where(object_view(world),cmd[1]))
+    } else if op == "next" and n == 4 {
+      let replies = append(replies,object_next(object_view(world),cmd[1],cmd[2],cmd[3]))
+    } else if op == "compare" and n == 3 {
+      for hints in [0,1] {
+        let replies = append(replies,object_test_path(world,cmd[1],cmd[2],hints))
+      }
+    } else { return null }
+    if world == null { return null }
+  }
+  return replies
+}
+
+skill main() -> Any {
+  while true {
+    let m = mark()
+    let line = input()
+    if line == null { do exit(0) }
+    do print(json_text(object_check(json_parse(line))))
+    do release(m,null)
+  }
+}

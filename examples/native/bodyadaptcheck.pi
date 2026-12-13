@@ -1,0 +1,76 @@
+# A hidden strength switch. Estimate the old capacity from actual lifts.
+# Commit predictions before any test world is opened.
+import "../../src/pi/bodyadapt.pi"
+import "json.pi"
+
+skill audit_check_run(initial,setting,seed) -> Any {
+  let bounds = [0,12]
+  for i in range(0,4) {
+    if body_next(bounds) == null { break }
+    let trial = body_learn_attempt(bounds,initial)
+    if trial == null { do fail("Calibration failed") }
+    let bounds = trial[1]
+  }
+  if bounds[0] != bounds[1] { do fail("Unresolved prior") }
+  let result = body_audit(bounds[0],setting,seed)
+  if result == null { do fail("Audit failed") }
+  let report = result[0]
+  let limit = report["updated"]
+  let predictions = []
+  for load in range(1,13) {
+    let predictions = append(predictions,body_predict([limit,limit],load))
+  }
+  let tests = []
+  for load in range(1,13) {
+    let m = mark()
+    let at = 1+(seed+load)%12
+    for probe in report["trials"] {
+      if probe["load"] == load and probe["at"] == at { let at = 1+at%12 }
+    }
+    let scene = body_attempt(body_begin(at,load,setting))
+    if scene == null { do fail("Incomplete transfer trial") }
+    let row = release(m,body_audit_row(scene,"test",predictions[load-1]))
+    let tests = append(tests,row)
+  }
+  return put(put(report,"predictions",predictions),"tests",tests)
+}
+
+# A real exhausted failure at the old limit must leave the test pending.
+# Also challenge the learner with one conflicting, fully rested observation
+# followed by the original same-load result. It must not commit a change.
+skill audit_control(old) -> Any {
+  let state = body_audit_start(old)
+  let first = body_attempt(body_begin(12,old,old))
+  let down = body_move(first,"lower")
+  let tired = body_move(down,"lift")
+  if body_last(tired)["event"] != "exhausted" or body_last(down)["fresh"] != 0 { do fail("Missing fatigue") }
+  if body_audit_step(state,body_last(down),body_last(tired)) != state { do fail("Fatigue changed the limit") }
+  let recovered = body_attempt(tired)
+  if body_last(recovered)["event"] != "lifted" { do fail("Failed to recover") }
+  if old == 1 {
+    let state = body_audit_step(state,first["frames"][len(first["frames"])-2]["sense"],body_last(first))
+  }
+  for strength in [if old == 1 { 2 } else { old-1 },old] {
+    let scene = body_attempt(body_begin(3,state["load"],strength))
+    let prior = scene["frames"][len(scene["frames"])-2]["sense"]
+    let state = body_audit_step(state,prior,body_last(scene))
+  }
+  if state["phase"] != "uncertain" or state["bounds"] != [old,old] { do fail("Unconfirmed change accepted") }
+  return true
+}
+
+skill main() -> Any {
+  for old in range(1,13) {
+    let m = mark()
+    do audit_control(old)
+    do release(m,null)
+  }
+  while true {
+    let m = mark()
+    let line = input()
+    if line == null { do exit(0) }
+    let req = json_parse(line)
+    do print(json_text(audit_check_run(req[0],req[1],req[2])))
+    do release(m,null)
+  }
+}

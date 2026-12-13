@@ -1,4 +1,36 @@
 import "bodymemory.pi"
+import "bodywork.pi"
+
+skill body_change_summary(report) -> Any {
+  let prior = report["old"]
+  let n = report["updated"]
+  if prior == n { return "The rested limit is unchanged at " ++ str(n) ++ " units." }
+  return "My rested limit changed from " ++ str(prior) ++ " to " ++ str(n)
+    ++ " units. I repeated the conflicting lift at another station."
+}
+
+skill body_rehearse(st,book,fields) -> Any {
+  let raw = fields[2]
+  if len(raw) > 2 { return ["Use a whole batch size from 1 to 48.",st,false] }
+  for c in chars(raw) { if not contains("0123456789",c) { return ["Use a whole batch size from 1 to 48.",st,false] } }
+  let total = int(raw)
+  if str(total) != raw or total < 1 or total > 48 { return ["Use a whole batch size from 1 to 48.",st,false] }
+  if book["bounds"][0] == 0 { return body_reply(st,book,"No confirmed lifting capacity. Try 'Body learn'.") }
+  let run = body_work(book["bounds"],total,book["setting"])
+  if run == null { return ["Rehearsal stopped. No changes made.",st,false] }
+  if len(fields) == 4 {
+    let summary = {"loads":run["loads"],"rests":run["rests"],"actions":run["actions"],
+      "steps":run["steps"],"events":run["events"]}
+    return [json_text(summary),st,false]
+  }
+  let rests = str(run["rests"]) ++ if run["rests"] == 1 { " rest" } else { " rests" }
+  let answer = "Rehearsal complete. Loads " ++ str(run["loads"]) ++ ", " ++ rests
+    ++ " and " ++ str(run["actions"]) ++ " actions. Your current scene is unchanged."
+  let why = "I used a confirmed capacity of " ++ str(book["bounds"][0])
+    ++ " units to minimize lifts. I tested where to put any smaller crate to reduce rest breaks. " ++ body_why(book)
+  return [answer,put(st,"evidence_reason",why),false]
+}
+
 
 skill body_limit(book) -> Any {
   let bounds = book["bounds"]
@@ -13,7 +45,8 @@ skill body_why(book) -> Any {
     let experiences = append(experiences,str(load) ++ " units " ++ result)
   }
   if len(experiences) == 0 { return "I have no rested lift observations yet. Try 'Body explore'." }
-  return "Rested trials in the simulation recorded " ++ join(experiences,", ") ++ ". I assume a fixed limit. " ++ body_limit(book)
+  let change = if book["audit"] == null { "" } else { body_change_summary(book["audit"]["report"]) ++ " " }
+  return change ++ "Rested trials in the simulation recorded " ++ join(experiences,", ") ++ ". " ++ body_limit(book)
 }
 
 skill body_summary(scene) -> Any {
@@ -31,7 +64,7 @@ skill body_reply(st,book,message) -> Any {
 }
 
 skill body_help() -> Any {
-  return "Simulated body. Try 'Body explore', 'Body learn', 'Body predict 5', 'Body choose 5 8', 'Body memory' or 'Body trace'. For manual control use 'Body start STATION LOAD', then Body followed by left, right, reach, grip, lift, lower, release, retract, rest or auto. Use 'Body sense' to inspect the sensors. After a rested lift attempt, try 'Body name WORD' and 'Body means WORD LOAD'."
+  return "Simulated body. Try 'Body explore', 'Body learn', 'Body predict 5', 'Body choose 5 8', 'Body adapt 3', 'Body audit', 'Body work 19', 'Body memory' or 'Body trace'. For manual control use 'Body start STATION LOAD', then Body followed by left, right, reach, grip, lift, lower, release, retract, rest or auto. Use 'Body sense' to inspect the sensors. After a rested lift attempt, try 'Body name WORD' and 'Body means WORD LOAD'."
 }
 
 skill body_turn(st,text) -> Any {
@@ -50,10 +83,17 @@ skill body_turn(st,text) -> Any {
     if cmd == "trace" { return [json_text({"frames":scene["frames"],"summary":body_summary(scene)}),st,false] }
     return body_reply(st,book,body_summary(scene) ++ " " ++ body_limit(book))
   }
+  if text == "body audit" {
+    if book["audit"] == null { return ["No change check yet. Try 'Body learn' and then 'Body adapt'.",st,false] }
+    return body_reply(st,book,json_text(book["audit"]["report"]))
+  }
+  if cmd == "work" and (n == 3 or (n == 4 and fields[3] == "trace")) {
+    return body_rehearse(st,book,fields)
+  }
   if text == "body memory" {
     let summary = body_why(book)
     for token in keys(book["names"]) {
-      let meaning = if book["names"][token] <= book["bounds"][0] { "liftable" } else { "too heavy" }
+      let meaning = if book["names"][token]["answer"] == 1 { "liftable" } else { "too heavy" }
       let summary = summary ++ " " ++ token ++ " means " ++ meaning ++ " when rested."
     }
     return body_reply(st,book,summary)
@@ -69,22 +109,30 @@ skill body_turn(st,text) -> Any {
     let message = "A load of " ++ str(load) ++ units ++ " is " ++ meaning ++ " for my rested simulated body."
     if cmd == "means" {
       let example = book["names"][fields[2]]
-      let match = answer == body_predict(book["bounds"],example)
+      let match = answer == example["answer"]
       let message = if match { "Yes. " ++ message } else { "No. " ++ message }
     }
     return body_reply(st,book,message)
   }
   if chat_checkpoint_busy(st) { return ["I can move after the background job finishes.",st,false] }
   let prefix = ""
-  if cmd == "start" and n == 4 {
-    let scene = body_begin(body_number(fields[2]),body_number(fields[3]),null)
+  if cmd == "adapt" and (n == 2 or n == 3) {
+    let setting = if n == 3 { body_number(fields[2]) } else { book["setting"] }
+    if setting == null { return ["Use a simulated strength from 1 to 12.",st,false] }
+    if body_next(book["bounds"]) != null { return body_reply(st,book,"First finish calibrating with 'Body learn'.") }
+    let book = body_recalibrate(book,setting)
+    if book == null { return ["The check was inconclusive. No changes made.",st,false] }
+    let report = book["audit"]["report"]
+    let prefix = body_change_summary(report) ++ " Rested trials " ++ str(len(report["trials"])) ++ ". "
+  } else if cmd == "start" and n == 4 {
+    let scene = body_begin(body_number(fields[2]),body_number(fields[3]),book["setting"])
     if scene == null { return ["Use 'Body start STATION LOAD' with two whole numbers from 1 to 12.",st,false] }
     let book = body_record(book,scene)
   } else if n == 2 and (cmd == "explore" or cmd == "learn") {
     if body_next(book["bounds"]) == null { return body_reply(st,book,body_limit(book)) }
     let count = 0
     while count < 4 and body_next(book["bounds"]) != null {
-      let trial = body_learn_attempt(book["bounds"],null)
+      let trial = body_learn_attempt(book["bounds"],book["setting"])
       if trial == null { return ["The controller stopped before a conclusive lift. No changes made.",st,false] }
       let book = body_record(book,trial[0])
       if book == null or book["bounds"] != trial[1] { return ["The lift evidence conflicts. No changes made.",st,false] }
@@ -100,7 +148,7 @@ skill body_turn(st,text) -> Any {
       if body_predict(book["bounds"],load) == 1 { let selected = max(selected,load) }
     }
     if selected == 0 { return body_reply(st,book,"Neither load is confirmed liftable. I did not move.") }
-    let scene = body_attempt(body_begin(5,selected,null))
+    let scene = body_attempt(body_begin(5,selected,book["setting"]))
     if scene == null { return ["I could not complete the lift. No changes made.",st,false] }
     let book = body_record(book,scene)
     let prefix = "I chose " ++ str(selected) ++ " units, the largest confirmed liftable offer. "
@@ -112,7 +160,7 @@ skill body_turn(st,text) -> Any {
     let names = book["names"]
     if names[token] != null { return ["That word already has a saved example.",st,false] }
     if len(names) >= 32 { return ["My body vocabulary is full.",st,false] }
-    let book = put(book,"names",put(names,token,pair[1]["effort"]))
+    let book = body_name(book,token,book["setting"],scene)
     let prefix = "I linked " ++ token ++ " to this outcome. "
   } else if n == 2 and contains(["left","right","reach","grip","lift","lower","release","retract","rest","auto"],cmd) {
     if scene == null { return ["Start a simulation with 'Body start STATION LOAD'.",st,false] }

@@ -1,0 +1,31 @@
+# Minimize trials plus overloads over equally likely rested limits. Only the
+# number of possibilities matters because translating all loads preserves cost.
+skill body_probe_load(bounds) -> Any {
+  if typeof(bounds) != "list" or len(bounds) != 2 { return null }
+  let lo = bounds[0]
+  let hi = bounds[1]
+  if typeof(lo) != "int" or typeof(hi) != "int" or lo < 0 or hi > 12 or lo >= hi { return null }
+  let m = mark()
+  # Each row stores total cost, worst depth, total trials and probe offset.
+  # A single remaining possibility requires no more trials.
+  let rows = [null,[0,0,0,0]]
+  for n in range(2,hi-lo+2) {
+    let best = null
+    for k in range(1,n) {
+      # Probing lo+k costs one trial for all n limits, plus one for
+      # each of the k limits below that load. Both branches then recurse.
+      let missed = rows[k]
+      let lifted = rows[n-k]
+      let cost = n+k+missed[0]+lifted[0]
+      let depth = 1+max(missed[1],lifted[1])
+      let trials = n+missed[2]+lifted[2]
+      # Prefer shorter worst paths, then fewer trials, then the lighter load.
+      if best == null or cost < best[0] or (cost == best[0] and
+          (depth < best[1] or (depth == best[1] and trials < best[2]))) {
+        let best = [cost,depth,trials,k]
+      }
+    }
+    let rows = append(rows,best)
+  }
+  return release(m,lo+rows[hi-lo+1][3])
+}

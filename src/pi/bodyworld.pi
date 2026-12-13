@@ -11,7 +11,9 @@ skill body_world_strength(x,mass,strength) -> Any {
     "raised":0,"energy":100,"temperature":20,"fatigue":0,"event":"ready","effort":0}
 }
 
-skill body_world(x,mass) -> Any { return body_world_strength(x,mass,6) }
+skill body_standard_strength() -> Any { return 6 }
+
+skill body_world(x,mass) -> Any { return body_world_strength(x,mass,body_standard_strength()) }
 
 # Energy and temperature are dimensionless simulation units. A depleted
 # body may be unable to lift a load that it can lift after resting.

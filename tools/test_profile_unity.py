@@ -36,6 +36,52 @@ class ProfileUnity(ManagedChat):
         self.genome = self.profile / "pi.genome"
         self.genome.write_bytes(b"days 1\nattempts 0\ncap 40\nshards 1\ndreams 0\nnightwords 0\n")
 
+    def test_vm_only_practice_is_verified_in_shared_history(self):
+        import hashlib
+        import struct
+        from test_profile_checkpoint import native_value
+
+        def history():
+            before = self.chat(RECENT)[0]
+            with self.store.session():
+                checked = subprocess.check_output([SELF, "ask", RECENT], cwd=self.root,
+                                                  encoding="utf-8", timeout=90)
+            self.assertEqual(checked.strip(), before)
+            return before
+
+        self.genome.write_bytes(self.genome.read_bytes().replace(b"attempts 0", b"attempts 4"))
+        baseline = history()
+        self.chat("Checkpoint Pi")
+        with self.store.session():
+            subprocess.check_output([SERVICE], cwd=self.root, timeout=120)
+        host = self.profile / "pi_episodes.txt"
+        self.assertFalse(host.exists())
+        diag = self.root / "out" / "mindsvc-final-episodes.txt"
+        rows = [json.loads(line) for line in diag.read_text().splitlines()]
+        self.assertEqual(len(rows), 3)
+        diag.unlink()
+        words = self.profile / "pi_softwell.words"
+        original = words.read_bytes()
+        self.assertEqual(native_value(original.decode())["practice"], rows)
+        report = history()
+        self.assertIn("3 practice tasks including " + min(r[0] for r in rows), report)
+
+        # A valid outer checksum does not make an edited practice record
+        # part of the saved machine. The whole projection must be ignored.
+        header, digest, payload = original.split(b"\n")
+        changed = payload.replace(b'["t",[120,94,50]]', b'["t",[120,94,51]]')
+        self.assertNotEqual(changed, payload)
+        checksum = str(list(struct.unpack(">8I", hashlib.sha256(changed).digest()))).encode()
+        words.write_bytes(b"\n".join((header, checksum, changed)))
+        self.assertEqual(history(), baseline)
+        words.write_bytes(original)
+        # A task seen on both backends must be counted once.
+        host.write_text(json.dumps(rows[0]) + "\n")
+        self.assertEqual(history(), report)
+        self.chat("Rollback Pi")
+        self.assertFalse(words.exists())
+        self.assertEqual(history(), baseline)
+
     def readers(self):
         answers = self.inspect(WALK, RECENT, "Where are you?")
         with self.store.session():
@@ -86,6 +132,60 @@ class ProfileUnity(ManagedChat):
         self.chat("Rollback Pi")
         self.workers({"chat:" + pattern: tree}, service_first=False)
         self.assertIn("2 of 5", self.chat("Body act " + ROUTE)[0])
+
+    def test_transferred_formula_withdraws_a_conflicting_worker_word(self):
+        # All eight training sums equal three times the first input. A
+        # worked sum taught under a different name takes precedence in
+        # chat, so the competing word must leave both workers' memories.
+        (self.profile / "pi_vocab.txt").write_bytes(b"L I * 3 head p0")
+        pattern = "batch @a with @b plus @c"
+        word = {"chat:" + pattern: ["w", 0, [["v", "x"]]]}
+        question = "batch 2 with 3 plus 5"
+        route = "Body plan route 6 2 for " + question
+        self.chat("Body episode 4 0 1",
+                  *(f"Example: batch {i} with {i-1} plus {i+1} => {3*i}" for i in range(2, 10)))
+        self.assertEqual(self.inspect(question)[0], "6")
+        self.assertIn("job 1 of 6", self.inspect(route)[0])
+        self.workers(word, service_first=True)
+
+        self.chat("Example: mix 2 with 3 plus 4 => 2 + 3 + 4")
+        self.assertEqual(self.inspect(question)[0], "10")
+        self.assertIn("No changes made", self.inspect(route)[0])
+        self.assertNotIn(pattern, self.readers()[1])
+        self.workers({}, service_first=False)
+
+        # The formula still exists but no longer fits this target.
+        self.chat("Example: batch 3 with 1 plus 2 => 9")
+        self.assertEqual(self.inspect(question)[0], "6")
+        self.assertIn("job 1 of 6", self.inspect(route)[0])
+        self.workers(word, service_first=False)
+
+    def test_two_slot_formula_takes_priority_over_a_saved_route(self):
+        # Training differences are 1 or 2, so 2*d and d*(d-1)+2 agree.
+        # The first request saves the former before chat sees the latter.
+        points = [(3, 2), (5, 3), (4, 2), (4, 3), (6, 4), (5, 4)]
+        pattern = "price @a beams with @b struts"
+        question = "price 5 beams with 2 struts"
+        route = "route 6 2 for " + question
+        self.chat("Body episode 4 0 1",
+                  *(f"Example: price {a} beams with {b} struts => {2*(a-b)}" for a, b in points))
+        self.assertEqual(self.inspect(question)[0], "6")
+        self.assertIn("job 1 of 6", self.inspect("Body plan " + route)[0])
+        record = (self.profile / "cognition.txt").read_bytes().strip().splitlines()[-1]
+        tree = json.loads(record[:-4])["library"][pattern]["mind"]
+        self.workers({"chat:" + pattern: tree}, service_first=False)
+
+        self.chat("Example: mix 6 and 3 => (6-3)*(6-3-3/3) + (3+3)/3")
+        self.assertEqual(self.inspect(question)[0], "8")
+        for refusal in self.inspect("Body plan " + route, "Body act " + route):
+            self.assertIn("No changes made", refusal)
+        self.assertNotIn(pattern, self.readers()[1])
+        self.workers({}, service_first=True)
+
+        self.chat("Example: price 6 beams with 3 struts => 6")
+        self.assertEqual(self.inspect(question)[0], "6")
+        self.assertIn("job 1 of 6", self.inspect("Body plan " + route)[0])
+        self.assertIn(pattern, self.readers()[1])
 
     def test_one_observation_controls_reports_practice_and_physical_actions(self):
         self.chat("Teach language entrega => continue", "Body episode 4 0 1", "Body call luna")

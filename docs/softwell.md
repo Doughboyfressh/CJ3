@@ -35,10 +35,18 @@ bytes of each device and checks that a one-byte overrun fails.
 
 A completed managed host or image publishes a vocabulary snapshot
 bound to the saved state and its word definitions and activity flags.
-A missing, stale or inconsistent snapshot supplies no peer candidates.
-Older host profiles can supply their validated vocabulary if the saved
-checkpoint agrees. A malformed word invalidates the proposed vocabulary
+A stale or inconsistent snapshot supplies no peer candidates. If the
+host has no snapshot, its validated vocabulary can still supply dormant
+candidates. Any existing checkpoint must be complete and agree with it.
+A malformed word invalidates the proposed vocabulary
 because renumbering the rest could redirect a previously saved call.
+
+The image snapshot also binds saved practice programs to the same
+checkpoint. Chat and self-check replay them against current tasks with
+the image's own word numbers. A task solved by both workers counts once.
+A restored or invalidated image changes that answer without changing
+Mind's win counts. The exchange accepts up to 128 words. Larger host
+vocabularies can still be used locally across restarts.
 
 An image keeps a logical word table and a separate package registry.
 A logical slot without a certified package has no registry index.

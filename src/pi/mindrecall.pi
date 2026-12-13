@@ -63,7 +63,7 @@ skill recall_verified(tree,train,held,lib,pre) -> Any {
 # Sleep is a search preference. Only a verified solution can change it.
 skill solve_recall(train,held,lib,active,pl,pre,maxsize,cap) -> Any {
   let none = [null,0,null,[]]
-  if not recall_examples(train,held) or not word_merge_library(lib) { return none }
+  if not recall_examples(train,held) or not word_library_valid(lib,false) { return none }
   if typeof(active) != "list" or len(active) != len(lib) or maxsize < 1 or cap < 1 { return none }
   for bit in active {
     if typeof(bit) != "bool" and (typeof(bit) != "int" or not contains([0,1],bit)) { return none }
@@ -79,6 +79,9 @@ skill solve_recall(train,held,lib,active,pl,pre,maxsize,cap) -> Any {
   }
   # A failed proposal must not enter the failure archive with a
   # dependency on a word that never passed the activation check.
-  let best = if trial == active and result[0] == null { result[2] } else { null }
+  let best = null
+  if result[0] == null and result[2] != null and len(recalled_words(lib,active,result[2])) == 0 {
+    let best = result[2]
+  }
   return [null,result[1],best,[]]
 }

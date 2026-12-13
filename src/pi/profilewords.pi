@@ -5,10 +5,10 @@ import "mindcore.pi"
 skill profile_host_words() -> Any {
   if checkpoint_managed() {
     let host = word_peer("host")
-    if host == null { return null }
+    if host == null { return word_host_files(true) }
     return host
   }
-  let lib = word_decode(read_file(chat_data("pi_vocab.txt")))
+  let lib = word_decode_local(read_file(chat_data("pi_vocab.txt")))
   if lib == null { return null }
   let active = {}
   for d in mind_domains() { let active = put(active,d,all_awake(lib)) }
@@ -16,8 +16,10 @@ skill profile_host_words() -> Any {
 }
 
 skill profile_words() -> Any {
-  let host = profile_host_words()
-  let peer = word_peer("softwell")
+  return profile_word_view(profile_host_words(),word_peer("softwell"))
+}
+
+skill profile_word_view(host,peer) -> Any {
   if host == null and peer == null { return null }
   let lib = []
   let active = {}

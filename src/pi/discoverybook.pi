@@ -352,7 +352,9 @@ skill discovery_tree_ok(t,depth) -> Any {
   return true
 }
 
-skill discovery_rows(data,pattern) -> Any {
+# Raw measurements remain visible even if a worked formula blocks
+# replay of an induced program for this question.
+skill observation_rows(data,pattern) -> Any {
   let rows = []
   let current = {}
   if data == null { return rows }
@@ -368,9 +370,24 @@ skill discovery_rows(data,pattern) -> Any {
       if not current[r[2]] { continue }
     }
     let y = hm_number(r[3])
+    # A worked fraction cannot support a competing integer rule.
+    if y == null and r[0] == "formula" { return [] }
     if y == null { continue }
     let item = [f[1],y]
     if not contains(rows,item) { let rows = append(rows,item) }
+  }
+  return rows
+}
+
+skill discovery_rows(data,pattern) -> Any {
+  let rows = observation_rows(data,pattern)
+  # The same priority as ordinary chat. A matching worked formula can
+  # predict a different count on an unseen pair. Defer the learned rule
+  # in planning, history and both workers until new evidence separates it.
+  if len(rows) >= 5 and contains(data,"formula|") {
+    let m = mark()
+    let direct = demo_matches(demo_worked(data,2,pattern),pattern)
+    if release(m,direct != null and len(direct) > 0) { return [] }
   }
   return rows
 }

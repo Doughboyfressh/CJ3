@@ -18,6 +18,7 @@ chose. A tie that changes the action must stop before movement. The
 | Shared behavior | Check |
 | --- | --- |
 | A walk learned by the body reaches chat, the self-check, both workers and a translated delivery. A correction must withdraw it before practice. | [Profile replay](tools/test_profile_unity.py) |
+| Softwell can practice first. Chat and self-check replay its verified tasks, count shared solutions once and reject altered records. | [Practice history](tools/test_profile_unity.py) |
 | Independent word numbering preserves old memories. A VM-first lesson, two-way exchange, changed evidence and a rollback work across processes. | [Word exchange](tools/test_word_exchange.py) and [index translation](tools/test_word_merge.py) |
 | Dormant list programs can solve a new task within the existing search budget. Incorrect examples and a decoy fail. | [Automatic recall](tools/test_model_word.py) |
 | A saved composition can determine delivery count. Disagreement or damage must prevent movement. | [Action from a recalled skill](tools/test_word_transfer.py) |

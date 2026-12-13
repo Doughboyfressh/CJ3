@@ -4254,7 +4254,8 @@ skill attempt_task_g(task, domain, lib, active, pl, pre, g) -> Any {
   if g["analogy"] == 1 {
     let tp = try_transport(task, domain, tr, hl, lib, pre, pl2, g)
     let tcost = tp[1]
-    if tp[0] != null {
+    let recall = domain == "lists" and g["__recall"] == 1
+    if tp[0] != null and (not recall or recall_verified(tp[0],tr,hl,lib,pre)) {
       do tlog(g, "analogy|" ++ domain ++ "|" ++ task[0] ++ "|" ++ tp[3] ++ "|" ++ tp[4] ++ "|" ++ str(tp[1]) ++ "|" ++ str(tp[2]))
       return release(m, [tp[0], tp[1], null, 2])
     }
@@ -4518,7 +4519,7 @@ skill live_state(g, mem, tasks) -> Any {
   if mem != null {
     let text = read_file(mem)
     if text != null {
-      let lib = if managed_dormant_words(g) { word_decode(text) } else { load_lib(text) }
+      let lib = if managed_dormant_words(g) { word_decode_local(text) } else { load_lib(text) }
       if lib == null { do fail("mind: invalid vocabulary in the managed profile") }
     }
   }

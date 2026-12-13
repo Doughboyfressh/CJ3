@@ -201,21 +201,6 @@ skill md_admit_night(st) -> Any {
 
 # ---- episodes ----
 
-# One episode record, in db_append's shape (the save_episodes line).
-skill md_episode_record(nm, st) -> Any {
-  let tt = st["task_tried"][nm]
-  if tt == null { let tt = 0 }
-  let tw = st["task_won"][nm]
-  if tw == null { let tw = 0 }
-  let ag = st["episode_age"][nm]
-  if ag == null { let ag = 0 }
-  let rt = st["episode_retrieved"][nm]
-  if rt == null { let rt = 0 }
-  let dd = st["taskdom"][nm]
-  if dd == null { let dd = "" }
-  return [nm, st["episodes"][nm], dd, tt, tw, ag, rt]
-}
-
 # Append every episode whose record changed since it was last saved.
 # saved is {name: json line}. Returns [saved, appended] or -1.
 skill md_save_episodes(st, saved) -> Any {

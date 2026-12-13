@@ -19,12 +19,15 @@ skill situated_history_query(text) -> Any {
 # or persist a second history, including when no profile exists.
 skill history_programs() -> Any {
   let records = memory_load(read_file(chat_data("pi_episodes.txt")))
-  if len(records) == 0 and read_file(chat_data("cognition.txt")) == null and read_file(chat_data("demonstrations.txt")) == null { return "" }
+  let peer = word_peer("softwell")
+  let practice = if peer == null or peer["practice"] == null { [] } else { peer["practice"] }
+  if len(practice) == 0 and len(records) == 0 and read_file(chat_data("cognition.txt")) == null and read_file(chat_data("demonstrations.txt")) == null { return "" }
   let pre = prelude()
-  let host = if len(records) == 0 { null } else { profile_host_words() }
+  let host = profile_host_words()
   let words = if host == null { [] } else { host["lib"] }
-  let st = memory_restore(records,words,all_tasks(false),pre)
-  let view = profile_words()
+  let curriculum = all_tasks(false)
+  let st = memory_restore(records,words,curriculum,pre)
+  let view = profile_word_view(host,peer)
   let lib = if view == null { [] } else { view["lib"] }
   let st = discovery_ingest(put(put(st,"pre",pre),"lib",lib))
   let tasks = []
@@ -32,6 +35,15 @@ skill history_programs() -> Any {
   for name in sort(keys(st["episodes"])) {
     if slice(name,0,5) == "chat:" { let patterns = append(patterns,slice(name,5,len(name))) }
     else { let tasks = append(tasks,name) }
+  }
+  # Verify VM episodes against the image's own numbered words. Combine
+  # task identities only. Never import counters or overwrite a host tree.
+  if len(practice) > 0 {
+    let guest = memory_restore(practice,peer["lib"],curriculum,pre)
+    for name in keys(guest["episodes"]) {
+      if slice(name,0,5) != "chat:" and not contains(tasks,name) { let tasks = append(tasks,name) }
+    }
+    let tasks = sort(tasks)
   }
   let parts = []
   if len(tasks) > 0 {

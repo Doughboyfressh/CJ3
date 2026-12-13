@@ -1,4 +1,99 @@
 import "mindrecall.pi"
+import "demoframe.pi"
+import "polynomialvalue.pi"
+
+skill demo_value(code,args,order) -> Any {
+  let expr = []
+  for tok in split(code) {
+    let i = {"a":0,"b":1,"c":2}[tok]
+    if i != null {
+      if i >= len(order) { return null }
+      let expr = append(expr,str(args[order[i]]))
+    } else if contains(["(",")","+","-","*","/"],tok) { let expr = append(expr,tok) }
+    else { return null }
+  }
+  let parsed = poly_parse(join(expr," "),{})
+  return if parsed == null { null } else { poly_show(parsed[0]) }
+}
+
+# A worked formula may transfer to a different wording. Rebuild its
+# eligibility from all current examples of the same arity. Workers check
+# many patterns at once, while chat can skip an unknown target early.
+skill demo_arithmetic(rows,arity,target,infer) -> Any {
+  let observations = {}
+  let formulas = {}
+  for row in rows {
+    if len(row) != 5 or row[4] != "end" or not contains(["formula","answer","instrument"],row[0]) { continue }
+    if row[0] == "instrument" and not discovery_source_current(row[2]) { continue }
+    let input = demo_frame(row[1])
+    if input == null or len(input[1]) != arity { continue }
+    let name = input[0]
+    let ex = [input[1],row[3]]
+    let seen = observations[name]
+    if seen == null { let seen = [] }
+    if not contains(seen,ex) { let observations = put(observations,name,append(seen,ex)) }
+    if row[0] == "formula" {
+      let codes = formulas[name]
+      if codes == null { let codes = [] }
+      if not contains(codes,row[2]) { let formulas = put(formulas,name,append(codes,row[2])) }
+    }
+  }
+  if target != null and observations[target] == null { return null }
+  let library = []
+  for name in keys(observations) {
+    let codes = formulas[name]
+    if codes == null {
+      if not infer or arity != 2 or len(observations[name]) < 2 { continue }
+      let codes = ["a + b","a - b","b - a","a * b","a / b","b / a"]
+    }
+    let valid = []
+    for code in codes {
+      let fits = true
+      for ex in observations[name] {
+        if demo_value(code,ex[0],[0,1,2]) != ex[1] { let fits = false break }
+      }
+      if fits { let valid = append(valid,code) }
+    }
+    # Do not export an ambiguous induction to another wording.
+    if len(valid) == 1 and not contains(library,valid[0]) { let library = append(library,valid[0]) }
+  }
+  let orders = if arity == 2 { [[0,1],[1,0]] } else { [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]] }
+  return {"observations":observations,"formulas":formulas,"library":library,"orders":orders}
+}
+
+# Only a formula that still fits every example of this particular pattern
+# takes priority over a word composition.
+skill demo_matches(arithmetic,pattern) -> Any {
+  if arithmetic == null { return null }
+  let examples = arithmetic["observations"][pattern]
+  if examples == null { return null }
+  let library = arithmetic["library"]
+  let orders = arithmetic["orders"]
+  let direct = arithmetic["formulas"][pattern]
+  if direct != null { let library = direct let orders = [orders[0]] }
+  let candidates = []
+  for code in library {
+    for order in orders {
+      let fits = true
+      for ex in examples { if demo_value(code,ex[0],order) != ex[1] { let fits = false break } }
+      if fits { let candidates = append(candidates,[code,order]) }
+    }
+  }
+  return candidates
+}
+
+skill demo_candidates(rows,frame) -> Any {
+  return demo_matches(demo_arithmetic(rows,len(frame[1]),frame[0],true),frame[0])
+}
+
+# A formula taught under another name can still own this pattern.
+# Check worked examples only. An unrelated calculation must not cause
+# a newly inferred operation to displace a saved program.
+skill demo_worked(data,arity,target) -> Any {
+  let rows = []
+  for line in split(data,"\n") { let rows = append(rows,split(line,"|")) }
+  return demo_arithmetic(rows,arity,target,false)
+}
 
 # Three-slot demonstrations share the existing journal. Only direct answers
 # are candidates for word composition. Explicit arithmetic keeps its own
@@ -37,7 +132,7 @@ skill transfer_examples(data) -> Any {
 # A first match alone could hide a third program predicting a different
 # number. If the complete comparison would exceed the limit, abstain.
 skill transfer_bind(rows,lib,flags,pre) -> Any {
-  if rows == null or len(lib) == 0 or not word_merge_library(lib) { return null }
+  if rows == null or len(lib) == 0 or not word_library_valid(lib,false) { return null }
   let split_at = len(rows)-max(2,len(rows)//4)
   let train = slice(rows,0,split_at)
   let held = slice(rows,split_at,len(rows))
@@ -93,9 +188,18 @@ skill transfer_programs(data,lib,pre) -> Any {
   let found = {}
   if lib == null or len(lib) == 0 { return found }
   let catalog = transfer_examples(data)
+  if len(keys(catalog)) == 0 { return found }
+  # Three-slot arithmetic requires an explicitly worked example somewhere
+  # in the journal. Without one, no three-slot formula can take priority.
+  let arithmetic = null
+  if contains(data,"formula|") { let arithmetic = demo_worked(data,3,null) }
   let seen = {}
   for pattern in sort(keys(catalog)) {
     let m = mark()
+    if arithmetic != null {
+      let direct = demo_matches(arithmetic,pattern)
+      if direct == null or len(direct) != 0 { do release(m,0) continue }
+    }
     let fit = transfer_bind(catalog[pattern],lib,all_awake(lib),pre)
     let tree = release(m,if fit != null and len(fit["terms"]) == 1 { fit["tree"] } else { null })
     if tree == null { continue }

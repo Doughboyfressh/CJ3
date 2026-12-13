@@ -119,6 +119,39 @@ class WordExchange(ManagedChat):
         self.host([increment], lesson)
         self.assertEqual(self.wake["active0"]["lists"], [1])
 
+    def test_peer_alternative_removes_support_before_practice_but_keeps_heed(self):
+        # Fork two real histories. Only the image knows how to select
+        # the last item. The host can select the first and increment all.
+        head, last = "L I head p0", "L I last p0"
+        increment = "L L map + e 1 p0"
+        self.chat("Checkpoint Pi")
+        self.vocab.write_bytes(last.encode())
+        self.service([last])
+        image, projection = self.image.read_bytes(), self.vm_words.read_bytes()
+        self.chat("Rollback Pi")
+
+        self.vocab.write_bytes(head.encode())
+        lesson = self.profile / "chat_lessons.txt"
+        samples = [f"Example: batch {i} with 2 plus {i} => {i+1}" for i in range(1, 9)]
+        self.chat("The sum of brim for 2 and 3 is 7.",
+                  "The product of brim for 2 and 3 is 12.", *samples)
+        task = "chat:batch @a with @b plus @c"
+        before = self.host([head, increment], lesson)
+        self.assertIn(task, before["episodes"])
+        self.assertEqual(before["active"]["lists"], [1, 1])
+
+        # Both chains now fit the observations but disagree on new inputs.
+        # The first selector loses its only support. Brim is still taught.
+        self.image.write_bytes(image)
+        self.vm_words.write_bytes(projection)
+        after = self.host([head, increment, last], lesson)
+        self.assertNotIn(task, [row[0] for row in self.wake["epi0"]])
+        self.assertEqual(self.wake["active0"]["lists"], [0, 1, 0])
+        self.assertNotIn(task, after["episodes"])
+        self.assertEqual(after["memory_restored"], 0)
+        self.assertEqual(after["memory_rejected"], 1)
+        self.assertEqual(after["checkpoint_rejected"], 1)
+
     def test_divergent_local_indices_nested_calls_and_profile_rollback(self):
         self.chat("Body episode 1 0 1", "Checkpoint Pi")
         self.vocab.write_bytes("\n".join(VM_WORDS).encode())

@@ -54,6 +54,15 @@ skill registry_roundtrip(lib) -> Any {
 
 skill main() -> Any {
   let x = json_parse(read_file(arg(1)))
+  if arg(2) == "decode" {
+    let text = join(x,"\n")
+    return json_text([word_decode(text) != null,word_decode_local(text) != null])
+  }
+  if arg(2) == "miss" {
+    let train = [[[1,2],[51,52]],[[1,3],[52,54]]]
+    let held = [[[2,4],[53,55]]]
+    return json_text(solve_recall(train,held,x,[false],pools(),prelude(),2,1000))
+  }
   if arg(2) == "registry" { return json_text(registry_roundtrip(x)) }
   if arg(2) == "fold" {
     let tree = ["w",0,[["v","x"]]]
@@ -103,6 +112,26 @@ class WordMerge(unittest.TestCase):
         self.assertIsNone(self.run_case([w, [0, 1]], "project"))
         self.assertEqual(self.run_case([w, [4, 7, 8]], "project"),
                          [call(8, call(4, P), call(7, P)), "L", "I"])
+
+    def test_local_only_growth_preserves_validation(self):
+        limit = ["I I + p0 5"] * 128
+        self.assertEqual(self.run_case(limit, "decode"), [True, True])
+        self.assertEqual(self.run_case(limit + ["I I w127 p0"], "decode"), [False, True])
+        self.assertEqual(self.run_case(limit + ["I I w128 p0"], "decode"), [False, False])
+        self.assertEqual(self.run_case(limit + ["L I + p0 1"], "decode"), [False, False])
+        long = ["I I " + "+ 1234567890123456 " * 29 + "p0"] * 128
+        self.assertGreater(len("\n".join(long)), 65536)
+        self.assertEqual(self.run_case(long, "decode"), [False, True])
+        self.assertIsNone(self.run_case([[], masks([]), [PLUS] * 129, masks([1] * 129)]))
+
+    def test_failed_search_keeps_only_independent_candidates(self):
+        # Neither search solves both rows. Only the offset word matches
+        # even one row, so using it would archive an unverified dependency.
+        primitive = self.run_case([SUM], "miss")
+        self.assertEqual((primitive[0], primitive[2], primitive[3]), (None, ["v", "x"], []))
+        offset = [["op", "map", [["op", "+", [["v", "e"], ["q", 50]]], P]], "L", "L"]
+        dormant = self.run_case([offset], "miss")
+        self.assertEqual((dormant[0], dormant[2], dormant[3]), (None, None, []))
 
     def test_invalid_peer_never_partially_appends(self):
         invalid = [

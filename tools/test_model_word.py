@@ -28,20 +28,41 @@ if __name__ == "__main__" and len(sys.argv) >= 4:
 class ModelWord(ManagedChat):
     binary = CHAT
 
-    def wake(self, day, settings="attempts 0\ncap 40", trace=None):
+    def wake(self, day, settings="attempts 0\ncap 40", trace=None, lessons="-"):
         from test_profile_checkpoint import native_value
 
         profile = self.state.parent
         genome = profile / "pi.genome"
         with self.store.session():
             genome.write_bytes((f"days 1\n{settings}\nshards 1\ndreams 0\nnightwords 0\n").encode())
-            command = [MIND, profile / "pi_vocab.txt", "full", "nodream", genome, "-"]
+            command = [MIND, profile / "pi_vocab.txt", "full", "nodream", genome, lessons]
             if trace is not None:
                 command.append(trace)
             subprocess.check_output(command, cwd=self.root, timeout=90)
             saved = native_value((profile / "pi_mind.state").read_text())
             self.assertEqual((saved["day"], saved["phase"]), (day, "day"))
             return saved["state"]
+
+    def test_local_growth_past_exchange_limit_survives_restart(self):
+        # A new Heed word can cross the projection limit mid-session.
+        # Its host address must survive even with an old export on disk.
+        vocab = self.state.with_name("pi_vocab.txt")
+        projection = self.state.with_name("pi_host.words")
+        with self.store.session():
+            vocab.write_bytes("\n".join(f"I I + p0 {50000+i}" for i in range(128)).encode())
+        initial = self.wake(2)
+        exported = projection.read_bytes()
+        grown = self.wake(3, lessons=STUDY / "heed-lessons.txt")
+        self.assertEqual(grown["lib"][:128], initial["lib"])
+        self.assertEqual(len(grown["lib"]), 129)
+        self.assertEqual(grown["active"]["lists"], [0] * 129)
+        self.assertIn("129 saved words from Mind", self.chat("What skills can you reuse?")[0])
+        settings = "rot 1\nattempts 6\nmaxsize 3\ncap 10000\nfallback 0"
+        resumed = self.wake(4, settings)
+        self.assertEqual(resumed["lib"], grown["lib"])
+        self.assertEqual(resumed["episodes"].get("add one to each"), ["w", 128, [["v", "x"]]])
+        self.assertEqual(resumed["active"]["lists"], [0] * 128 + [1])
+        self.assertEqual(projection.read_bytes(), exported)
 
     def test_regular_practice_recovers_only_the_useful_dormant_words(self):
         # The sixth and seventh list tasks need larger primitive expressions

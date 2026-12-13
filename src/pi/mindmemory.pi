@@ -194,6 +194,26 @@ skill memory_profile_wake(st,withdrawn) -> Any {
     let fresh = put(fresh,"out",fresh["out"] ++ "Pi added " ++ str(added) ++ " verified chat " ++ unit ++ " before practice.\n")
   }
   if not withdrawn and added == 0 and len(keys(fresh["episodes"])) == len(keys(st["episodes"])) { return st }
+  # A locally unique rule can become ambiguous after peer words arrive.
+  # Retract its support before practice, keeping uses in other episodes
+  # and any explicit lessons resolved on this same wake.
+  let removed = []
+  for name in keys(st["episodes"]) {
+    if slice(name,0,5) == "chat:" and fresh["episodes"][name] == null {
+      let removed = append(removed,st["episodes"][name])
+    }
+  }
+  if len(removed) > 0 {
+    let fresh = mind_withdraw_words(fresh,removed)
+    let n = len(removed)
+    let fresh = put(fresh,"memory_restored",max(0,get(fresh,"memory_restored",0)-n))
+    let fresh = put(fresh,"memory_rejected",get(fresh,"memory_rejected",0)+n)
+    if fresh["checkpoint_day"] != null {
+      let fresh = put(fresh,"checkpoint_rejected",get(fresh,"checkpoint_rejected",0)+n)
+    }
+    let woke = awake_lessons(fresh["lib"],fresh["active"],fresh["g"]["__lessons"])
+    let fresh = put(fresh,"active",woke[1])
+  }
   # Night's list search statistics are derived from real episodes. A
   # removed discovery must not keep suggesting its constants or forms.
   let trees = []

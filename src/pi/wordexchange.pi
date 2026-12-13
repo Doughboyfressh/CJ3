@@ -10,14 +10,43 @@ skill word_snapshot_path(owner) -> Any {
   return chat_data("pi_" ++ owner ++ ".words")
 }
 
+# One episode record, in db_append's shape (the save_episodes line).
+skill md_episode_record(nm, st) -> Any {
+  let tt = st["task_tried"][nm]
+  if tt == null { let tt = 0 }
+  let tw = st["task_won"][nm]
+  if tw == null { let tw = 0 }
+  let ag = st["episode_age"][nm]
+  if ag == null { let ag = 0 }
+  let rt = st["episode_retrieved"][nm]
+  if rt == null { let rt = 0 }
+  let dd = st["taskdom"][nm]
+  if dd == null { let dd = "" }
+  return [nm, st["episodes"][nm], dd, tt, tw, ag, rt]
+}
+
+# Practice is evidence for a shared history, never a transfer of local
+# wins. Rebuild chat rules separately from current observations. A text
+# journal alone cannot identify the word addresses inside an image.
+skill word_practice(st) -> Any {
+  if st["g"]["__managed_image"] != 1 { return null }
+  let records = []
+  for name in keys(st["episodes"]) {
+    if slice(name,0,5) == "chat:" or slice(name,0,6) == "dream:" { continue }
+    let records = append(records,md_episode_record(name,st))
+  }
+  return records
+}
+
 # The cache names the exact saved file, and the saved checkpoint binds
 # its own vocabulary and masks. Rehashing only a changed cache cannot
 # turn unrelated programs into candidates. No guest RAM or FS is mounted.
-skill word_signature(lib,active) -> Any {
+skill word_signature(lib,active,practice) -> Any {
+  if practice != null { return "pi-words-2-" ++ rt_sw_sha256_hex(json_text([lib,active,practice])) }
   return "pi-words-1-" ++ rt_sw_sha256_hex(json_text([lib,active]))
 }
 
-skill word_source(owner,lib,active) -> Any {
+skill word_source(owner,lib,active,practice) -> Any {
   let path = chat_data(if owner == "host" { "pi_mind.state" } else { "pi_softwell.swssd" })
   # A compact image has at most 4096 records of 4104 bytes. Reject
   # legacy full-device dumps before trying to read them into memory.
@@ -25,7 +54,7 @@ skill word_source(owner,lib,active) -> Any {
   if n <= 0 or n > 56+4096*4104 { return null }
   let m = mark()
   let text = read_file(path)
-  let stamp = json_text(checkpoint_pack(word_signature(lib,active)))
+  let stamp = json_text(checkpoint_pack(word_signature(lib,active,practice)))
   if text == null or len(text) != n or not contains(text,stamp) { return release(m,null) }
   return release(m,rt_sw_sha256_hex(text))
 }
@@ -40,12 +69,14 @@ skill word_snapshot_value(text) -> Any {
 }
 
 # Before the first export a profile may have only the host vocabulary.
-# Where a checkpoint exists, it must be complete and agree word for word.
-skill word_legacy_host() -> Any {
+# Local readers may also recover libraries too large to publish. This
+# exception never bypasses a damaged projection of an exportable library.
+skill word_host_files(large_local) -> Any {
   let data = read_file(chat_data("pi_vocab.txt"))
   if data == null { return null }
-  let lib = word_decode(data)
+  let lib = if large_local { word_decode_local(data) } else { word_decode(data) }
   if lib == null { return null }
+  if large_local and word_merge_library(lib) { return null }
   let text = read_file(chat_data("pi_mind.state"))
   let active = {}
   if text != null {
@@ -54,11 +85,15 @@ skill word_legacy_host() -> Any {
     if typeof(old["state"]) != "map" or old["state"]["lib"] != lib { return null }
     let active = old["state"]["active"]
   } else {
+    if large_local {
+      let cache = word_snapshot_path("host")
+      if rt_file_size(cache) > 0 or read_file(cache) != null { return null }
+    }
     let sleeping = []
     for word in lib { let sleeping = append(sleeping,false) }
     for d in mind_domains() { let active = put(active,d,sleeping) }
   }
-  if not word_merge_valid(lib,active) { return null }
+  if not word_active_valid(lib,active) { return null }
   return {"lib":lib,"active":active,"owner":"host","version":1,"source":null}
 }
 
@@ -67,11 +102,12 @@ skill word_peer(owner) -> Any {
   let path = word_snapshot_path(owner)
   if rt_file_size(path) > 1048576 { return null }
   let raw = read_file(path)
-  if raw == null and owner == "host" { return word_legacy_host() }
+  if raw == null and owner == "host" { return word_host_files(false) }
   let peer = word_snapshot_value(raw)
   if peer == null or peer["owner"] != owner or typeof(peer["source"]) != "text" { return null }
   if not word_merge_valid(peer["lib"],peer["active"]) { return null }
-  if peer["source"] != word_source(owner,peer["lib"],peer["active"]) { return null }
+  if peer["practice"] != null and (owner != "softwell" or typeof(peer["practice"]) != "list") { return null }
+  if peer["source"] != word_source(owner,peer["lib"],peer["active"],peer["practice"]) { return null }
   if owner == "host" and word_decode(read_file(chat_data("pi_vocab.txt"))) != peer["lib"] { return null }
   return peer
 }
@@ -83,9 +119,12 @@ skill word_export(owner,st) -> Any {
   # Keep larger local libraries local. Any previous export is bound
   # to the older state, and will be refused on its next read.
   if not word_merge_valid(lib,active) { return true }
-  let source = word_source(owner,lib,active)
+  let practice = word_practice(st)
+  let source = word_source(owner,lib,active,practice)
   if source == null { return true }
-  return checkpoint_write(word_snapshot_path(owner),{"version":1,"owner":owner,"source":source,"lib":lib,"active":active})
+  let snapshot = {"version":1,"owner":owner,"source":source,"lib":lib,"active":active}
+  if practice != null { let snapshot = put(snapshot,"practice",practice) }
+  return checkpoint_write(word_snapshot_path(owner),snapshot)
 }
 
 # A received proposal or a locally resolved Heed lesson has a stable
@@ -122,6 +161,7 @@ skill word_wake(st) -> Any {
   if st["g"]["__managed_image"] != 1 or not checkpoint_managed() { return st }
   let lessons = hm_lessons(read_file(chat_data("chat_lessons.txt")))
   if len(lessons) == 0 { return st }
+  let st = put(st,"g",put(st["g"],"__lessons",lessons))
   let woke = awake_lessons(st["lib"],st["active"],lessons)
   let st = word_extend(st,woke[0],woke[1])
   let out = st["out"]

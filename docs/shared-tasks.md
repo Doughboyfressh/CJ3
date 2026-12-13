@@ -239,8 +239,9 @@ Use `What did you learn?` to review the simulation alongside earlier reports.
 - `Body act` accepts one to eight clauses separated by `|`. A route clause
   has the form `route LOAD PRICE for QUESTION`. LOAD is a request of 2 to 6
   units. PRICE is the cost of a strength test, from 0 to 99.
-- QUESTION requires a verified two-input program or, for `walk from A to B`
-  on configured terrain, measured rates for every surface on the route.
+- QUESTION can use a verified two-input program or a verified three-input
+  composition of saved words. For `walk from A to B` on configured terrain,
+  Pi needs measured rates for every surface on the route.
   Use `@station` for current contact and `@visits` for the number of visits
   so far in the episode. The result must be 1 to 12 jobs. The route performs
   its first job immediately. Later clauses can advance the route.
@@ -283,9 +284,16 @@ This path uses eight to 128 distinct input triples, with the last quarter
 list-to-number words and pairs with a list transformation first. It
 declines if more than 256 candidate chains would need checking. Competing
 chains must agree on the requested count. Only a unique chain can become
-a shared episode. Pi considers up to 32 patterns. Each
-reader rebuilds its own word references from the same journal. No model
-file or external service participates in this calculation.
+a shared episode. Pi considers up to 32 patterns. Each reader rebuilds
+its own word references from the same journal. No model file or external
+service participates in this calculation.
+
+A worked formula can also fit a different question with two or three
+inputs. While that formula fits, chat gives it priority. A saved program
+for the same question cannot authorize deliveries or stay in shared
+history on that evidence alone. Another example can separate the rules.
+`Why?` after a plan or a delivery identifies the recalled composition
+and how many examples Pi checked.
 
 ## What is shared
 

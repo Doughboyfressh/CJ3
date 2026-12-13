@@ -148,6 +148,7 @@ skill task_preview(st,book,plan) -> Any {
   let minimum = visits
   let left = if scene["route"] == null { 0 } else { scene["route"]["remaining"] }
   let lines = []
+  let evidence = []
   for step in plan["steps"] {
     let kind = step["kind"]
     if kind == "continue" {
@@ -217,11 +218,13 @@ skill task_preview(st,book,plan) -> Any {
         if count == null and step["terrain"] and pending != null {
           let label = "decide the job count after measuring the walk"
         }
+        if step["transfer"] != null { let evidence = append(evidence,step["transfer"]["why"]) }
         let lines = append(lines,label ++ " using " ++ join(step["query"]," "))
       }
     }
   }
   let why = "I checked the instructions against saved lessons. A search needs contact before I can use its result. I made no moves."
+  if len(evidence) > 0 { let why = join(evidence," ") ++ " " ++ why }
   return ["Plan only. I would " ++ join(lines,", then ") ++ ".",put(st,"evidence_reason",why),false]
 }
 

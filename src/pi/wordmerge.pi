@@ -100,8 +100,10 @@ skill word_merge_size(t,want,params,callback,ops,lib,prior,depth) -> Any {
   return [direct,expanded,ambient,uses0,uses1]
 }
 
-skill word_merge_library(lib) -> Any {
-  if typeof(lib) != "list" or len(lib) > 128 { return false }
+# Per-word type, shape and expansion limits apply to every source. The
+# aggregate budget belongs to exchange. A host can learn past it locally.
+skill word_library_valid(lib,exchange) -> Any {
+  if typeof(lib) != "list" or (exchange and len(lib) > 128) { return false }
   if len(lib) == 0 { return true }
   let ops = {}
   # These three primitives carry literal colours or change tables.
@@ -118,16 +120,22 @@ skill word_merge_library(lib) -> Any {
     for kind in params { if not contains(["I","L","G","C","F","P","F2"],kind) { return false } }
     let size = word_merge_size(word[0],word[2],params,"",ops,lib,prior,0)
     if size == null { return false }
-    let bytes = bytes+len(save_lib([word]))
-    if bytes > 65536 { return false }
+    if exchange {
+      let bytes = bytes+len(save_lib([word]))
+      if bytes > 65536 { return false }
+    }
     let prior = append(prior,size)
   }
   return true
 }
 
-skill word_merge_valid(lib,active) -> Any {
+skill word_merge_library(lib) -> Any {
+  return word_library_valid(lib,true)
+}
+
+skill word_active_valid(lib,active) -> Any {
   let domains = mind_domains()
-  if typeof(active) != "map" or len(keys(active)) != len(domains) or not word_merge_library(lib) { return false }
+  if typeof(active) != "map" or len(keys(active)) != len(domains) { return false }
   for d in domains {
     let bits = active[d]
     if typeof(bits) != "list" or len(bits) != len(lib) { return false }
@@ -136,6 +144,10 @@ skill word_merge_valid(lib,active) -> Any {
     }
   }
   return true
+}
+
+skill word_merge_valid(lib,active) -> Any {
+  return word_merge_library(lib) and word_active_valid(lib,active)
 }
 
 # Deduplicate the local index *for comparison only*. A peer can depend

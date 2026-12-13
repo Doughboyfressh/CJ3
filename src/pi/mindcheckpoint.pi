@@ -18,7 +18,7 @@ skill mind_checkpoint_value(st,day,phase,end) -> Any {
   # Put the projection stamp first so its serialized bytes fit together
   # in the first page of the virtual machine's compact checkpoint.
   if phase == "day" and day > end and managed_dormant_words(st["g"]) {
-    let data = put(data,"word_stamp",word_signature(st["lib"],st["active"]))
+    let data = put(data,"word_stamp",word_signature(st["lib"],st["active"],word_practice(st)))
   }
   for key in keys(st) {
     if not contains(["tasks","pl","pre","mem","g","nstate","nearmiss","word_stamp"],key) { let data = put(data,key,st[key]) }

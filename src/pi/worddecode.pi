@@ -79,18 +79,26 @@ skill word_decode_line(line,lib) -> Any {
   return [parsed[0],tokens[0],tokens[1]]
 }
 
-skill word_decode(text) -> Any {
+skill word_decode_library(text,exchange) -> Any {
   if text == null { return [] }
-  if typeof(text) != "text" or len(text) > 65536 { return null }
+  if typeof(text) != "text" or (exchange and len(text) > 65536) { return null }
   let lib = []
   for line in split(text,"\n") {
     let line = trim(line)
     if line == "" { continue }
-    if len(lib) >= 128 { return null }
+    if exchange and len(lib) >= 128 { return null }
     let word = word_decode_line(line,lib)
     if word == null { return null }
     let lib = append(lib,word)
   }
-  if not word_merge_library(lib) { return null }
+  if not word_library_valid(lib,exchange) { return null }
   return lib
+}
+
+skill word_decode(text) -> Any {
+  return word_decode_library(text,true)
+}
+
+skill word_decode_local(text) -> Any {
+  return word_decode_library(text,false)
 }

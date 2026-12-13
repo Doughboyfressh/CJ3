@@ -1,3 +1,4 @@
+import "terrainchat.pi"
 import "walkenergy.pi"
 import "stationchat.pi"
 import "tasklanguage.pi"
@@ -27,7 +28,7 @@ skill task_error(st,why) -> Any {
 
 # Fill numeric slots from contact and movement, never from the hidden
 # contents of a station. Unknowns during preview are marked separately.
-skill task_question(words,at,visits) -> Any {
+skill task_question(words,at,visits,terrain) -> Any {
   let tokens = []
   let known = true
   for word in words {
@@ -38,7 +39,8 @@ skill task_question(words,at,visits) -> Any {
     }
     let tokens = append(tokens,word)
   }
-  let frame = demo_frame(walk_energy_query(join(tokens," ")))
+  let text = join(tokens," ")
+  let frame = demo_frame(if terrain { text } else { walk_energy_query(text) })
   if frame == null or len(frame[1]) != 2 { return null }
   return [frame,known]
 }
@@ -59,12 +61,15 @@ skill task_compile(book,clauses) -> Any {
       let price = route_number(fields[2])
       if load == null or load < 2 or load > 6 or price == null { return null }
       let query = slice(fields,4,len(fields))
-      let shape = task_question(query,null,null)
+      let shape = task_question(query,null,null,terrain_active(book["scene"]))
       if shape == null { return null }
       for n in shape[0][1] { if n > 1000000 { return null } }
-      if lib == null { let lib = task_library() }
-      if lib[shape[0][0]] == null { return {"error":"I need a verified program for " ++ join(query," ") ++ "."} }
-      let step = {"kind":"route","load":load,"price":price,"query":query}
+      let terrain = terrain_active(book["scene"]) and shape[0][0] == "walk from @a to @b"
+      if not terrain {
+        if lib == null { let lib = task_library() }
+        if lib[shape[0][0]] == null { return {"error":"I need a verified program for " ++ join(query," ") ++ "."} }
+      }
+      let step = {"kind":"route","load":load,"price":price,"query":query,"terrain":terrain}
     } else {
       let step = task_phrase(book,text)
       if step == null { return {"error":"I need one unambiguous learned action for '" ++ text ++ "'."} }
@@ -74,11 +79,29 @@ skill task_compile(book,clauses) -> Any {
   return {"steps":steps,"lib":lib}
 }
 
-skill task_route_count(step,lib,at,visits) -> Any {
-  let question = task_question(step["query"],at,visits)
+# A preview may defer a rate that an earlier leg could measure. Pending
+# labels have no prices. Execution always supplies an empty list here.
+skill task_route_count(step,lib,at,visits,scene,pending) -> Any {
+  let question = task_question(step["query"],at,visits,step["terrain"])
   if question == null { return 0 }
   if not question[1] { return null }
-  let y = task_value(lib,question[0])
+  let xs = question[0][1]
+  let y = null
+  if step["terrain"] {
+    let forecast = terrain_forecast(terrain_model(scene),scene["world"]["terrain"],xs[0],xs[1])
+    if forecast == null or len(forecast["conflicts"]) > 0 { return 0 }
+    if len(forecast["missing"]) > 0 {
+      for label in forecast["missing"] {
+        if pending != null and not contains(pending,label) { return 0 }
+      }
+      # Even an unmeasured step must cost a positive integer.
+      let least = 0
+      for cost in forecast["steps"] { least += if cost == null { 1 } else { cost } }
+      if least > 12 { return 0 }
+      return null
+    }
+    let y = forecast["energy"]
+  } else { let y = task_value(lib,question[0]) }
   return if object_index(y) { y } else { 0 }
 }
 
@@ -90,6 +113,7 @@ skill task_preview(st,book,plan) -> Any {
   let held = if objects == null { null } else { object_recent(objects)[2] }
   let slots = route_slots(scene)
   let possible = 0
+  let pending = []
   let at = object_active_station(scene)
   let visits = len(object_log(scene))
   # The exact count becomes unknown after a search. Keep a lower bound
@@ -132,6 +156,8 @@ skill task_preview(st,book,plan) -> Any {
         if held != null { minimum += 1 }
         let held = id
         let lines = append(lines,"find " ++ step["noun"] ++ " by touch")
+        # A search can cross unknown surfaces before the next contact.
+        let pending = null
         let at = null
         let visits = null
       } else if kind == "walk" {
@@ -141,6 +167,10 @@ skill task_preview(st,book,plan) -> Any {
         if at != null {
           let target = station_policy(at,motion[0],motion[1])
           if target == null or target["target"] == 0 { return task_error(st,"That walk goes outside the stations.") }
+          if terrain_active(scene) {
+            let path = terrain_forecast(terrain_fit([]),scene["world"]["terrain"],at,target["target"])
+            let pending = pending ++ path["materials"]
+          }
           let at = target["target"]
           let label = label ++ " to station " ++ str(at)
         }
@@ -149,7 +179,7 @@ skill task_preview(st,book,plan) -> Any {
         if visits != null { visits += 1 }
         let lines = append(lines,label)
       } else {
-        let count = task_route_count(step,plan["lib"],at,visits)
+        let count = task_route_count(step,plan["lib"],at,visits,scene,pending)
         if count == 0 { return task_error(st,"The verified result must be 1 to 12 jobs.") }
         let needed = if count == null { 1 } else { count }
         if needed > slots { return task_error(st,"That would exceed 48 jobs in this episode.") }
@@ -157,6 +187,9 @@ skill task_preview(st,book,plan) -> Any {
         let possible = min(11,slots)
         let left = if count == null { null } else { count-1 }
         let label = if count == null { "decide the job count after contact" } else { "start job 1 of " ++ str(count) }
+        if count == null and step["terrain"] and pending != null {
+          let label = "decide the job count after measuring the walk"
+        }
         let lines = append(lines,label ++ " using " ++ join(step["query"]," "))
       }
     }
@@ -208,13 +241,14 @@ skill task_execute(st,original,book,plan) -> Any {
       let amount = 1
       if kind == "route" {
         let visits = len(object_log(scene))
-        let count = task_route_count(step,plan["lib"],at,visits)
+        let count = task_route_count(step,plan["lib"],at,visits,scene,[])
         if not object_index(count) { return task_error(st,"The verified result must be 1 to 12 jobs.") }
-        let question = task_question(step["query"],at,visits)[0]
+        let question = task_question(step["query"],at,visits,step["terrain"])[0]
         let scene = route_open(scene,count,step["load"],step["price"])
         if scene == null { return task_error(st,"I could not start that route.") }
         let unit = if count == 1 { " job." } else { " jobs." }
-        let reasons = append(reasons,"The verified program for '" ++ demo_fill(question[0],question[1]) ++ "' gave " ++ str(count) ++ unit)
+        let source = if step["terrain"] { "The measured step costs" } else { "The verified program" }
+        let reasons = append(reasons,source ++ " for '" ++ demo_fill(question[0],question[1]) ++ "' gave " ++ str(count) ++ unit)
       } else {
         let amount = step["count"]
         let unit = if amount == 1 { " more delivery" } else { " more deliveries" }
@@ -258,13 +292,15 @@ skill task_budget_visit(st,original,book,fields) -> Any {
   }
   # Use the same direction as an ordinary question. Only recorded body
   # energy gives us permission to treat the two directions as equivalent.
-  let query = "walk from " ++ str(at) ++ " to " ++ str(target)
-  let estimate = task_value(task_library(),demo_frame(walk_energy_query(query)))
+  let scene = book["scene"]
+  let estimate = walking_estimate(scene,at,target)
+  if terrain_active(scene) and estimate == null { return task_error(st,terrain_reason(scene,at,target)) }
   if estimate == null or estimate < 1 {
     return task_error(st,"I need a verified walking energy rule. Record direct visits and ask about their energy first.")
   }
   let reason = "The verified rule for walking from " ++ str(at) ++ " to " ++ str(target) ++
     " predicted " ++ str(estimate) ++ " energy units. The budget covers walking only."
+  if terrain_active(scene) { let reason = terrain_reason(scene,at,target) }
   if estimate > budget { return task_error(put(st,"evidence_reason",reason),"The prediction of " ++ str(estimate) ++ " exceeds the walking budget.") }
   let command = ["visit",if target < at { 1 } else { 2 },abs(target-at),0]
   let book = task_walk(book,command)

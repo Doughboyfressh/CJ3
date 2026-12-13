@@ -1,3 +1,4 @@
+import "terrainstudy.pi"
 import "walkpolicy.pi"
 import "walkenergy.pi"
 
@@ -144,6 +145,9 @@ skill walk_study_turn(st,original,book,fields) -> Any {
   }
   if not checkpoint_managed() { return ["Start Pi through ./pi to study walking energy.",st,false] }
   if not inspect and chat_checkpoint_busy(st) { return ["I can study after the background job finishes.",st,false] }
+  if terrain_active(book["scene"]) {
+    return terrain_study(st,original,book,limit,inspect and len(fields) == 3)
+  }
   let pattern = "walk from @a to @b"
   let before = read_file(chat_data("demonstrations.txt"))
   let cognition = read_file(chat_data("cognition.txt"))

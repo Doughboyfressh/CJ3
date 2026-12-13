@@ -1,3 +1,4 @@
+import "groundedchat.pi"
 import "chatprofile.pi"
 import "chatneuron.pi"
 import "curvenet.pi"
@@ -128,8 +129,10 @@ skill chat_record_answer(turn) -> Any {
 skill chat_handle(st,line) -> Any {
   let text = lower(trim(line))
   if ends(text,".") or ends(text,"?") { let text = trim(slice(text,0,len(text)-1)) }
-  let text = walk_energy_query(text)
   let st = neuron_start(st)
+  let local = terrain_query(st,text)
+  if local != null { return chat_record_answer(local) }
+  let text = walk_energy_query(text)
   if text == "" { return ["",st,false] }
   let current = st["current_answer"]
   if text == "remember that result" {
@@ -169,6 +172,8 @@ skill chat_dispatch(st,line,text) -> Any {
   if contains(["body curiosity","body curiosity status","body curiosity on","body curiosity off"],text) {
     return body_curiosity_control(st,text)
   }
+  let grounded = grounded_turn(st,text)
+  if grounded != null { return grounded }
   let embodied = body_turn(st,text)
   if embodied != null { return embodied }
   let probes = probe_turn(st,text)
@@ -456,6 +461,7 @@ skill chat_body_lessons() -> Any {
   let book = body_decode(body_read())
   if book == null or book["scene"] == null { return null }
   let lines = []
+  if terrain_active(book["scene"]) { let lines = append(lines,walking_summary(book["scene"])) }
   if len(book["proofs"]) > 0 {
     let lines = append(lines,"In the baseline simulation, " ++ lower(body_limit(book)))
   }
@@ -531,6 +537,8 @@ skill chat_grounded(st,text,line) -> Any {
   }
   let recalled = chat_body_recall(st,words)
   if recalled != null { return recalled }
+  let answer = situated_answer(text)
+  if answer != null { return [answer,put(st,"evidence_reason","I replayed the saved body and checked the last observed position, contacts and sensor readings."),false] }
   let notes = mem_find(text,3)
   if len(notes) == 0 { return null }
   let reply = "Related notebook entries:\n" ++ join(notes,"\n")

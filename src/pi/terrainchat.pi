@@ -1,0 +1,82 @@
+import "situated.pi"
+
+# The map is public. Prices belong to the readings of the active body.
+# No route on a configured map can fall back to a flat-world program.
+skill terrain_turn(st,original,book,fields) -> Any {
+  let scene = book["scene"]
+  let usage = ["After 'Body episode 1 0 1', try 'Body terrain ridge 1'. Choose plain, ridge or rough and a pack from 0 to 3.",st,false]
+  if len(fields) == 2 or (len(fields) == 3 and fields[2] == "trace") {
+    if not terrain_active(scene) { return usage }
+    let model = terrain_model(scene)
+    if model == null { return ["I could not verify the terrain measurements.",st,false] }
+    if len(fields) == 3 {
+      let model = put(put(model,"terrain",scene["world"]["terrain"]),"pack",scene["world"]["pack"])
+      return [json_text(model),st,false]
+    }
+    return [terrain_description(scene,model),put(st,"evidence_reason","I replayed completed visits and counted energy drops on walking steps only."),false]
+  }
+  if len(fields) != 4 { return usage }
+  if chat_checkpoint_busy(st) { return task_error(st,"A background job is active.") }
+  if not station_ready(scene) or scene["travel"] != null or scene["route"] != null or
+      terrain_active(scene) or scene["episode"]["request"] != 0 {
+    return task_error(st,"Choose terrain once at the start of a new lift episode.")
+  }
+  let scene = body_terrain(scene,fields[2],route_number(fields[3]))
+  if scene == null { return usage }
+  if not body_commit(original,put(book,"scene",scene)) { return task_error(st,"I could not save the terrain.") }
+  return [terrain_description(scene,terrain_fit([])) ++ " Try 'Body study 4' or visit a station.",st,false]
+}
+
+# Use the very same question for an estimate, a budget and a delivery.
+skill walking_estimate(scene,a,b) -> Any {
+  if terrain_active(scene) { return terrain_predict(terrain_model(scene),scene["world"]["terrain"],a,b) }
+  let query = "walk from " ++ str(a) ++ " to " ++ str(b)
+  return task_value(task_library(),demo_frame(walk_energy_query(query)))
+}
+
+skill walking_reply(st,scene,a,b,mode) -> Any {
+  if a == b { return ["Choose two different stations.",st,false] }
+  let cost = walking_estimate(scene,a,b)
+  if cost == null or cost <= 0 {
+    let why = if terrain_active(scene) { terrain_reason(scene,a,b) } else { "I need a verified walking energy rule. Try 'Body study 6' in an active episode." }
+    return [why,st,false]
+  }
+  let why = if terrain_active(scene) { terrain_reason(scene,a,b) } else {
+    "I rechecked the saved walking program against its examples and evaluated it from station " ++ str(a) ++ " to " ++ str(b) ++ "."
+  }
+  let answer = str(cost)
+  if mode == "imagine" { let answer = "Simulated prediction: " ++ answer ++ "." }
+  if mode == "spoken" { let answer = spoken_energy(a,b,cost) }
+  return [answer,put(st,"number_reason",why),false]
+}
+
+skill grounded_energy(st,a,b) -> Any {
+  let book = body_decode(body_read())
+  if book == null { return ["I could not verify the saved body. No changes made.",st,false] }
+  return walking_reply(st,book["scene"],a,b,"spoken")
+}
+
+# Intercept only the walking pattern, before ordinary pair normalization
+# reverses endpoints. Keep demonstrations and other questions untouched.
+skill terrain_query(st,text) -> Any {
+  if not contains(text,"walk") { return null }
+  # Match demo_frame's whitespace rules and the optional question mark
+  # accepted by chat_demonstration after chat_handle strips punctuation.
+  let text = join(split(text)," ")
+  let imagined = slice(text,0,9) == "imagine: "
+  let comparing = slice(text,0,16) == "compare models: "
+  let query = if imagined { trim(slice(text,9,len(text))) } else { text }
+  if comparing { let query = trim(slice(text,16,len(text))) }
+  if slice(query,0,10) != "walk from " { return null }
+  let parts = split(query,"|")
+  let prompt = trim(parts[0])
+  if ends(prompt,"?") { let prompt = trim(slice(prompt,0,len(prompt)-1)) }
+  let frame = demo_frame(prompt)
+  if frame == null or frame[0] != "walk from @a to @b" { return null }
+  let book = body_decode(body_read())
+  if book == null { return ["I could not verify the saved body. No changes made.",st,false] }
+  if not terrain_active(book["scene"]) { return null }
+  # Generic comparisons and interventions use the flat example journal.
+  if comparing or len(parts) != 1 { return ["Ask about two stations directly on this terrain.",st,false] }
+  return walking_reply(st,book["scene"],frame[1][0],frame[1][1],if imagined { "imagine" } else { "number" })
+}

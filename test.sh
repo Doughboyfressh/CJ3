@@ -206,6 +206,12 @@ fi
   python3 tools/test_walk_energy.py "$profile/chat"
   python3 tools/test_walk_budget.py "$profile/chat"
   python3 tools/test_walk_study.py "$profile/chat"
+  python3 tools/test_grounded_chat.py "$profile/chat"
+  python3 tools/test_terrain_chat.py "$profile/chat"
+  python3 tools/test_terrain_replay.py "$profile/chat"
+  python3 tools/test_terrain_study.py "$profile/chat"
+  out/t_g2 examples/native/self.pi "$profile/self" >/dev/null
+  python3 tools/test_situated.py "$profile/chat" "$profile/self"
   python3 tools/test_study_transfer.py "$profile/chat"
   python3 tools/test_grounded_tasks.py "$profile/chat"
   python3 tools/test_shared_tasks.py "$profile/chat"

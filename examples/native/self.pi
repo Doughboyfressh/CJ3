@@ -9,7 +9,7 @@
 import "vision.pi"
 import "ocr.pi"
 import "identity.pi"
-import "chatprofile.pi"
+import "../../src/pi/situated.pi"
 
 # ---- measuring myself -------------------------------------------------------------------------------------------
 # reading: interface phrases drawn with ClearType, read back; which letters I mistake for which
@@ -286,6 +286,12 @@ skill say_progress(c) -> Any {
 }
 
 skill answer_to(q, c) -> Any {
+  # Read the latest verified episode on every turn, before the broad
+  # keyword rules can mistake a question about a crate for a self-check.
+  let text = lower(trim(q))
+  if ends_with(text, "?") or ends_with(text, ".") { let text = trim(slice(text, 0, len(text)-1)) }
+  let answer = situated_answer(text)
+  if answer != null { return answer }
   let ws = words_low(q)
   if has_any(ws, ["need", "needs", "want", "help", "missing", "lack"]) { return say_needs(c) }
   # a proposed action, checked against my rules ("can you click...", "would you delete...")
@@ -322,8 +328,8 @@ skill answer_to(q, c) -> Any {
     return "My strongest measured part right now is " ++ b[0] ++ " at " ++ str(b[1]) ++ "%."
   }
   if has_any(ws, ["better", "improving", "improv", "progress", "learning"]) { return say_progress(c) }
-  if has_any(ws, ["who", "yourself", "identity", "name"]) { return "I am Pi: a programming language that compiles itself, with a mind built in it. Claude built me with my user, and I am still growing. " ++ body_report() ++ " " ++ personality() }
-  if has_any(ws, ["can", "able", "abilities", "skills", "do"]) { return "I can: compile myself; solve number, list, text and grid tasks and invent words for them; read text on the screen (and learn letters from it); see windows, buttons and text; find and click a button by its label; explore an app and remember it; browse the web and research questions; check answers against 2 million facts I extracted; use the GPU, all cores, 24 GB of memory and memory-mapped files. " ++ say_status(c) }
+  if has_any(ws, ["who", "yourself", "identity", "name"]) { return situated_answer("who are you") }
+  if has_any(ws, ["can", "able", "abilities", "skills", "do"]) { return "I can compile Pi programs, learn from examples and test predictions in a simulated world. " ++ say_status(c) }
   if has_any(ws, ["how", "doing", "status", "score", "scores", "measure"]) { return say_status(c) }
   return "I do not understand that yet -- I understand questions by key words, not grammar. I can tell you what I need, how I am doing, what I can do, my weakest and strongest parts, whether I am improving, and who I am."
 }
@@ -337,11 +343,13 @@ skill main() -> Any {
     do print("Pi: I have checked myself. Ask me anything about myself; \"bye\" ends.")
     let going = true
     while going {
+      let m = mark()
       let line = input()
       if line == null { let going = false } else {
         let l = trim(lower(line))
         if l == "bye" or l == "exit" or l == "quit" or l == "" { let going = false } else { do print("Pi: " ++ answer_to(line, c)) }
       }
+      do release(m, null)
     }
     return "Pi: bye."
   }

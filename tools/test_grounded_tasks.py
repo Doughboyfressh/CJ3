@@ -105,6 +105,34 @@ class GroundedTasks(ManagedChat):
         self.assertIn("Task complete", done)
         self.assertEqual(json.loads(objects)["at"], 6)
 
+    def test_preview_defers_only_rates_the_planned_walk_can_measure(self):
+        self.chat("Body episode 4 0 1", *WALKS, "Body episode 1 0 1", "Body terrain ridge 1")
+        route = "route 6 2 for walk from "
+        # Right two reaches 3 and can teach uphill. It supplies no
+        # downhill evidence and cannot make an invalid endpoint legal.
+        for task in (route + "1 to 3", "sava nera | " + route + "3 to 1",
+                     "sava nera | " + route + "1 to 13", "sava nera | " + route + "3 to 3"):
+            for reply in self.inspect("Body plan " + task, "Body act " + task):
+                self.assertIn("No changes made.", reply)
+
+        task = "sava nera | " + route + "1 to @station"
+        preview, cold = self.inspect("Body plan " + task, "Body terrain trace")
+        self.assertIn("after measuring the walk", preview)
+        self.assertNotIn("job 1 of", preview)
+        self.assertEqual(json.loads(cold)["costs"], {})
+        done, rates, jobs = self.chat("Body act " + task, "Body terrain trace", "Body route trace")
+        self.assertIn("Task complete.", done)
+        self.assertEqual(json.loads(rates)["costs"], {"uphill": 5})
+        self.assertEqual(json.loads(jobs)["count"], 10)
+        self.chat("Body finish")
+        # A measured rate produces an exact count or a definitive refusal.
+        known, oversized, partial = self.inspect("Body plan " + route + "2 to 3", "Body plan " + route + "1 to 4",
+                                                "Body plan miro nera | " + route + "3 to 7")
+        self.assertIn("job 1 of 5", known)
+        self.assertIn("No changes made.", oversized)
+        # Even before the downhill rate is known, three uphill steps cost 15.
+        self.assertIn("No changes made.", partial)
+
     def test_ambiguous_walk_cannot_be_resolved_by_a_translation_or_a_boundary(self):
         self.chat("Body episode 4 0 1", *WALKS[:4], "Body episode 1 0 1",
                   "Teach language next => miro nera")

@@ -1,15 +1,16 @@
 # Pi's identity: who Pi is, found out by Pi itself rather than written in.
 #   body     -- Pi reads its own source: every module, what it is for (its header comment), how many skills it
-#               defines; its memories and stores (line counts); the machine it runs on
+#               defines; its memories and stores (line counts)
 #   values   -- the rules Pi lives by, and a check of a proposed action against them
 #   history  -- no diary file: Pi generates its identity summary from its recorded life (the full-life output
 #               mind.pi produces: episodes, words invented, surprises) plus its genome, predicts its own
 #               per-domain success from the practice record only, and is scored for calibration against the
 #               never-practised section it did not use for the prediction (see selfmodel.pi). Self-checks
-#               over time are still out\self.mem.
+#               over time are kept in the active profile or out/self.mem.
 #   voice    -- one consistent way of speaking: the answer first, honest about failure, careful with its hands,
 #               numbers for claims, curious about what is next
-# Imported by self.pi.
+# Imported by self.pi and selfmodel.pi.
+import "chatprofile.pi"
 
 skill SRC_DIR() -> Any { return "examples\\native" }
 # No diary file: DIARY() stays "" for compatibility; history lookups generate the summary from the recorded life.
@@ -60,14 +61,20 @@ skill body_report() -> Any {
     let sk = sk + m[2]
     let ln = ln + m[3]
   }
-  let stores = [["facts I extracted from Wikidata x Wikipedia", "out\\facts.txt"], ["words in my vocabulary", "out\\lexicon.txt"], ["cue words for how relations are said", "out\\cues.txt"], ["entries in my research memory", "out\\research.kb"], ["clicks remembered in an app I explored", "out\\uiagent.mem"], ["self-check records", "out\\self.mem"]]
+  let stores = [["facts I extracted from Wikidata x Wikipedia", "out\\facts.txt"], ["words in my vocabulary", "out\\lexicon.txt"], ["cue words for how relations are said", "out\\cues.txt"], ["entries in my research memory", "out\\research.kb"], ["clicks remembered in an app I explored", "out\\uiagent.mem"], ["self-check records", chat_data("self.mem")]]
   let parts = []
   for s in stores {
     let n = lines_of(s[1])
     if n > 0 { let parts = append(parts, str(n) ++ " " ++ s[0]) }
   }
   let comp = lines_of("examples\\pic.pi")
-  return "I am made of " ++ str(len(ms)) ++ " modules of my own language -- " ++ str(sk) ++ " skills in " ++ str(ln) ++ " lines -- plus my compiler (" ++ str(comp) ++ " lines, written in me, compiling itself). I remember: " ++ join(parts, "; ") ++ ". I run on this machine's CPU (32 cores, used as worker processes), its GPU (an RTX 5090, through my own PTX), up to 24 GB of memory and memory-mapped files."
+  let report = "I could not find my native source files here."
+  if len(ms) > 0 {
+    let report = "I counted " ++ str(sk) ++ " skill definitions across " ++ str(len(ms)) ++ " native Pi files (" ++ str(ln) ++ " lines)."
+  }
+  if comp > 0 { let report = report ++ " My compiler has " ++ str(comp) ++ " lines of Pi." }
+  if len(parts) > 0 { let report = report ++ " I found " ++ join(parts, ", ") ++ "." }
+  return report
 }
 
 # "how do you X?": the module whose own description matches X best, in its words

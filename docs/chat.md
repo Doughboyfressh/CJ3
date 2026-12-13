@@ -1092,6 +1092,10 @@ program, and screen reader.
 | `Remember that my telescope is called Juniper.` | Saves a notebook entry available across sessions and through `--recall`. |
 | `Recall my note about the telescope.` | Retrieves matching entries. |
 | `Teach language dax => RED` | Saves a phrase and its meaning. A later example with the same phrase corrects it. |
+| `Who are you?`, `Where are you?`, `How are you feeling?` | Ask about Pi's simulated position and current sensor readings. The native self-check reads the same saved episode. |
+| `What do you remember about Nova?` or `Can you find Nova?` | Recall the last contact, or request a search that can spend visits. [Try it on the ridge](shared-tasks.md#find-nova-on-a-ridge). |
+| `Body terrain rough 2` then `Body study 4` | Set a surface and pack after starting an episode. Ask `What are you learning right now?` or inspect `Body terrain trace`. |
+| `How much energy would it take to walk from station 5 to station 11?` | Estimate walking costs without moving. Ask `Why?` to inspect the evidence. |
 | `Body trust` or `Body trust trace` | [Review search decisions](embodiment.md#learn-when-to-trust-a-clue), both routes and the contact evidence behind the latest result. |
 | `Body call luna`, `Body where luna`, `Body find luna` | [Name and find a crate](embodiment.md#find-a-crate-after-it-moves) by the mark Pi feels on contact. |
 | `Body verb busca luna` then `Body do busca sol` | Label a successful direct search and apply the verb to another named crate. |

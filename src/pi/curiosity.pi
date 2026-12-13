@@ -72,21 +72,12 @@ skill curiosity_plan(settings,rows,trees,method,measured) -> Any {
   return [key,if len(trees) == 0 { "extend" } else { "test" }]
 }
 
-# Reopen competing compositions even when the existing program still fits.
-skill curiosity_models(lib,pattern,rows) -> Any {
-  let entry = lib[pattern]
-  if entry["call"] != null and entry["call"][0] == "use" {
-    return world_alternatives(lib,pattern,rows)
-  }
-  return [entry["tree"]]
-}
-
 skill curiosity_topic(state,lib,pattern,settings,rows,assigned) -> Any {
   let trees = []
   let method = null
   let entry = lib[pattern]
   if entry != null {
-    let trees = curiosity_models(lib,pattern,rows)
+    let trees = world_alternatives(lib,pattern,rows)
     let method = entry["method"]
   } else {
     if len(keys(lib)) >= 32 { return null }

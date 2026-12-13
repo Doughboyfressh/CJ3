@@ -246,7 +246,11 @@ skill memory_trace_start(st) -> Any {
   # Both readers observe the committed scene once at wake. Schedule
   # execution spends instructions without adding physical transitions.
   if managed {
-    let st = put(st,"observed_tick",sw_clock_tick())
+    let tick = sw_clock_tick()
+    # An absent scene starts at zero. A failed replay must never be
+    # recorded as a successful day with an unknown physical time.
+    if tick == null { do fail("mind: could not verify the simulation clock") }
+    let st = put(st,"observed_tick",tick)
     let st = put(st,"mind_sw_steps",get(st,"mind_sw_steps",0))
   }
   if g["__trace_out"] != null {

@@ -72,6 +72,10 @@ skill md_run_mode(img_in, img_out, managed) -> Any {
   let n = rt_sw_ssd_load(img_in)
   if n <= 0 { do fail("mindsvc: image load failed") }
   do sys_boot()
+  return md_run_loaded(img_out,managed)
+}
+
+skill md_run_loaded(img_out, managed) -> Any {
   let g = md_load_genome()
   if g == null { do fail("mindsvc: genome load failed") }
   let g = put(put(g,"__driver_checkpoint",1),"__image_out",img_out)
@@ -215,7 +219,9 @@ skill md_profile_mode() -> Any {
     do sys_boot()
     let g = genome_of(read_file(chat_data("pi.genome")))
     if md_seed(genome_text(g)) != 0 { do fail("mindsvc: profile seed failed") }
-    if not md_save_image(image) { do fail("mindsvc: profile image failed") }
+    # Keep a fresh seed in memory until wake has verified the profile's
+    # clock. The ordinary checkpoint path publishes the first image.
+    return md_run_loaded(image,true)
   }
   return md_run_mode(image,image,true)
 }

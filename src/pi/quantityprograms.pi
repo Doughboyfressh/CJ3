@@ -135,7 +135,7 @@ skill qty_network(st,target) -> Any {
   for dest in keys(rules) {
     let name = rules[dest][0]
     let entry = lib[name]
-    if entry == null or entry["call"] == null or entry["call"][0] != "use" or len(keys(lib)) <= 2 { continue }
+    if entry == null { continue }
     let trees = world_alternatives(lib,name,entry["examples"])
     if len(trees) > 1 { let rivals = put(rivals,name,trees) }
   }
@@ -147,7 +147,7 @@ skill qty_compute(net,spec,known) -> Any {
   if entry == null { return null }
   let xs = [known[spec[1]][0],known[spec[2]][0]]
   let rivals = net["rivals"][spec[0]]
-  if rivals != null and len(cog_outputs(rivals,xs)) != 1 { return null }
+  if rivals != null and not world_agree(rivals,xs) { return null }
   let y = swc_value(entry["tree"],xs)
   if y == null or y < 0 or y != sev(cog_mind(entry["tree"]),null,xs,null,[]) { return null }
   return [y,1]

@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 
+import sequence_lessons as seq
 from test_object_chat import ManagedChat
 from test_shared_tasks import PACK, ROUTE
 
@@ -28,6 +29,8 @@ skill main() -> Any {
     let result = null
     if row[0] == "word" {
       let result = swc_word(term,lib,row[1],row[2])
+    } else if row[0] == "readings" {
+      let result = swc_readings(row[1],row[2],row[3],row[4],row[5])
     } else {
       let result = swc_execute(row[0],row[1],row[2],row[3])
     }
@@ -73,6 +76,24 @@ class CognitiveGuest(unittest.TestCase):
             [quotient, [-12, 1], -6, 64], [computed_divisor, [12, 2], 4, 64],
         ]), [[5, 2], None, None, [0, 2], [2, 4], None, [-6, 1], [4, None]])
 
+    def test_point_and_target_require_complete_matching_guest_runs(self):
+        first = ["op", "head", [["v", "x"]]]
+        last = ["op", "last", [["v", "x"]]]
+        tree = ["if", ["<", A, B], ["*", ["+", A, B], B], A]
+        body = ["op", "ite", [["op", "<", [first, last]],
+                              ["op", "*", [["op", "+", [first, last]], last]], first]]
+        quick, slow = [5, 2], [1, 2]
+        # The short branch needs four fetches. The longer one needs six.
+        # Disagreeing only at the target must also withhold the test point.
+        self.assertEqual(self.evaluate([
+            ["readings", tree, body, quick, None, 4],
+            ["readings", tree, body, quick, slow, 4],
+            ["readings", tree, body, slow, quick, 4],
+            ["readings", tree, body, quick, slow, 6],
+            ["readings", tree, first, quick, slow, 6],
+            ["readings", tree, first, slow, None, 6],
+        ]), [[5, None], None, None, [5, 6], None, None])
+
     def test_compiled_map_reductions_and_guards_on_all_triples(self):
         triples = list(product(range(10), repeat=3))
         rows = self.evaluate([["word", xs, 64] for xs in triples])
@@ -88,6 +109,35 @@ class CognitiveGuest(unittest.TestCase):
 @unittest.skipUnless(CHAT, "supply compiler and chat")
 class CognitiveDecision(ManagedChat):
     binary = CHAT
+
+    def test_later_explanation_blocks_disputed_deliveries_until_measured(self):
+        pattern = "charge {a} beams with {b} struts"
+        goal = pattern.format(a=1, b=0)
+        route = "route 6 2 for charge @station beams with 0 struts"
+        # The first five charges fit either weight - 7 or score - 7.
+        # At station one the candidates would open 3 and 10 jobs.
+        first = self.chat(*seq.examples(seq.WEIGH, seq.SOURCES, seq.weight),
+                          seq.WEIGH.format(a=5, b=4),
+                          *seq.examples(pattern, [(i, i) for i in range(1, 6)],
+                                        lambda a, b: seq.weight(a, b) - 7), goal,
+                          "Body episode 1 0 1", "Body plan " + route)
+        self.assertEqual(first[-3], "3")
+        self.assertIn("job 1 of 3", first[-1])
+        self.chat(*seq.examples("score {a} beams with {b} struts", seq.SOURCES,
+                                lambda a, b: seq.weight(a, b) + 7 * (a - b)),
+                  "score 5 beams with 4 struts", "Checkpoint Pi")
+        imagined, plan, action, same, question = self.inspect(
+            "Imagine: " + goal, "Body plan " + route, "Body act " + route,
+            "Body plan route 6 2 for charge 1 beams with 1 struts", goal)
+        self.assertNotIn("Simulated prediction", imagined)
+        for refusal in (plan, action):
+            self.assertIn("Task stopped.", refusal)
+        self.assertIn("job 1 of 6", same)
+        self.assertIn("charge 0 beams with 1 struts?", question)
+        self.assertEqual(self.chat("Discovery answer: 1"), ["3"])
+        self.assertIn("1 of 3", self.chat("Body act " + route)[0])
+        self.chat("Rollback Pi")
+        self.assertIn("Task stopped.", self.inspect("Body act " + route)[0])
 
     def test_ordinary_prediction_and_delivery_use_the_same_calculation(self):
         first = self.chat(*PACK, "pack 11 crates with 7 extras", "Why?")

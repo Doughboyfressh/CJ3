@@ -188,6 +188,39 @@ class Lifetime(ManagedChat):
         self.assertEqual(self.state.read_bytes(), before)
         self.assertEqual(self.snapshot()[1]["scene_tick"], int(local))
 
+    def test_workers_reject_invalid_clock_before_seeding_or_resuming(self):
+        genome = self.profile / "pi.genome"
+        genome.write_bytes(b"days 1\nattempts 1\ncap 40\nshards 1\ndreams 0\nnightwords 0\n")
+        _, clock, _ = self.snapshot(START)
+        trace = self.out / "host.trace"
+        report = self.out / "mindsvc-run-report.txt"
+        commands = ([SERVICE], [MIND, self.profile / "pi_vocab.txt", "full", "nodream", genome, "-", trace])
+
+        def profile_bytes():
+            return {p.name: p.read_bytes() for p in self.profile.iterdir() if p.is_file()}
+
+        for resume in (False, True):
+            self.assertEqual(self.image.exists(), resume)
+            self.assertEqual((self.profile / "pi_mind.state").exists(), resume)
+            self.chat("Checkpoint Pi")
+            saved = profile_bytes()
+            # A checksum alone cannot detect a clock inconsistent with the pose.
+            self.state.write_bytes(edit_clock(saved["body.state"], f"clock 0 {clock['scene_tick']+1}"))
+            damaged = profile_bytes()
+            for path in (trace, report):
+                path.unlink(missing_ok=True)
+            for command in commands:
+                with self.subTest(resume=resume, worker=command[0].name), self.store.session():
+                    result = subprocess.run(command, cwd=self.root, capture_output=True, text=True, timeout=120)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("could not verify the simulation clock", result.stdout + result.stderr)
+                    self.assertEqual(profile_bytes(), damaged)
+                    self.assertFalse(trace.exists() or report.exists())
+            self.assertEqual(json.loads(self.inspect(CLOCK)[0]), {"error": "invalid clock"})
+            self.chat("Rollback Pi")
+            self.assertEqual(profile_bytes(), saved)
+            self.observe(clock["tick"])
+
     def test_empty_image_is_never_replaced_with_a_new_machine(self):
         (self.profile / "pi.genome").write_bytes(
             b"days 1\nattempts 0\ncap 40\nshards 1\ndreams 0\nnightwords 0\n")

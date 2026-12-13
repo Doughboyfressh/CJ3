@@ -223,7 +223,7 @@ skill cog_search_pool(rows,pool,policy,cap) -> Any {
 skill cog_outputs(trees,x) -> Any {
   let answers = []
   for t in trees {
-    let value = cog_eval(t,x,0)
+    let value = swc_value(t,x)
     if not contains(answers,value) { let answers = append(answers,value) }
   }
   return answers
@@ -530,11 +530,8 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   let method = "forward enumeration"
   let call = null
   if cached != null {
-    let trees = [cached["tree"]]
+    let trees = world_rivals(lib,frame[0],rows,frame[1])
     let call = cached["call"]
-    if call != null and call[0] == "use" and len(keys(lib)) > 2 {
-      let trees = world_rivals(lib,frame[0],rows,frame[1])
-    }
     if cached["method"] != null { let method = cached["method"] }
   }
   else {

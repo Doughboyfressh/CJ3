@@ -56,12 +56,8 @@ skill swbody_fresh_program() -> Any {
 # Project a grip and up to three rests from the public readings alone.
 # Recovery clamps cannot alter the threshold comparisons. Saturation
 # puts energy above and both heat and fatigue below their limits.
-skill swbody_rests(sense,budget) -> Any {
-  if typeof(sense) != "map" { return null }
-  let m = mark()
-  let inputs = [0,30,12,1,4,0,0,0,sense["energy"],sense["temperature"],sense["fatigue"],
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,25,35]
-  let code = [
+skill swbody_rests_program() -> Any {
+  return [
     sw_word(sw_op_halt(),0,1,0,0),
     # Grip costs one unit on all three readings.
     sw_word(sw_op_sub(),9,9,4,0),
@@ -76,7 +72,14 @@ skill swbody_rests(sense,budget) -> Any {
     sw_word(sw_op_sub(),10,10,3,0),
     sw_word(sw_op_sub(),11,11,2,0),
     sw_branch_pair(sw_op_jz(),0,2)]
-  let result = rt_sw_registers(code,inputs,1,budget,0)
+}
+
+skill swbody_rests(sense,budget) -> Any {
+  if typeof(sense) != "map" { return null }
+  let m = mark()
+  let inputs = [0,30,12,1,4,0,0,0,sense["energy"],sense["temperature"],sense["fatigue"],
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,25,35]
+  let result = rt_sw_registers(swbody_rests_program,inputs,1,budget,0)
   if result == null or result[0] < 0 or result[0] > 3 { return release(m,null) }
   return release(m,result)
 }
@@ -127,7 +130,7 @@ skill swbody_sense(w,budget) -> Any {
   let inputs = [w["crate"],w["x"],w["left_foot"],w["right_foot"],w["reach"],w["grip"],
     w["raised"],w["mass"],w["energy"],w["temperature"],w["fatigue"],
     13,5,1,0,28,8,55,45,15,10,50,12,0,3,25,35,100,5]
-  let result = rt_sw_window(swbody_sense_program(),inputs,0,budget,12,13)
+  let result = rt_sw_window(swbody_sense_program,inputs,0,budget,12,13)
   return release(m,result)
 }
 
@@ -188,7 +191,7 @@ skill swbody_state(w,cost,effort,walking,budget) -> Any {
   let inputs = [w["tick"],cost,w["left_foot"],w["right_foot"],w["reach"],effort,
     w["raised"],w["mass"],w["energy"],w["temperature"],w["fatigue"],
     walking,45,80,30,1,2,12,20,50,10,100,12,0,3,0,0,100]
-  let result = rt_sw_window(swbody_state_program(),inputs,0,budget,9,5)
+  let result = rt_sw_window(swbody_state_program,inputs,0,budget,9,5)
   return release(m,result)
 }
 

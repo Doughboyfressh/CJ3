@@ -1,12 +1,11 @@
 import "bodyworld.pi"
+import "swtrial.pi"
 
 # The fixture is private to the simulator. Keep the original object even
 # after a reference weight replaces it. The learner sees only lift bits.
 skill sense_route(at,route,kind,delta,matched) -> Any {
   if typeof(at) != "int" or at < 1 or at > 12 or
       typeof(route) != "text" or len(route) < 1 or len(route) > 64 or
-      typeof(kind) != "int" or kind < 0 or kind > 2 or
-      typeof(delta) != "int" or delta < 1 or delta > 5 or
       typeof(matched) != "int" or matched < 0 or matched > 1 { return null }
   let m = mark()
   let w = body_world_strength(at,6,6)
@@ -25,12 +24,12 @@ skill sense_route(at,route,kind,delta,matched) -> Any {
   # The same route must also end in a failed six-unit lift when nothing
   # changes. Reject a missed command or a stop before the load was tried.
   let base = body_step(w,"lift")
-  if base["raised"] != 0 or base["effort"] != 6 { return release(m,null) }
+  if base == null or base["raised"] != 0 or base["effort"] != 6 { return release(m,null) }
   # Change the body or the object immediately before the common failure.
-  if kind == 1 { let w = put(w,"strength",6-delta) }
-  if kind == 2 { let w = put(w,"mass",6+delta) }
+  let w = swtrial_change(w,kind,delta,64)
+  if w == null { return release(m,null) }
   let w = body_step(w,"lift")
-  if w["raised"] != 0 or w["grip"] != 0 or w["effort"] != w["mass"] {
+  if w == null or w["raised"] != 0 or w["grip"] != 0 or w["effort"] != w["mass"] {
     return release(m,null)
   }
   # On matched trials erase the physiological clue left by a heavier
@@ -51,17 +50,18 @@ skill sense_start(at,kind,delta,matched) -> Any {
 # Object 0 is the original, 1..6 are reference weights. Always issue the
 # grip and lift commands. A missed grip and a failed lift both read zero.
 skill sense_do(fixture,op) -> Any {
-  if typeof(fixture) != "list" or len(fixture) != 2 or typeof(fixture[0]) != "map"
-      or typeof(fixture[1]) != "int" or fixture[1] < 6 or fixture[1] > 11
-      or typeof(op) != "int" or op < 0 or op >= 28 { return null }
+  if typeof(fixture) != "list" or len(fixture) != 2 or typeof(fixture[0]) != "map" { return null }
+  let exchange = swtrial_exchange(fixture[1],op,64)
+  if exchange == null { return null }
   let w = fixture[0]
   if w["raised"] == 1 { let w = body_step(w,"lower") }
   if w["grip"] == 1 { let w = body_step(w,"release") }
-  let object = op//4
-  let w = put(w,"mass",if object == 0 { fixture[1] } else { object })
-  for i in range(0,op%4) { let w = body_step(w,"rest") }
+  if w == null { return null }
+  let w = put(w,"mass",exchange[0])
+  for i in range(0,exchange[1]) { let w = body_step(w,"rest") }
   let w = body_step(w,"grip")
   let w = body_step(w,"lift")
+  if w == null { return null }
   return [[w,fixture[1]],w["raised"]]
 }
 
@@ -90,10 +90,12 @@ skill sense_observations(fixture,target) -> Any {
   for a in range(0,28) {
     let m = mark()
     let first = sense_do(fixture,a)
+    if first == null { return release(m,null) }
     let row = []
     for b in range(0,28) {
       let n = mark()
       let second = sense_do(first[0],b)
+      if second == null { return release(m,null) }
       let row = append(row,release(n,second[1]))
     }
     let pair = release(m,[first[1],row])

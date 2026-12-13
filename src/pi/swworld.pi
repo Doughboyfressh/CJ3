@@ -8,7 +8,8 @@ import "swguest.pi"
 # r18..r20 are terrain, pack and stride direction. r21+ are scratch.
 # Word 0 is a common return. Enter at word 1, with no backward edges
 # except branches to that HALT. Unchanged fields stay in their registers.
-skill swworld_walk(halt) -> Any {
+skill swworld_walk() -> Any {
+  let halt = sw_word(sw_op_halt(),0,11,0,0)
   return [
     halt,
     sw_word(sw_op_li(),11,0,0,1),          # braced
@@ -85,13 +86,14 @@ skill swworld_surface(terrain,from,to) -> Any {
   let kind = swworld_terrain(terrain)
   if kind == null { return release(m,null) }
   let inputs = [from-1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,kind,0,to-from,to-1,0,1]
-  let result = rt_sw_window(swworld_program("right"),inputs,21,32,10,1)
+  let result = rt_sw_window(swworld_walk,inputs,21,32,10,1)
   let labels = swworld_surfaces()
   if result == null or result[2] < 1 or result[2] >= len(labels) { return release(m,null) }
   return release(m,labels[result[2]])
 }
 
-skill swworld_lift(halt) -> Any {
+skill swworld_lift() -> Any {
+  let halt = sw_word(sw_op_halt(),0,11,0,0)
   return [
     halt,
     sw_branch_pair(sw_op_jnz(),7,0),
@@ -138,44 +140,63 @@ skill swworld_lift(halt) -> Any {
     halt]
 }
 
-skill swworld_program(action) -> Any {
+skill swworld_reach() -> Any {
   let halt = sw_word(sw_op_halt(),0,11,0,0)
-  if action == "left" or action == "right" { return swworld_walk(halt) }
-  if action == "lift" { return swworld_lift(halt) }
-  if action == "reach" {
-    return [halt,sw_branch_pair(sw_op_jnz(),5,0),
-      sw_word(sw_op_mov(),2,1,0,0),sw_word(sw_op_mov(),3,1,0,0),
-      sw_word(sw_op_li(),5,0,0,1),sw_word(sw_op_li(),9,0,0,2),
-      sw_word(sw_op_add(),21,1,5,0),sw_word(sw_op_seq(),22,21,12,0),
-      sw_word(sw_op_li(),11,0,0,5),sw_word(sw_op_add(),11,11,22,0),halt]
-  }
-  if action == "grip" {
-    return [halt,sw_branch_pair(sw_op_jnz(),6,0),
-      sw_word(sw_op_li(),11,0,0,7),sw_branch_pair(sw_op_jz(),5,0),
-      sw_word(sw_op_add(),21,1,5,0),sw_word(sw_op_seq(),22,21,12,0),
-      sw_branch_pair(sw_op_jz(),22,0),
-      sw_word(sw_op_li(),6,0,0,1),sw_word(sw_op_li(),9,0,0,1),
-      sw_word(sw_op_li(),11,0,0,8),halt]
-  }
-  if action == "lower" {
-    return [halt,sw_branch_pair(sw_op_jz(),7,0),sw_word(sw_op_li(),7,0,0,0),
-      sw_word(sw_op_li(),11,0,0,12),halt]
-  }
-  if action == "release" {
-    return [halt,sw_branch_pair(sw_op_jz(),6,0),sw_word(sw_op_li(),11,0,0,1),
-      sw_branch_pair(sw_op_jnz(),7,0),sw_word(sw_op_li(),6,0,0,0),
-      sw_word(sw_op_li(),11,0,0,13),halt]
-  }
-  if action == "retract" {
-    return [halt,sw_branch_pair(sw_op_jz(),5,0),sw_word(sw_op_li(),11,0,0,1),
-      sw_branch_pair(sw_op_jnz(),6,0),sw_word(sw_op_li(),5,0,0,0),
-      sw_word(sw_op_li(),11,0,0,14),halt]
-  }
-  if action == "rest" {
-    return [halt,sw_word(sw_op_li(),11,0,0,1),sw_branch_pair(sw_op_jnz(),7,0),
-      sw_word(sw_op_mov(),2,1,0,0),sw_word(sw_op_mov(),3,1,0,0),
-      sw_word(sw_op_li(),9,0,0,-30),sw_word(sw_op_li(),11,0,0,15),halt]
-  }
+  return [halt,sw_branch_pair(sw_op_jnz(),5,0),
+    sw_word(sw_op_mov(),2,1,0,0),sw_word(sw_op_mov(),3,1,0,0),
+    sw_word(sw_op_li(),5,0,0,1),sw_word(sw_op_li(),9,0,0,2),
+    sw_word(sw_op_add(),21,1,5,0),sw_word(sw_op_seq(),22,21,12,0),
+    sw_word(sw_op_li(),11,0,0,5),sw_word(sw_op_add(),11,11,22,0),halt]
+}
+
+skill swworld_grip() -> Any {
+  let halt = sw_word(sw_op_halt(),0,11,0,0)
+  return [halt,sw_branch_pair(sw_op_jnz(),6,0),
+    sw_word(sw_op_li(),11,0,0,7),sw_branch_pair(sw_op_jz(),5,0),
+    sw_word(sw_op_add(),21,1,5,0),sw_word(sw_op_seq(),22,21,12,0),
+    sw_branch_pair(sw_op_jz(),22,0),
+    sw_word(sw_op_li(),6,0,0,1),sw_word(sw_op_li(),9,0,0,1),
+    sw_word(sw_op_li(),11,0,0,8),halt]
+}
+
+skill swworld_lower() -> Any {
+  let halt = sw_word(sw_op_halt(),0,11,0,0)
+  return [halt,sw_branch_pair(sw_op_jz(),7,0),sw_word(sw_op_li(),7,0,0,0),
+    sw_word(sw_op_li(),11,0,0,12),halt]
+}
+
+skill swworld_release() -> Any {
+  let halt = sw_word(sw_op_halt(),0,11,0,0)
+  return [halt,sw_branch_pair(sw_op_jz(),6,0),sw_word(sw_op_li(),11,0,0,1),
+    sw_branch_pair(sw_op_jnz(),7,0),sw_word(sw_op_li(),6,0,0,0),
+    sw_word(sw_op_li(),11,0,0,13),halt]
+}
+
+skill swworld_retract() -> Any {
+  let halt = sw_word(sw_op_halt(),0,11,0,0)
+  return [halt,sw_branch_pair(sw_op_jz(),5,0),sw_word(sw_op_li(),11,0,0,1),
+    sw_branch_pair(sw_op_jnz(),6,0),sw_word(sw_op_li(),5,0,0,0),
+    sw_word(sw_op_li(),11,0,0,14),halt]
+}
+
+skill swworld_rest() -> Any {
+  let halt = sw_word(sw_op_halt(),0,11,0,0)
+  return [halt,sw_word(sw_op_li(),11,0,0,1),sw_branch_pair(sw_op_jnz(),7,0),
+    sw_word(sw_op_mov(),2,1,0,0),sw_word(sw_op_mov(),3,1,0,0),
+    sw_word(sw_op_li(),9,0,0,-30),sw_word(sw_op_li(),11,0,0,15),halt]
+}
+
+# Return a fixed assembler. Both directions use the same program,
+# with the direction supplied in r20 for each invocation.
+skill swworld_program(action) -> Any {
+  if action == "left" or action == "right" { return swworld_walk }
+  if action == "lift" { return swworld_lift }
+  if action == "reach" { return swworld_reach }
+  if action == "grip" { return swworld_grip }
+  if action == "lower" { return swworld_lower }
+  if action == "release" { return swworld_release }
+  if action == "retract" { return swworld_retract }
+  if action == "rest" { return swworld_rest }
   return null
 }
 

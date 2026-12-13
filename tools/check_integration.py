@@ -105,7 +105,7 @@ def guest_clients(code, graph, errors):
                 errors.append(f"{path}: private guest caller must import {GUEST}")
     routes = {name: ["rt_sw_registers"] for name in
               ("bodymotor", "sensecpu", "stationpolicy", "trustguest", "workpolicy", "swclock")}
-    routes.update({name: ["rt_sw_window"] for name in ("swworld", "swcognition", "swmind")})
+    routes.update({name: ["rt_sw_window"] for name in ("swworld", "swcognition", "swmind", "swtrial")})
     for name in ("swbody", "swcontract"):
         routes[name] = ["rt_sw_registers", "rt_sw_window"]
     routes["swprobe"] = ["rt_sw_isolated"]
@@ -172,7 +172,7 @@ def audit(files):
     # body, time and execution modules in each deployed reader.
     for name in ("chat", "self", "mind", "mindsvc"):
         target = f"examples/native/{name}.pi"
-        required = ["swbody", "swworld", "swclock", "swcognition", "swcontract"]
+        required = ["swbody", "swworld", "swtrial", "swclock", "swcognition", "swcontract"]
         if name in ("mind", "mindsvc"):
             required.append("swmind")
         for dep in required:

@@ -14,14 +14,56 @@ COMPILER = Path(sys.argv.pop(1)).resolve() if __name__ == "__main__" and len(sys
 # Keep privileged proposals inside a disposable test program. Neither the
 # public controller nor the machine's observations may inspect these fields.
 DRIVER = r'''
-import "../../src/pi/bodyworld.pi"
+import "../../src/pi/bodyepisode.pi"
+import "../../src/pi/senseworld.pi"
 import "../../src/pi/json.pi"
+
+skill trial_case(at,kind,delta,op) -> Any {
+  let w = body_world_strength(at,6,6)
+  if swtrial_change(w,kind,delta,6) != null { do fail("partial change") }
+  let changed = swtrial_change(w,kind,delta,7)
+  if changed == null { return null }
+  let original = changed["mass"]
+  if swtrial_exchange(original,op,5) != null { do fail("partial exchange") }
+  let plan = swtrial_exchange(original,op,6)
+  if plan == null { return null }
+  let live = episode_begin(at,kind,delta)
+  let train = sense_start(at,kind,delta,0)
+  if live == null or train == null or train != [live["scene"]["world"],original] {
+    do fail("different initial trials")
+  }
+  # After a measured attempt switch back to the original object.
+  let tick = train[0]["tick"]
+  for action in [op,3] {
+    let live = episode_probe(live,action)
+    let measured = sense_do(train,action)
+    if live == null or measured == null { do fail("probe failed") }
+    let train = measured[0]
+    let scene = live["scene"]
+    let obs = body_last(scene)
+    if train != [scene["world"],original] or scene["load"] != train[0]["mass"] or
+        obs["raised"] != measured[1] or obs["strength"] != null or obs["mass"] != null {
+      do fail("different probe results or private state leaked")
+    }
+    let expected = if action == op { plan } else { [original,3] }
+    if scene["load"] != expected[0] or obs["tick"] != tick+2+expected[1] {
+      do fail("wrong probe load or timing")
+    }
+    let tick = obs["tick"] + obs["grip"] + obs["raised"]
+  }
+  return [changed["strength"],original,plan,train[0]["mass"]]
+}
 
 skill main() -> Any {
   for line in split(read_file(arg(1)),"\n") {
     if line == "" { continue }
     let m = mark()
     let row = json_parse(line)
+    if row[0] == "trial" {
+      do print(json_text(trial_case(row[1],row[2],row[3],row[4])))
+      do release(m,null)
+      continue
+    }
     let w = body_world_strength(row[0],row[1],row[2])
     for name in keys(row[3]) { let w = put(w,name,row[3][name]) }
     let before = json_text(w)
@@ -114,6 +156,19 @@ class SoftwellWorld(unittest.TestCase):
             stopped = cost > start or heat >= 45
             self.assertEqual((event, energy, tick),
                              ("exhausted", start, 1) if stopped else (outcome, start - cost, 1), case)
+
+    def test_live_and_training_trials_share_private_changes_and_exchanges(self):
+        cases = [["trial", (1, 3, 12)[op % 3], kind, delta, op]
+                 for kind, delta, op in product(range(3), range(1, 6), range(28))]
+        for case, result in self.evaluate(cases):
+            _, _, kind, delta, op = case
+            strength = 6 - delta * (kind == 1)
+            mass = 6 + delta * (kind == 2)
+            self.assertEqual(result, [strength, mass, [op // 4 or mass, op % 4], mass], case)
+        invalid = [["trial", 1, *args] for args in
+                   ((-1, 1, 0), (3, 1, 0), (1, 0, 0), (2, 6, 0), (0, 1, -1), (0, 1, 28))]
+        for case, result in self.evaluate(invalid):
+            self.assertIsNone(result, case)
 
     def test_each_command_retries_after_missing_halt(self):
         scenarios = [

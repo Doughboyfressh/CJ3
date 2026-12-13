@@ -15,6 +15,13 @@
 # The heap: 24 GB of address space is RESERVED at the start (it costs nothing), and memory is COMMITTED 256 MB at a
 # time as the heap grows -- Windows charges only for what Pi uses (the old heap committed one fixed 4 GB block).
 
+# A small, zero-filled process-local code store precedes the region heap.
+# Only checked register instructions and static metadata live here. No
+# pointers to Pi objects may survive a release. Keep the region boundary
+# immediately before the usable heap and the reservation limits unchanged.
+skill rt_sw_store_size() -> Any { return 16 * (24 + 64 * 8) }
+skill rt_sw_store_base() -> Any { return peek(gaddr(3)) - 8 - rt_sw_store_size() }
+
 skill rt_init() -> Any {
   let reserve = 25769803776
   let heap = wcall("VirtualAlloc", 0, reserve, 8192, 4)
@@ -22,9 +29,10 @@ skill rt_init() -> Any {
   if wcall("VirtualAlloc", heap, 268435456, 4096, 4) == 0 { do wcall("ExitProcess", 3) }
   # The word before the usable heap records the latest region boundary.
   # A list allocated before it cannot extend into the space after it.
-  do poke(heap, heap + 8)
-  do poke(gaddr(0), heap + 8)
-  do poke(gaddr(3), heap + 8)
+  let boundary = heap + rt_sw_store_size()
+  do poke(boundary, boundary + 8)
+  do poke(gaddr(0), boundary + 8)
+  do poke(gaddr(3), boundary + 8)
   do poke(gaddr(6), heap + 268435456)
   do poke(gaddr(7), heap + reserve)
   do poke(gaddr(1), wcall("GetStdHandle", 0 - 11))

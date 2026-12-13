@@ -75,7 +75,7 @@ skill body_motor_bounded(observation,budget) -> Any {
   let signals = body_motor_signals(observation)
   if signals == null { return release(m,null) }
   let actions = body_motor_actions()
-  let result = rt_sw_registers(body_motor_program(),signals,2*len(actions),budget,0)
+  let result = rt_sw_registers(body_motor_program,signals,2*len(actions),budget,0)
   if result == null or result[0] < 0 or result[0] >= len(actions) { return release(m,null) }
   return release(m,[actions[result[0]],result[1]])
 }

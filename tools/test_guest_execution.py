@@ -29,6 +29,67 @@ def window(words, inputs=(), entry=0, budget=64, first=1, width=0):
 
 @unittest.skipUnless(COMPILER, "supply the compiler after guestcheck")
 class GuestCompilation(unittest.TestCase):
+    def test_fixed_programs_survive_release_and_recheck_each_input(self):
+        # Run more distinct builders than the code store can hold. Count
+        # actual assembler calls to distinguish a hit from a fresh build.
+        root = Path(__file__).resolve().parents[1]
+        (root / "out").mkdir(exist_ok=True)
+        source = r'''
+import "../../src/pi/swguest.pi"
+import "../../src/pi/json.pi"
+
+# Use a file only in this diagnostic, to count assembly across releases.
+skill ratio() -> Any {
+  do write_file("calls",read_file("calls") ++ "x")
+  return [sw_word(sw_op_div(),3,1,2,0),sw_word(sw_op_halt(),0,3,0,0)]
+}
+
+skill invalid() -> Any {
+  return [sw_word(sw_op_halt(),0,0,0,0),sw_word(sw_op_load(),3,0,0,0)]
+}
+
+skill main() -> Any {
+  do write_file("calls","")
+  let baseline = rt_memused()
+  for n in range(0,2) {
+    let m = mark()
+    let captured = fn() => [sw_word(sw_op_li(),1,0,0,n),sw_word(sw_op_halt(),0,1,0,0)]
+    do print(json_text([
+      rt_sw_window(invalid,[],0,2,1,0),
+      rt_sw_window(captured,[],0,2,1,0),
+      rt_sw_window(ratio,[27,3+n],0,2,3,1),
+      rt_sw_registers(ratio,[27,3],0,2,3),
+      rt_sw_window(ratio,[27,0],0,2,3,1),
+      rt_sw_window(ratio,[27,-1],0,2,3,1),
+      rt_sw_window(ratio,[27],0,2,3,1),
+      rt_sw_window(ratio,[27,3],0,1,3,1),
+      rt_sw_window(ratio,[27,3],1,1,3,1)]))
+    for build in [BUILDERS] {
+      let result = rt_sw_registers(build,[],0,2,0)
+      do print(json_text(result))
+    }
+    do release(m,null)
+    if rt_memused() != baseline { do fail("leaked request memory") }
+  }
+  do exit(0)
+}
+'''
+        builders = [f'fn() => [sw_word(sw_op_li(),1,0,0,{i}),sw_word(sw_op_halt(),0,1,0,0)]'
+                    for i in range(20)]
+        with tempfile.TemporaryDirectory(dir=root / "out") as folder:
+            path = Path(folder)
+            program = path / "fixed.pi"
+            binary = path / ("fixed" + COMPILER.suffix)
+            program.write_bytes(source.replace("BUILDERS", ",".join(builders)).encode())
+            subprocess.check_output([COMPILER, program, binary], cwd=root, timeout=120)
+            lines = subprocess.check_output([binary], cwd=folder, timeout=30).splitlines()
+            self.assertEqual((path / "calls").read_text(), "x")
+        expected = []
+        for answer in (9, 6):
+            expected.append([None, None, [answer, 1, answer], None, None, None, None, None, [0, 0, 0]])
+            expected.extend([i, 1] for i in range(20))
+        self.assertEqual(list(map(json.loads, lines)), expected)
+
     def test_softwell_images_match_golden(self):
         native = Path(__file__).resolve().parents[1] / "examples" / "native"
         # The two installable packages are linked at Softwell system slot 0.

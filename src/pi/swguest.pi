@@ -5,8 +5,7 @@ skill sw_word(op,dst,a,b,imm) -> Any {
   return rt_sw_encode(op,dst,a,b,imm)
 }
 
-# These kernels are assembled on every tick. Pack checked integer fields
-# directly. Pi stores n as 2*n+1, so retain only the opcode's tag bit.
+# Pack the checked integer fields directly. Pi stores n as 2*n+1, so retain only the opcode's tag bit.
 # The high bit of a signed 32-bit immediate must fit the tagged result.
 skill rt_sw_encode(op,dst,a,b,imm) -> Any {
   if band(band(band(op,dst),band(a,b)),band(imm,1)) == 0 { return 0 }
@@ -50,61 +49,100 @@ skill rt_sw_window(words,inputs,entry_word,budget,first,width) -> Any {
   return rt_sw_load(words,inputs,entry_word,budget,first,width,1)
 }
 
-# Callers build the program, validate domain inputs and own the surrounding
-# memory mark. Load r1 onward and start at a word index. Only the window
-# interface permits DIV and MOD, with immutable positive input divisors.
-skill rt_sw_load(words,inputs,entry_word,budget,base,size,math) -> Any {
-  if rt_kind(words) != 2 or rt_kind(inputs) != 2 or rt_kind(entry_word) != 4
-      or rt_kind(budget) != 4 or rt_kind(base) != 4 or rt_kind(size) != 4 { return 0 }
-  let count = peek(words+8)
-  let n = peek(inputs+8)
-  let first = rt_untag(entry_word)
-  let extra = rt_untag(base)
-  let width = rt_untag(size)
-  if count < 1 or count > 64 or n > 31 or first < 0 or first >= count
-      or extra < 1 or extra > 31 or width < 0 or width > 32-extra
-      or rt_untag(budget) < 1 or rt_untag(budget) > 64 { return 0 }
-  let start = rt_untag(sw_code_base())
-  let end = start+8*count
-  let ram = rt_alloc(end)
-  let regs = rt_alloc(256)
-  let part = rt_alloc(64)
-  let out = rt_alloc(32)
-  do rt_sw_zero(regs,256)
-  do rt_sw_zero(part,64)
-  do poke(part,start)
-  do poke(part+8,end)
-  for i in range(0,n) {
-    let value = peek(inputs+16+8*i)
-    if rt_kind(value) != 4 { return 0 }
-    do poke(regs+8*(i+1),rt_untag(value))
+# A fixed program is a pure zero-argument assembler. Only its native
+# entry address is stable across requests. Never retain a closure, inputs,
+# guest registers or a pointer into the releasable Pi heap.
+skill sw_assemble(build) -> Any { return build() }
+
+# The same verifier handles fixed and generated code. Each block holds
+# [assembler address, word count, divisor mask, raw instructions...].
+# Return a raw pointer for use inside the loader, or zero on failure.
+skill rt_sw_prepare(words,start) -> Any {
+  let key = 0
+  let slot = 0
+  if rt_kind(words) == 5 {
+    if peek(words) != 5 { return 0 }  # no captured state
+    let key = peek(words+8)
+    let p = rt_sw_store_base()
+    let limit = p+rt_sw_store_size()
+    while p < limit {
+      if peek(p) == key { return p }
+      if peek(p) == 0 { let slot = p break }
+      let p = p+24+64*8
+    }
+    let words = sw_assemble(words)
   }
+  if rt_kind(words) != 2 { return 0 }
+  let count = peek(words+8)
+  if count < 1 or count > 64 { return 0 }
+  # Generated code and overflow use the current request's region.
+  if slot == 0 or peek(slot) != 0 { let slot = rt_alloc(24+8*count) }
+  let end = start+8*count
   let writes = 0
   let divisors = 0
   for i in range(0,count) {
     let word = peek(words+16+8*i)
-    if rt_kind(word) != 4 { return 0 }
-    let w = rt_untag(word)
-    let op = band(w,255)
-    # Allow integer comparisons, arithmetic and local branches. No data
-    # addresses, stack, device access or system operations in this loader.
+    if band(word,1) == 0 { return 0 }
+    let w = word//2
+    let op = w%256
+    # No data addresses, stack, devices or system operations.
     if op < 1 or op == 3 or op == 4 or op == 10 or op == 11 or op > 22 { return 0 }
     if band(w,3772833792) != 0 { return 0 }
     if op == 8 or op == 9 or op == 20 {
-      let target = shr(w,32)
+      let target = w//4294967296
       if target < start or target >= end or band(target,7) != 0 { return 0 }
-    } else if math != 0 and op != 12 {
-      let writes = bor(writes,shl(1,band(shr(w,8),31)))
+    } else if op != 12 {
+      let writes = bor(writes,shl(1,(w//256)%32))
     }
     if op == 18 or op == 19 {
-      let b = band(shr(w,24),31)
-      if math == 0 or b < 1 or b > n or peek(regs+8*b) <= 0 { return 0 }
+      let b = (w//16777216)%32
+      if b == 0 { return 0 }
       let divisors = bor(divisors,shl(1,b))
     }
-    do poke(ram+start+8*i,w)
+    do poke(slot+24+8*i,w)
   }
-  # Check every path, including jumps back to an earlier divide.
+  # Check every path, including jumps back to an earlier divide. Publish
+  # the key last so rejected code can never be found on a later request.
   if band(writes,divisors) != 0 { return 0 }
+  do poke(slot+8,count)
+  do poke(slot+16,divisors)
+  do poke(slot,key)
+  return slot
+}
+
+# The caller owns the memory mark. Input checks, result bounds and
+# the execution budget apply on every invocation, including cache hits.
+skill rt_sw_load(words,inputs,entry_word,budget,base,size,math) -> Any {
+  if rt_kind(inputs) != 2 or rt_kind(entry_word) != 4 or rt_kind(budget) != 4
+      or rt_kind(base) != 4 or rt_kind(size) != 4 { return 0 }
+  let n = peek(inputs+8)
+  let first = rt_untag(entry_word)
+  let extra = rt_untag(base)
+  let width = rt_untag(size)
+  if n > 31 or first < 0 or extra < 1 or extra > 31 or width < 0 or width > 32-extra
+      or rt_untag(budget) < 1 or rt_untag(budget) > 64 { return 0 }
+  let start = rt_untag(sw_code_base())
+  let block = rt_sw_prepare(words,start)
+  if block == 0 or first >= peek(block+8) { return 0 }
+  let divisors = peek(block+16)
+  if divisors != 0 and (math == 0 or divisors >= shl(1,n+1)) { return 0 }
+  let regs = rt_alloc(256)
+  do poke(regs,0)
+  do rt_sw_zero(regs+8*(n+1),8*(31-n))
+  for i in range(1,n+1) {
+    let value = peek(inputs+8+8*i)
+    if band(value,1) == 0 { return 0 }
+    if divisors != 0 and value <= 1 and band(divisors,shl(1,i)) != 0 { return 0 }
+    do poke(regs+8*i,value//2)
+  }
+  # Only the code interval is addressable. Translate the guest's first
+  # PC to the start of the instructions without allocating the 4 KiB gap.
+  let ram = block+24-start
+  let part = rt_alloc(64)
+  let out = rt_alloc(32)
+  do poke(part,start)
+  do poke(part+8,start+8*peek(block+8))
+  do rt_sw_zero(part+16,48)
   let answer = rt_sw_isolated(regs,ram,budget,start+8*first,part,out)
   if answer == 0 { return 0 }
   let result = rt_list_new(2+width)

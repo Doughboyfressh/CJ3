@@ -1,0 +1,44 @@
+import "swguest.pi"
+
+# Only the simulator receives these inputs. Apply the change to the
+# six-unit fixture just before the failed lift, without adding a tick.
+skill swtrial_change_program() -> Any {
+  return [
+    sw_word(sw_op_seq(),7,3,5,0),  # weaken the body for kind 1
+    sw_word(sw_op_mul(),7,7,4,0),
+    sw_word(sw_op_sub(),1,1,7,0),
+    sw_word(sw_op_seq(),7,3,6,0),  # increase the load for kind 2
+    sw_word(sw_op_mul(),7,7,4,0),
+    sw_word(sw_op_add(),2,2,7,0),
+    sw_word(sw_op_halt(),0,0,0,0)]
+}
+
+skill swtrial_change(w,kind,delta,budget) -> Any {
+  if typeof(w) != "map" or w["strength"] != 6 or w["mass"] != 6 or
+      typeof(kind) != "int" or kind < 0 or kind > 2 or
+      typeof(delta) != "int" or delta < 1 or delta > 5 { return null }
+  let m = mark()
+  let result = rt_sw_window(swtrial_change_program,[w["strength"],w["mass"],kind,delta,1,2],0,budget,1,2)
+  if result == null { return release(m,null) }
+  return release(m,put(put(w,"strength",result[2]),"mass",result[3]))
+}
+
+# Decode one measurement into [load,rests]. Object zero restores the
+# suspect crate, even after probing a different reference weight.
+skill swtrial_exchange_program() -> Any {
+  return [
+    sw_word(sw_op_div(),4,2,3,0),
+    sw_word(sw_op_mod(),5,2,3,0),
+    sw_word(sw_op_seq(),6,4,0,0),
+    sw_word(sw_op_mul(),6,6,1,0),
+    sw_word(sw_op_add(),4,4,6,0),
+    sw_word(sw_op_halt(),0,0,0,0)]
+}
+
+skill swtrial_exchange(original,op,budget) -> Any {
+  if typeof(original) != "int" or original < 6 or original > 11 or
+      typeof(op) != "int" or op < 0 or op >= 28 { return null }
+  let m = mark()
+  let result = rt_sw_window(swtrial_exchange_program,[original,op,4],0,budget,4,2)
+  return release(m,if result == null { null } else { [result[2],result[3]] })
+}

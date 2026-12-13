@@ -1,0 +1,91 @@
+import "swguest.pi"
+
+# One bit per entry of mind_domains(). The host can observe which
+# curricula still have unsolved tasks. The guest owns the rotating
+# priority encoder, including wraparound and the empty-day decision.
+# Result: [domain index, retired steps, next rotation, idle bit].
+skill sw_mind_rotate(mask,rot,retries) -> Any {
+  if typeof(mask) != "int" or mask < 0 or mask > 255 or
+      typeof(rot) != "int" or rot < 0 or typeof(retries) != "int" or retries < 0 { return null }
+  let m = mark()
+  let pc = sw_code_base()
+  let code = [
+    sw_word(sw_op_jz(),0,1,0,pc+8*12),
+    sw_word(sw_op_li(),4,0,0,7),
+    sw_word(sw_op_li(),5,0,0,1),
+    sw_word(sw_op_and(),2,2,4,0),
+    sw_word(sw_op_shl(),6,5,2,0),
+    sw_word(sw_op_and(),6,1,6,0),
+    sw_word(sw_op_mov(),7,2,0,0),
+    sw_word(sw_op_add(),2,2,5,0),
+    sw_word(sw_op_jz(),0,6,0,pc+8*3),
+    sw_word(sw_op_and(),2,2,4,0),
+    sw_word(sw_op_li(),3,0,0,0),
+    sw_word(sw_op_halt(),0,7,0,0),
+    # No pending domain. A retry still prevents a rest day.
+    sw_word(sw_op_seq(),3,3,0,0),
+    sw_word(sw_op_halt(),0,0,0,0)]
+  return release(m,rt_sw_window(code,[mask,rot,retries],0,54,2,2))
+}
+
+skill sw_mind_schedule(domains,tasks,episodes,rot,retries) -> Any {
+  if len(domains) != 8 { do fail("mind: unsupported domain count") }
+  let mask = 0
+  let bit = 1
+  for d in domains {
+    for task in tasks[d] {
+      if episodes[task[0]] == null { let mask = mask+bit break }
+    }
+    let bit = bit*2
+  }
+  let result = sw_mind_rotate(mask,rot,retries)
+  if result == null { do fail("mind: Softwell rotation failed") }
+  return result
+}
+
+# Forecast before attempting the task. The positive denominator (two
+# observation counts and a prior failure) is a read-only input because
+# register guests may divide only by checked immutable divisors.
+# Result: [success permille, retired steps, band] where the band is
+# 0 for expected failure, 1 for uncertain or 2 for expected success.
+skill sw_mind_predict(won_d,tried_d,won_t,tried_t) -> Any {
+  for n in [won_d,tried_d,won_t,tried_t] {
+    if typeof(n) != "int" or n < 0 or n > 1000000000000 { return null }
+  }
+  if won_d > tried_d or won_t > tried_t { return null }
+  let m = mark()
+  let code = [
+    sw_word(sw_op_li(),4,0,0,1000),
+    sw_word(sw_op_add(),5,1,2,0),
+    sw_word(sw_op_mul(),5,5,4,0),
+    sw_word(sw_op_div(),5,5,3,0),
+    sw_word(sw_op_li(),6,0,0,333),
+    sw_word(sw_op_slt(),7,6,5,0),
+    sw_word(sw_op_li(),6,0,0,666),
+    sw_word(sw_op_slt(),8,6,5,0),
+    sw_word(sw_op_add(),7,7,8,0),
+    sw_word(sw_op_halt(),0,5,0,0)]
+  return release(m,rt_sw_window(code,[won_d,won_t,tried_d+tried_t+1],0,10,7,1))
+}
+
+# Only now is the outcome available. Unexpected wins are measured but
+# never enter the queue. An unexpected failure may be scheduled once.
+# Result: [surprise bit, retired steps, enqueue bit].
+skill sw_mind_feedback(level,won,enabled,done) -> Any {
+  if not contains([0,1,2],level) { return null }
+  for flag in [won,enabled,done] { if not contains([0,1],flag) { return null } }
+  let m = mark()
+  let code = [
+    sw_word(sw_op_li(),5,0,0,2),
+    sw_word(sw_op_seq(),6,1,5,0),
+    sw_word(sw_op_seq(),7,1,0,0),
+    sw_word(sw_op_seq(),8,2,0,0),
+    sw_word(sw_op_and(),6,6,8,0),
+    sw_word(sw_op_and(),7,7,2,0),
+    sw_word(sw_op_or(),9,6,7,0),
+    sw_word(sw_op_and(),6,6,3,0),
+    sw_word(sw_op_seq(),4,4,0,0),
+    sw_word(sw_op_and(),6,6,4,0),
+    sw_word(sw_op_halt(),0,9,0,0)]
+  return release(m,rt_sw_window(code,[level,won,enabled,done],0,11,6,1))
+}

@@ -17,6 +17,8 @@ chose. A tie that changes the action must stop before movement. The
 
 | Shared behavior | Check |
 | --- | --- |
+| One cumulative physical clock spans new scenes and surviving restarts. Chat, self-check and both workers observe the same tick. | [Lifetime and rollback](tools/test_sw_lifetime.py) |
+| Softwell executes practice scheduling, supported calculations and the physical transitions used by the simulation. | [Guest execution and native responsibilities](docs/softwell.md#live-simulation) |
 | A walk learned by the body reaches chat, the self-check, both workers and a translated delivery. A correction must withdraw it before practice. | [Profile replay](tools/test_profile_unity.py) |
 | Softwell can practice first. Chat and self-check replay its verified tasks, count shared solutions once and reject altered records. | [Practice history](tools/test_profile_unity.py) |
 | Independent word numbering preserves old memories. A VM-first lesson, two-way exchange, changed evidence and a rollback work across processes. | [Word exchange](tools/test_word_exchange.py) and [index translation](tools/test_word_merge.py) |
@@ -115,7 +117,7 @@ learning and bring verified results back to the body. Six direct visits
 teach a cost for an unseen walk. A learned search can bind the station
 where the target was touched to a numeric program, opening a delivery
 route on the same clock. The preview defers that calculation until contact.
-All six private Softwell clients share an isolated execution boundary.
+All twelve private Softwell clients share an isolated execution boundary.
 The native import check accounts for the core modules reached through chat
 and the remaining programs independently of the archived experiments.
 

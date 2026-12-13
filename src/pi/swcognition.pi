@@ -1,0 +1,164 @@
+import "swguest.pi"
+
+# Compile a supported, verified numeric tree to an isolated Softwell program.
+# r1..r13 are immutable arguments followed by distinct literal constants.
+# r14..r30 hold the current expression stack. r31 marks an undefined arm.
+# A fragment contains [instructions,result register,literal pool].
+skill swc_target(part,dst) -> Any {
+  if part[1] == dst { return part[0] }
+  return append(part[0],sw_word(sw_op_mov(),dst,part[1],0,0))
+}
+
+skill swc_emit(t,n,inputs,dst,pc,depth) -> Any {
+  if pc > 63 or depth > 16 or dst > 30 or typeof(t) != "list" or len(t) < 2 { return null }
+  let op = t[0]
+  if op == "v" {
+    if len(t) != 2 or typeof(t[1]) != "int" or t[1] < 0 or t[1] >= n { return null }
+    return [[],1+t[1],inputs]
+  }
+  if op == "k" {
+    if len(t) != 2 or typeof(t[1]) != "int" or abs(t[1]) > 1000000 { return null }
+    for i in range(0,len(inputs)) { if inputs[i] == t[1] { return [[],n+i+1,inputs] } }
+    if n+len(inputs) >= 13 { return null }
+    return [[],n+len(inputs)+1,append(inputs,t[1])]
+  }
+  if len(t) != (if op == "if" { 4 } else { 3 }) { return null }
+  let a = swc_emit(t[1],n,inputs,dst,pc,depth+1)
+  if a == null { return null }
+  let next = pc+len(a[0])
+  if op == "if" {
+    # Forward jumps preserve the short-circuit behavior of Mind's ite.
+    # The unselected arm never executes, including an invalid division.
+    let yes = swc_emit(t[2],n,a[2],dst,next+1,depth+1)
+    if yes == null { return null }
+    let left = swc_target(yes,dst)
+    let other = next+2+len(left)
+    let no = swc_emit(t[3],n,yes[2],dst,other,depth+1)
+    if no == null { return null }
+    let right = swc_target(no,dst)
+    let skip = sw_word(sw_op_jz(),0,a[1],0,sw_code_base()+8*other)
+    let done = sw_word(sw_op_jmp(),0,0,0,sw_code_base()+8*(other+len(right)))
+    return [a[0] ++ [skip] ++ left ++ [done] ++ right,dst,no[2]]
+  }
+  let b = swc_emit(t[2],n,a[2],dst+1,next,depth+1)
+  if b == null { return null }
+  let code = a[0] ++ b[0]
+  if op == "min" or op == "max" {
+    if dst+2 > 30 { return null }
+    if a[1] != dst { let code = append(code,sw_word(sw_op_mov(),dst,a[1],0,0)) }
+    let cmp = sw_word(sw_op_slt(),dst+2,b[1],dst,0)
+    let branch = if op == "min" { sw_op_jz() } else { sw_op_jnz() }
+    let skip = sw_word(branch,0,dst+2,0,sw_code_base()+8*(pc+len(code)+3))
+    return [code ++ [cmp,skip,sw_word(sw_op_mov(),dst,b[1],0,0)],dst,b[2]]
+  }
+  let opcode = {"+":sw_op_add(),"-":sw_op_sub(),"*":sw_op_mul(),"<":sw_op_slt(),"=":sw_op_seq(),
+                "%":sw_op_mod(),"//":sw_op_div()}[op]
+  if opcode == null { return null }
+  if op == "%" or op == "//" {
+    # The loader checks that the divisor is an immutable positive input.
+    let index = b[1]-n-1
+    if index < 0 or index >= len(b[2]) or b[2][index] < 0 { return null }
+    if b[2][index] == 0 { return [append(code,sw_word(sw_op_li(),31,0,0,1)),dst,b[2]] }
+  }
+  return [append(code,sw_word(opcode,dst,a[1],b[1],0)),dst,b[2]]
+}
+
+# A compiled forecast depends on program structure and arity alone. The
+# same instructions can run at every alternative state in a simulation.
+skill swc_compile(tree,n) -> Any {
+  if n < 1 or n > 3 { return null }
+  let part = swc_emit(tree,n,[],14,0,0)
+  if part == null or len(part[0]) >= 64 { return null }
+  return [append(part[0],sw_word(sw_op_halt(),0,part[1],0,0)),part[2],n]
+}
+
+# [answer, retired instructions]. A null count means the expression was
+# outside the compiler's supported subset. A dispatched program must halt
+# within budget and match the independent evaluator or the decision fails.
+skill swc_run(program,xs,native,budget) -> Any {
+  if typeof(native) != "int" { return null }
+  if program == null { return [native,null] }
+  if len(xs) != program[2] { return null }
+  for x in xs { if typeof(x) != "int" or abs(x) > 1000000 { return [native,null] } }
+  let m = mark()
+  let run = rt_sw_window(program[0],xs ++ program[1],0,budget,31,1)
+  if run == null or run[2] != 0 or run[0] != native { return release(m,null) }
+  return release(m,[run[0],run[1]])
+}
+
+skill swc_execute(tree,xs,native,budget) -> Any {
+  let m = mark()
+  let program = swc_compile(tree,len(xs))
+  return release(m,swc_run(program,xs,native,budget))
+}
+
+skill swc_value(tree,xs) -> Any {
+  let answer = swc_execute(tree,xs,cog_eval(tree,xs,0),64)
+  return if answer == null { null } else { answer[0] }
+}
+
+# On fixed-length inputs, project list operations to expressions over
+# r1..r3. No input values are used here. map and reductions become guest
+# arithmetic, while head, tail and reverse only change the wiring. The
+# term is already type-checked by transfer_bind. Bound inlining separately.
+skill swc_project(t,lib,params,element,depth,fuel) -> Any {
+  if depth > 24 or aget(fuel,0) == 0 { return null }
+  do aset(fuel,0,aget(fuel,0)-1)
+  let key = t[1]
+  if t[0] == "q" { return ["k",key] }
+  if t[0] == "v" {
+    if key == "x" { return ["items",[["v",0],["v",1],["v",2]]] }
+    return if key == "e" { element } else { null }
+  }
+  if t[0] == "p" { return if key >= 0 and key < len(params) { params[key] } else { null } }
+  if t[0] == "op" and key == "map" {
+    let source = swc_project(t[2][1],lib,params,element,depth+1,fuel)
+    if source == null or source[0] != "items" { return null }
+    let outputs = []
+    for item in source[1] {
+      let y = swc_project(t[2][0],lib,params,item,depth+1,fuel)
+      if y == null or y[0] == "items" { return null }
+      let outputs = append(outputs,y)
+    }
+    return ["items",outputs]
+  }
+  let args = []
+  for child in t[2] {
+    let part = swc_project(child,lib,params,element,depth+1,fuel)
+    if part == null { return null }
+    let args = append(args,part)
+  }
+  if t[0] == "w" {
+    for ty in wtypes(lib[key]) { if function_slot(ty) { return null } }
+    return swc_project(lib[key][0],lib,args,element,depth+1,fuel)
+  }
+  if len(args) == 1 and args[0][0] == "items" {
+    let items = args[0][1]
+    if key == "len" { return ["k",len(items)] }
+    if key == "rev" { return ["items",reverse(items)] }
+    if key == "tail" { return ["items",slice(items,1,len(items))] }
+    if key == "sum" and len(items) == 0 { return ["k",0] }
+    if len(items) == 0 { return null }
+    if key == "head" { return items[0] }
+    if key == "last" { return items[len(items)-1] }
+    let op = {"sum":"+","minl":"min","maxl":"max"}[key]
+    if op == null { return null }
+    let result = items[0]
+    for i in range(1,len(items)) { let result = [op,result,items[i]] }
+    return result
+  }
+  if key == "ite" { return ["if"] ++ args }
+  if key == "==" { return ["="] ++ args }
+  if contains(["+","-","*","<","//","%","min","max"],key) { return [key] ++ args }
+  return null
+}
+
+skill swc_word(t,lib,xs,budget) -> Any {
+  let m = mark()
+  let native = sev(t,null,xs,null,lib)
+  if typeof(native) != "int" or abs(native) > 1000000 { return release(m,null) }
+  let fuel = arr(1)
+  do aset(fuel,0,256)
+  let tree = swc_project(t,lib,[],null,0,fuel)
+  return release(m,swc_execute(tree,xs,native,budget))
+}

@@ -3,13 +3,8 @@ import "episode.pi"
 # Lower and release cost ticks but no energy. Use the motor's freshness
 # rule at the instant of the lift, including the cost of the new grip.
 skill episode_work_rests(sense) -> Any {
-  for rests in range(0,4) {
-    let ready = {"energy":min(100,sense["energy"]+30*rests)-1,
-      "temperature":max(20,sense["temperature"]-12*rests)+1,
-      "fatigue":max(0,sense["fatigue"]-30*rests)+1}
-    if body_fresh(ready) == 1 { return rests }
-  }
-  return null
+  let result = swbody_rests(sense,64)
+  return if result == null { null } else { result[0] }
 }
 
 skill episode_work_attempt(scene,load,check) -> Any {

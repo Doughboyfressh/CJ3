@@ -159,6 +159,10 @@ skill chat_handle(st,line) -> Any {
 }
 
 skill chat_dispatch(st,line,text) -> Any {
+  if contains(["softwell clock trace","softwell clock"],text) {
+    let why = "Softwell checked my world clock against my sensor readings, actions and frames. Reading it never advances the simulation."
+    return [situated_answer(text),put(st,"evidence_reason",why),false]
+  }
   # A new request can fall through to another handler, e.g. "Investigate
   # on your own". Never attach its next reading to an older plan.
   if st["probe_game"] != null and (text == "investigate" or slice(text,0,12) == "investigate "

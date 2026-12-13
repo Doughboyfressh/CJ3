@@ -288,14 +288,14 @@ skill body_turn(st,text) -> Any {
   } else if cmd == "start" and n == 4 {
     let scene = body_begin(body_number(fields[2]),body_number(fields[3]),book["setting"])
     if scene == null { return ["Use 'Body start STATION LOAD' with two whole numbers from 1 to 12.",st,false] }
-    let book = body_record(book,scene)
+    let book = body_record(sw_clock_roll(book),scene)
   } else if n == 2 and (cmd == "explore" or cmd == "learn") {
     if body_next(book["bounds"]) == null { return body_reply(st,book,body_limit(book)) }
     let count = 0
     while count < 4 and body_next(book["bounds"]) != null {
       let trial = body_learn_attempt(book["bounds"],book["setting"])
       if trial == null { return ["The controller stopped before a conclusive lift. No changes made.",st,false] }
-      let book = body_record(book,trial[0])
+      let book = body_record(sw_clock_roll(book),trial[0])
       if book == null or book["bounds"] != trial[1] { return ["The lift evidence conflicts. No changes made.",st,false] }
       count += 1
       if cmd == "explore" { break }
@@ -311,7 +311,7 @@ skill body_turn(st,text) -> Any {
     if selected == 0 { return body_reply(st,book,"Neither load is confirmed liftable. I did not move.") }
     let scene = body_attempt(body_begin(5,selected,book["setting"]))
     if scene == null { return ["I could not complete the lift. No changes made.",st,false] }
-    let book = body_record(book,scene)
+    let book = body_record(sw_clock_roll(book),scene)
     let prefix = "I chose " ++ str(selected) ++ " units, the largest confirmed liftable offer. "
   } else if cmd == "name" and n == 3 {
     if scene != null and scene["episode"] != null { return ["Start a calibration scene before naming a lift.",st,false] }

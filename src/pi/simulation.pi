@@ -38,7 +38,7 @@ skill world_trace(lib,name,xs,forced) -> Any {
           let body = O("ite",[body,branches[1],branches[2]])
         }
       }
-      let y = cog_eval(cog_unmind(body),xs,0)
+      let y = swc_value(cog_unmind(body),xs)
       if y == null or sev(body,null,xs,null,[]) != y { return null }
     }
     if len(keys(forced)) == 0 and cog_eval(entry["tree"],xs,0) != y { return null }

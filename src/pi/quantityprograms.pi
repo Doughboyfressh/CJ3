@@ -148,7 +148,7 @@ skill qty_compute(net,spec,known) -> Any {
   let xs = [known[spec[1]][0],known[spec[2]][0]]
   let rivals = net["rivals"][spec[0]]
   if rivals != null and len(cog_outputs(rivals,xs)) != 1 { return null }
-  let y = cog_eval(entry["tree"],xs,0)
+  let y = swc_value(entry["tree"],xs)
   if y == null or y < 0 or y != sev(cog_mind(entry["tree"]),null,xs,null,[]) { return null }
   return [y,1]
 }

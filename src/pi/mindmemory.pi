@@ -242,12 +242,23 @@ skill memory_save(path,text) -> Any {
 skill memory_trace_start(st) -> Any {
   let g = st["g"]
   if g["__defer_trace"] == 1 { return st }
+  let managed = managed_dormant_words(g)
+  # Both readers observe the committed scene once at wake. Schedule
+  # execution spends instructions without adding physical transitions.
+  if managed {
+    let st = put(st,"observed_tick",sw_clock_tick())
+    let st = put(st,"mind_sw_steps",get(st,"mind_sw_steps",0))
+  }
   if g["__trace_out"] != null {
     if write_file(g["__trace_out"],"") == null { return put(st,"g",put(g,"__trace_out",null)) }
     let tasks = st["tasks"]
     let curr = if len(tasks["numbers"]) == 8 and len(tasks["lists"]) == 8 { "half" } else { "full" }
     let meta = {"k":"meta","genome":trace_text_lines(genome_text(g)),"days":g["days"],"curriculum":curr,"seed":12345,"trace":"trace-v1","lib0":trace_text_lines(save_lib(st["lib"])),"epi0":trace_ep_lines(save_episodes(st["episodes"],st["taskdom"],st["task_tried"],st["task_won"],st["episode_age"],st["episode_retrieved"]))}
-    if managed_dormant_words(g) { let meta = put(meta,"active0",st["active"]) }
+    if managed {
+      let meta = put(meta,"active0",st["active"])
+      let meta = put(meta,"observed_tick",st["observed_tick"])
+      let meta = put(meta,"mind_sw_steps",st["mind_sw_steps"])
+    }
     do trace_write(g,meta)
   }
   return st

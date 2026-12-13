@@ -123,7 +123,7 @@ skill flat_energy(a,b) -> Any {
     if not cog_fit(tree,rows) or not verify(entry["mind"],rows,[],pre) { return null }
   }
   let pair = if walk_energy_owned(data) { sort([a,b]) } else { [a,b] }
-  let cost = cog_eval(tree,pair,0)
+  let cost = swc_value(tree,pair)
   if typeof(cost) != "int" or cost <= 0 or sev(entry["mind"],null,pair,null,[]) != cost { return null }
   return cost
 }
@@ -172,6 +172,13 @@ skill situated_history() -> Any {
 # Shared by normal chat and the native self-check. Rebuild answers from
 # the saved scene. Neither interface can inspect an unseen crate's bay.
 skill situated_answer(text) -> Any {
+  if contains(["softwell clock trace","softwell clock","what time is it in your world","what tick are you on"],text) {
+    let clock = sw_clock_current()
+    if text == "softwell clock trace" { return json_text(if clock == null { {"error":"invalid clock"} } else { clock }) }
+    if clock == null { return "I could not verify the simulation clock." }
+    return "The simulation is at tick " ++ str(clock["tick"]) ++ ". My current scene accounts for "
+      ++ str(clock["scene_tick"]) ++ " ticks."
+  }
   if profile_word_question(text) { return profile_word_report() }
   if situated_history_query(text) { return situated_history() }
   if search_history_query(text) { return search_history() }

@@ -1,8 +1,18 @@
 import "swisa.pi"
 
-# One encoding for the private programs run by the body and probe planner.
+# One encoding for private programs on the Softwell CPU.
 skill sw_word(op,dst,a,b,imm) -> Any {
-  return op+256*dst+65536*a+16777216*b+4294967296*imm
+  return rt_sw_encode(op,dst,a,b,imm)
+}
+
+# These kernels are assembled on every tick. Pack checked integer fields
+# directly. Pi stores n as 2*n+1, so retain only the opcode's tag bit.
+# The high bit of a signed 32-bit immediate must fit the tagged result.
+skill rt_sw_encode(op,dst,a,b,imm) -> Any {
+  if band(band(band(op,dst),band(a,b)),band(imm,1)) == 0 { return 0 }
+  if op < 1 or op > 511 or dst < 1 or dst > 63 or a < 1 or a > 63 or b < 1 or b > 63
+      or imm < 0-2147483647 or imm > 2147483647 { return 0 }
+  return op+shl(dst-1,8)+shl(a-1,16)+shl(b-1,24)+shl(imm-1,32)
 }
 
 # Motor and measurement policies begin with two-word return blocks.
@@ -21,23 +31,39 @@ skill rt_sw_isolated(regs,ram,budget,entry,part,out) -> Any {
   let answer = peek(gaddr(11))
   do poke(gaddr(10),previous)
   do poke(gaddr(11),halt)
-  if rt_untag(status) != 0 { return 0 }
+  if rt_untag(status) != 0 or answer < 0-4611686018427387904 or answer > 4611686018427387903 { return 0 }
   return rt_tag(answer)
 }
 
-# Internal loader for bounded register-only policies. Callers build the
-# program themselves, validate inputs and own the surrounding memory mark.
-# Load r1 onward, leave other registers zero and start at a word index.
-# Return [halt,steps], optionally followed by one extra output register.
+# Original policy interface. No division. An extra register of zero
+# requests only the HALT value and retired instruction count.
 skill rt_sw_registers(words,inputs,entry_word,budget,extra_reg) -> Any {
+  if rt_kind(extra_reg) != 4 { return 0 }
+  if rt_untag(extra_reg) == 0 { return rt_sw_load(words,inputs,entry_word,budget,rt_tag(1),rt_tag(0),0) }
+  return rt_sw_load(words,inputs,entry_word,budget,extra_reg,rt_tag(1),0)
+}
+
+# A transition returns [halt,steps,r(first),...,r(first+width-1)] from
+# one execution. A fault or budget exhaustion never publishes a partial
+# window. HALT needs a fetch but does not retire on this CPU.
+skill rt_sw_window(words,inputs,entry_word,budget,first,width) -> Any {
+  return rt_sw_load(words,inputs,entry_word,budget,first,width,1)
+}
+
+# Callers build the program, validate domain inputs and own the surrounding
+# memory mark. Load r1 onward and start at a word index. Only the window
+# interface permits DIV and MOD, with immutable positive input divisors.
+skill rt_sw_load(words,inputs,entry_word,budget,base,size,math) -> Any {
   if rt_kind(words) != 2 or rt_kind(inputs) != 2 or rt_kind(entry_word) != 4
-      or rt_kind(budget) != 4 or rt_kind(extra_reg) != 4 { return 0 }
+      or rt_kind(budget) != 4 or rt_kind(base) != 4 or rt_kind(size) != 4 { return 0 }
   let count = peek(words+8)
   let n = peek(inputs+8)
   let first = rt_untag(entry_word)
-  let extra = rt_untag(extra_reg)
+  let extra = rt_untag(base)
+  let width = rt_untag(size)
   if count < 1 or count > 64 or n > 31 or first < 0 or first >= count
-      or extra < 0 or extra > 31 or rt_untag(budget) < 1 or rt_untag(budget) > 64 { return 0 }
+      or extra < 1 or extra > 31 or width < 0 or width > 32-extra
+      or rt_untag(budget) < 1 or rt_untag(budget) > 64 { return 0 }
   let start = rt_untag(sw_code_base())
   let end = start+8*count
   let ram = rt_alloc(end)
@@ -48,6 +74,13 @@ skill rt_sw_registers(words,inputs,entry_word,budget,extra_reg) -> Any {
   do rt_sw_zero(part,64)
   do poke(part,start)
   do poke(part+8,end)
+  for i in range(0,n) {
+    let value = peek(inputs+16+8*i)
+    if rt_kind(value) != 4 { return 0 }
+    do poke(regs+8*(i+1),rt_untag(value))
+  }
+  let writes = 0
+  let divisors = 0
   for i in range(0,count) {
     let word = peek(words+16+8*i)
     if rt_kind(word) != 4 { return 0 }
@@ -55,25 +88,32 @@ skill rt_sw_registers(words,inputs,entry_word,budget,extra_reg) -> Any {
     let op = band(w,255)
     # Allow integer comparisons, arithmetic and local branches. No data
     # addresses, stack, device access or system operations in this loader.
-    if op < 1 or op == 3 or op == 4 or op == 10 or op == 11 or op == 18 or op == 19 or op > 22 { return 0 }
+    if op < 1 or op == 3 or op == 4 or op == 10 or op == 11 or op > 22 { return 0 }
+    if band(w,3772833792) != 0 { return 0 }
     if op == 8 or op == 9 or op == 20 {
       let target = shr(w,32)
       if target < start or target >= end or band(target,7) != 0 { return 0 }
+    } else if math != 0 and op != 12 {
+      let writes = bor(writes,shl(1,band(shr(w,8),31)))
+    }
+    if op == 18 or op == 19 {
+      let b = band(shr(w,24),31)
+      if math == 0 or b < 1 or b > n or peek(regs+8*b) <= 0 { return 0 }
+      let divisors = bor(divisors,shl(1,b))
     }
     do poke(ram+start+8*i,w)
   }
-  for i in range(0,n) {
-    let value = peek(inputs+16+8*i)
-    if rt_kind(value) != 4 { return 0 }
-    do poke(regs+8*(i+1),rt_untag(value))
-  }
+  # Check every path, including jumps back to an earlier divide.
+  if band(writes,divisors) != 0 { return 0 }
   let answer = rt_sw_isolated(regs,ram,budget,start+8*first,part,out)
   if answer == 0 { return 0 }
-  let size = 2
-  if extra != 0 { let size = 3 }
-  let result = rt_list_new(size)
+  let result = rt_list_new(2+width)
   do poke(result+16,answer)
   do poke(result+24,rt_tag(peek(out+24)))
-  if extra != 0 { do poke(result+32,rt_tag(peek(regs+8*extra))) }
+  for i in range(0,width) {
+    let value = peek(regs+8*(extra+i))
+    if value < 0-4611686018427387904 or value > 4611686018427387903 { return 0 }
+    do poke(result+32+8*i,rt_tag(value))
+  }
   return result
 }

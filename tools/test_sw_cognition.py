@@ -1,0 +1,108 @@
+"""Exercise compiled learned rules, guest failures and live managed predictions."""
+from itertools import product
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from test_object_chat import ManagedChat
+from test_shared_tasks import PACK, ROUTE
+
+ROOT = Path(__file__).resolve().parents[1]
+COMPILER = CHAT = None
+if __name__ == "__main__" and len(sys.argv) >= 3:
+    COMPILER, CHAT = (Path(sys.argv.pop(1)).resolve() for _ in range(2))
+
+DRIVER = r'''
+import "../../src/pi/mindcore.pi"
+
+skill main() -> Any {
+  let cases = json_parse(read_file(arg(1)))
+  let lib = word_decode(read_file(arg(2)))
+  let term = ["w",1,[["w",0,[["v","x"]]]]]
+  let results = []
+  for row in cases {
+    let m = mark()
+    let result = null
+    if row[0] == "word" {
+      let result = swc_word(term,lib,row[1],row[2])
+    } else {
+      let result = swc_execute(row[0],row[1],row[2],row[3])
+    }
+    let results = append(results,release(m,result))
+  }
+  return json_text(results)
+}
+'''
+A, B = ["v", 0], ["v", 1]
+ZERO, ONE = ["k", 0], ["k", 1]
+
+
+@unittest.skipUnless(COMPILER, "supply compiler and chat")
+class CognitiveGuest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        (ROOT / "out").mkdir(exist_ok=True)
+        temp = tempfile.TemporaryDirectory(dir=ROOT / "out")
+        cls.addClassCleanup(temp.cleanup)
+        cls.root = Path(temp.name)
+        cls.binary = cls.root / ("cognitive" + COMPILER.suffix)
+        source = cls.root / "cognitive.pi"
+        source.write_bytes(DRIVER.encode())
+        subprocess.check_output([COMPILER, source, cls.binary], cwd=ROOT, timeout=120)
+        if not cls.binary.is_file():
+            raise RuntimeError("cognitive guest driver did not compile")
+
+    def evaluate(self, rows):
+        data = self.root / "cases.json"
+        data.write_text(json.dumps(rows, separators=(",", ":")))
+        vocab = ROOT / "research/eating/pi-mind-reuse/measured/library-true.txt"
+        return json.loads(subprocess.check_output([self.binary, data, vocab], cwd=self.root, timeout=120))
+
+    def test_halt_budget_disagreement_dead_arm_and_unsupported(self):
+        program = ["*", ["+", A, B], B]
+        guarded = ["if", ["<", B, A], ["%", A, ["k", 3]], ["//", ONE, ZERO]]
+        quotient = ["//", A, ["k", 2]]
+        computed_divisor = ["//", A, ["+", B, ONE]]
+        self.assertEqual(self.evaluate([
+            [program, [4, 1], 5, 3], [program, [4, 1], 5, 2],
+            [program, [4, 1], 6, 64], [program, [0, 0], 0, 3],
+            [guarded, [8, 1], 2, 64], [guarded, [1, 8], 0, 64],
+            [quotient, [-12, 1], -6, 64], [computed_divisor, [12, 2], 4, 64],
+        ]), [[5, 2], None, None, [0, 2], [2, 4], None, [-6, 1], [4, None]])
+
+    def test_compiled_map_reductions_and_guards_on_all_triples(self):
+        triples = list(product(range(10), repeat=3))
+        rows = self.evaluate([["word", xs, 64] for xs in triples])
+        self.assertEqual(len(rows), len(triples))
+        for (a, b, c), (answer, retired) in zip(triples, rows):
+            h = (2*(a+1) + 8*(b+1) + 4) % 11
+            self.assertEqual(answer, (7*h*h + 2*(c+1) + 5) % 11)
+            self.assertTrue(0 < retired < 64)
+        self.assertEqual(self.evaluate([["word", [10, 2, 5], 64], ["word", [4, 2, 5], 1]]),
+                         [None, None])
+
+
+@unittest.skipUnless(CHAT, "supply compiler and chat")
+class CognitiveDecision(ManagedChat):
+    binary = CHAT
+
+    def test_ordinary_prediction_and_delivery_use_the_same_calculation(self):
+        first = self.chat(*PACK, "pack 11 crates with 7 extras", "Why?")
+        self.assertEqual(first[-2], "126")
+        self.assertIn("Softwell retired 2 instructions", first[-1])
+        self.chat("Body episode 4 0 1")
+        answer, why, imagined, plan = self.inspect(
+            "pack 4 crates with 1 extras", "Why?", "Imagine: pack 4 crates with 1 extras",
+            "Body plan " + ROUTE)
+        self.assertEqual(answer, "5")
+        self.assertIn("Softwell retired 2 instructions", why)
+        self.assertIn("prediction: 5", imagined)
+        self.assertIn("job 1 of 5", plan)
+        self.assertIn("1 of 5", self.chat("Body act " + ROUTE)[0])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

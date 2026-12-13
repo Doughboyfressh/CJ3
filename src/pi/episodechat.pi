@@ -75,6 +75,8 @@ skill episode_start(st,original,book,fields,manual) -> Any {
     let at = body_number(fields[2])
     let kind = if fields[3] == "0" { 0 } else { body_number(fields[3]) }
     let delta = body_number(fields[4])
+    let book = sw_clock_roll(book)
+    if book == null { return ["I could not verify the simulation clock. No changes made.",st,false] }
     let world = episode_begin(at,kind,delta)
     if world == null { return episode_usage(st) }
   }

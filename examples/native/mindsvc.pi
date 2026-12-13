@@ -95,6 +95,10 @@ skill md_run_mode(img_in, img_out, managed) -> Any {
   let facts = append(facts, "mm end used " ++ str(mm1[0]) ++ " allocs " ++ str(mm1[2]) ++ " frees " ++ str(mm1[3]))
   let facts = append(facts, "files " ++ str(len(fs_list())))
   let facts = append(facts, "diary " ++ str(diary_len + len(suffix)) ++ " saved " ++ str(n))
+  if managed {
+    let facts = append(facts,"observed_tick " ++ json_text(st["observed_tick"]))
+    let facts = append(facts,"mind_sw_steps " ++ str(st["mind_sw_steps"]))
+  }
   do write_file("out/mindsvc-run-report.txt", join(facts, "\n") ++ "\n")
   do write_file("out/mindsvc-diary.txt", diary)
   do write_file("out/mindsvc-final-lib.txt", save_lib(st["lib"]))
@@ -203,6 +207,11 @@ skill md_hostday_mode(vocab, gfile, day_s) -> Any {
 skill md_profile_mode() -> Any {
   let image = chat_data("pi_softwell.swssd")
   if rt_file_size(image) == 0 {
+    # An empty or unreadable image is a failed resume. Only a genuinely
+    # new profile can start a machine from the seed.
+    if contains(listdir(chat_data("")),"pi_softwell.swssd") {
+      do fail("mindsvc: saved Softwell image is empty or unreadable")
+    }
     do sys_boot()
     let g = genome_of(read_file(chat_data("pi.genome")))
     if md_seed(genome_text(g)) != 0 { do fail("mindsvc: profile seed failed") }

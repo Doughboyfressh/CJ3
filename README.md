@@ -16,6 +16,8 @@ and [find a named crate after it moves](docs/embodiment.md#find-a-crate-after-it
 Past searches help it [decide when to trust a clue](docs/embodiment.md#learn-when-to-trust-a-clue).
 It can [measure uphill and downhill costs](docs/shared-tasks.md#find-nova-on-a-ridge)
 and [use a calculation to schedule deliveries](docs/shared-tasks.md#one-instruction-two-possible-outcomes).
+Ask `Softwell clock` to check [simulation time](docs/softwell.md#live-simulation)
+across episodes and restarts.
 
 ## Run Pi
 

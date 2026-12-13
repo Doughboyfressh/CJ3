@@ -1,5 +1,6 @@
 import "episodework.pi"
 import "workpolicy.pi"
+import "swcontract.pi"
 
 # Start after the surprise. Only the later probes, checks and any known
 # cargo can bound current strength. The original weighs at least six. Its
@@ -75,7 +76,7 @@ skill route_open(scene,count,request,price) -> Any {
     let contracts = append(scene["contracts"],[prior["count"],prior["request"],prior["price"],prior["count"]])
     let bounds = prior["bounds"]
   }
-  if count > route_slots(scene) or bounds == null { return null }
+  if bounds == null or sw_reserve(route_slots(scene),count) == null { return null }
   let report = {"count":count,"request":request,"price":price,"remaining":count,
     "initial":bounds,"bounds":bounds,"jobs":[],"cargo":0,"spent":0,"tick":body_last(scene)["tick"],"closed":0}
   return put(put(put(scene,"contracts",contracts),"route",report),"manual",[])
@@ -116,15 +117,17 @@ skill route_delivery(scene) -> Any {
   if part == null { return null }
   let obs = body_last(part)
   let job = {"probe":probe,"result":result,"choice":choice,"lifted":obs["raised"],"tick":obs["tick"],"steps":steps}
-  let report = put(put(report,"bounds",bounds),"remaining",left-1)
-  let report = put(put(report,"jobs",append(report["jobs"],job)),"cargo",report["cargo"]+choice*obs["raised"])
+  let posted = sw_contract(left,1,report["cargo"],choice,obs["raised"],64)
+  if posted == null { return null }
+  let report = put(put(report,"bounds",bounds),"remaining",posted[2])
+  let report = put(put(report,"jobs",append(report["jobs"],job)),"cargo",posted[3])
   let e = scene["episode"]
   let e = put(e,"contacts",append(e["contacts"],obs["tick"]))
   return route_join(put(scene,"episode",e),part,report)
 }
 
 skill route_advance(scene,n) -> Any {
-  if scene == null or scene["route"] == null or typeof(n) != "int" or n < 1 or n > scene["route"]["remaining"] { return null }
+  if scene == null or scene["route"] == null or sw_reserve(scene["route"]["remaining"],n) == null { return null }
   for i in range(0,n) {
     let scene = route_delivery(scene)
     if scene == null { return null }

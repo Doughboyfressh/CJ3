@@ -1,0 +1,213 @@
+import "swguest.pi"
+
+# The simulator supplies the physical inputs. Only r12..r24 of the sense
+# program become derived observations. Strength is absent and mass appears
+# in pressure and balance only after the object actually leaves the floor.
+#
+# Both programs measure the same support margin, before an action for
+# protection and after it for feedback. r3,r4 feet, r5 reach, r7 raised,
+# r8 mass, r11 fatigue. r21=10, r23=12, r25=3, r28=100. r30,r31 scratch.
+skill swbody_support_program() -> Any {
+  return [
+    # Absolute stride, then 100 - 12*stride - 10*reach - fatigue//3.
+    sw_word(sw_op_sub(),30,3,4,0),
+    sw_word(sw_op_slt(),31,30,0,0),
+    sw_word(sw_op_mul(),31,31,30,0),
+    sw_word(sw_op_sub(),30,30,31,0),
+    sw_word(sw_op_sub(),30,30,31,0),
+    sw_word(sw_op_mul(),23,23,30,0),
+    sw_word(sw_op_sub(),23,28,23,0),
+    sw_word(sw_op_mul(),30,21,5,0),
+    sw_word(sw_op_sub(),23,23,30,0),
+    sw_word(sw_op_div(),30,11,25,0),
+    sw_word(sw_op_sub(),23,23,30,0),
+    # Holding weight reduces balance. Clamp the margin at zero.
+    sw_word(sw_op_mul(),30,7,8,0),
+    sw_word(sw_op_mul(),30,25,30,0),
+    sw_word(sw_op_sub(),23,23,30,0),
+    sw_word(sw_op_slt(),30,0,23,0),
+    sw_word(sw_op_mul(),23,23,30,0)]
+}
+
+# Knee angle from the common bent-knee offset and distance of the foot
+# from the trunk. The input foot register can be reused after balance.
+skill swbody_knee_program(foot,knee) -> Any {
+  return [
+    sw_word(sw_op_sub(),foot,2,foot,0),
+    sw_word(sw_op_slt(),30,foot,0,0),
+    sw_word(sw_op_mul(),30,30,foot,0),
+    sw_word(sw_op_sub(),foot,foot,30,0),
+    sw_word(sw_op_sub(),foot,foot,30,0),
+    sw_word(sw_op_mul(),foot,foot,26,0),
+    sw_word(sw_op_add(),knee,knee,foot,0)]
+}
+
+# Fresh requires energy >= 50, temperature <= 35 and fatigue <= 25.
+skill swbody_fresh_program() -> Any {
+  return [
+    sw_word(sw_op_slt(),22,9,22,0),
+    sw_word(sw_op_slt(),30,27,10,0),
+    sw_word(sw_op_slt(),31,26,11,0),
+    sw_word(sw_op_or(),22,22,30,0),
+    sw_word(sw_op_or(),22,22,31,0),
+    sw_word(sw_op_seq(),22,22,0,0)]
+}
+
+# Project a grip and up to three rests from the public readings alone.
+# Recovery clamps cannot alter the threshold comparisons. Saturation
+# puts energy above and both heat and fatigue below their limits.
+skill swbody_rests(sense,budget) -> Any {
+  if typeof(sense) != "map" { return null }
+  let m = mark()
+  let inputs = [0,30,12,1,4,0,0,0,sense["energy"],sense["temperature"],sense["fatigue"],
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,25,35]
+  let code = [
+    sw_word(sw_op_halt(),0,1,0,0),
+    # Grip costs one unit on all three readings.
+    sw_word(sw_op_sub(),9,9,4,0),
+    sw_word(sw_op_add(),10,10,4,0),
+    sw_word(sw_op_add(),11,11,4,0),
+    sw_word(sw_op_li(),22,0,0,50)] ++ swbody_fresh_program() ++ [
+    sw_branch_pair(sw_op_jnz(),22,0),
+    sw_word(sw_op_add(),1,1,4,0),
+    sw_word(sw_op_seq(),30,1,5,0),
+    sw_branch_pair(sw_op_jnz(),30,0),
+    sw_word(sw_op_add(),9,9,2,0),
+    sw_word(sw_op_sub(),10,10,3,0),
+    sw_word(sw_op_sub(),11,11,2,0),
+    sw_branch_pair(sw_op_jz(),0,2)]
+  let result = rt_sw_registers(code,inputs,1,budget,0)
+  if result == null or result[0] < 0 or result[0] > 3 { return release(m,null) }
+  return release(m,result)
+}
+
+# r1..r11 hold crate, trunk, feet, reach, grip, raised, mass, energy,
+# temperature and fatigue. r12..r29 hold constants on entry. No host
+# decisions about visibility, touch or fitness enter the program.
+skill swbody_sense_program() -> Any {
+  let code = swbody_support_program() ++ [
+    # r15 is the sign of the distance. r14 contact requires a reach.
+    sw_word(sw_op_sub(),30,1,2,0),
+    sw_word(sw_op_slt(),15,0,30,0),
+    sw_word(sw_op_slt(),31,30,0,0),
+    sw_word(sw_op_sub(),15,15,31,0),
+    sw_word(sw_op_seq(),14,30,14,0),
+    sw_word(sw_op_mul(),14,14,5,0),
+    # r12 loudness, r13 target (station zero means out of view).
+    sw_word(sw_op_mul(),30,30,15,0),
+    sw_word(sw_op_sub(),12,12,30,0),
+    sw_word(sw_op_slt(),13,30,13,0),
+    sw_word(sw_op_mul(),13,13,1,0),
+    sw_word(sw_op_mul(),24,7,8,0),
+    sw_word(sw_op_add(),24,6,24,0),
+    # Both knees bend 28 degrees on reach and 8 when raised.
+    sw_word(sw_op_mul(),16,16,5,0),
+    sw_word(sw_op_sub(),30,16,17,0),
+    sw_word(sw_op_mul(),30,30,7,0),
+    sw_word(sw_op_sub(),16,16,30,0),
+    sw_word(sw_op_mov(),17,16,0,0)]
+  let code = code ++ swbody_knee_program(3,16) ++ swbody_knee_program(4,17)
+  return code ++ [
+    # Shoulder, elbow, trunk and fingers.
+    sw_word(sw_op_mul(),18,18,5,0),
+    sw_word(sw_op_mul(),30,26,7,0),
+    sw_word(sw_op_add(),18,18,30,0),
+    sw_word(sw_op_mul(),19,19,7,0),
+    sw_word(sw_op_add(),19,19,20,0),
+    sw_word(sw_op_mul(),29,29,5,0),
+    sw_word(sw_op_add(),19,19,29,0),
+    sw_word(sw_op_sub(),30,5,7,0),
+    sw_word(sw_op_mul(),20,20,30,0),
+    sw_word(sw_op_mul(),21,21,6,0)] ++ swbody_fresh_program() ++ [
+    sw_word(sw_op_halt(),0,0,0,0)]
+}
+
+skill swbody_sense(w,budget) -> Any {
+  let m = mark()
+  let inputs = [w["crate"],w["x"],w["left_foot"],w["right_foot"],w["reach"],w["grip"],
+    w["raised"],w["mass"],w["energy"],w["temperature"],w["fatigue"],
+    13,5,1,0,28,8,55,45,15,10,50,12,0,3,25,35,100,5]
+  let result = rt_sw_window(swbody_sense_program(),inputs,0,budget,12,13)
+  return release(m,result)
+}
+
+# Compare and subtract only positive excess. For a lower bound, subtract
+# a negative deficit. These clamps preserve exact integer arithmetic.
+skill swbody_clamp(reg,limit,upper) -> Any {
+  return [
+    sw_word(sw_op_sub(),30,reg,limit,0),
+    sw_word(sw_op_slt(),31,if upper { 0 } else { 30 },if upper { 30 } else { 0 },0),
+    sw_word(sw_op_mul(),30,30,31,0),
+    sw_word(sw_op_sub(),reg,reg,30,0)]
+}
+
+# r1 clock, r2 proposed cost (negative on rest), r6 exertion, r12 stride.
+# r9..r13 return energy, temperature, fatigue, tick and protective stop.
+skill swbody_state_program() -> Any {
+  let code = swbody_support_program() ++ [
+    # Require 75 support during a stride and 45 at rest.
+    sw_word(sw_op_mul(),12,12,15,0),
+    sw_word(sw_op_add(),12,12,13,0),
+    sw_word(sw_op_slt(),12,23,12,0),
+    sw_word(sw_op_slt(),23,9,2,0),
+    sw_word(sw_op_or(),12,12,23,0),
+    sw_word(sw_op_slt(),23,10,13,0),
+    sw_word(sw_op_slt(),24,11,14,0),
+    sw_word(sw_op_and(),23,23,24,0),
+    sw_word(sw_op_seq(),23,23,0,0),
+    sw_word(sw_op_or(),12,12,23,0),
+    # A stop cancels effort and cost. Recovery is always allowed.
+    sw_word(sw_op_slt(),23,0,2,0),
+    sw_word(sw_op_and(),13,12,23,0),
+    sw_word(sw_op_add(),12,1,16,0),
+    sw_word(sw_op_seq(),30,13,0,0),
+    sw_word(sw_op_mul(),2,2,30,0),
+    sw_word(sw_op_mul(),6,6,30,0),
+    sw_word(sw_op_sub(),9,9,2,0),
+    sw_word(sw_op_add(),11,11,2,0),
+    sw_word(sw_op_add(),11,11,6,0),
+    # Cool by 12 on rest, otherwise heat by ceil(cost/3).
+    sw_word(sw_op_slt(),30,2,0,0),
+    sw_word(sw_op_mul(),31,2,30,0),
+    sw_word(sw_op_sub(),2,2,31,0),
+    sw_word(sw_op_add(),2,2,17,0),
+    sw_word(sw_op_div(),2,2,25,0),
+    sw_word(sw_op_mul(),30,30,18,0),
+    sw_word(sw_op_sub(),2,2,30,0),
+    sw_word(sw_op_add(),10,10,2,0)]
+  let code = code ++ swbody_clamp(9,22,true) ++ swbody_clamp(10,19,false)
+  let code = code ++ swbody_clamp(10,20,true) ++ swbody_clamp(11,22,true)
+  return code ++ [
+    sw_word(sw_op_slt(),30,0,11,0),
+    sw_word(sw_op_mul(),11,11,30,0),
+    sw_word(sw_op_halt(),0,0,0,0)]
+}
+
+skill swbody_state(w,cost,effort,walking,budget) -> Any {
+  let m = mark()
+  let inputs = [w["tick"],cost,w["left_foot"],w["right_foot"],w["reach"],effort,
+    w["raised"],w["mass"],w["energy"],w["temperature"],w["fatigue"],
+    walking,45,80,30,1,2,12,20,50,10,100,12,0,3,0,0,100]
+  let result = rt_sw_window(swbody_state_program(),inputs,0,budget,9,5)
+  return release(m,result)
+}
+
+# Apply the physical proposal only if Softwell allowed it. A rejected
+# effort plants the feet, unloads the grip and consumes one simulation tick.
+skill swbody_apply(w,p) -> Any {
+  if p == null { return null }
+  let frame = swbody_state(w,p[8],p[7],if p[9] == "walked" { 1 } else { 0 },64)
+  if frame == null { return null }
+  if frame[6] {
+    let x = w["x"]
+    let p = [x,x,x,w["next_right"],w["reach"],0,0,0,0,"exhausted",null]
+  }
+  let result = {"crate":w["crate"],"mass":w["mass"],"strength":w["strength"],"tick":frame[5],
+    "x":p[0],"left_foot":p[1],"right_foot":p[2],"next_right":p[3],"reach":p[4],"grip":p[5],"raised":p[6],
+    "energy":frame[2],"temperature":frame[3],"fatigue":frame[4],"event":p[9],"effort":p[7]}
+  if w["terrain"] != null {
+    let result = put(put(result,"terrain",w["terrain"]),"pack",w["pack"])
+    if p[9] == "walked" { let result = put(result,"surface",p[10]) }
+  }
+  return result
+}

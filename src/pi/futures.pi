@@ -61,7 +61,9 @@ skill future_action(p,models,state,left,budget,a) -> Any {
   let xs = future_inputs(p,state,a)
   let groups = {}
   for model in models {
-    let y = cog_eval(model[0],xs,0)
+    let execution = swc_run(model[2],xs,cog_eval(model[0],xs,0),64)
+    if execution == null { return null }
+    let y = execution[0]
     if y == null or y < 0 or y > 1000000 or sev(model[1],null,xs,null,[]) != y { return null }
     let groups = put(groups,y,append(get(groups,y,[]),model))
   }
@@ -145,7 +147,9 @@ skill future_compare(p) -> Any {
   let models = []
   for tree in trees {
     if not cog_verified_with(tree,rows,pre) { return "I could not verify every competing rule." }
-    let models = append(models,[tree,cog_mind(tree)])
+    # Reuse one guest program across all affordable prefixes. Only the
+    # two observations vary, never the selected law.
+    let models = append(models,[tree,cog_mind(tree),swc_compile(tree,2)])
   }
   let result = future_solve(p,models,p["start"],p["steps"],p["budget"])
   if result == null { return "I cannot verify every branch within the state range 0 to 1000000. No recommendation." }

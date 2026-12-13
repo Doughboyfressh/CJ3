@@ -1,0 +1,53 @@
+import "swguest.pi"
+
+# The language host resolves wording and supplies one token per action.
+# The guest counts deliveries and rejects the entire phrase on an unknown
+# token. Nothing from the translation is interpreted as source code.
+skill sw_contract_words(actions,budget) -> Any {
+  let n = len(actions)
+  if n < 1 or n > 12 { return null }
+  let m = mark()
+  let args = [n]
+  let program = []
+  for i in range(0,n) {
+    let args = append(args,if actions[i] == "continue" { 1 } else { 0 })
+    let program = append(program,sw_word(sw_op_add(),14,14,i+2,0))
+  }
+  let program = program ++ [
+    sw_word(sw_op_seq(),15,14,1,0),
+    sw_word(sw_op_mul(),14,14,15,0),
+    sw_word(sw_op_halt(),0,14,0,0)]
+  let result = rt_sw_registers(program,args,0,budget,0)
+  if result == null or result[0] == 0 { return release(m,null) }
+  return release(m,result)
+}
+
+# A plan can reserve jobs but cannot credit a future lift. Actual delivery
+# supplies one observation. Both use the same bounds and subtraction.
+# Return [admitted, steps, remaining jobs, cumulative cargo].
+skill sw_contract(slots,count,cargo,load,lifted,budget) -> Any {
+  if typeof(slots) != "int" or slots < 0 or slots > 48 or typeof(count) != "int"
+      or count < 0 or count > 99 or typeof(cargo) != "int" or cargo < 0 or cargo > 288
+      or typeof(load) != "int" or load < 0 or load > 6 or not contains([0,1],lifted) { return null }
+  let m = mark()
+  let program = [
+    sw_word(sw_op_slt(),6,0,2,0),
+    sw_word(sw_op_li(),7,0,0,13),
+    sw_word(sw_op_slt(),7,2,7,0),
+    sw_word(sw_op_and(),6,6,7,0),
+    sw_word(sw_op_sub(),7,1,2,0),
+    sw_word(sw_op_slt(),8,7,0,0),
+    sw_word(sw_op_seq(),8,8,0,0),
+    sw_word(sw_op_and(),6,6,8,0),
+    sw_word(sw_op_mul(),8,4,5,0),
+    sw_word(sw_op_add(),8,3,8,0),
+    sw_word(sw_op_halt(),0,6,0,0)]
+  let result = rt_sw_window(program,[slots,count,cargo,load,lifted],0,budget,7,2)
+  if result == null or result[0] != 1 or result[3] > 288 { return release(m,null) }
+  return release(m,result)
+}
+
+skill sw_reserve(slots,count) -> Any {
+  let result = sw_contract(slots,count,0,0,0,64)
+  return if result == null { null } else { result[2] }
+}

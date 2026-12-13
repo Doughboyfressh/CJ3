@@ -1,3 +1,4 @@
+import "swcognition.pi"
 import "mindrecall.pi"
 import "demoframe.pi"
 import "polynomialvalue.pi"
@@ -174,8 +175,9 @@ skill transfer_value(fit,xs) -> Any {
   for x in xs { if typeof(x) != "int" or x < 0 or x > 1000000 { return null } }
   let y = null
   for t in fit["terms"] {
-    let current = sev(t,null,xs,null,fit["lib"])
-    if typeof(current) != "int" or abs(current) > 1000000 { return null }
+    let result = swc_word(t,fit["lib"],xs,64)
+    if result == null { return null }
+    let current = result[0]
     if y != null and y != current { return null }
     let y = current
   }

@@ -315,7 +315,7 @@ observations for walking estimates, search explanations and lesson history.
 | --- | --- |
 | [Task execution](../src/pi/tasks.pi) | Resolve meanings, bind observations to inputs and stage a single update. |
 | [Cognition](../src/pi/cognition.pi) and [Mind](../src/pi/mindcore.pi) | Recheck observations and program dependencies. A supported discovery can enter overnight replay. A saved episode alone does not promote a word. |
-| [Softwell](../src/pi/swguest.pi) | Isolate six private clients. Movement, measurement, travel, search and delivery use a register loader. Probes retain a separate working memory area. |
+| [Softwell](../src/pi/swguest.pi) | Isolate twelve private clients. Register programs run the [live simulation](softwell.md#live-simulation). Probes retain a separate working memory area. |
 | [Body memory](../src/pi/bodymemory.pi) | Reconstruct the scene, contacts and walks before replacing the current record. |
 | [Profile checkpoints](../tools/profile_checkpoint.py) | Recover the corresponding generation of files together, including lessons and saved machine state. |
 

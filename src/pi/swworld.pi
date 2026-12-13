@@ -1,0 +1,240 @@
+import "swguest.pi"
+
+# The simulator executes one motor command in a private register file.
+# Its crate, mass and strength are unavailable to movement policies.
+# r1..r7 are x, left foot, right foot, next right, reach, grip, raised.
+# r8..r10 return effort, cost and surface. HALT returns the event in r11.
+# r12..r17 are crate, mass, strength, fatigue, energy and temperature.
+# r18..r20 are terrain, pack and stride direction. r21+ are scratch.
+# Word 0 is a common return. Enter at word 1, with no backward edges
+# except branches to that HALT. Unchanged fields stay in their registers.
+skill swworld_walk(halt) -> Any {
+  return [
+    halt,
+    sw_word(sw_op_li(),11,0,0,1),          # braced
+    sw_branch_pair(sw_op_jnz(),5,0),
+    sw_word(sw_op_add(),21,1,20,0),        # candidate x
+    sw_word(sw_op_li(),11,0,0,2),          # blocked
+    sw_word(sw_op_seq(),22,21,12,0),
+    sw_branch_pair(sw_op_jnz(),22,0),
+    sw_word(sw_op_li(),11,0,0,3),          # boundary
+    sw_word(sw_op_slt(),22,21,0,0),
+    sw_branch_pair(sw_op_jnz(),22,0),
+    sw_word(sw_op_li(),23,0,0,11),
+    sw_word(sw_op_slt(),22,23,21,0),
+    sw_branch_pair(sw_op_jnz(),22,0),
+    # Advance one foot, leaving the other at the previous position.
+    sw_word(sw_op_li(),11,0,0,4),          # walked
+    sw_word(sw_op_li(),23,0,0,1),
+    sw_word(sw_op_sub(),24,23,4,0),
+    sw_word(sw_op_mul(),22,24,20,0),
+    sw_word(sw_op_add(),2,1,22,0),
+    sw_word(sw_op_mul(),22,4,20,0),
+    sw_word(sw_op_add(),3,1,22,0),
+    sw_word(sw_op_mov(),4,24,0,0),
+    sw_word(sw_op_add(),24,1,21,0),        # word 21, twice the edge midpoint
+    sw_word(sw_op_mov(),1,21,0,0),
+    sw_word(sw_op_li(),9,0,0,2),
+    sw_branch_pair(sw_op_jz(),18,0),       # no terrain
+    sw_word(sw_op_add(),9,9,19,0),
+    sw_word(sw_op_li(),10,0,0,1),          # level
+    sw_word(sw_op_seq(),22,18,23,0),
+    sw_branch_pair(sw_op_jnz(),22,0),      # plain
+    sw_word(sw_op_li(),25,0,0,2),
+    sw_word(sw_op_seq(),22,18,25,0),
+    sw_branch_pair(sw_op_jnz(),22,20),     # ridge, word 40
+    # Rough edges span station 4 through 9, or x=3 through x=8.
+    sw_word(sw_op_li(),25,0,0,7),
+    sw_word(sw_op_slt(),22,24,25,0),
+    sw_branch_pair(sw_op_jnz(),22,0),
+    sw_word(sw_op_li(),25,0,0,15),
+    sw_word(sw_op_slt(),22,25,24,0),
+    sw_branch_pair(sw_op_jnz(),22,0),
+    sw_word(sw_op_li(),10,0,0,4),          # rough
+    sw_word(sw_op_jmp(),0,0,0,sw_code_base()+8*47),
+    # Uphill iff the signed stride points toward station 6 (x=5).
+    sw_word(sw_op_li(),10,0,0,3),          # downhill
+    sw_word(sw_op_li(),25,0,0,10),
+    sw_word(sw_op_sub(),22,25,24,0),
+    sw_word(sw_op_mul(),22,22,20,0),
+    sw_word(sw_op_slt(),22,0,22,0),
+    sw_branch_pair(sw_op_jz(),22,0),
+    sw_word(sw_op_li(),10,0,0,2),          # uphill
+    sw_word(sw_op_li(),25,0,0,2),          # rough or uphill surcharge
+    sw_word(sw_op_add(),9,9,25,0),
+    halt]
+}
+
+skill swworld_terrain(name) -> Any {
+  return {"plain":1,"ridge":2,"rough":3}[name]
+}
+
+skill swworld_surfaces() -> Any {
+  return [null,"level","uphill","downhill","rough"]
+}
+
+# Read only the public material for a directed edge, using the same
+# terrain instructions as a live stride. Start after the movement checks
+# with r1=x, r18=terrain, r20=direction, r21=destination x, r23=one.
+# No private state is loaded. The energy cost register is never returned
+# to the planner, which has to learn costs from its own measured walks.
+skill swworld_surface(terrain,from,to) -> Any {
+  if typeof(from) != "int" or typeof(to) != "int" or from < 1 or from > 12 or
+      to < 1 or to > 12 or abs(to-from) != 1 { return null }
+  let m = mark()
+  let kind = swworld_terrain(terrain)
+  if kind == null { return release(m,null) }
+  let inputs = [from-1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,kind,0,to-from,to-1,0,1]
+  let result = rt_sw_window(swworld_program("right"),inputs,21,32,10,1)
+  let labels = swworld_surfaces()
+  if result == null or result[2] < 1 or result[2] >= len(labels) { return release(m,null) }
+  return release(m,labels[result[2]])
+}
+
+skill swworld_lift(halt) -> Any {
+  return [
+    halt,
+    sw_branch_pair(sw_op_jnz(),7,0),
+    sw_word(sw_op_li(),11,0,0,7),          # missed
+    sw_branch_pair(sw_op_jz(),6,0),
+    sw_word(sw_op_mov(),8,13,0,0),
+    sw_word(sw_op_li(),9,0,0,2),
+    sw_word(sw_op_add(),9,9,13,0),
+    sw_word(sw_op_add(),9,9,13,0),
+    # For a positive load, rounding the largest deficit up in tens
+    # costs at most the strength margin iff all three deficits fit
+    # ten times that margin and the margin is nonnegative.
+    sw_word(sw_op_li(),21,0,0,50),
+    sw_word(sw_op_sub(),21,21,16,0),
+    sw_word(sw_op_li(),22,0,0,25),
+    sw_word(sw_op_sub(),22,15,22,0),
+    sw_word(sw_op_li(),23,0,0,35),
+    sw_word(sw_op_sub(),23,17,23,0),
+    sw_word(sw_op_li(),24,0,0,5),
+    sw_word(sw_op_mul(),23,23,24,0),
+    sw_word(sw_op_sub(),24,14,13,0),
+    sw_word(sw_op_li(),25,0,0,10),
+    sw_word(sw_op_mul(),24,24,25,0),
+    sw_word(sw_op_slt(),25,24,21,0),
+    sw_word(sw_op_slt(),26,24,22,0),
+    sw_word(sw_op_or(),25,25,26,0),
+    sw_word(sw_op_slt(),26,24,23,0),
+    sw_word(sw_op_or(),25,25,26,0),
+    sw_word(sw_op_slt(),26,24,0,0),
+    sw_word(sw_op_or(),25,25,26,0),
+    sw_branch_pair(sw_op_jnz(),25,15),     # failed attempt, word 30
+    sw_word(sw_op_li(),7,0,0,1),
+    sw_word(sw_op_li(),11,0,0,9),          # lifted
+    halt,
+    sw_word(sw_op_li(),6,0,0,0),           # ungrip immediately
+    sw_word(sw_op_li(),11,0,0,11),         # exhausted
+    sw_word(sw_op_slt(),25,0,21,0),
+    sw_branch_pair(sw_op_jnz(),25,0),
+    sw_word(sw_op_slt(),25,0,22,0),
+    sw_branch_pair(sw_op_jnz(),25,0),
+    sw_word(sw_op_slt(),25,0,23,0),
+    sw_branch_pair(sw_op_jnz(),25,0),
+    sw_word(sw_op_li(),11,0,0,10),         # overload only when fresh
+    halt]
+}
+
+skill swworld_program(action) -> Any {
+  let halt = sw_word(sw_op_halt(),0,11,0,0)
+  if action == "left" or action == "right" { return swworld_walk(halt) }
+  if action == "lift" { return swworld_lift(halt) }
+  if action == "reach" {
+    return [halt,sw_branch_pair(sw_op_jnz(),5,0),
+      sw_word(sw_op_mov(),2,1,0,0),sw_word(sw_op_mov(),3,1,0,0),
+      sw_word(sw_op_li(),5,0,0,1),sw_word(sw_op_li(),9,0,0,2),
+      sw_word(sw_op_add(),21,1,5,0),sw_word(sw_op_seq(),22,21,12,0),
+      sw_word(sw_op_li(),11,0,0,5),sw_word(sw_op_add(),11,11,22,0),halt]
+  }
+  if action == "grip" {
+    return [halt,sw_branch_pair(sw_op_jnz(),6,0),
+      sw_word(sw_op_li(),11,0,0,7),sw_branch_pair(sw_op_jz(),5,0),
+      sw_word(sw_op_add(),21,1,5,0),sw_word(sw_op_seq(),22,21,12,0),
+      sw_branch_pair(sw_op_jz(),22,0),
+      sw_word(sw_op_li(),6,0,0,1),sw_word(sw_op_li(),9,0,0,1),
+      sw_word(sw_op_li(),11,0,0,8),halt]
+  }
+  if action == "lower" {
+    return [halt,sw_branch_pair(sw_op_jz(),7,0),sw_word(sw_op_li(),7,0,0,0),
+      sw_word(sw_op_li(),11,0,0,12),halt]
+  }
+  if action == "release" {
+    return [halt,sw_branch_pair(sw_op_jz(),6,0),sw_word(sw_op_li(),11,0,0,1),
+      sw_branch_pair(sw_op_jnz(),7,0),sw_word(sw_op_li(),6,0,0,0),
+      sw_word(sw_op_li(),11,0,0,13),halt]
+  }
+  if action == "retract" {
+    return [halt,sw_branch_pair(sw_op_jz(),5,0),sw_word(sw_op_li(),11,0,0,1),
+      sw_branch_pair(sw_op_jnz(),6,0),sw_word(sw_op_li(),5,0,0,0),
+      sw_word(sw_op_li(),11,0,0,14),halt]
+  }
+  if action == "rest" {
+    return [halt,sw_word(sw_op_li(),11,0,0,1),sw_branch_pair(sw_op_jnz(),7,0),
+      sw_word(sw_op_mov(),2,1,0,0),sw_word(sw_op_mov(),3,1,0,0),
+      sw_word(sw_op_li(),9,0,0,-30),sw_word(sw_op_li(),11,0,0,15),halt]
+  }
+  return null
+}
+
+# Return the proposed joint state and the number of retired instructions.
+# No partial result escapes the guest on a budget fault.
+skill swworld_propose(w,action,budget) -> Any {
+  if typeof(w) != "map" { return null }
+  let m = mark()
+  let code = swworld_program(action)
+  if code == null { return release(m,null) }
+  let terrain = 0
+  let pack = 0
+  if w["terrain"] != null {
+    let terrain = swworld_terrain(w["terrain"])
+    let pack = w["pack"]
+    if terrain == null or typeof(pack) != "int" or pack < 0 or pack > 3 { return release(m,null) }
+  }
+  let inputs = [w["x"],w["left_foot"],w["right_foot"],w["next_right"],w["reach"],w["grip"],w["raised"],
+    0,0,0,0,w["crate"],w["mass"],w["strength"],w["fatigue"],w["energy"],w["temperature"],
+    terrain,pack,if action == "left" { 0-1 } else { 1 }]
+  let v = rt_sw_window(code,inputs,1,budget,1,10)
+  if v == null { return release(m,null) }
+  let events = ["unchanged","braced","blocked","boundary","walked","reached","touched","missed",
+    "gripped","lifted","overload","exhausted","lowered","released","retracted","rested"]
+  let surfaces = swworld_surfaces()
+  if v[0] < 0 or v[0] >= len(events) or v[11] < 0 or v[11] >= len(surfaces) { return release(m,null) }
+  return release(m,[[v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],events[v[0]],surfaces[v[11]]],v[1]])
+}
+
+skill object_index(n) -> Any {
+  return typeof(n) == "int" and n >= 1 and n <= 12
+}
+
+# One bay per register. Only station numbers enter the generated code.
+# A swap updates the private permutation without creating a sighting.
+skill swworld_swap(bays,a,b) -> Any {
+  if typeof(bays) != "list" or len(bays) != 12 or not object_index(a) or not object_index(b) or a == b { return null }
+  let m = mark()
+  let code = [sw_word(sw_op_mov(),13,a,0,0),sw_word(sw_op_mov(),a,b,0,0),
+    sw_word(sw_op_mov(),b,13,0,0),sw_word(sw_op_halt(),0,0,0,0)]
+  let result = rt_sw_window(code,bays,0,4,1,12)
+  return release(m,if result == null { null } else { slice(result,2,14) })
+}
+
+# r1..r12 contain hidden bays. Only r[at] is addressed. The output
+# begins at r13, beyond every hidden bay, with updated public sightings,
+# the old mark at this station and the last known bay of the new mark.
+skill swworld_touch(bays,seen,at) -> Any {
+  if not object_index(at) or typeof(bays) != "list" or len(bays) != 12
+      or typeof(seen) != "list" or len(seen) != 12 { return null }
+  let m = mark()
+  let code = [sw_word(sw_op_mov(),25,12+at,0,0)]
+  for i in range(1,13) {
+    let skip = sw_code_base()+8*(len(code)+4)
+    let code = code ++ [sw_word(sw_op_seq(),27,12+i,at,0),sw_word(sw_op_jz(),0,27,0,skip),
+      sw_word(sw_op_mov(),12+i,0,0,0),sw_word(sw_op_li(),26,0,0,i)]
+  }
+  let code = code ++ [sw_word(sw_op_mov(),12+at,at,0,0),sw_word(sw_op_halt(),0,at,0,0)]
+  let result = rt_sw_window(code,bays ++ seen,0,len(code),13,14)
+  if result == null or not object_index(result[0]) { return release(m,null) }
+  return release(m,[result[0],slice(result,2,14),result[14],result[15]])
+}

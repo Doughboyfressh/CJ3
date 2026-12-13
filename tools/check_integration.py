@@ -79,8 +79,12 @@ def guest_clients(code, graph, errors):
     guest = code.get(GUEST, "")
     bodies = {m[1]: m[2] for m in re.finditer(
         r"^[ \t]*skill\s+(\w+)\s*\((.*?)(?=^[ \t]*skill\b|\Z)", guest, re.M | re.S)}
-    if not re.search(r"\brt_sw_isolated\s*\(", bodies.get("rt_sw_registers", "")):
-        errors.append(f"{GUEST}: register loader must call rt_sw_isolated")
+    for api in ("rt_sw_registers", "rt_sw_window"):
+        if not re.search(r"\brt_sw_load\s*\(", bodies.get(api, "")):
+            errors.append(f"{GUEST}: {api} must use the shared register loader")
+    if (not re.search(r"\brt_sw_isolated\s*\(", bodies.get("rt_sw_load", ""))
+            or len(re.findall(r"\brt_sw_isolated\s*\(", guest)) != 2):
+        errors.append(f"{GUEST}: only the register loader may call rt_sw_isolated")
     if (not re.search(r"\brt_sw_exec_loop\s*\(", bodies.get("rt_sw_isolated", ""))
             or len(re.findall(r"\brt_sw_exec_loop\b", guest)) != 1):
         errors.append(f"{GUEST}: expected a single raw executor call in rt_sw_isolated")
@@ -92,16 +96,26 @@ def guest_clients(code, graph, errors):
             continue
         if path != "src/pi/swisa.pi" and re.search(r"\b(?:rt_sw_exec2?|sw_run)\b", text):
             errors.append(f"{path}: shared executor bypasses {GUEST}")
-        calls = sorted(set(re.findall(r"\b(rt_sw_registers|rt_sw_isolated)\s*\(", text)))
+        if path != GUEST and re.search(r"\brt_sw_load\b", text):
+            errors.append(f"{path}: use a checked register interface in {GUEST}")
+        calls = sorted(set(re.findall(r"\b(rt_sw_registers|rt_sw_window|rt_sw_isolated)\s*\(", text)))
         if path != GUEST and calls:
             clients[path] = calls
             if GUEST not in graph[path]:
                 errors.append(f"{path}: private guest caller must import {GUEST}")
-    for name in ("bodymotor", "sensecpu", "stationpolicy", "trustguest", "workpolicy", "swprobe"):
+    routes = {name: ["rt_sw_registers"] for name in
+              ("bodymotor", "sensecpu", "stationpolicy", "trustguest", "workpolicy", "swclock")}
+    routes.update({name: ["rt_sw_window"] for name in ("swworld", "swcognition", "swmind")})
+    for name in ("swbody", "swcontract"):
+        routes[name] = ["rt_sw_registers", "rt_sw_window"]
+    routes["swprobe"] = ["rt_sw_isolated"]
+    for path, calls in clients.items():
+        if "rt_sw_isolated" in calls and path != "src/pi/swprobe.pi":
+            errors.append(f"{path}: only the probe planner has a private data window")
+    for name, expected in routes.items():
         path = f"src/pi/{name}.pi"
-        expected = "rt_sw_isolated" if name == "swprobe" else "rt_sw_registers"
-        if clients.get(path) != [expected]:
-            errors.append(f"{path}: expected private execution through {expected}")
+        if clients.get(path) != expected:
+            errors.append(f"{path}: expected private execution through {', '.join(expected)}")
     return clients
 
 
@@ -154,6 +168,17 @@ def audit(files):
     for path, info in modules.items():
         if not info["targets"]:
             errors.append(f"{path}: unreachable from any host, Softwell or compiler main")
+    # A test driver alone is insufficient. Profile replay needs the same
+    # body, time and execution modules in each deployed reader.
+    for name in ("chat", "self", "mind", "mindsvc"):
+        target = f"examples/native/{name}.pi"
+        required = ["swbody", "swworld", "swclock", "swcognition", "swcontract"]
+        if name in ("mind", "mindsvc"):
+            required.append("swmind")
+        for dep in required:
+            module = f"src/pi/{dep}.pi"
+            if target not in modules.get(module, {}).get("targets", []):
+                errors.append(f"{target}: missing shared Softwell dependency {module}")
     stats = {
         "core": len(modules),
         "chat": sum(CHAT in m["targets"] for m in modules.values()),

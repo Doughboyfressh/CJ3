@@ -9,6 +9,10 @@ Pi runs locally. It has [its own language](LANGUAGE.md), a
 [Softwell](softwell/README.md). [Mind](src/pi/mindcore.pi) evaluates the
 programs Pi learns.
 
+Pi's next goal is [embodied learning](docs/embodiment.md). In a simulated
+world, Pi can already follow a sound, find a crate, try to lift it, and
+remember its limits. Try `Body explore`, `Body learn`, then `Body choose 5 8`.
+
 ## Run Pi
 
 Install Python 3 and run the launcher from the repository root.

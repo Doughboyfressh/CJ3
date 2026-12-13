@@ -1,0 +1,67 @@
+# Read-only test adapter for complete JSON observations provided by the suite.
+import "../../src/pi/bodymotor.pi"
+import "../../src/pi/bodyworld.pi"
+import "json.pi"
+
+skill rt_motor_test_seed() -> Any {
+  do poke(gaddr(10),1234)
+  do poke(gaddr(11),5678)
+  return rt_tag(peek(gaddr(22)))
+}
+
+skill rt_motor_test_intact(previous) -> Any {
+  return rt_tag(peek(gaddr(10)) == 1234 and peek(gaddr(11)) == 5678 and peek(gaddr(22)) == rt_untag(previous))
+}
+
+# Every starting position, including targets outside visual range.
+# The same sequence must approach a light and a heavy object until contact.
+skill check_body_routes() -> Any {
+  let count = 0
+  let previous = rt_motor_test_seed()
+  for target in range(1,13) {
+    for mass in range(1,13) {
+      for strength in range(1,13) {
+        let m = mark()
+        let world = body_world_strength(target,mass,strength)
+        for tick in range(0,target+2) {
+          let action = body_motor(body_observe(world))
+          let expected = if tick < target-1 { "right" } else { ["reach","grip","lift"][tick-target+1] }
+          if action == null or action[0] != expected { do fail("unexpected motor action") }
+          let world = body_step(world,action[0])
+        }
+        let obs = body_observe(world)
+        let event = if mass <= strength { "lifted" } else { "overload" }
+        if obs["event"] != event or obs["effort"] != mass or body_motor(obs)[0] != "stop" { do fail("invalid final state") }
+        if not rt_motor_test_intact(previous) { do fail("motor leaked state") }
+        do release(m,null)
+        count += 1
+      }
+    }
+  }
+  return count
+}
+
+skill main() -> Any {
+  if arg(1) == "routes" { return check_body_routes() }
+  let previous = rt_motor_test_seed()
+  let used = rt_memused()
+  while true {
+    let m = mark()
+    let line = input()
+    if line == null { do exit(0) }
+    let o = json_parse(line)
+    let result = body_motor(o)
+    if not rt_motor_test_intact(previous) { do fail("motor leaked state") }
+    if result != null {
+      let n = result[1]
+      # HALT requires a fetch, but does not retire an instruction.
+      if n < 1 or n >= 32 or body_motor_bounded(o,n) != null { do fail("budget did not stop motor") }
+      if not rt_motor_test_intact(previous) { do fail("preemption leaked state") }
+      if body_motor_bounded(o,n+1) != result { do fail("motor did not recover") }
+      if body_motor_bounded(o,0) != null or body_motor_bounded(o,33) != null { do fail("invalid budget") }
+    }
+    do print(json_text(result))
+    do release(m,null)
+    if rt_memused() != used { do fail("motor retained memory") }
+  }
+}

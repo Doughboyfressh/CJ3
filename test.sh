@@ -170,6 +170,14 @@ fi
   python3 tools/test_softwell_pool.py "$profile/chat" "$profile/probecheck"
   python3 tools/test_softwell_schedule.py
   python3 tools/test_softwell_transfer.py "$profile/chat" "$profile/probecheck"
+  for program in bodyworldcheck bodymotorcheck bodycheck; do
+    out/t_g2 "examples/native/$program.pi" "$profile/$program" >/dev/null
+  done
+  python3 tools/test_bodyworld.py "$profile/bodyworldcheck"
+  python3 tools/test_bodymotor.py "$profile/bodymotorcheck"
+  python3 tools/test_body_transfer.py "$profile/bodycheck"
+  python3 tools/test_body_chat.py "$profile/chat"
+  python3 tools/test_body_replay.py "$profile/chat"
   python3 tools/benchmark_calibration.py "$profile/chat" --demo >/dev/null
   python3 tools/benchmark_calibration.py "$profile/chat" --rounds 2 --seed 1836914662
   python3 tools/test_joint_rotas.py "$profile/chat"

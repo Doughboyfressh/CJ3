@@ -27,32 +27,15 @@ skill terrain_turn(st,original,book,fields) -> Any {
   return [terrain_description(scene,terrain_fit([])) ++ " Try 'Body study 4' or visit a station.",st,false]
 }
 
-# Use the very same question for an estimate, a budget and a delivery.
-skill walking_estimate(scene,a,b) -> Any {
-  if terrain_active(scene) { return terrain_predict(terrain_model(scene),scene["world"]["terrain"],a,b) }
-  let query = "walk from " ++ str(a) ++ " to " ++ str(b)
-  return task_value(task_library(),demo_frame(walk_energy_query(query)))
-}
-
 skill walking_reply(st,scene,a,b,mode) -> Any {
-  if a == b { return ["Choose two different stations.",st,false] }
-  let cost = walking_estimate(scene,a,b)
-  if cost == null or cost <= 0 {
-    let why = if terrain_active(scene) { terrain_reason(scene,a,b) } else { "I need a verified walking energy rule. Try 'Body study 6' in an active episode." }
-    return [why,st,false]
-  }
-  let why = if terrain_active(scene) { terrain_reason(scene,a,b) } else {
-    "I rechecked the saved walking program against its examples and evaluated it from station " ++ str(a) ++ " to " ++ str(b) ++ "."
-  }
-  let answer = str(cost)
-  if mode == "imagine" { let answer = "Simulated prediction: " ++ answer ++ "." }
-  if mode == "spoken" { let answer = spoken_energy(a,b,cost) }
-  return [answer,put(st,"number_reason",why),false]
+  let result = walking_forecast(scene,a,b,mode)
+  if result[1] != null { let st = put(st,"number_reason",result[1]) }
+  return [result[0],st,false]
 }
 
 skill grounded_energy(st,a,b) -> Any {
   let book = body_decode(body_read())
-  if book == null { return ["I could not verify the saved body. No changes made.",st,false] }
+  if book == null { return ["I could not verify the saved body.",st,false] }
   return walking_reply(st,book["scene"],a,b,"spoken")
 }
 

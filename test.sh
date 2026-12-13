@@ -203,6 +203,9 @@ fi
   python3 tools/test_guest_execution.py "$profile/guestcheck" out/t_g2
   python3 tools/test_trust_chat.py "$profile/chat"
   python3 tools/test_trust_history.py "$profile/chat"
+  python3 tools/test_search_energy.py "$profile/chat"
+  python3 tools/test_action_meanings.py "$profile/chat"
+  python3 tools/test_chip_capacity.py out/t_g2 "$profile/chat"
   python3 tools/test_walk_energy.py "$profile/chat"
   python3 tools/test_walk_budget.py "$profile/chat"
   python3 tools/test_walk_study.py "$profile/chat"
@@ -226,6 +229,7 @@ fi
   python3 tools/test_discovery_night.py "$profile/chat" "$profile/discoverynight"
   python3 tools/test_study_night.py "$profile/chat" "$profile/discoverynight" out/t_g2
   out/t_g2 examples/native/memorycheck.pi "$profile/memorycheck" >/dev/null
+  python3 tools/test_model_word.py out/t_g2 "$profile/chat" "$root/out/t_mind"
   python3 tools/test_mind_memory.py "$profile/memorycheck" "$profile/chat" "$root/out/t_mind"
   out/t_g2 examples/native/checkpointcheck.pi "$profile/checkpointcheck" >/dev/null
   python3 tools/test_profile_checkpoint.py "$profile/checkpointcheck" "$profile/chat"

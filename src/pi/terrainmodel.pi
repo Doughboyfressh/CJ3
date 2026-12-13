@@ -75,12 +75,22 @@ skill terrain_choice(terrain,at,audit) -> Any {
 # The journal carries each survey's actual pre-walk forecast. Reproduce
 # it from the strict prefix before admitting the current step readings.
 skill terrain_audit(scene) -> Any {
+  return terrain_audit_prefix(scene,null)
+}
+
+# Replay sees the entire journal. A decision can only use visits that
+# had finished at that point, including the contact that supplied a clue.
+skill terrain_audit_prefix(scene,limit) -> Any {
   if typeof(scene) != "map" or typeof(scene["world"]) != "map" { return null }
   let terrain = scene["world"]["terrain"]
   let pack = scene["world"]["pack"]
   if typeof(pack) != "int" or pack < 0 or pack > 3 or body_surface(terrain,1,2) == null { return null }
   let log = object_log(scene)
   if typeof(log) != "list" or len(log) > 12 { return null }
+  if limit != null {
+    if typeof(limit) != "int" or limit < 0 or limit > len(log) { return null }
+    let log = slice(log,0,limit)
+  }
   let rows = []
   let pairs = []
   let trials = []

@@ -2,6 +2,11 @@ import "routeworld.pi"
 import "stationpolicy.pi"
 import "stationlanguage.pi"
 
+skill object_log(scene) -> Any {
+  if scene["travel"] == null { return [] }
+  return scene["travel"]["log"]
+}
+
 # A walk is a pair of words followed by the successive stations visible
 # from the foot positions. A lesson never supplies a direction or distance.
 skill station_rows(walks) -> Any {

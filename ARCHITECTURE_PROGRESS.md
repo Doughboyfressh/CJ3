@@ -1,5 +1,24 @@
 # Integrated architecture continuation
 
+## Current priority
+
+**Phase 1, unification, is active.** Continuity, autonomy, complexity and
+generalization follow in that order. The eight research areas below
+describe capabilities. Progress on one of them does not finish a phase.
+
+Before moving on, trace each live claim or action back to its observations.
+Chat, self-check, Mind, Softwell and the simulated body should agree on the
+parts they share after a restart, a correction, a failed verification and
+a full rollback. An explanation must use only evidence available when Pi
+chose. A tie that changes the action must stop before movement. The
+[shared tasks](docs/shared-tasks.md#what-is-shared) describe these boundaries.
+
+Open work includes reconciling vocabulary and activation decisions between
+Mind and its virtual machine. A saved word can be dormant. The
+[model-word check](tools/test_model_word.py) enables two words explicitly
+to test their composition after a restart. It does not install a model
+reader or establish that ordinary practice would select those words.
+
 ## Current goal — embodied learning
 
 Give Pi a simulated body that can sense its surroundings, coordinate movement

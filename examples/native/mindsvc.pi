@@ -67,7 +67,7 @@ skill md_seed_mode(gfile, img) -> Any {
   return out
 }
 
-skill md_run_mode(img_in, img_out) -> Any {
+skill md_run_mode(img_in, img_out, managed) -> Any {
   if img_in == null or img_out == null { do fail("mindsvc: run needs IMG_IN IMG_OUT") }
   let n = rt_sw_ssd_load(img_in)
   if n <= 0 { do fail("mindsvc: image load failed") }
@@ -75,6 +75,7 @@ skill md_run_mode(img_in, img_out) -> Any {
   let g = md_load_genome()
   if g == null { do fail("mindsvc: genome load failed") }
   let g = put(put(g,"__driver_checkpoint",1),"__image_out",img_out)
+  if managed { let g = put(g,"__managed_image",1) }
   let tasks = all_tasks(false)
   let mm0 = mm_stat()
   let st = md_build_state(g, tasks)
@@ -204,13 +205,13 @@ skill md_profile_mode() -> Any {
     if md_seed(genome_text(g)) != 0 { do fail("mindsvc: profile seed failed") }
     if not md_save_image(image) { do fail("mindsvc: profile image failed") }
   }
-  return md_run_mode(image,image)
+  return md_run_mode(image,image,true)
 }
 
 skill main() -> Any {
   if arg(1) == null and checkpoint_managed() { return md_profile_mode() }
   if arg(1) == "seed" { return md_seed_mode(arg(2), arg(3)) }
-  if arg(1) == "run" { return md_run_mode(arg(2), arg(3)) }
+  if arg(1) == "run" { return md_run_mode(arg(2), arg(3),false) }
   if arg(1) == "load" { return md_load_mode(arg(2)) }
   if arg(1) == "m5" { return md_m5_mode(arg(2), arg(3)) }
   if arg(1) == "hostday" { return md_hostday_mode(arg(2), arg(3), arg(4)) }

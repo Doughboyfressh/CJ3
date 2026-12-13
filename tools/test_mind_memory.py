@@ -6,10 +6,12 @@ import sys
 import tempfile
 import sequence_lessons as seq
 import unittest
+from profile_checkpoint import ProfileStore
 
 CHECK=Path(sys.argv.pop(1) if len(sys.argv)>1 else "out/memorycheck").resolve()
 CHAT=Path(sys.argv.pop(1) if len(sys.argv)>1 else "out/chat").resolve()
 MIND=Path(sys.argv.pop(1) if len(sys.argv)>1 else "out/memory-mind").resolve()
+MINDSVC=Path(sys.argv.pop(1)).resolve() if len(sys.argv)>1 else None
 V=["v","x"]
 SQUARE=["op","*",[V,V]]
 
@@ -28,6 +30,11 @@ class MindMemory(unittest.TestCase):
 
     def store(self,records):
         self.records.write_text("\n".join(map(json.dumps,records))+"\n")
+
+    def append_record(self,path,record):
+        # The native Pi journal uses literal LF and checks the |end suffix.
+        with path.open("a",encoding="utf-8",newline="\n") as f:
+            f.write("\n"+record+"|end\n")
 
     def sample(self):
         return [["x^2",SQUARE,"numbers",7,3,4,2],
@@ -114,9 +121,82 @@ class MindMemory(unittest.TestCase):
         name="pack @a crates with @b extras"
         rec=["chat:"+name,state["library"][name]["mind"],"lists",1,1,0,0]
         self.store([rec])
-        self.assertEqual(self.run_check("host",self.records)["memory_restored"],1)
-        with (profile/"demonstrations.txt").open("a") as f:f.write("\nanswer|pack 2 crates with 3 extras||999|end\n")
+        image=self.root/"demonstration.swssd"
+        self.run_check("seed",self.records,image)
+        for mode,path in [("host",self.records),("softwell",image)]:
+            report=self.run_check(mode,path)
+            self.assertEqual(report["memory_restored"],1)
+            self.assertEqual(report["task_won"][rec[0]],1)
+            self.assertEqual((report["tried"]["lists"],report["won"]["lists"]),(0,0))
+        self.append_record(profile/"demonstrations.txt","answer|pack 2 crates with 3 extras||999")
         self.assertEqual(self.run_check("host",self.records)["memory_restored"],0)
+
+    def test_managed_wake_refreshes_both_checkpoints_and_respects_rollback(self):
+        from test_profile_checkpoint import native_value
+        profile=self.root/".pi-profile"
+        profile.mkdir()
+        (profile/"active").write_text("1\n")
+        genome=profile/"pi.genome"
+        genome.write_text("days 1\nattempts 0\ncap 40\nshards 1\ndreams 0\nnightwords 0\n")
+        vocab=profile/"pi_vocab.txt"
+        vocab.write_text("I I * p0 p0\n")
+        (profile/"pi_episodes.txt").write_text(json.dumps(self.sample()[1])+"\n")
+        trace=self.root/"out/wake.trace"
+        name="chat:pack @a crates with @b extras"
+        store=ProfileStore(self.root)
+        # The golden suite already built a matching t_mindsvc. Support
+        # existing three-argument standalone invocations in a clean tree.
+        service=MINDSVC
+        if service is None and MIND.stem=="t_mind":
+            service=MIND.with_name("t_mindsvc"+MIND.suffix)
+        if service is None:
+            root=Path(__file__).resolve().parents[1]
+            service=self.root/"out"/("mindsvc"+MIND.suffix)
+            subprocess.run([root/"out"/("pic"+MIND.suffix),"examples/native/mindsvc.pi",service],
+                           cwd=root,check=True,capture_output=True,timeout=90)
+
+        def host(rejected=0):
+            subprocess.run([MIND,vocab,"full","nodream",genome,"-",trace],
+                           cwd=self.root,text=True,capture_output=True,check=True,timeout=90)
+            state=native_value((profile/"pi_mind.state").read_text())["state"]
+            self.assertEqual((state["tried"]["lists"],state["won"]["lists"]),(5,4))
+            self.assertEqual(state["memory_rejected"],rejected)
+            self.assertEqual(len(state["lib"]),1)
+            # The first trace entry precedes both practice and nightly ingestion.
+            return {r[0]:r[1] for r in json.loads(trace.read_text().splitlines()[0])["epi0"]}
+
+        def image():
+            diary=subprocess.check_output([service],cwd=self.root,text=True,timeout=90)
+            records=(self.root/"out/mindsvc-final-episodes.txt").read_text().splitlines()
+            return diary,{r[0]:r[1] for r in map(json.loads,records)}
+
+        with store.session():
+            self.assertNotIn(name,host())
+            self.assertNotIn(name,image()[1])
+        points=[(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)]
+        turns=[f"Example: pack {a} crates with {b} extras => {(a+b)*b}" for a,b in points]
+        turns.append("pack 11 crates with 7 extras")
+        subprocess.run([CHAT],cwd=self.root,input="\n".join(turns)+"\n",text=True,
+                       capture_output=True,check=True,timeout=45)
+        with store.session():
+            before=host()
+            self.assertIn(name,before)
+            diary,vm=image()
+            self.assertIn("1 verified chat memory before practice",diary)
+            self.assertEqual(vm[name],before[name])
+            self.assertNotIn("sum",vm)
+            anchor=store.commit(anchor=True)
+            self.append_record(profile/"demonstrations.txt","answer|pack 2 crates with 3 extras||999")
+            diary,vm=image()
+            self.assertIn("withdrew 1 checkpoint memories",diary)
+            self.assertNotIn(name,vm)
+            self.assertNotIn(name,host(rejected=1))
+            self.assertNotIn(name,host())
+            store.restore(anchor)
+            self.assertEqual(host(),before)
+            diary,vm=image()
+            self.assertEqual(vm[name],before[name])
+            self.assertEqual(diary.count("1 verified chat memory before practice"),1)
 
     def test_deciding_observation_is_required_on_both_backends(self):
         profile=self.root/".pi-profile"
@@ -135,7 +215,7 @@ class MindMemory(unittest.TestCase):
         for mode,path in [("host",self.records),("softwell",image)]:
             self.assertEqual(self.run_check(mode,path)["memory_restored"],1)
         journal=profile/"demonstrations.txt"
-        journal.write_text(journal.read_text().replace("answer|mix 1 bags with 2 bins||6|end",""))
+        journal.write_bytes(journal.read_bytes().replace(b"answer|mix 1 bags with 2 bins||6|end",b""))
         # Six fitting rows and the experiment summary remain. Neither can
         # replace the single missing observation that picked this program.
         for mode,path in [("host",self.records),("softwell",image)]:
@@ -162,8 +242,7 @@ class MindMemory(unittest.TestCase):
         for mode,path in [("host",self.records),("softwell",image)]:
             self.assertEqual(self.run_check(mode,path)["memory_restored"],1)
         # Correct only the source. The dependent episode still fits all its own rows.
-        with (profile/"demonstrations.txt").open("a") as f:
-            f.write("\nanswer|charge 1 crates with 4 extras||777|end\n")
+        self.append_record(profile/"demonstrations.txt","answer|charge 1 crates with 4 extras||777")
         for mode,path in [("host",self.records),("softwell",image)]:
             self.assertEqual(self.run_check(mode,path)["memory_restored"],0)
 
@@ -193,8 +272,7 @@ class MindMemory(unittest.TestCase):
         self.assertGreater(self.run_check("seed",self.records,image)["saved"],0)
         for mode,path in [("host",self.records),("softwell",image)]:
             self.assertEqual(self.run_check(mode,path)["memory_restored"],1)
-        with (profile/"demonstrations.txt").open("a") as f:
-            f.write("\nanswer|rotate 1 trays with 1 steps||0|end\n")
+        self.append_record(profile/"demonstrations.txt","answer|rotate 1 trays with 1 steps||0")
         for mode,path in [("host",self.records),("softwell",image)]:
             self.assertEqual(self.run_check(mode,path)["memory_restored"],0)
 
@@ -214,8 +292,7 @@ class MindMemory(unittest.TestCase):
         self.assertGreater(self.run_check("seed",self.records,image)["saved"],0)
         for mode,path in [("host",self.records),("softwell",image)]:
             self.assertEqual(self.run_check(mode,path)["memory_restored"],1)
-        with (profile/"demonstrations.txt").open("a") as f:
-            f.write("\nanswer|rate 1 grams with 1 struts||99|end\n")
+        self.append_record(profile/"demonstrations.txt","answer|rate 1 grams with 1 struts||99")
         for mode,path in [("host",self.records),("softwell",image)]:
             self.assertEqual(self.run_check(mode,path)["memory_restored"],0)
 
@@ -249,7 +326,7 @@ class MindMemory(unittest.TestCase):
         for mode,storage in [("host",self.records),("softwell",image)]:
             self.assertEqual(self.run_check(mode,storage)["memory_restored"],2)
         del state["library"][source]
-        with path.open("a") as f: f.write("\n"+json.dumps(state)+"|end\n")
+        self.append_record(path,json.dumps(state))
         for mode,storage in [("host",self.records),("softwell",image)]:
             self.assertEqual(self.run_check(mode,storage)["memory_restored"],0)
 

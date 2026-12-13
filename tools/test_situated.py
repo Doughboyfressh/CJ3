@@ -1,10 +1,13 @@
-"""Ordinary chat and the native self-check share one replayed body."""
+"""Ordinary chat and the native self-check share verified profile evidence."""
+import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import unittest
 
 from test_object_chat import ManagedChat
+from test_trust_chat import MISSES, ROTATE, SETUP
 
 
 CHAT = SELF = None
@@ -18,6 +21,8 @@ LEARNING = "What are you learning right now?"
 MEMORY = "What do you remember?"
 NAME = "What do you remember about Nova?"
 WALK = "How much energy would it take to walk from station 5 to station 11?"
+RECENT = "What did you learn recently?"
+TODAY = "What did you learn today?"
 
 
 @unittest.skipUnless(CHAT and SELF, "supply native chat and self")
@@ -34,6 +39,128 @@ class Situated(ManagedChat):
         self.assertEqual(output.splitlines()[1:-1], ["Pi: " + r for r in replies])
         self.assertEqual(self.state.read_bytes() if self.state.exists() else None, saved)
         return replies
+
+    def test_learning_history_uses_profile_even_with_benchmark_installed(self):
+        sample = Path("examples/native/golden/mind.out")
+        (self.root / sample.parent).mkdir(parents=True)
+        shutil.copyfile(Path(__file__).resolve().parents[1] / sample, self.root / sample)
+        self.state.with_name("pi_report.txt").write_text("Old job said I learned 999 tasks.\n")
+        questions = (RECENT, TODAY, "What have you learned lately?", "When did you learn to walk?")
+        for reply in self.shared(*questions):
+            self.assertIn("no verified lessons", reply)
+            self.assertNotIn("999", reply)
+            self.assertNotIn("101/101", reply)
+        points = [(2, 3), (3, 4), (4, 2), (5, 3), (6, 4), (7, 2)]
+        lessons = [f"Example: pack {a} crates with {b} extras => {(a+b)*b}" for a, b in points]
+        self.assertEqual(self.chat(*lessons, "pack 11 crates with 7 extras")[-1], "126")
+        self.chat("Body episode 4 0 1", "Body visit 6", "Checkpoint Pi")
+        initial = self.shared(*questions)
+        for reply in initial:
+            self.assertIn("pack @a crates with @b extras", reply)
+            self.assertIn("4 walking energy units from station 4 to 6", reply)
+            self.assertNotIn("999", reply)
+            self.assertNotIn("101/101", reply)
+        self.assertIn("no calendar dates", initial[1])
+        with self.store.session():
+            reply = subprocess.check_output([SELF, "ask", TODAY], cwd=self.root,
+                                            encoding="utf-8", timeout=120)
+        self.assertEqual(reply.strip(), initial[1])
+        self.chat("Example: pack 2 crates with 3 extras => 777", "Body visit 8")
+        changed = self.shared(RECENT)[0]
+        self.assertNotIn("pack", changed)
+        self.assertIn("from station 6 to 8", changed)
+        self.chat("Rollback Pi")
+        self.assertEqual(self.shared(*questions), initial)
+
+    def test_practice_history_reverifies_programs_and_word_references(self):
+        vocab = self.state.with_name("pi_vocab.txt")
+        journal = self.state.with_name("pi_episodes.txt")
+        vocab.write_text("L I sum p0\n")
+        journal.write_text('["sum",["w",0,[["v","x"]]],"lists",1,1,0,0]\n'
+                           '["length",["q",99],"lists",1,1,0,0]\n'
+                           '["reverse",["w",1,[]],"lists",1,1,0,0]\n'
+                           '["truncated",["q",0]')
+        before = journal.read_bytes()
+        reply = self.shared(RECENT)[0]
+        self.assertIn("sum", reply)
+        self.assertNotIn("length", reply)
+        self.assertNotIn("reverse", reply)
+        self.assertEqual(journal.read_bytes(), before)
+        for stale in ("L I len p0\n", "L I sum\n"):
+            vocab.write_text(stale)
+            self.assertIn("no verified lessons", self.shared(TODAY)[0])
+        self.state.write_bytes(b"incomplete")
+        self.assertIn("could not verify the saved body", self.shared(RECENT)[0])
+
+    def test_flat_estimate_rechecks_current_evidence_without_learning(self):
+        forward = "How much energy would it take to walk from station 2 to station 9?"
+        backward = "How much energy does walking from station 9 to station 2 cost?"
+        observations = self.state.with_name("demonstrations.txt")
+        programs = self.state.with_name("cognition.txt")
+        self.chat("Body episode 4 0 1")
+        self.assertIn("need a verified", self.shared(forward)[0])
+        self.chat("Body study 6", "Checkpoint Pi")
+        self.assertNotIn(b"walk from 2 to 9|", observations.read_bytes())
+        evidence = observations.read_bytes(), programs.read_bytes()
+        predictions = self.shared(forward, backward)
+        for reply in predictions:
+            self.assertIn("14 walking energy units", reply)
+        self.assertEqual((observations.read_bytes(), programs.read_bytes()), evidence)
+        self.chat("Example: walk from 3 to 4 => 99")
+        for reply in self.shared(forward, backward):
+            self.assertIn("need a verified", reply)
+        self.chat("Rollback Pi")
+        self.assertEqual(self.shared(forward, backward), predictions)
+        self.chat("Body episode 4 0 1", "Body terrain ridge 1")
+        self.assertIn("need a measured", self.shared(forward)[0])
+        self.state.write_bytes(b"incomplete")
+        self.assertIn("could not verify", self.shared(forward)[0])
+
+    def test_disagreeing_saved_programs_cannot_guide_action_or_claim_credit(self):
+        self.chat("Body episode 4 0 1", "Body study 6")
+        path = self.state.with_name("cognition.txt")
+        saved = path.read_bytes()
+        pattern = "walk from @a to @b"
+        original = self.shared(RECENT, WALK)
+        self.assertIn(pattern, original[0])
+        self.assertIn("12 walking energy units", original[1])
+        self.chat("Checkpoint Pi")
+
+        # Each replacement still fits every example. Only one side now
+        # claims the trip to station 11 costs eight instead of twelve.
+        for side in ("tree", "mind"):
+            state = json.loads(saved.strip().splitlines()[-1][:-4])
+            rule = state["library"][pattern]
+            self.assertTrue(all(11 not in pair for pair, _ in rule["examples"]))
+            if side == "tree":
+                rule[side] = ["if", ["=", ["v", 1], ["k", 11]], ["k", 8], rule[side]]
+            else:
+                last = ["op", "last", [["v", "x"]]]
+                test = ["op", "==", [last, ["q", 11]]]
+                rule[side] = ["op", "ite", [test, ["q", 8], rule[side]]]
+            damaged = saved + json.dumps(state, separators=(",", ":")).encode() + b"|end\n"
+            path.write_bytes(damaged)
+            history, answer = self.shared(RECENT, WALK)
+            self.assertNotIn(pattern, history)
+            self.assertIn("need a verified", answer)
+            query = "walk from 5 to 11"
+            for refusal in self.inspect("Imagine: " + query, "Body plan route 6 2 for " + query,
+                                        "Body act route 6 2 for " + query, "Body visit 11 within 99"):
+                self.assertIn("verified", refusal)
+            self.assertEqual(path.read_bytes(), damaged)
+            self.chat("Rollback Pi")
+            self.assertEqual(path.read_bytes(), saved)
+            self.assertEqual(self.shared(RECENT, WALK), original)
+
+    def test_route_explains_original_decision_and_later_contact(self):
+        question = "Why did you choose that route?"
+        self.chat(*SETUP, *MISSES, "Checkpoint Pi", "Body terrain ridge 0",
+                  *ROTATE, "Can you find Luna?")
+        reply = self.shared(question)[0]
+        for detail in ("0 out of 1", "I started nearby", "4089", "4065", "disproved"):
+            self.assertIn(detail, reply)
+        self.chat("Rollback Pi")
+        self.assertIn("no search route", self.shared(question)[0])
 
     def test_hidden_swap_rewrites_memory_only_on_contact(self):
         self.chat("Body episode 4 0 1", "Body terrain ridge 1", "Body call nova")

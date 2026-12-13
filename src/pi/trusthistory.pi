@@ -37,14 +37,23 @@ skill trust_base(rows,i,names) -> Any {
 # Choose at most once during a search. The original location still has
 # priority. A contradictory contact can create a clue for the next leg.
 # A clue left over from an earlier episode can already be present at start.
-skill trust_prepare(o,at) -> Any {
+skill trust_prepare(o,at,scene) -> Any {
   let search = o["search"]
   if search == null or o["samples"] == null or search["start"] != null { return o }
   let view = object_view(o)
   let id = search["mark"]
   let hint = view["hints"][id-1]
   if hint == 0 or object_where(view,id) != 0 or contains(search["checked"],hint) { return o }
-  let plan = trust_plan(o["samples"],at,hint,search["checked"],12-o["index"])
+  let evidence = null
+  if search["energy"] {
+    let n = o["index"]
+    let audit = terrain_audit_prefix(scene,n)
+    if audit == null { return null }
+    let handling = if n == 0 { null } else { visit_handling(scene,object_log(scene)[n-1]) }
+    let evidence = {"model":audit["model"],"terrain":scene["world"]["terrain"],
+      "pack":scene["world"]["pack"],"handling":handling,"visits":n}
+  }
+  let plan = trust_compare(o["samples"],at,hint,search["checked"],12-o["index"],evidence)
   if plan == null { return null }
   let plan = put(put(put(plan,"mark",id),"at",at),"checked",search["checked"])
   let plan = put(put(plan,"result","unresolved"),"witness",null)

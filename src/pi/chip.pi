@@ -25,13 +25,8 @@ skill chip_num(v) -> Any {
   return v
 }
 
-# The chip's constants and registers, as one line:
-#   chip: RAM 65536 bytes, SSD 8388608 bytes, page 4096 bytes, bus 32 bytes,
-#   SMs 256. clock <N>, bus <N>, gpu-wait <N>.
-# The five constants come from rt_softwell(); clock from rt_sw_clock();
-# bus is the bus register total (rt_sw_bus(0) reads it without adding);
-# gpu-wait from rt_sw_gpu(). In a fresh chat all three registers read 0:
-# chat itself launches no kernels.
+# Report native capacities from the same runtime that allocates the
+# devices. These totals are independent of the current program's usage.
 skill chip_status() -> Any {
   let sw = rt_softwell()
   let ram = sw[0]

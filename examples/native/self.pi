@@ -302,13 +302,9 @@ skill answer_to(q, c) -> Any {
   if has_any(ws, ["rules", "rule", "values", "believe", "principles", "allowed", "ethics"]) {
     return "The rules I live by: " ++ join(my_rules(), " ")
   }
-  # my history: what I learned lately, when I learned something
-  if has_any(ws, ["today", "recently", "lately", "latest", "yesterday"]) and has_any(ws, ["learn", "learned", "learnt", "new", "did"]) { return latest_learned() }
-  if has_any(ws, ["when", "history", "diary", "remember"]) and has_any(ws, ["learn", "learned", "learnt", "when", "history", "diary"]) {
-    let h = when_did(ws)
-    if h != null { return h }
-    return latest_learned()
-  }
+  # The longer temporal forms are shared with chat above. The bare
+  # question in ordinary chat also requests its background job report.
+  if text == "what did you learn" { return situated_answer("what did you learn recently") }
   # my body
   if has_any(ws, ["made", "body", "modules", "module", "code", "built", "memory", "memories", "consist"]) { return body_report() }
   if len(ws) > 2 and ws[0] == "how" and has_any(ws, ["you"]) and has_any(ws, ["do", "does"]) {

@@ -1,3 +1,4 @@
+import "terrainmodel.pi"
 import "objectworld.pi"
 import "trustguest.pi"
 
@@ -36,17 +37,28 @@ skill trust_observe(samples,wanted,hint,at,observed) -> Any {
 # object_next apply its usual nearest-station rule after the first choice.
 # Before each step every location still possible incurs its cost. A target
 # beyond the budget pays for the entire prefix and remains a miss.
-skill trust_walk(at,hint,checked,budget,first,clue_weight,other_weight) -> Any {
+skill trust_walk(at,hint,checked,budget,first,clue_weight,other_weight,evidence) -> Any {
   let empty = [0,0,0,0,0,0,0,0,0,0,0,0]
   let blank = {"seen":empty,"hints":empty}
   let remaining = 12-len(checked)
   let misses = clue_weight+(remaining-1)*other_weight
   let path = []
   let cost = 0
+  let energy = 0
+  let legs = []
+  let measured = evidence != null and evidence["handling"] != null
   for i in range(0,min(remaining,budget)) {
     let next = if first and i == 0 { hint } else { object_next(blank,1,at,checked) }
-    # Use seven handling units per visit and one per stride. Actual
-    # recovery time still comes from the body during execution.
+    # Compute the original distance score in parallel. We can switch
+    # units only if both candidates are fully covered by prior readings.
+    if measured {
+      let walk = terrain_predict(evidence["model"],evidence["terrain"],at,next)
+      if walk == null { let measured = false }
+      else {
+        let legs = append(legs,walk)
+        energy += misses*(walk+evidence["handling"])
+      }
+    }
     cost += misses*(7+abs(next-at))
     let weight = if next == hint { clue_weight } else { other_weight }
     let misses = misses-weight
@@ -54,13 +66,17 @@ skill trust_walk(at,hint,checked,budget,first,clue_weight,other_weight) -> Any {
     let path = append(path,next)
     let at = next
   }
-  return {"path":path,"misses":misses,"cost":cost}
+  return {"path":path,"misses":misses,"cost":cost,"legs":legs,"energy":if measured { energy } else { null }}
 }
 
 # With h hits in n resolved searches, assign (2h+1)/(2n+2) to the
 # proposed station and spread the rest equally over the alternatives.
 # Multiply through by their common denominator for exact integer scores.
 skill trust_plan(samples,at,hint,checked,budget) -> Any {
+  return trust_compare(samples,at,hint,checked,budget,null)
+}
+
+skill trust_compare(samples,at,hint,checked,budget,evidence) -> Any {
   let hits = trust_hits(samples)
   if hits == null or not object_index(at) or not object_index(hint) or not object_index(budget)
       or typeof(checked) != "list" or len(checked) < 1 or len(checked) >= 12 { return null }
@@ -76,16 +92,29 @@ skill trust_plan(samples,at,hint,checked,budget) -> Any {
   # One remaining station is certain even if earlier clues were wrong.
   let clue_weight = if others == 0 { 1 } else { (2*hits+1)*others }
   let other_weight = 2*(total-hits)+1
-  let clue = trust_walk(at,hint,checked,budget,true,clue_weight,other_weight)
-  let near = trust_walk(at,hint,checked,budget,false,clue_weight,other_weight)
+  let clue = trust_walk(at,hint,checked,budget,true,clue_weight,other_weight,evidence)
+  let near = trust_walk(at,hint,checked,budget,false,clue_weight,other_weight,evidence)
+  let measured = clue["energy"] != null and near["energy"] != null
+  let unit = if measured { "energy" } else { "cost" }
+  let cc = clue[unit]
+  let nc = near[unit]
   # Before the first result keep the original clue-first behavior.
   let decision = {"clue":1,"steps":0}
   if total > 0 {
-    let decision = trust_guest(clue["misses"],near["misses"],clue["cost"],near["cost"])
+    let decision = trust_guest(clue["misses"],near["misses"],cc,nc)
     if decision == null { return release(m,null) }
   }
-  return release(m,{"hits":hits,"total":total,"clue":decision["clue"],"steps":decision["steps"],
+  let result = {"hits":hits,"total":total,"clue":decision["clue"],"steps":decision["steps"],
     "hint":hint,"budget":budget,"clue_path":clue["path"],"near_path":near["path"],
     "clue_misses":clue["misses"],"near_misses":near["misses"],
-    "clue_cost":clue["cost"],"near_cost":near["cost"]})
+    "clue_cost":cc,"near_cost":nc}
+  if evidence != null {
+    let result = put(result,"basis",if measured { "energy" } else { "distance" })
+    for key in ["terrain","pack","visits","handling"] { let result = put(result,key,evidence[key]) }
+    let result = put(result,"rates",evidence["model"]["costs"])
+    if measured {
+      let result = put(put(result,"clue_walk",clue["legs"]),"near_walk",near["legs"])
+    }
+  }
+  return release(m,result)
 }

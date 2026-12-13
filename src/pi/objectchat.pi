@@ -68,7 +68,8 @@ skill object_seek(book,command) -> Any {
       "why":"The mark matches. I made no search to teach from."}
   }
   if not station_ready(scene) { return {"error":"Finish deliveries or start another episode before searching."} }
-  let o = object_event(o,["plan"] ++ command)
+  let policy = if terrain_active(scene) { "energy" } else { "plan" }
+  let o = object_event(o,[policy] ++ command,scene)
   if o == null { return failed }
   let stops = []
   let evidence = []
@@ -142,7 +143,7 @@ skill object_turn(st,original,book,fields) -> Any {
   if cmd == "verb" and object_recent(o)[0] != s["tick"] {
     return ["Demonstrate a search with 'Body find NAME' immediately before naming the action.",st,false]
   }
-  let o = object_event(o,command)
+  let o = object_event(o,command,scene)
   if o == null {
     if cmd == "swap" { return ["Choose two different stations out of sight, at most 32 swaps per episode.",st,false] }
     if cmd == "verb" { return ["After a successful 'Body find NAME', pair that name with a new search word. I can learn 16 search words.",st,false] }

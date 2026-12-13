@@ -26,6 +26,10 @@ and Mind. It has a 512 MiB virtual RAM address space, 1 GiB virtual SSD
 and 16 KiB tensor memory. The [TypeScript model](../softwell/README.md)
 has different limits. All results below use the native implementation.
 Simulated instruction counts and measured wall time have different units.
+`Check the chip` reads the native allocator limits. The SSD allocator
+tracks 4 KiB pages internally and returns byte offsets. A [boundary
+test](../tools/test_chip_capacity.py) writes and reads the last eight
+bytes of each device and checks that a one-byte overrun fails.
 
 ### Checkpoint size and recovery
 

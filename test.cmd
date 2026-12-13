@@ -136,6 +136,12 @@ if errorlevel 1 (set fail=1) else (
   if errorlevel 1 set fail=1
   python tools\test_trust_history.py out\checkpoint-chat.exe
   if errorlevel 1 set fail=1
+  python tools\test_search_energy.py out\checkpoint-chat.exe
+  if errorlevel 1 set fail=1
+  python tools\test_action_meanings.py out\checkpoint-chat.exe
+  if errorlevel 1 set fail=1
+  python tools\test_chip_capacity.py out\t_g2.exe out\checkpoint-chat.exe
+  if errorlevel 1 set fail=1
   python tools\test_walk_energy.py out\checkpoint-chat.exe
   if errorlevel 1 set fail=1
   python tools\test_walk_budget.py out\checkpoint-chat.exe
@@ -262,6 +268,13 @@ if errorlevel 1 (set fail=1) else (
     python tools\test_rota_goals.py out\checkpoint-chat.exe
     if errorlevel 1 set fail=1
     python tools\benchmark_autonomy.py out\checkpoint-chat.exe --rounds 2 --seed 1836914662
+    if errorlevel 1 set fail=1
+  )
+  python tools\test_model_word.py out\t_g2.exe out\checkpoint-chat.exe out\t_mind.exe
+  if errorlevel 1 set fail=1
+  out\t_g2.exe examples\native\memorycheck.pi out\memorycheck.exe >nul
+  if errorlevel 1 (set fail=1) else (
+    python tools\test_mind_memory.py out\memorycheck.exe out\checkpoint-chat.exe out\t_mind.exe out\t_mindsvc.exe
     if errorlevel 1 set fail=1
   )
   out\t_g2.exe examples\native\checkpointcheck.pi out\checkpointcheck.exe >nul

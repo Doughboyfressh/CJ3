@@ -142,9 +142,13 @@ skill memory_restore(records,lib,tasks,pre) -> Any {
     for pair in [["episodes",1],["taskdom",2],["task_tried",3],["task_won",4],["episode_age",5],["episode_retrieved",6]] {
       let m = put(m,pair[0],put(m[pair[0]],name,rec[pair[1]]))
     }
-    if signature != null { let m = put(m,"sigof",put(m["sigof"],name,signature)) }
-    let m = put(m,"tried",put(m["tried"],d,m["tried"][d]+rec[3]))
-    let m = put(m,"won",put(m["won"],d,m["won"][d]+rec[4]))
+    # Chat's 1/1 identifies a verified demonstration. It was never an
+    # attempt in live_day, so it must not change domain success rates.
+    if identity == null {
+      if signature != null { let m = put(m,"sigof",put(m["sigof"],name,signature)) }
+      let m = put(m,"tried",put(m["tried"],d,m["tried"][d]+rec[3]))
+      let m = put(m,"won",put(m["won"],d,m["won"][d]+rec[4]))
+    }
     let m = put(m,"restored",m["restored"]+1)
   }
   return m
@@ -158,6 +162,39 @@ skill memory_apply(st,records) -> Any {
     let st = put(st,"out",st["out"] ++ "Pi wakes remembering " ++ str(restored["restored"]) ++ " verified episodes; " ++ str(restored["rejected"]) ++ " rejected.\n")
   }
   return st
+}
+
+# A managed host and image can have different ages and word indices.
+# Reconcile against the current observations before the next day, using
+# night's evidence, dependency, alias and capacity checks. Keep a verified
+# local rewrite and its history instead of copying another backend's words.
+skill memory_profile_wake(st,withdrawn) -> Any {
+  let fresh = discovery_ingest(st)
+  let added = 0
+  for name in keys(fresh["episodes"]) {
+    if slice(name,0,5) != "chat:" { continue }
+    if st["episodes"][name] == null { let added = added + 1 continue }
+    for field in ["episodes","episode_age","episode_retrieved","task_tried","task_won"] {
+      let fresh = put(fresh,field,put(fresh[field],name,st[field][name]))
+    }
+  }
+  if added > 0 {
+    let unit = if added == 1 { "memory" } else { "memories" }
+    let fresh = put(fresh,"out",fresh["out"] ++ "Pi added " ++ str(added) ++ " verified chat " ++ unit ++ " before practice.\n")
+  }
+  if not withdrawn and added == 0 and len(keys(fresh["episodes"])) == len(keys(st["episodes"])) { return st }
+  # Night's list search statistics are derived from real episodes. A
+  # removed discovery must not keep suggesting its constants or forms.
+  let trees = []
+  let constants = []
+  for name in keys(fresh["episodes"]) {
+    if fresh["taskdom"][name] != "lists" or slice(name,0,6) == "dream:" { continue }
+    let tree = fresh["episodes"][name]
+    let trees = append(trees,tree)
+    let constants = consts_in(tree,constants)
+  }
+  let fresh = put(fresh,"consts",put(fresh["consts"],"lists",constants))
+  return put(fresh,"fcounts",put(fresh["fcounts"],"lists",form_counts(trees)))
 }
 
 # A stopped writer cannot replace a complete checkpoint with half a file.

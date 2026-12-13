@@ -1,0 +1,25 @@
+# One JSON query per line. The planner sees stations and completed
+# observations only. Test targets and alternative worlds stay in Python.
+import "../../src/pi/trustpolicy.pi"
+import "json.pi"
+
+skill trust_check(line) -> Any {
+  # The native JSON parser represents true and false as integers.
+  if contains(line,"true") or contains(line,"false") { return null }
+  let q = json_parse(line)
+  if typeof(q) != "list" or len(q) < 2 { return null }
+  if q[0] == "plan" and len(q) == 6 { return trust_plan(q[1],q[2],q[3],q[4],q[5]) }
+  if q[0] == "observe" and len(q) == 6 { return trust_observe(q[1],q[2],q[3],q[4],q[5]) }
+  if q[0] == "guest" and len(q) == 5 { return trust_guest(q[1],q[2],q[3],q[4]) }
+  return null
+}
+
+skill main() -> Any {
+  while true {
+    let m = mark()
+    let line = input()
+    if line == null { do exit(0) }
+    do print(json_text(trust_check(line)))
+    do release(m,null)
+  }
+}

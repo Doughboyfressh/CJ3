@@ -1,0 +1,56 @@
+import "bodymotor.pi"
+
+# r1 and r2 are the weighted miss totals for clue first and nearest first.
+# r3 and r4 are the movement totals in the same order. If nearest costs
+# less, the clue must save at least one unit of miss weight. Otherwise
+# matching the nearest plan's miss weight suffices.
+skill trust_program() -> Any {
+  return [
+    motor_word(sw_op_sub(),5,2,1,0),
+    motor_word(sw_op_slt(),6,4,3,0),
+    motor_word(sw_op_slt(),7,5,6,0),
+    motor_word(sw_op_seq(),7,7,0,0),
+    motor_word(sw_op_halt(),0,7,0,0)]
+}
+
+# Only the four scores enter the fixed guest. Keep its register file
+# private and restore the enclosing executor's counters on every exit.
+skill rt_trust_cpu(scores) -> Any {
+  if rt_kind(scores) != 2 or peek(scores+8) != 4 { return 0 }
+  let words = trust_program()
+  let start = rt_untag(sw_code_base())
+  let count = peek(words+8)
+  let end = start+8*count
+  let ram = rt_alloc(end)
+  let regs = rt_alloc(256)
+  let part = rt_alloc(64)
+  let out = rt_alloc(32)
+  do rt_sw_zero(regs,256)
+  do rt_sw_zero(part,64)
+  do poke(part,start)
+  do poke(part+8,end)
+  for i in range(0,count) { do poke(ram+start+8*i,rt_untag(peek(words+16+8*i))) }
+  for i in range(0,4) { do poke(regs+8*(i+1),rt_untag(peek(scores+16+8*i))) }
+  let previous = peek(gaddr(10))
+  let halt = peek(gaddr(11))
+  let status = rt_sw_exec_loop(rt_tag(regs),rt_tag(ram),rt_tag(count),rt_tag(start),rt_tag(0),rt_tag(part),rt_tag(out))
+  let clue = peek(gaddr(11))
+  do poke(gaddr(10),previous)
+  do poke(gaddr(11),halt)
+  if rt_untag(status) != 0 or clue < 0 or clue > 1 { return 0 }
+  let result = rt_list_new(2)
+  do poke(result+16,rt_tag(clue))
+  do poke(result+24,rt_tag(peek(out+24)))
+  return result
+}
+
+skill trust_guest(clue_misses,near_misses,clue_cost,near_cost) -> Any {
+  let m = mark()
+  let scores = [clue_misses,near_misses,clue_cost,near_cost]
+  for value in scores {
+    if typeof(value) != "int" or value < 0 or value > 1000000 { return release(m,null) }
+  }
+  let result = rt_trust_cpu(scores)
+  if result == null { return release(m,null) }
+  return release(m,{"clue":result[0],"steps":result[1]})
+}

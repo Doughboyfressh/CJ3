@@ -1,4 +1,5 @@
 import "bodymemory.pi"
+import "trustchat.pi"
 
 skill object_usage(st) -> Any {
   return ["In a lift episode, use 'Body call luna' to name the crate in contact. Try 'Body visit 11', 'Body where luna', 'Body find luna', then 'Body verb busca luna'. Use 'Body objects' to review observations.",st,false]
@@ -12,7 +13,7 @@ skill object_recall(o,noun) -> Any {
   if at != 0 { return "I last touched " ++ name ++ " at station " ++ str(at) ++ "." }
   let hint = o["hints"][id-1]
   let text = "I don't know where " ++ name ++ " is now."
-  if hint != 0 { return text ++ " I would check station " ++ str(hint) ++ " next." }
+  if hint != 0 { return text ++ " One clue suggests I check station " ++ str(hint) ++ "." }
   return text
 }
 
@@ -62,14 +63,17 @@ skill object_find(st,original,book,command,trace) -> Any {
       "The mark matches. I made no search to teach from.")
   }
   if not station_ready(scene) { return ["Finish deliveries or start another episode before searching.",st,false] }
-  let o = object_event(o,command)
+  let o = object_event(o,["plan"] ++ command)
   let failed = ["I could not verify that search. No changes made.",st,false]
   if o == null { return failed }
   let stops = []
   let evidence = []
   while o["search"] != null {
     let view = object_view(o)
-    let target = object_next(view,id,at,o["search"]["checked"])
+    let target = trust_target(o,at)
+    if o["search"]["start"] == o["index"] {
+      let evidence = append(evidence,trust_reason(o["last"]))
+    }
     if target == 0 or target == at { return failed }
     let reason = "nearest unchecked station"
     if object_where(view,id) == target { let reason = "last known location" }

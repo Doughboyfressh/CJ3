@@ -1083,6 +1083,7 @@ program, and screen reader.
 | `Remember that my telescope is called Juniper.` | Saves a notebook entry available across sessions and through `--recall`. |
 | `Recall my note about the telescope.` | Retrieves matching entries. |
 | `Teach language dax => RED` | Saves a phrase and its meaning. A later example with the same phrase corrects it. |
+| `Body trust` or `Body trust trace` | [Review search decisions](embodiment.md#learn-when-to-trust-a-clue), both routes and the contact evidence behind the latest result. |
 | `Body call luna`, `Body where luna`, `Body find luna` | [Name and find a crate](embodiment.md#find-a-crate-after-it-moves) by the mark Pi feels on contact. |
 | `Body verb busca luna` then `Body do busca sol` | Label a successful direct search and apply the verb to another named crate. |
 | `Body visit 6` then `Body teach sava nera` | [Teach movement words](embodiment.md#learn-words-by-walking) from the steps Pi observes in a lift episode. |

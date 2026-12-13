@@ -140,7 +140,9 @@ skill body_encode(book) -> Any {
   let data = body_payload(book)
   let version = if book["audit"] == null { "pi-body-1" } else { "pi-body-2" }
   if book["walks"] != null { let version = "pi-body-3" }
-  if book["objects"] != null { let version = "pi-body-4" }
+  if book["objects"] != null {
+    let version = if book["objects"]["samples"] == null { "pi-body-4" } else { "pi-body-5" }
+  }
   return version ++ "\n" ++ str(rt_sw_sha256_words(data)) ++ "\n" ++ data
 }
 
@@ -224,17 +226,18 @@ skill body_decode(blob) -> Any {
   if len(blob) > 65536 { return null }
   let lines = split(blob,"\n")
   if len(lines) < 3 or len(lines) > 256 { return null }
-  let v4 = lines[0] == "pi-body-4"
-  if not v4 and (len(blob) > 32768 or len(lines) > 82) { return null }
+  let planned = lines[0] == "pi-body-5"
+  let has_objects = lines[0] == "pi-body-4" or planned
+  if not has_objects and (len(blob) > 32768 or len(lines) > 82) { return null }
   let v3 = lines[0] == "pi-body-3"
-  if not v4 and not v3 and len(lines) > 50 { return null }
+  if not has_objects and not v3 and len(lines) > 50 { return null }
   let v2 = lines[0] == "pi-body-2"
-  if not v4 and not v3 and not v2 and (lines[0] != "pi-body-1" or len(blob) > 16384 or len(lines) > 47) { return null }
+  if not has_objects and not v3 and not v2 and (lines[0] != "pi-body-1" or len(blob) > 16384 or len(lines) > 47) { return null }
   let data = join(slice(lines,2,len(lines)),"\n")
   if lines[1] != str(rt_sw_sha256_words(data)) { return null }
   let book = body_empty()
   let start = 2
-  if v2 or ((v4 or v3) and slice(lines[2],0,6) == "audit ") {
+  if v2 or ((has_objects or v3) and slice(lines[2],0,6) == "audit ") {
     let m = mark()
     let restored = release(m,body_restore_audit(lines))
     if restored == null { return null }
@@ -245,20 +248,20 @@ skill body_decode(blob) -> Any {
   let last = len(lines)-1
   let rack = last
   for i in range(start,last) {
-    if v4 and slice(lines[i],0,5) == "rack " { let rack = i break }
+    if has_objects and slice(lines[i],0,5) == "rack " { let rack = i break }
     let m = mark()
-    let book = release(m,body_restore_row(book,split(lines[i]),false,v4))
+    let book = release(m,body_restore_row(book,split(lines[i]),false,has_objects))
     if book == null { return null }
   }
-  if not v4 and (book["walks"] != null) != v3 { return null }
+  if not has_objects and (book["walks"] != null) != v3 { return null }
   let m = mark()
-  let book = release(m,body_restore_row(book,split(lines[last]),true,v4))
+  let book = release(m,body_restore_row(book,split(lines[last]),true,has_objects))
   if book == null { return null }
-  if v4 {
+  if has_objects {
     if rack == last { return null }
     let m = mark()
     let o = release(m,object_restore(slice(lines,rack,last),book["scene"]))
-    if o == null { return null }
+    if o == null or (o["samples"] != null) != planned { return null }
     let book = put(book,"objects",o)
   }
   if book["scene"] == null or body_payload(book) != data { return null }

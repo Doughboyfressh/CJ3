@@ -1,0 +1,49 @@
+import "trusthistory.pi"
+
+# Explanations use the pre-decision counts. A new observation must not
+# make the choice that produced it look more informed than it was.
+skill trust_reason(plan) -> Any {
+  let total = plan["total"]
+  let visits = str(plan["budget"]) ++ if plan["budget"] == 1 { " visit" } else { " visits" }
+  let lead = "With " ++ visits ++ " left, "
+  let pick = if plan["clue"] == 1 { "I tried the clue at station " ++ str(plan["hint"]) ++ " first" }
+    else { "I started nearby at station " ++ str(plan["near_path"][0]) }
+  if total == 0 { return lead ++ pick ++ " because I had no earlier results." }
+  let before = "Before this choice the clue was right " ++ str(plan["hits"]) ++ " out of " ++ str(total) ++ " times. "
+  if plan["clue_misses"] != plan["near_misses"] {
+    return before ++ lead ++ pick ++ " for a better estimated chance of finding the crate in time."
+  }
+  if plan["clue_cost"] != plan["near_cost"] {
+    return before ++ lead ++ pick ++ " for a lower estimated travel and handling cost."
+  }
+  return before ++ lead ++ pick ++ " because both plans scored equally."
+}
+
+skill trust_reply(st,book,fields) -> Any {
+  let trace = len(fields) == 3 and fields[2] == "trace"
+  if len(fields) != 2 and not trace { return ["Try 'Body trust' or 'Body trust trace'.",st,false] }
+  let samples = []
+  let last = null
+  if book["objects"] != null {
+    let samples = get(book["objects"],"samples",[])
+    let last = book["objects"]["last"]
+  }
+  let hits = trust_hits(samples)
+  let total = len(samples)
+  if trace {
+    return [json_text({"samples":samples,"hits":hits,"total":total,"last":last}),st,false]
+  }
+  let text = "I have no confirmed results for a replacement clue yet."
+  if total > 0 {
+    let text = "The replacement's old station was right " ++ str(hits) ++ " out of " ++ str(total) ++ " times."
+  }
+  let why = "I keep up to eight results. I need to touch the proposed station or find the requested mark elsewhere."
+  if last != null {
+    let why = trust_reason(last) ++ " " ++ why
+    let text = text ++ " My last clue in this episode pointed to station " ++ str(last["hint"]) ++ "."
+    if last["result"] == "unresolved" { let text = text ++ " I could not check it, so it does not count." }
+    else if last["result"] == "hit" { let text = text ++ " I confirmed it by touch." }
+    else { let text = text ++ " Contact at station " ++ str(last["witness"][2]) ++ " disproved it." }
+  }
+  return [text,put(st,"evidence_reason",why),false]
+}

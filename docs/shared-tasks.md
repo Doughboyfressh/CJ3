@@ -310,6 +310,19 @@ one, it withholds the prediction and leaves the body in place until a new
 measurement settles the question. Restoring an earlier checkpoint restores
 the uncertainty too. See the [delivery test](../tools/test_sw_cognition.py).
 
+Walking estimates, budgeted visits and deliveries use a [shared decision
+trace](../src/pi/worldtrace.pi). When two rules predict 12 and 13 energy
+units for a walk, a budget of 12 does not authorize it. A measurement
+on a different walk can resolve the disagreement. The
+[walking test](../tools/test_situated.py) checks chat and the self-check
+before and after that measurement.
+
+A saved rule that scales one other operation is checked against every
+eligible source in the 32-entry graph. A [delivery test](../tools/test_sw_cognition.py)
+places the only dissenting prediction seventeenth, beyond the 16 results
+kept during ordinary discovery. The body stays put on the disputed input
+and can still plan where all sources agree.
+
 On a fresh start or after a completed schedule, the host and Softwell
 [recheck chat discoveries](../tools/test_mind_memory.py) against current
 examples before practice. Each keeps its own vocabulary indices, counters

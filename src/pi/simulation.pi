@@ -1,74 +1,4 @@
-# A named operation can run at different inputs within one calculation.
-# Trace each invocation with its actual inputs. The verified call graph
-# bounds recursion. Keep the same order for both sides of an intervention.
-skill world_sources(lib,call,xs,forced) -> Any {
-  let steps = []
-  let sources = {}
-  if call != null {
-    let inputs = xs
-    if call[0] == "then" { let inputs = sequence_first(call,xs) }
-    for source in call[1] {
-      let part = world_trace(lib,source,inputs,forced)
-      if part == null { return null }
-      let steps = steps ++ part
-      let result = part[len(part)-1][2]
-      if call[0] == "then" {
-        if source == call[1][0] {
-          if abs(result) > 1000000 { return null }
-          let inputs = sequence_second(call,xs,result)
-        }
-      } else {
-        let sources = put(sources,source,put(lib[source],"mind",Q(result)))
-      }
-    }
-  }
-  return [steps,sources]
-}
-
-# A flattened expression can still produce an integer when a named
-# ingredient has two answers. Check the actual intermediate inputs
-# before publishing a result or ranking a hypothetical branch.
-skill world_ready(lib,call,xs) -> Any {
-  if call == null or discovery_depth(call,lib) < 2 { return true }
-  let m = mark()
-  return release(m,world_sources(lib,call,xs,{}) != null)
-}
-
-skill world_trace(lib,name,xs,forced) -> Any {
-  let entry = lib[name]
-  let call = entry["call"]
-  let trace = world_sources(lib,call,xs,forced)
-  if trace == null { return null }
-  let steps = trace[0]
-  let sources = trace[1]
-  let y = forced[name]
-  if y == null {
-    # A later lesson can explain the same examples. Check each invocation
-    # at its actual inputs before using it in a simulation or delivery.
-    if call != null {
-      let m = mark()
-      let unique = release(m,len(world_rivals(lib,name,entry["examples"],xs)) == 1)
-      if not unique { return null }
-    }
-    if call != null and call[0] == "then" {
-      let y = steps[len(steps)-1][2]
-    } else {
-      let body = cog_mind(entry["tree"])
-      if call != null {
-        let body = discovery_call(call,sources)
-        if body == null { return null }
-        if call[0] == "<" {
-          let branches = entry["mind"][2]
-          let body = O("ite",[body,branches[1],branches[2]])
-        }
-      }
-      let y = swc_value(cog_unmind(body),xs)
-      if y == null or sev(body,null,xs,null,[]) != y { return null }
-    }
-    if len(keys(forced)) == 0 and cog_eval(entry["tree"],xs,0) != y { return null }
-  }
-  return append(steps,[name,xs,y])
-}
+import "worldtrace.pi"
 
 # An exact pattern or an unambiguous leading word identifies an upstream
 # operation. Never silently choose between two operations with the same verb.
@@ -261,40 +191,6 @@ skill world_result(state) -> Any {
   let report = "Tested " ++ demo_fill(test["pattern"],test["point"]) ++ ". Predicted readings: " ++ join(predictions,", ") ++ ". Observed: " ++ str(test["observed"]) ++ "."
   if len(remaining) == 0 { return report ++ " All tested predictions were ruled out." }
   return report ++ " Remaining predictions for " ++ demo_fill(test["pattern"],test["target"]) ++ ": " ++ join(remaining,", ") ++ "."
-}
-
-skill world_others(lib,goal) -> Any {
-  let others = {}
-  for name in keys(lib) { if name != goal { let others = put(others,name,lib[name]) } }
-  return others
-}
-
-# A later lesson can supply a second explanation for an earlier scaled
-# operation. Recheck that tier using at most one proposal per named source.
-# Remove the goal before graph resolution so no descendant can explain it.
-skill world_alternatives(lib,goal,rows) -> Any {
-  let saved = lib[goal]["tree"]
-  let call = lib[goal]["call"]
-  if call == null or call[0] != "use" or len(keys(lib)) < 3 { return [saved] }
-  let others = discovery_graph(world_others(lib,goal))
-  if len(keys(others)) < 2 { return [saved] }
-  let train = slice(rows,0,len(rows)-2)
-  let valid = slice(rows,len(rows)-2,len(rows))
-  let search = feature_reuse(train,valid,others,0,len(keys(others)))
-  let trees = search[0]
-  return if contains(trees,saved) { trees } else { [saved] }
-}
-
-skill world_rivals(lib,goal,rows,xs) -> Any {
-  let saved = lib[goal]["tree"]
-  let trees = world_alternatives(lib,goal,rows)
-  if len(trees) == 1 { return trees }
-  return if world_agree(trees,xs) { [saved] } else { trees }
-}
-
-skill world_agree(trees,xs) -> Any {
-  let answers = cog_outputs(trees,xs)
-  return len(answers) == 1 and answers[0] != null
 }
 
 skill world_search(state,data,pattern,rows) -> Any {

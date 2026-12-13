@@ -17,16 +17,6 @@ import "solverlayers.pi"
 import "competingrates.pi"
 import "recursiverates.pi"
 
-# Compile discoveries into Mind's existing instruction trees. The independent
-# Pi-in-Pi verifier checks these before admission. Softwell executes
-# supported predictions with sev and the proposal as independent checks.
-skill cog_mind(t) -> Any {
-  if t[0] == "v" { return O(if t[1] == 0 { "head" } else { "last" },[V("x")]) }
-  if t[0] == "k" { return Q(t[1]) }
-  if t[0] == "if" { return O("ite",[cog_mind(t[1]),cog_mind(t[2]),cog_mind(t[3])]) }
-  return O(if t[0] == "=" { "==" } else { t[0] },[cog_mind(t[1]),cog_mind(t[2])])
-}
-
 skill cog_verified(t,rows) -> Any {
   return cog_verified_with(t,rows,prelude())
 }
@@ -218,15 +208,6 @@ skill cog_search_pool(rows,pool,policy,cap) -> Any {
     }
   }
   return [found,tries]
-}
-
-skill cog_outputs(trees,x) -> Any {
-  let answers = []
-  for t in trees {
-    let value = swc_value(t,x)
-    if not contains(answers,value) { let answers = append(answers,value) }
-  }
-  return answers
 }
 
 # Reopen a disputed polynomial before looking for a shortcut. A later

@@ -173,6 +173,8 @@ def audit(files):
     for name in ("chat", "self", "mind", "mindsvc"):
         target = f"examples/native/{name}.pi"
         required = ["swbody", "swworld", "swtrial", "swclock", "swcognition", "swcontract"]
+        if name in ("chat", "self"):
+            required.append("worldtrace")
         if name in ("mind", "mindsvc"):
             required.append("swmind")
         for dep in required:

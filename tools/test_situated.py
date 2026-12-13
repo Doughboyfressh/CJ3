@@ -6,6 +6,7 @@ import subprocess
 import sys
 import unittest
 
+import sequence_lessons as seq
 from test_object_chat import ManagedChat
 from test_trust_chat import MISSES, ROTATE, SETUP
 
@@ -91,6 +92,45 @@ class Situated(ManagedChat):
             self.assertIn("no verified lessons", self.shared(TODAY)[0])
         self.state.write_bytes(b"incomplete")
         self.assertIn("could not verify the saved body", self.shared(RECENT)[0])
+
+    def test_disputed_walk_cannot_authorize_a_budgeted_visit(self):
+        forecast = "How much energy to walk from station 1 to station 3?"
+        visit = "Body visit 3 within 12"
+        # Weight and score agree on every taught walk. At (1, 3) their
+        # predictions of 12 and 13 fall on opposite sides of the budget.
+        first = self.chat(*seq.examples(seq.WEIGH, seq.SOURCES, seq.weight),
+                          seq.WEIGH.format(a=5, b=4),
+                          *seq.examples("walk from {a} to {b}", [(i, i+1) for i in range(1, 6)],
+                                        lambda a, b: seq.weight(a, b) - 7),
+                          "walk from 1 to 3", "Body episode 1 0 1", forecast)
+        self.assertEqual(first[-3], "12")
+        self.assertIn("12 walking energy units", first[-1])
+        self.chat(*seq.examples("score {a} beams with {b} struts", seq.SOURCES,
+                                lambda a, b: seq.weight(a, b) - a + b - 1),
+                  "score 5 beams with 4 struts")
+
+        def evidence():
+            files, dirs = self.store.inventory()
+            # Self logs each invocation. Chat persists its conversation.
+            return dirs, {name: p.read_bytes() for name, p in files.items()
+                          if name not in ("pi_chat.state", "self.mem")}
+
+        before = evidence()
+        spoken, = self.shared(forecast)
+        refused, location = self.chat(visit, "Where are you?")
+        self.assertIn("need a verified", spoken)
+        self.assertIn("Task stopped.", refused)
+        self.assertIn("station 1.", location)
+        self.assertEqual(evidence(), before)
+
+        # A different walk distinguishes the sources without revealing
+        # the answer for the requested trip. Only an actual visit moves Pi.
+        self.inspect("Example: walk from 1 to 4 => 15")
+        spoken, = self.shared(forecast)
+        moved, location = self.chat(visit, "Where are you?")
+        self.assertEqual(spoken, first[-1])
+        self.assertIn("Predicted 12 walking energy units. Spent 4 of 12.", moved)
+        self.assertIn("station 3.", location)
 
     def test_flat_estimate_rechecks_current_evidence_without_learning(self):
         forward = "How much energy would it take to walk from station 2 to station 9?"

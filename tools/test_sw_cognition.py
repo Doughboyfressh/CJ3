@@ -197,6 +197,51 @@ class CognitiveDecision(ManagedChat):
         self.assertIn("job 1 of 5", plan)
         self.assertIn("1 of 5", self.chat("Body act " + ROUTE)[0])
 
+    def test_seventeenth_source_can_veto_a_delivery(self):
+        route = "route 6 2 for charge @station beams with 0 struts"
+        baseline = self.chat(*seq.examples(seq.WEIGH, seq.SOURCES, seq.weight),
+                             seq.WEIGH.format(a=5, b=4),
+                             *seq.examples("charge {a} beams with {b} struts", [(i, i) for i in range(1, 6)],
+                                           lambda a, b: seq.weight(a, b) - 7),
+                             "charge 1 beams with 0 struts", "Body episode 1 0 1", "Body plan " + route)
+        self.assertIn("job 1 of 3", baseline[-1])
+
+        # Build a larger saved library without training 16 polynomials in
+        # separate conversations. Pi must still verify each representation
+        # against its eight journal rows and the five charge examples.
+        journal = self.state.with_name("demonstrations.txt")
+        cache = self.state.with_name("cognition.txt")
+        state = json.loads(cache.read_bytes().strip().splitlines()[-1][:-4])
+        lib = state["library"]
+        weight = lib[seq.WEIGH.format(a="@a", b="@b")]
+        head, last = (["op", op, [["v", "x"]]] for op in ("head", "last"))
+        lines = []
+        for i, letter in enumerate("abcdefghijklmnop", 1):
+            # At (1, 0) weight and fifteen variants agree. The last source
+            # in name order alone implies eight jobs instead of three.
+            name = "weight" + letter + " {a} beams with {b} struts"
+            scale, axis = (5, 0) if i == 16 else (-i, 1)
+            tree = ["+", weight["tree"], ["*", ["k", scale], ["*", ["-", A, B], [A, B][axis]]]]
+            diff = ["op", "-", [head, last]]
+            term = ["op", "*", [["q", scale], ["op", "*", [diff, [head, last][axis]]]]]
+            mind = ["op", "+", [weight["mind"], term]]
+            examples = []
+            for a, b in seq.SOURCES:
+                y = seq.weight(a, b) + scale * (a-b) * (a, b)[axis]
+                examples.append([[a, b], y])
+                lines.append(f"answer|{name.format(a=a, b=b)}||{y}|end")
+            lib[name.format(a="@a", b="@b")] = dict(weight, tree=tree, mind=mind, examples=examples)
+        journal.write_bytes(journal.read_bytes() + ("\n" + "\n".join(lines) + "\n").encode())
+        cache.write_bytes(cache.read_bytes() + json.dumps(state, separators=(",", ":")).encode() + b"|end\n")
+
+        before = self.state.read_bytes()
+        agreed, disputed, action = self.chat("Body plan route 6 2 for charge 1 beams with 1 struts",
+                                             "Body plan " + route, "Body act " + route)
+        self.assertIn("job 1 of 6", agreed)
+        self.assertIn("Task stopped.", disputed)
+        self.assertIn("Task stopped.", action)
+        self.assertEqual(self.state.read_bytes(), before)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

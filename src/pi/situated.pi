@@ -1,5 +1,6 @@
 import "trustchat.pi"
 import "walkenergy.pi"
+import "worldtrace.pi"
 import "profilehistory.pi"
 import "bodymemory.pi"
 import "terrainmodel.pi"
@@ -113,17 +114,22 @@ skill flat_energy(a,b) -> Any {
   let name = "walk from @a to @b"
   let entry = state["library"][name]
   if typeof(entry) != "map" { return null }
-  let tree = entry["tree"]
+  let pair = if walk_energy_owned(data) { sort([a,b]) } else { [a,b] }
+  let lib = {}
   let pre = prelude()
   if discovery_named(entry) {
-    if discovery_operations(state,data,pre)[name] == null { return null }
+    # A later lesson can introduce a rival, even for an unchanged walk.
+    # Recheck the live examples and each named input before quoting a cost.
+    let lib = discovery_operations(state,data,pre)
+    let entry = lib[name]
+    if entry == null { return null }
   } else {
     let rows = discovery_rows(data,name)
     if len(rows) < 5 or len(rows) > 128 or not discovery_supported(entry,rows,state,data,pre) { return null }
-    if not cog_fit(tree,rows) or not verify(entry["mind"],rows,[],pre) { return null }
+    if not cog_fit(entry["tree"],rows) or not verify(entry["mind"],rows,[],pre) { return null }
+    let lib = put(lib,name,entry)
   }
-  let pair = if walk_energy_owned(data) { sort([a,b]) } else { [a,b] }
-  let cost = swc_value(tree,pair)
+  let cost = world_value(lib,[name,pair])
   if typeof(cost) != "int" or cost <= 0 or sev(entry["mind"],null,pair,null,[]) != cost { return null }
   return cost
 }

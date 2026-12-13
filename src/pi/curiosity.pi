@@ -1,4 +1,5 @@
 import "walkstudy.pi"
+import "predictions.pi"
 
 # A new numeric lesson can start an experiment on that topic. Before a
 # night, choose a topic across the local tables. Neither path issues a
@@ -98,6 +99,30 @@ skill curiosity_topic(state,lib,pattern,settings,rows,assigned) -> Any {
   return {"rank":rank,"plan":plan,"models":models,"rows":rows}
 }
 
+# A saved answer is a reason to run a test, never a reading. Rebuild the
+# calls and their support before choosing from the available setting IDs.
+# Try the final result first, then the inputs actually used by its sources.
+skill curiosity_followup(old,lib,data,settings) -> Any {
+  if typeof(old) != "map" or typeof(old["question"]) != "text" { return null }
+  let frame = prediction_frame(old["question"],data)
+  let trace = world_decision(lib,frame)
+  if trace == null or prediction_record(lib,trace,data) != old { return null }
+  if contains(lib[frame[0]]["examples"],[frame[1],old["answer"]]) { return null }
+  for step in reverse(trace) {
+    let name = step[0]
+    let point = step[1]
+    let key = str(point[0]) ++ " " ++ str(point[1])
+    if settings[name] == null or not contains(settings[name],key) { continue }
+    let rows = lib[name]["examples"]
+    if contains(rows,[point,step[2]]) { continue }
+    let why = "I predicted " ++ str(step[2]) ++ " for '" ++ demo_fill(name,point) ++ "'"
+    if name != frame[0] { let why = why ++ " as one step in '" ++ old["question"] ++ "'" }
+    return {"name":name,"plan":[key,"test"],"models":world_saved_models(lib,name,rows),
+            "rows":rows,"expected":step[2],"why":why ++ "."}
+  }
+  return null
+}
+
 # Compare forecasts with the independent evaluator before opening a
 # setting. No hypothetical value is ever passed to the journal writer.
 skill curiosity_forecast(lib,models,rows,point) -> Any {
@@ -116,15 +141,21 @@ skill curiosity_experiment(state,lib,topic) -> Any {
   let models = topic["models"]
   let name = tool["input"]
   let reasons = ["Check a saved rule.","Explore a new table.","Complete a lesson.","Find a missing quantity rule.","Distinguish competing rules."]
-  do pi_report_append("Curiosity: " ++ name ++ ". " ++ reasons[topic["rank"]] ++ "\n")
+  let follow = topic["expected"] != null
+  let reason = if follow { topic["why"] } else { reasons[topic["rank"]] }
+  do pi_report_append("Curiosity: " ++ name ++ ". " ++ reason ++ "\n")
   let messages = []
   let outcome = "I still need more evidence."
   for i in range(0,8) {
     let cells = split(plan[0])
     let point = [hm_number(cells[0]),hm_number(cells[1])]
     let forecasts = curiosity_forecast(lib,models,rows,point)
-    if forecasts == null { let outcome = "I could not verify the predictions." break }
+    if forecasts == null or (follow and forecasts != [topic["expected"]]) {
+      let outcome = "I could not verify the predictions."
+      break
+    }
     if not discovery_source_current(tool["stamp"]) { let outcome = "The instrument changed." break }
+    if follow { let messages = append(messages,reason) }
     let why = "Seeking a new constraint."
     if plan[1] == "separate" { let why = "Separating competing rules." }
     if plan[1] == "test" { let why = "Checking a prediction." }
@@ -148,9 +179,14 @@ skill curiosity_experiment(state,lib,topic) -> Any {
     }
     let lib = cog_library(state,data)
     if lib[name] != null {
+      if not cog_save_comparisons(lib,name) {
+        let outcome = "I saved the reading but could not save the updated rate comparison."
+        break
+      }
       let outcome = "The saved rule still fits."
       break
     }
+    if follow { let outcome = "I can no longer verify the saved rule." break }
     let search = cog_candidates(state,lib,name,rows)
     let models = world_searched_models(search)
     let trees = models[0]
@@ -187,6 +223,7 @@ skill curiosity_run(st,focus,before) -> Any {
   let lib = null
   let assigned = qty_bindings(state)
   let best = null
+  let settings = {}
   let checked = 0
   for tool in tools {
     let name = tool["input"]
@@ -194,17 +231,33 @@ skill curiosity_run(st,focus,before) -> Any {
     if pair_unique(tools,name) == null { continue }
     if checked >= 32 { break }
     checked += 1
+    # Only a physical visit can extend an episode's own measurements.
+    if name == "walk from @a to @b" and walk_energy_owned(data) { continue }
     let rows = discovery_rows(data,name)
     if len(rows) >= 128 { continue }
     if focus != null and (len(rows) < 3 or len(rows) <= len(discovery_rows(before,name))) { continue }
     if lib == null { let lib = cog_library(state,data) }
     if focus != null and lib[name] != null { continue }
+    if lib[name] != null { let settings = put(settings,name,tool["settings"]) }
     let bound = false
     for unit in keys(assigned) { if assigned[unit][0] == name { let bound = true } }
     let m = mark()
     let topic = release(m,curiosity_topic(state,lib,name,tool["settings"],rows,bound))
     if topic != null and (best == null or topic["rank"] > best["rank"]) {
       let best = put(topic,"tool",tool)
+    }
+  }
+  # Keep a decisive split or a missing assigned quantity ahead of a
+  # follow-up. An example can only trigger work on its own lesson.
+  if focus == null and len(keys(settings)) > 0 and (best == null or best["rank"] < 3) {
+    let history = prediction_history(st)
+    for old in slice(history,0,min(len(history),8)) {
+      let m = mark()
+      let test = release(m,curiosity_followup(old,lib,data,settings))
+      if test != null {
+        let best = put(test,"tool",pair_unique(tools,test["name"]))
+        break
+      }
     }
   }
   if best == null { return "" }

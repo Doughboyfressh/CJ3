@@ -4,22 +4,81 @@ import "chatprofile.pi"
 import "json.pi"
 import "cycles.pi"
 import "sequences.pi"
+import "featurebasis.pi"
+import "dimensions.pi"
+
+# Reconstruct a specialist from its recorded training prefix. Two
+# expressions can agree and still lack the evidence for the claimed
+# degree, threshold or branches. Reserved answers never supply rank.
+skill discovery_refit(entry,examples) -> Any {
+  let method = entry["method"]
+  let tree = entry["tree"]
+  let train = slice(examples,0,len(examples)-2)
+  if method == "learned polynomial" {
+    # A full-rank training set uniquely determines a polynomial in this
+    # space. A factored or reordered expression is equally good evidence
+    # if it belongs to the same space and agrees at every recorded input.
+    let degree = feature_degree(tree)
+    if degree == null or degree > entry["degree"] { return false }
+    let fit = feature_polynomial(train,feature_terms(entry["degree"]))
+    return fit != null and (fit == tree or cog_fit(tree,examples))
+  }
+  let valid = slice(examples,len(train),len(examples))
+  let pred = null
+  let support = 2
+  if method != "affine response" {
+    if tree[0] != "if" or tree[1][0] != "<" { return false }
+    let pred = tree[1]
+    if method == "learned distinction" {
+      if not contains(dim_generate(train),pred) { return false }
+      let support = 3
+    } else if method == "operation threshold" {
+      if not contains(dim_boundaries(train,pred[1]),pred) { return false }
+      let support = 3
+    }
+  }
+  for axis in [0,1] {
+    if dim_fit(train,valid,axis,pred,support) == tree { return true }
+  }
+  return false
+}
 
 # Losing a training, validation or deciding observation forces a refit.
 # Even five or more surviving rows can leave several programs tied.
 skill discovery_evidence(entry,rows) -> Any {
-  let limits = {"learned distinction":8,"transferred distinction":6,"affine response":5,
+  let limits = {"forward enumeration":5,"generated inverse routines":5,
+                "learned cycle":5,"transferred cycle":5,
+                "learned distinction":8,"transferred distinction":6,"affine response":5,
                 "learned polynomial":8,"operation composition":5,"operation threshold":8,"generated competing rates":8,
+                "generated two-row procedure":5,"generated 3-row procedure":6,"generated 4-row procedure":7,
                 "generated 3-rate procedure":11,"generated 4-rate procedure":14}
-  let minimum = get(limits,entry["method"],5)
-  if entry["method"] == "learned polynomial" {
+  let method = entry["method"]
+  if typeof(method) != "text" or limits[method] == null { return false }
+  let minimum = limits[method]
+  if entry["source"] != null and entry["source"] != "demonstrations.txt" { return false }
+  if entry["validation"] != null and entry["validation"] != 2 { return false }
+  if method == "learned polynomial" {
     if not contains([2,3],entry["degree"]) { return false }
     if entry["degree"] == 3 { let minimum = 12 }
+  } else if entry["degree"] != null { return false }
+  let examples = entry["examples"]
+  if typeof(examples) != "list" or len(examples) < minimum or len(examples) > len(rows) or len(rows) > 128 { return false }
+  let seen = []
+  for row in examples {
+    if typeof(row) != "list" or len(row) != 2 or typeof(row[0]) != "list" or len(row[0]) != 2 { return false }
+    for n in [row[0][0],row[0][1],row[1]] { if typeof(n) != "int" { return false } }
+    if contains(seen,row[0]) or not contains(rows,row) { return false }
+    let seen = append(seen,row[0])
   }
-  if typeof(entry["examples"]) != "list" or len(entry["examples"]) < minimum { return false }
-  for example in entry["examples"] { if not contains(rows,example) { return false } }
-  if cycle_method(entry["method"]) { return cycle_evidence(entry) }
-  return entry["axis"] == null and entry["levels"] == null
+  if entry["basis_order"] != null and (method != "transferred distinction" or entry["basis_order"] != [1,0]) { return false }
+  if cycle_method(method) { return cycle_evidence(entry) }
+  if entry["axis"] != null or entry["levels"] != null { return false }
+  if method != "transferred distinction" and entry["basis"] != null { return false }
+  if contains(["learned polynomial","operation threshold","learned distinction","transferred distinction","affine response"],method) {
+    let m = mark()
+    return release(m,discovery_refit(entry,examples))
+  }
+  return true
 }
 
 # Chat, night and both memory backends check the same two representations.
@@ -106,6 +165,7 @@ skill discovery_ancestry(graph,goal) -> Any {
 }
 
 skill discovery_named(entry) -> Any {
+  if typeof(entry) != "map" { return false }
   return cycle_method(entry["method"]) or contains(["learned polynomial","operation composition","operation threshold"],entry["method"])
 }
 
@@ -244,8 +304,14 @@ skill discovery_resolve(state,data,pre,compare) -> Any {
       if depth > 0 and e["call"][0] == "then" {
         let m = mark()
         let fits = sequence_search(rows,lower,0,8192,depth)
-        let unique = release(m,len(fits[0]) == 1 and fits[0][0] == e["tree"])
-        if not unique { continue }
+        let unique = len(fits[0]) == 1 and fits[0][0] == e["tree"]
+        # Search collapses equivalent bodies. An alias that still works
+        # must not vouch for the saved route at different mapped inputs.
+        if unique and fits[3][0] != e["call"] {
+          let n = len(rows)-2
+          let unique = sequence_fit(e["call"],lower,slice(rows,0,n),slice(rows,n,n+2)) == e["tree"]
+        }
+        if not release(m,unique) { continue }
       }
       if pre == null { let pre = prelude() }
       if verify(e["mind"],rows,[],pre) { let live = put(live,name,put(e,"examples",rows)) }
@@ -263,13 +329,19 @@ skill discovery_supported(entry,rows,state,data,pre) -> Any {
   if entry["method"] != "transferred distinction" { return true }
   let name = entry["basis"]
   if typeof(name) != "text" { return false }
-  let source = state["library"][name]
-  if not discovery_same_program(source) or source["method"] != "learned distinction" { return false }
-  let a = source["mind"]
-  let b = entry["mind"]
-  if a[1] != "ite" or b[1] != "ite" or a[2][0] != b[2][0] { return false }
-  let evidence = discovery_rows(data,name)
-  return len(evidence) <= 128 and discovery_evidence(source,evidence) and verify(a,evidence,[],pre)
+  # Collect every live original, regardless of where it appeared in the
+  # snapshot. A later lesson can supply an equally good different test.
+  let originals = {}
+  let names = keys(state["library"])
+  if len(names) > 32 { return false }
+  for key in names {
+    if state["library"][key]["method"] != "learned distinction" { continue }
+    let source = world_program(state,data,pre,key)
+    if source != null { let originals = put(originals,key,source) }
+  }
+  let source = originals[name]
+  if source == null or dim_project(source["tree"][1],entry["basis_order"]) != entry["tree"][1] { return false }
+  return dim_unique(entry["tree"],rows,originals)
 }
 
 # Untrusted persisted trees cannot smuggle word references or unsupported
@@ -295,6 +367,13 @@ skill discovery_tree_ok(t,depth) -> Any {
 # Raw measurements remain visible even if a worked formula blocks
 # replay of an induced program for this question.
 skill observation_rows(data,pattern) -> Any {
+  return observation_support(data,pattern,false)
+}
+
+# Use the same eligibility checks for numeric fitting and provenance.
+# Replacing a measurement with the same number from a different table
+# changes its support without adding another independent training point.
+skill observation_support(data,pattern,origins) -> Any {
   let rows = []
   let current = {}
   if data == null { return rows }
@@ -309,10 +388,24 @@ skill observation_rows(data,pattern) -> Any {
       if not replay[1] { continue }
     }
     let y = hm_number(r[3])
-    # A worked fraction cannot support a competing integer rule.
-    if y == null and r[0] == "formula" { return [] }
+    # A worked fraction disqualifies an integer program. Keep the exact
+    # reading for historical checks, including earlier points in the lesson.
+    if r[0] == "formula" {
+      if demo_value(r[2],f[1],[0,1]) != r[3] {
+        if origins { continue }
+        return []
+      }
+      if y == null {
+        if not origins { return [] }
+        let y = r[3]
+      }
+    }
     if y == null { continue }
     let item = [f[1],y]
+    if origins {
+      let origin = if r[0] == "answer" and r[2] != "body-energy" { "" } else { r[2] }
+      let item = [item,r[0],origin]
+    }
     if not contains(rows,item) { let rows = append(rows,item) }
   }
   return rows

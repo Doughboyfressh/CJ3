@@ -25,7 +25,7 @@ skill world_imagine(prompt) -> Any {
   if lib[goal] == null { return "I need a verified program for that question before simulating it." }
   let order = if lib[goal]["call"] == null { [goal] } else { discovery_ancestry(lib,goal) }
   let limit = "I cannot simulate these inputs within the program's limits."
-  let base = world_trace(lib,goal,xs,{})
+  let base = world_decision(lib,frame)
   if base == null { return limit }
   let original = base[len(base)-1][2]
   if len(parts) == 1 { return "Simulated prediction: " ++ str(original) ++ ". This is not an observation." }

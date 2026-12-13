@@ -1,6 +1,6 @@
 import "trustchat.pi"
 import "walkenergy.pi"
-import "worldtrace.pi"
+import "predictions.pi"
 import "profilehistory.pi"
 import "bodymemory.pi"
 import "terrainmodel.pi"
@@ -136,9 +136,8 @@ skill flat_energy(a,b) -> Any {
     let entry = lib[name]
     if entry == null { return null }
   } else {
-    let rows = discovery_rows(data,name)
-    if len(rows) < 5 or len(rows) > 128 or not discovery_supported(entry,rows,state,data,pre) { return null }
-    if not cog_fit(entry["tree"],rows) or not verify(entry["mind"],rows,[],pre) { return null }
+    let entry = world_program(state,data,pre,name)
+    if entry == null { return null }
     let lib = put(lib,name,entry)
   }
   let cost = world_value(lib,[name,pair])
@@ -190,6 +189,8 @@ skill situated_history() -> Any {
 # Shared by normal chat and the native self-check. Rebuild answers from
 # the saved scene. Neither interface can inspect an unseen crate's bay.
 skill situated_answer(text) -> Any {
+  let prediction = prediction_query(null,text)
+  if prediction != null { return prediction }
   if contains(["softwell clock trace","softwell clock","what time is it in your world","what tick are you on"],text) {
     let clock = sw_clock_current()
     if text == "softwell clock trace" { return json_text(if clock == null { {"error":"invalid clock"} } else { clock }) }

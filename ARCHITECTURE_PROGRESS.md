@@ -243,13 +243,24 @@ an experiment in an active profile. A new two-input integer example
 can extend its own unfinished lesson once three distinct observations
 are available. Before chat starts a `Sleep` or `Live a day` worker, it
 considers up to 32 unambiguous local pair tables in filename order.
-It chooses one topic using these priorities, breaking ties in that order.
+It chooses one topic using these priorities.
 
 1. Separate competing rules if an available reading can distinguish them.
 2. Learn a missing rule for a quantity the user assigned.
-3. Continue an unfinished lesson.
-4. Explore an untouched table.
-5. Test a saved prediction against an unused setting.
+3. Check a recent prediction against one new reading.
+4. Continue an unfinished lesson.
+5. Explore an untouched table.
+6. Test a saved rule against an unused setting.
+
+For the third priority, Pi checks up to eight saved predictions, newest
+first. It skips observed answers and requires the current programs,
+evidence and calls to reproduce the original record. It looks for an
+unused setting for the final answer, then works backward through the
+actual intermediate calls. If an invoice for five beams and four struts
+used a weight of 126, Pi can check the rate for 126 grams and four struts.
+This tests the rate step alone.
+`Recheck prediction` still shows the invoice as unobserved. Other ties
+use table order.
 
 The planner receives settings, observed rows and proposed programs.
 It chooses a setting before the instrument returns its value. Without
@@ -266,6 +277,13 @@ episodes. When evidence is insufficient the journal survives for a future
 attempt. Automatic experiments never open a pending question or supply
 an answer to one. Their forecasts appear in `What did you learn?`, leaving
 `Last experiment` available for the user's model comparison.
+
+When Pi has learned to compare a polynomial with competing rates, a new
+observation also changes the evidence for that comparison. A verified
+answer, inventory estimate or experiment saves the updated comparisons
+for the rules it used, so the night worker can replay the same calculation.
+Previews leave the saved evidence unchanged. Losing the instrument reading
+invalidates a comparison that depended on it.
 
 The [chat tests](tools/test_cognition.py) give three examples of each of
 12 quadratic rules to fresh profiles with curiosity enabled and disabled.

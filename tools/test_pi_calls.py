@@ -34,18 +34,165 @@ skill main() -> Any {
 
 
 class CallbackPaths(unittest.TestCase):
+    def assert_native(self, program, expected=b"42"):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "callback.pi"
+            target = source.with_suffix(COMPILER.suffix)
+            source.write_bytes(program.encode())
+            subprocess.run([COMPILER, source, target], cwd=ROOT, check=True, capture_output=True)
+            self.assertEqual(subprocess.check_output([target], cwd=folder).strip(), expected)
+
     def test_stored_returned_and_invoked_are_distinct(self):
         calls, sites = trace(Reader(PROGRAM).skills)
         self.assertEqual(sites, {"forward.callback": ["factory@2"]})
         self.assertEqual(calls["factory@2"], ["wanted"])
         self.assertNotIn("wanted", calls["factory"])
         self.assertTrue(set(calls).isdisjoint({"unused", "decoy", "another", "factory@1"}))
-        with tempfile.TemporaryDirectory() as folder:
-            source = Path(folder) / "callback.pi"
-            target = source.with_suffix(COMPILER.suffix)
-            source.write_bytes(PROGRAM.encode())
-            subprocess.run([COMPILER, source, target], cwd=ROOT, check=True, capture_output=True)
-            self.assertEqual(subprocess.check_output([target], cwd=folder).strip(), b"42")
+        self.assert_native(PROGRAM)
+
+    def test_rebinding_cannot_change_a_closure_or_an_earlier_invocation(self):
+        program = """
+            skill wanted(x) -> Any { return x + 1 }
+            skill decoy(x) -> Any { return x - 100 }
+            skill main() -> Any {
+              let action = wanted
+              let frozen = fn(x) => action(x)
+              let action = decoy
+              let run = frozen
+              let first = run(41)
+              let run = {}["missing"]
+              if run != null { return run(first) }
+              return first
+            }
+        """
+        self.assert_native(program)
+        evidence = {}
+        calls, sites = trace(Reader(program).skills, evidence=evidence)
+        self.assertNotIn("decoy", calls)
+        self.assertEqual(sites, {"main.run": ["main@1"], "main@1.action": ["wanted"]})
+        self.assertEqual(evidence["main.run"],
+                         {"status": "partial", "invocations": 2, "resolved": 1})
+
+    def test_nested_updates_and_unpacking_reach_only_the_replacement(self):
+        program = """
+            skill wanted(x) -> Any { return x + 1 }
+            skill decoy(x) -> Any { return x - 100 }
+            skill main() -> Any {
+              let jobs = []
+              jobs.push(decoy)
+              jobs.extend([{"read": decoy, "write": decoy}])
+              jobs[1]["read"] = wanted
+              let (unused, tool) = jobs
+              let ops = [[[[[[[[]]]]]]]]
+              ops[0][0][0][0][0][0][0] ++= [tool]
+              let run = ops[0][0][0][0][0][0][0][0]["read"]
+              return run(41)
+            }
+        """
+        self.assert_native(program)
+        calls, sites = trace(Reader(program).skills)
+        self.assertEqual(sites, {"main.run": ["wanted"]})
+        self.assertNotIn("decoy", calls)
+
+    def test_only_concrete_inputs_explain_empty_bindings(self):
+        program = """
+            skill maybe(f) -> Any { if typeof(f) != "fn" { return 42 } return f(1) }
+            skill main() -> Any { return maybe(SOURCE) }
+        """
+        for value, expected in (("null", "null"), ("[1, 2]", "data"),
+                                ('{"other": null}["missing"]', "unknown")):
+            with self.subTest(value=value):
+                evidence = {}
+                _, sites = trace(Reader(program.replace("SOURCE", value)).skills, evidence=evidence)
+                self.assertEqual(sites, {"maybe.f": []})
+                self.assertEqual(evidence["maybe.f"]["status"], expected)
+
+    def test_new_caller_cannot_borrow_an_optional_argument(self):
+        program = """
+            skill discovery_resolve(compare) -> Any {
+              for x in [42] {
+                if compare == null { continue }
+                return compare(x)
+              }
+              return 42
+            }
+            skill other() -> Any { return discovery_resolve({}["missing"]) }
+            skill main() -> Any {
+              do discovery_resolve(null)
+              return other()
+            }
+        """
+        self.assert_native(program)
+        evidence = {}
+        site = "discovery_resolve.compare"
+        trace(Reader(program.replace("return other()", "return 42")).skills, evidence=evidence)
+        self.assertEqual(evidence[site]["status"], "null")
+        _, sites = trace(Reader(program).skills, evidence=evidence)
+        self.assertEqual(sites, {site: []})
+        self.assertEqual(evidence[site]["status"], "partial")
+
+    def test_two_known_indices_do_not_select_every_sibling(self):
+        # analogycheck passes text_tasks()[0] and [3] to examples_of.
+        program = """
+            skill first(x) -> Any { return x + 1 }
+            skill second(x) -> Any { return x + 2 }
+            skill decoy(x) -> Any { return x - 100 }
+            skill tasks() -> Any { return [[0, first], [1, decoy], [2, second]] }
+            skill examples_of(f, x) -> Any { return f(x) }
+            skill main() -> Any {
+              let y = examples_of(tasks()[0][1], 39)
+              return examples_of(tasks()[2][1], y)
+            }
+        """
+        self.assert_native(program)
+        calls, sites = trace(Reader(program).skills)
+        self.assertEqual(sites, {"examples_of.f": ["first", "second"]})
+        self.assertNotIn("decoy", calls)
+
+    def test_shallow_selection_cannot_hide_a_deeper_branch(self):
+        program = """
+            skill first(x) -> Any { return x - 100 }
+            skill second(x) -> Any { return x + 1 }
+            skill main() -> Any {
+              let ops = {"direct": first, "deep": [[[[second]]]]}
+              let f = if arg(1) != null { ops["direct"] } else { ops["deep"][0][0][0][0] }
+              return f(41)
+            }
+        """
+        self.assert_native(program)
+        self.assertEqual(trace(Reader(program).skills)[1], {"main.f": ["first", "second"]})
+
+    def test_named_call_and_captured_reference_have_different_precedence(self):
+        program = """
+            skill named(x) -> Any { return x + 1 }
+            skill replacement(x) -> Any { return x + 2 }
+            skill main() -> Any {
+              let named = replacement
+              let invoke = fn(x) { let ref = named return ref(x) }
+              return invoke(named(39))
+            }
+        """
+        self.assert_native(program)
+        calls, sites = trace(Reader(program).skills)
+        self.assertEqual(calls["main"], ["main@1", "named"])
+        self.assertEqual(sites["main@1.ref"], ["replacement"])
+
+    def test_same_binding_can_dispatch_at_more_than_one_arity(self):
+        program = """
+            skill invoke(f, args) -> Any {
+              if len(args) == 0 { return f() }
+              if len(args) == 1 { return f(args[0]) }
+              return f(args[0], args[1])
+            }
+            skill main() -> Any {
+              return invoke(fn() => 1, []) + invoke(fn(x) => x + 1, [40])
+            }
+        """
+        self.assert_native(program)
+        evidence = {}
+        _, sites = trace(Reader(program).skills, evidence=evidence)
+        self.assertEqual(sites, {"invoke.f": ["main@1", "main@2"]})
+        self.assertEqual(evidence["invoke.f"]["status"], "bound")
 
     def test_one_entry_cannot_supply_another_entrys_callback(self):
         skills = Reader(PROGRAM).skills

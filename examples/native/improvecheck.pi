@@ -16,17 +16,25 @@ skill check_isolation(g,path,fixture) -> Any {
   let result = replay_life(trace,recorded)
   if result[0] == null or result[5] != null { do fail("profile changed an independent replay") }
   if len(keys(replay_cache_populate(trace,recorded)["map"])) == 0 { do fail("lost independent replay cache") }
+  let same = replay_probe_lib(trace,recorded)
+  if same[0] != trace["final"]["lib"] or not same[4] { do fail("probe disagrees with recorded night") }
+  let early = replay_probe_lib(trace,put(recorded,"floor",99))
+  if early[4] or early[1] { do fail("trusted probe after library addresses changed") }
   # A valid spelling is not evidence. Change only the answer for x^2
   # and require an actual search to repair it before the first night.
   let attempts = trace["attempt"]["1"]
   if attempts[0]["task"] != "x^2" { do fail("missing replay control") }
-  let changed = [put(attempts[0],"prog","n")] ++ slice(attempts,1,len(attempts))
-  let wrong = put(trace,"attempt",put(trace["attempt"],"1",changed))
-  let repaired = replay_life(wrong,recorded)
-  if repaired[0] != result[0] or repaired[5] != null or repaired[4] != result[4]+1 {
-    do fail("unverified cache hit changed the replay")
+  for bad in [put(attempts[0],"prog","n"),put(attempts[0],"prog",""),put(attempts[0],"prog",null),
+              put(attempts[0],"prog","+ 0 * n n"),put(attempts[0],"transport",2)] {
+    let changed = [bad] ++ slice(attempts,1,len(attempts))
+    let wrong = put(trace,"attempt",put(trace["attempt"],"1",changed))
+    let repaired = replay_life(wrong,recorded)
+    if repaired[0] != result[0] or repaired[5] != null or repaired[4] != result[4]+1 {
+      do fail("unverified cache hit changed the replay")
+    }
   }
   # A partial walk cannot compete with a complete life on effort.
+  if replay_life(trace,put(recorded,"days",1))[0] != null { do fail("shortened the candidate trial") }
   for broken in [put(trace,"day",{}),put(trace,"night",{}),put(trace,"final",null)] {
     if replay_life(broken,recorded)[0] != null or len(keys(replay_cache_populate(broken,recorded)["map"])) != 0 {
       do fail("admitted an incomplete trial")
@@ -46,7 +54,74 @@ skill check_isolation(g,path,fixture) -> Any {
   return true
 }
 
+skill check_retrieval() -> Any {
+  # Include both failed searches and re-solving a known task. The recorded
+  # retrieval setting is not part of default_genome.
+  let g = genome_of("days 4\nattempts 5\ncap 40\nmaxsize 4\ndreams 0\nnightwords 0")
+  let path = "out/retrieval.trace"
+  let actual = live(put(put(g,"retrieval",2),"__trace_out",path),null,all_tasks(false))
+  let trace = trace_read(path)
+  if trace["final"]["triggers"]["retrieval_tried"] < 1 or trace["attempt"]["1"][3]["got"] != 0 { do fail("missing retrieval controls") }
+  let replay = replay_life(trace,g)
+  if replay[0] != actual["out"] or replay[2] != actual["work"] or replay[4] != 0 or replay[5] != null {
+    do fail("lost recorded retrieval or legitimate failed search")
+  }
+  if replay_complete(put(trace,"retrieval",{})) { do fail("accepted missing retrieval work") }
+  # The same search can occur with a different prediction on a retry.
+  # Costs and near misses must still agree when its search inputs match.
+  let first = trace["attempt"]["1"]
+  let second = trace["attempt"]["2"]
+  let a = first[3]
+  let b = second[0]
+  if a["task"] != b["task"] or a["p"] == b["p"] or a["effort"] != b["effort"] { do fail("missing retry control") }
+  let more = slice(first,0,3) ++ [put(a,"effort",a["effort"]+1)] ++ slice(first,4,len(first))
+  let less = [put(b,"effort",b["effort"]-1)] ++ slice(second,1,len(second))
+  let changed = [put(b,"best","* n n")] ++ slice(second,1,len(second))
+  for rows in [put(put(trace["attempt"],"1",more),"2",less),put(trace["attempt"],"2",changed)] {
+    let bad = put(trace,"attempt",rows)
+    if replay_complete(bad) or len(keys(replay_cache_populate(bad,g)["map"])) != 0 { do fail("accepted conflicting retries") }
+  }
+  return true
+}
+
+skill check_recorded_curriculum() -> Any {
+  let g = genome_of("days 1\nattempts 9\ncap 40\nmaxsize 4\ndreams 0\nnightwords 0")
+  let word = ["word","increment",word_decode_line("I I + p0 1",[])]
+  let lessons = [word] ++ load_lessons("task numbers parcel count := n\nrewrite x^2 := + 0 * n n")
+  let path = "out/curriculum.trace"
+  for comp in [0,1] {
+    let trial = put(g,"comp",comp)
+    if comp == 0 { let trial = put(trial,"__lessons",lessons) }
+    let actual = live(put(trial,"__trace_out",path),null,all_tasks(true))
+    let trace = trace_read(path)
+    let meta = trace["meta"]
+    if meta["curriculum"] != "half" { do fail("lost the base curriculum") }
+    let candidate = put(put(g,"comp",comp),"__lessons",load_lessons("task numbers parcel count := 0"))
+    let replay = replay_life(trace,candidate)
+    if replay[0] != actual["out"] or replay[2] != actual["work"] or replay[5] != null { do fail("replayed another curriculum") }
+    if comp == 0 {
+      if actual["episodes"]["taught: parcel count"] == null or actual["episodes"]["seen another way: x^2"] == null {
+        do fail("missing lesson controls")
+      }
+      let result = replay_evaluate(replay[1],candidate,{})
+      if result["practice"]["numbers:taught: parcel count"] != true { do fail("lost recorded practice credit") }
+      for changed in [put(meta,"lessons",[]),put(meta,"lessons",[meta["lessons"][0]]),put(meta,"lesson_words",[["increment",99]])] {
+        if replay_complete(put(trace,"meta",changed)) { do fail("admitted a missing lesson") }
+      }
+    }
+  }
+  return true
+}
+
 skill main() -> Any {
+  if arg(1) == "invalid-trace" {
+    let trace = trace_read(arg(2))
+    let g = put(default_genome(),"days",2)
+    if replay_complete(trace) or replay_life(trace,g)[0] != null or len(keys(replay_cache_populate(trace,g)["map"])) != 0 or replay_probe_lib(trace,g)[0] != null {
+      do fail("admitted invalid trace")
+    }
+    return "rejected trace"
+  }
   let baseline = {"score": [1,100,1], "tasks": {"A":true}, "practice": {"P":true}}
   let trade = {"score": [2,80,1], "tasks": {"B":true,"C":true}, "practice": {"P":true}}
   if not judge_beats(trade["score"],baseline["score"]) { do fail("control must beat the aggregate score") }
@@ -77,6 +152,10 @@ skill main() -> Any {
   let detailed = judge_evidence(g,tasks)
   if len(aggregate) != 4 or detailed["score"] != aggregate { do fail("aggregate interface changed") }
   if len(keys(detailed["tasks"])) != 2 or len(keys(detailed["practice"])) != 1 { do fail("incomplete task identities") }
-  if arg(1) != null { do check_isolation(g,arg(1),arg(2)) }
+  if arg(1) != null {
+    do check_isolation(g,arg(1),arg(2))
+    do check_retrieval()
+    do check_recorded_curriculum()
+  }
   return "improvecheck PASS"
 }

@@ -129,6 +129,8 @@ skill chat_record_answer(turn) -> Any {
 skill chat_handle(st,line) -> Any {
   let text = lower(trim(line))
   if ends(text,".") or ends(text,"?") { let text = trim(slice(text,0,len(text)-1)) }
+  let prediction = prediction_query(st,text)
+  if prediction != null { return [prediction,st,false] }
   let st = neuron_start(st)
   let local = terrain_query(st,text)
   if local != null { return chat_record_answer(local) }

@@ -114,9 +114,8 @@ skill memory_program(pattern,state,data,operations,pre) -> Any {
   let entry = state["library"][pattern]
   if entry == null { return null }
   if discovery_named(entry) { return if operations[pattern] == null { null } else { entry["mind"] } }
-  let rows = discovery_rows(data,pattern)
-  if len(rows) < 5 or len(rows) > 128 or not discovery_supported(entry,rows,state,data,pre) { return null }
-  return if verify(entry["mind"],rows,[],pre) { entry["mind"] } else { null }
+  let live = world_program(state,data,pre,pattern)
+  return if live == null { null } else { live["mind"] }
 }
 
 # Shape checks resolve addresses and arity. Before running a saved call
@@ -236,6 +235,23 @@ skill memory_task_rows(task,d,tree,lib,pre) -> Any {
 }
 
 skill memory_restore(records,lib,tasks,pre,use_chat) -> Any {
+  return memory_restore_lessons(records,lib,tasks,pre,use_chat,[])
+}
+
+# live_day considers the first proposal for a task. Keep an alternate
+# only while that proposal and its independently solved base still exist.
+skill memory_rewrite_map(rewrites) -> Any {
+  let out = {}
+  for r in rewrites { if out[r[1]] == null { let out = put(out,r[1],r[2]) } }
+  return out
+}
+
+skill memory_rewrite_base(name) -> Any {
+  let prefix = "seen another way: "
+  return if slice(name,0,len(prefix)) == prefix { slice(name,len(prefix),len(name)) } else { null }
+}
+
+skill memory_restore_lessons(records,lib,tasks,pre,use_chat,rewrites) -> Any {
   let m = {"episodes":{},"taskdom":{},"task_tried":{},"task_won":{},"episode_age":{},"episode_retrieved":{},"sigof":{},"tried":{},"won":{},"restored":0,"rejected":0}
   for d in mind_domains() {
     let m = put(m,"tried",put(m["tried"],d,0))
@@ -254,10 +270,18 @@ skill memory_restore(records,lib,tasks,pre,use_chat) -> Any {
   let transfer_indices = null
   let identities = []
   let curriculum = all_tasks(false)
+  let proposals = memory_rewrite_map(rewrites)
+  let primary = []
+  let alternate = []
   for name in sort(keys(latest)) {
+    if memory_rewrite_base(name) == null { let primary = append(primary,name) }
+    else { let alternate = append(alternate,name) }
+  }
+  for name in primary ++ alternate {
     let rec = latest[name]
     let d = rec[2]
     let chat = slice(name,0,5) == "chat:"
+    let base = memory_rewrite_base(name)
     let ok = (not chat or use_chat) and contains(mind_domains(),d) and len(name) <= 256
     for i in [3,4,5,6] { if typeof(rec[i]) != "int" or rec[i] < 0 or rec[i] > 1000000 { let ok = false } }
     if ok and rec[4] > rec[3] { let ok = false }
@@ -293,13 +317,18 @@ skill memory_restore(records,lib,tasks,pre,use_chat) -> Any {
             memory_same_program(rec[1],tree,pattern,lib,transfer_indices,data,pre))
         }
       } else {
-        let task = find_task(tasks[d],name)
-        if task == null { let task = find_task(curriculum[d],name) }
+        let key = if base == null { name } else { base }
+        let task = find_task(tasks[d],key)
+        if task == null { let task = find_task(curriculum[d],key) }
         let ok = task != null
+        if base != null {
+          let ok = ok and m["taskdom"][base] == d and proposals[base] != null
+        }
         if ok {
           let train = memory_task_rows(task,d,rec[1],lib,pre)
           let ok = train != null
-          if ok { let signature = task_sig(train) }
+          if ok and base != null { let ok = expand(rec[1],lib) == proposals[base] }
+          if ok and base == null { let signature = task_sig(train) }
         }
       }
     }
@@ -310,7 +339,7 @@ skill memory_restore(records,lib,tasks,pre,use_chat) -> Any {
     }
     # Chat's 1/1 identifies a verified demonstration. It was never an
     # attempt in live_day, so it must not change domain success rates.
-    if identity == null {
+    if identity == null and base == null {
       if signature != null { let m = put(m,"sigof",put(m["sigof"],name,signature)) }
       let m = put(m,"tried",put(m["tried"],d,m["tried"][d]+rec[3]))
       let m = put(m,"won",put(m["won"],d,m["won"][d]+rec[4]))
@@ -321,9 +350,13 @@ skill memory_restore(records,lib,tasks,pre,use_chat) -> Any {
 }
 
 skill memory_apply(st,records) -> Any {
-  let restored = memory_restore(records,st["lib"],st["tasks"],st["pre"],memory_uses_chat(st["g"]))
+  let restored = memory_restore_lessons(records,st["lib"],st["tasks"],st["pre"],memory_uses_chat(st["g"]),st["rewrites"])
   for field in ["episodes","taskdom","task_tried","task_won","episode_age","episode_retrieved","sigof","tried","won"] { let st = put(st,field,restored[field]) }
   let st = put(put(st,"memory_restored",restored["restored"]),"memory_rejected",restored["rejected"])
+  for name in keys(restored["episodes"]) {
+    let base = memory_rewrite_base(name)
+    if base != null { let st = put(st,"applied",put(st["applied"],base,true)) }
+  }
   if len(records) > 0 {
     let st = put(st,"out",st["out"] ++ "Pi wakes remembering " ++ str(restored["restored"]) ++ " verified episodes; " ++ str(restored["rejected"]) ++ " rejected.\n")
   }
@@ -358,7 +391,7 @@ skill memory_profile_wake(st,withdrawn) -> Any {
     }
   }
   if len(removed) > 0 {
-    let fresh = mind_withdraw_words(fresh,removed)
+    let fresh = mind_withdraw_words(fresh,"lists",removed)
     let n = len(removed)
     let fresh = put(fresh,"memory_restored",max(0,get(fresh,"memory_restored",0)-n))
     let fresh = put(fresh,"memory_rejected",get(fresh,"memory_rejected",0)+n)
@@ -370,16 +403,39 @@ skill memory_profile_wake(st,withdrawn) -> Any {
   }
   # Night's list search statistics are derived from real episodes. A
   # removed discovery must not keep suggesting its constants or forms.
+  return memory_refresh_domain(fresh,"lists")
+}
+
+# Night and recovery use the same ordering and exclusion of simulations.
+skill memory_domain_forms(episodes,taskdom,d) -> Any {
   let trees = []
   let constants = []
-  for name in keys(fresh["episodes"]) {
-    if fresh["taskdom"][name] != "lists" or slice(name,0,6) == "dream:" { continue }
-    let tree = fresh["episodes"][name]
+  for name in keys(episodes) {
+    if taskdom[name] != d or slice(name,0,6) == "dream:" { continue }
+    let tree = episodes[name]
     let trees = append(trees,tree)
     let constants = consts_in(tree,constants)
   }
-  let fresh = put(fresh,"consts",put(fresh["consts"],"lists",constants))
-  return put(fresh,"fcounts",put(fresh["fcounts"],"lists",form_counts(trees)))
+  return [constants,form_counts(trees)]
+}
+
+skill memory_refresh_domain(st,d) -> Any {
+  let forms = memory_domain_forms(st["episodes"],st["taskdom"],d)
+  let st = put(st,"consts",put(st["consts"],d,forms[0]))
+  return put(st,"fcounts",put(st["fcounts"],d,forms[1]))
+}
+
+skill memory_signature_forms(episodes,sigof) -> Any {
+  let groups = {}
+  for name in keys(episodes) {
+    let sg = sigof[name]
+    if sg != null { let groups = put(groups,sg,append(get(groups,sg,[]),episodes[name])) }
+  }
+  let counts = {}
+  for sg in keys(groups) {
+    if len(groups[sg]) >= 2 { let counts = put(counts,sg,form_counts(groups[sg])) }
+  }
+  return counts
 }
 
 # A stopped writer cannot replace a complete checkpoint with half a file.
@@ -391,6 +447,20 @@ skill memory_save(path,text) -> Any {
   if read_file(staged) != text { do rt_chat_unlink(staged) return false }
   if not rt_move(staged,path) { do rt_chat_unlink(staged) return false }
   return true
+}
+
+# Independent replay must reconstruct the supplied tasks and proposals
+# without consulting a live lesson file. Resolved Heed words are in lib0.
+skill memory_trace_lessons(lessons) -> Any {
+  let lines = []
+  for item in lessons {
+    if item[0] == "task" {
+      let lines = append(lines,"task " ++ item[1] ++ " " ++ item[2] ++ " := " ++ ser(item[3]))
+    } else if item[0] == "rewrite" {
+      let lines = append(lines,"rewrite " ++ item[1] ++ " := " ++ ser(item[2]))
+    }
+  }
+  return lines
 }
 
 skill memory_trace_start(st) -> Any {
@@ -409,13 +479,26 @@ skill memory_trace_start(st) -> Any {
   }
   if g["__trace_out"] != null {
     if write_file(g["__trace_out"],"") == null { return put(st,"g",put(g,"__trace_out",null)) }
-    let tasks = st["tasks"]
-    let curr = if len(tasks["numbers"]) == 8 and len(tasks["lists"]) == 8 { "half" } else { "full" }
+    let curr = st["trace_base"][0]
     let meta = {"k":"meta","genome":trace_text_lines(genome_text(g)),"days":g["days"],"curriculum":curr,"seed":12345,"trace":"trace-v1","lib0":trace_text_lines(save_lib(st["lib"])),"epi0":trace_ep_lines(save_episodes(st["episodes"],st["taskdom"],st["task_tried"],st["task_won"],st["episode_age"],st["episode_retrieved"]))}
     if managed {
       let meta = put(meta,"active0",st["active"])
       let meta = put(meta,"observed_tick",st["observed_tick"])
       let meta = put(meta,"mind_sw_steps",st["mind_sw_steps"])
+    } else if g["__lessons"] != null {
+      let lines = memory_trace_lessons(g["__lessons"])
+      if len(lines) > 0 { let meta = put(meta,"lessons",lines) }
+      let words = []
+      for item in g["__lessons"] {
+        if item[0] != "word" { continue }
+        let i = 0
+        while i < len(st["lib"]) and st["lib"][i] != item[2] { let i = i+1 }
+        let words = append(words,[item[1],i])
+      }
+      if len(words) > 0 {
+        let meta = put(meta,"lesson_words",words)
+        let meta = put(meta,"before_words",st["trace_base"][1])
+      }
     }
     do trace_write(g,meta)
   }

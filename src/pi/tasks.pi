@@ -2,6 +2,7 @@ import "terrainchat.pi"
 import "walkenergy.pi"
 import "stationchat.pi"
 import "tasklanguage.pi"
+import "taskwalks.pi"
 import "demonstrations.pi"
 import "objectchat.pi"
 import "routechat.pi"
@@ -61,6 +62,9 @@ skill task_compile(book,clauses) -> Any {
       # literal endpoints before even an earlier search can take place.
       let physical = walking and (terrain or walk_energy_owned(read_file(chat_data("demonstrations.txt"))))
       if physical {
+        # A repeated contact slot cannot turn into two different stops.
+        # Reject it before a search can use the last visits in the episode.
+        if query[2] == query[4] { return {"error":"Choose two different stations from 1 to 12 for the walk."} }
         for i in [2,4] {
           if not contains(["@station","@visits"],query[i]) and body_number(query[i]) == null {
             return {"error":"Choose two stations from 1 to 12 for the walk."}
@@ -93,38 +97,56 @@ skill task_compile(book,clauses) -> Any {
   return {"steps":steps,"lib":lib}
 }
 
-# A preview may defer a rate that an earlier leg could measure. Pending
-# labels have no prices. Execution always supplies an empty list here.
+# Keep the count and its explanation together. A preview may defer a rate
+# that an earlier leg could measure. An unknown contact or pending rate
+# has no count yet. A rejected calculation must never look like a deferral.
 skill task_route_count(step,lib,at,visits,scene,pending) -> Any {
+  let invalid = {"error":"The verified result must be 1 to 12 jobs."}
   let question = task_question(step["query"],at,visits,step["terrain"])
-  if question == null { return 0 }
-  if not question[1] { return null }
+  if question == null { return invalid }
+  if not question[1] { return {"count":null} }
   let xs = question[0][1]
   # A resolved @visits can still be zero before the first trip.
-  if step["physical"] and not walk_endpoints(xs[0],xs[1]) { return 0 }
+  if step["physical"] and not walk_endpoints(xs[0],xs[1]) { return invalid }
   let y = null
   if step["terrain"] {
     let forecast = terrain_forecast(terrain_model(scene),scene["world"]["terrain"],xs[0],xs[1])
-    if forecast == null or len(forecast["conflicts"]) > 0 { return 0 }
+    if forecast == null or len(forecast["conflicts"]) > 0 { return invalid }
     if len(forecast["missing"]) > 0 {
       for label in forecast["missing"] {
-        if pending != null and not contains(pending,label) { return 0 }
+        if pending != null and not contains(pending,label) { return invalid }
       }
       # Even an unmeasured step must cost a positive integer.
       let least = 0
       for cost in forecast["steps"] { least += if cost == null { 1 } else { cost } }
-      if least > 12 { return 0 }
-      return null
+      if least > 12 { return invalid }
+      return {"count":null}
     }
     let y = forecast["energy"]
   } else if step["transfer"] != null { let y = transfer_value(step["transfer"],xs) }
   else { let y = world_value(lib,question[0]) }
-  return if object_index(y) { y } else { 0 }
+  if y == null {
+    # A failed plan discards every staged contact. Its explanation may
+    # name the request but cannot disclose a station found on that trip.
+    let prompt = join(step["query"]," ")
+    return {"error":"I cannot verify a single job count for '" ++ prompt ++ "'.",
+            "why":"The current evidence does not establish a single answer to '" ++ prompt ++ "'. I made no moves."}
+  }
+  if not object_index(y) { return invalid }
+  let prompt = demo_fill(question[0][0],xs)
+  let unit = if y == 1 { " job." } else { " jobs." }
+  let source = if step["terrain"] { "The measured step costs" } else { "The verified program" }
+  return {"count":y,"why":source ++ " for '" ++ prompt ++ "' gave " ++ str(y) ++ unit}
+}
+
+skill task_decision_error(st,result) -> Any {
+  if result["why"] != null { let st = put(st,"evidence_reason",result["why"]) }
+  return task_error(st,result["error"])
 }
 
 # Preview can predict a demonstrated walk. It cannot know where a search
 # will finish. Later instructions depending on that observation stay open.
-skill task_preview(st,book,plan) -> Any {
+skill task_preview(st,book,plan,describe) -> Any {
   let scene = book["scene"]
   let objects = book["objects"]
   let held = if objects == null { null } else { object_recent(objects)[2] }
@@ -197,8 +219,9 @@ skill task_preview(st,book,plan) -> Any {
         if visits != null { visits += 1 }
         let lines = append(lines,label)
       } else {
-        let count = task_route_count(step,plan["lib"],at,visits,scene,pending)
-        if count == 0 { return task_error(st,"The verified result must be 1 to 12 jobs.") }
+        let result = task_route_count(step,plan["lib"],at,visits,scene,pending)
+        if result["error"] != null { return task_decision_error(st,result) }
+        let count = result["count"]
         let needed = if count == null { 1 } else { count }
         let slots = sw_reserve(slots,needed)
         if slots == null { return task_error(st,"That would exceed 48 jobs in this episode.") }
@@ -209,10 +232,13 @@ skill task_preview(st,book,plan) -> Any {
           let label = "decide the job count after measuring the walk"
         }
         if step["transfer"] != null { let evidence = append(evidence,step["transfer"]["why"]) }
+        if count != null { let evidence = append(evidence,result["why"]) }
         let lines = append(lines,label ++ " using " ++ join(step["query"]," "))
       }
     }
   }
+  if not describe { return null }
+  if plan["budget"] != null { return task_walk_report(st,plan,null) }
   let why = "I checked the instructions against saved lessons. A search needs contact before I can use its result. I made no moves."
   if len(evidence) > 0 { let why = join(evidence," ") ++ " " ++ why }
   return ["Plan only. I would " ++ join(lines,", then ") ++ ".",put(st,"evidence_reason",why),false]
@@ -233,6 +259,7 @@ skill task_execute(st,original,book,plan) -> Any {
   let lines = []
   let reasons = []
   let complete = true
+  let spent = 0
   for step in plan["steps"] {
     let kind = step["kind"]
     let scene = book["scene"]
@@ -255,21 +282,33 @@ skill task_execute(st,original,book,plan) -> Any {
       let book = task_walk(book,command)
       if book == null { return task_error(st,"I could not complete that walk.") }
       let to = body_last(book["scene"])["x"]+1
+      if plan["budget"] != null {
+        if at != step["from"] or to != step["to"] { return task_error(st,"I could not verify the planned stops.") }
+        let log = object_log(book["scene"])
+        let cost = walk_energy_reading(book["scene"],log[len(log)-1])
+        if cost == null { return task_error(st,"I could not verify the walking energy.") }
+        if cost > plan["budget"]-spent {
+          let why = "I predicted " ++ str(plan["energy"]) ++ " walking energy units. The simulated walks exceeded " ++
+            str(plan["budget"]) ++ " units in total, so I discarded the trip."
+          return task_error(put(st,"evidence_reason",why),"The simulated steps could not meet the walking budget.")
+        }
+        spent += cost
+        continue
+      }
       let lines = append(lines,"I walked from station " ++ str(at) ++ " to station " ++ str(to) ++ ".")
       let reasons = append(reasons,"The demonstrated walk '" ++ join(step["words"]," ") ++ "' moved me " ++ str(abs(to-at)) ++ " steps.")
     } else {
       let amount = 1
       if kind == "route" {
         let visits = len(object_log(scene))
-        let count = task_route_count(step,plan["lib"],at,visits,scene,[])
+        let result = task_route_count(step,plan["lib"],at,visits,scene,[])
+        if result["error"] != null { return task_decision_error(st,result) }
+        let count = result["count"]
         if not object_index(count) { return task_error(st,"The verified result must be 1 to 12 jobs.") }
-        let question = task_question(step["query"],at,visits,step["terrain"])[0]
         let scene = route_open(scene,count,step["load"],step["price"])
         if scene == null { return task_error(st,"I could not start that route.") }
-        let unit = if count == 1 { " job." } else { " jobs." }
         if step["transfer"] != null { let reasons = append(reasons,step["transfer"]["why"]) }
-        let source = if step["terrain"] { "The measured step costs" } else { "The verified program" }
-        let reasons = append(reasons,source ++ " for '" ++ demo_fill(question[0],question[1]) ++ "' gave " ++ str(count) ++ unit)
+        let reasons = append(reasons,result["why"])
       } else {
         let amount = step["count"]
         let unit = if amount == 1 { " more delivery" } else { " more deliveries" }
@@ -285,6 +324,7 @@ skill task_execute(st,original,book,plan) -> Any {
     }
   }
   if not body_commit(original,book) { return task_error(st,"I could not replay and save the task.") }
+  if plan["budget"] != null { return task_walk_report(st,plan,spent) }
   let result = if complete { "Task complete. " } else { "Search incomplete. I kept the visits and stopped. " }
   return [result ++ join(lines," "),put(st,"evidence_reason",join(reasons," ")),false]
 }
@@ -292,12 +332,22 @@ skill task_execute(st,original,book,plan) -> Any {
 skill task_turn(st,original,book,fields) -> Any {
   let preview = fields[1] == "plan"
   if not preview and chat_checkpoint_busy(st) { return task_error(st,"A background job is active.") }
-  if object_active_station(book["scene"]) == 0 { return task_error(st,"Start a lift episode first.") }
-  let text = join(slice(fields,2,len(fields))," ")
-  let plan = task_compile(book,split(text,"|"))
+  let at = object_active_station(book["scene"])
+  if at == 0 { return task_error(st,"Start a lift episode first.") }
+  let plan = null
+  if len(fields) >= 7 and fields[2] == "to" and fields[4] == "within" and fields[6] == "using" {
+    let plan = task_walk_plan(book,fields,at)
+  } else {
+    let text = join(slice(fields,2,len(fields))," ")
+    let plan = task_compile(book,split(text,"|"))
+  }
   if plan == null { return task_error(st,"Give one to eight actions separated by |.") }
-  if plan["error"] != null { return task_error(st,plan["error"]) }
-  if preview { return task_preview(st,book,plan) }
+  if plan["error"] != null { return task_decision_error(st,plan) }
+  # An exhausted search may legitimately publish its contacts. Check
+  # every already decidable suffix before allowing that first visit.
+  let m = mark()
+  let checked = release(m,task_preview(st,book,plan,preview))
+  if checked != null { return checked }
   return task_execute(st,original,book,plan)
 }
 

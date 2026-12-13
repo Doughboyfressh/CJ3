@@ -147,11 +147,8 @@ skill qty_compute(net,spec,known) -> Any {
   let entry = net["library"][spec[0]]
   if entry == null { return null }
   let xs = [known[spec[1]][0],known[spec[2]][0]]
-  let rivals = net["rivals"][spec[0]]
-  if rivals != null and not world_agree(rivals,xs) { return null }
-  if not world_ready(net["library"],entry["call"],xs) { return null }
-  let y = swc_value(entry["tree"],xs)
-  if y == null or y < 0 or y != sev(cog_mind(entry["tree"]),null,xs,null,[]) { return null }
+  let y = world_value(net["library"],[spec[0],xs])
+  if y == null or y < 0 { return null }
   return [y,1]
 }
 
@@ -226,7 +223,11 @@ skill qty_stock_answer(st,owner,request) -> Any {
     let target = qty_unit(split(slice(request,9,len(request))))
     if target == null { return null }
     let result = qty_answer(local,target)
-    let st = put(st,"cog_prediction",result[1]["cog_prediction"])
+    # Keep the real prediction and its archive together while dropping
+    # the temporary inventory bindings used to compute it.
+    for key in ["cog_prediction","prediction_history","prediction_spill","prediction_pages"] {
+      if st[key] != result[1][key] { let st = put(st,key,result[1][key]) }
+    }
   }
   let updated = put(put(st,"number_reason",result[1]["number_reason"]),"program_result",result[0])
   if result[1]["qty_wait"] != null { let updated = put(updated,"qty_wait",[result[1]["qty_wait"],owner,request]) }

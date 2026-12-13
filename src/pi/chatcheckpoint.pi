@@ -139,7 +139,7 @@ skill chat_session_turn(st,line) -> Any {
   }
   let r = chat_handle(st,line)
   let reply = r[0]
-  let st = r[1]
+  let st = prediction_archive(r[1])
   if polled[0] != "" { let reply = polled[0] ++ "\n" ++ reply }
   if not chat_checkpoint_save(st) { return [reply ++ "\nCould not save Pi's conversation checkpoint.",st,false] }
   if not chat_checkpoint_busy(st) {

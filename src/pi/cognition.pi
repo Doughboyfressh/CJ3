@@ -11,6 +11,7 @@ import "learningprocedures.pi"
 import "dimensions.pi"
 import "learnedfeatures.pi"
 import "simulation.pi"
+import "predictions.pi"
 import "futures.pi"
 import "pairedsolver.pi"
 import "solverlayers.pi"
@@ -55,20 +56,28 @@ skill cog_snapshot(state,lib,data) -> Any {
 skill cog_library(state,data) -> Any {
   let s = solver_state(state)
   let compare = fn(tree,rows) => rates_compare(s,rows,[[tree],0,"learned polynomial",[]],8192)[2] == "learned polynomial"
-  let lib = discovery_resolve(state,data,null,compare)
-  let pre = null
-  for name in keys(state["library"]) {
-    let entry = state["library"][name]
-    if discovery_named(entry) { continue }
-    let rows = cog_rows(data,name)
-    if len(rows) < 5 or len(rows) > 128 { continue }
-    if pre == null { let pre = prelude() }
-    if not discovery_supported(entry,rows,state,data,pre) { continue }
-    if cog_verified_with(entry["tree"],rows,pre) {
-      let lib = put(lib,name,put(entry,"examples",rows))
-    }
+  return world_library(state,data,compare)
+}
+
+# A real answer or reading can recheck a polynomial several calls below
+# the requested result. Read-only replay and the night worker cannot run
+# those comparisons. Publish only the checks used by this verified rule.
+skill cog_save_comparisons(lib,goal) -> Any {
+  if not discovery_named(lib[goal]) { return true }
+  let state = null
+  let changed = false
+  for name in discovery_ancestry(lib,goal) {
+    let entry = lib[name]
+    if entry["method"] != "learned polynomial" or entry["rate_check"] == null { continue }
+    if state == null { let state = cog_load() }
+    let prior = state["library"][name]
+    if prior["rate_check"] == entry["rate_check"] { continue }
+    if prior["tree"] != entry["tree"] or
+        discovery_rate_stamp(state["solver"],entry["tree"],entry["examples"]) != entry["rate_check"] { return false }
+    let state = put(state,"library",put(state["library"],name,entry))
+    let changed = true
   }
-  return lib
+  return not changed or cog_save(state)
 }
 
 skill cog_add(found,t,train,valid) -> Any {
@@ -216,6 +225,12 @@ skill cog_search_pool(rows,pool,policy,cap) -> Any {
 skill cog_candidates(state,lib,pattern,rows) -> Any {
   let s = solver_state(state)
   let prior = state["library"][pattern]
+  # A later source can dispute a previously verified boundary. A memorized
+  # copy of its old response cannot decide which input role was intended.
+  if prior != null and prior["method"] == "transferred distinction" {
+    let fit = dim_transfer(rows,lib,0,8192)
+    if fit[2] != "no distinction" { return fit }
+  }
   if s["rates"] != null and prior != null and prior["method"] == "learned polynomial" and len(rows) >= 8 {
     # Fit anew from this journal only, even if the deciding row was lost.
     let fit = feature_search(rows,{},0,8192)
@@ -362,14 +377,18 @@ skill cog_turn(st,text) -> Any {
 skill cog_resume(st,state,y) -> Any {
   let pending = state["pending"]
   if len(pending) > 2 { let state = world_observed(state,pending[2],y) }
-  # A deciding observation can confirm the old polynomial. In that case
-  # the resumed request will hit the cache, so retain the new evidence and
+  # A deciding observation can confirm the old polynomial or transfer.
+  # The resumed request will hit the cache, so retain the new evidence and
   # comparison now for the next night and for memory restoration.
   let frame = demo_frame(pending[1])
   if frame != null and state["library"][frame[0]]["method"] == "learned polynomial" and solver_state(state)["rates"] != null {
     let data = read_file(chat_data("demonstrations.txt"))
     let lib = cog_library(state,data)
     let state = put(state,"library",cog_snapshot(state,lib,data))
+  } else if frame != null and state["library"][frame[0]]["method"] == "transferred distinction" {
+    let data = read_file(chat_data("demonstrations.txt"))
+    let kept = world_program(state,data,prelude(),frame[0])
+    if kept != null { let state = put(state,"library",put(state["library"],frame[0],kept)) }
   }
   if not cog_save(put(state,"pending",null)) { return ["Observation saved, but could not clear the question.",st,false] }
   # Resume the request that needed the observation. Run discovery once,
@@ -433,18 +452,32 @@ skill cog_prepare(state,lib,data,pattern,rows,search) -> Any {
     }
   }
   if method == "transferred distinction" {
-    for name in sort(keys(lib)) {
-      let source = lib[name]
-      if source["method"] == "learned distinction" and source["tree"][1] == tree[1] {
-        let entry = put(entry,"basis",name)
-        break
-      }
+    let others = world_others(lib,pattern)
+    if not dim_unique(tree,rows,others) { return [null,"I need another observation to verify the distinction."] }
+    let sources = dim_sources(others,true)
+    for i in range(0,len(sources[0])) {
+      if sources[0][i] != tree[1] { continue }
+      let link = sources[1][i]
+      let entry = put(entry,"basis",link[0])
+      if link[1] != null { let entry = put(entry,"basis_order",link[1]) }
+      break
     }
+    if entry["basis"] == null { return [null,"I could not verify the source of the distinction."] }
   }
   let revision = world_revision(state["library"][pattern],rows)
   if revision != null { let entry = put(entry,"revision",revision) }
   let lib = put(lib,pattern,entry)
   let state = put(state,"library",cog_snapshot(state,lib,data))
+  # Retain a disputed recipe for comparison, but withdraw it immediately
+  # from the live programs passed to replay and solver promotion.
+  if method == "learned distinction" {
+    for name in keys(lib) {
+      let old = lib[name]
+      if old["method"] == "transferred distinction" and not dim_unique(old["tree"],old["examples"],lib) {
+        let lib = world_others(lib,name)
+      }
+    }
+  }
   let state = cog_evolve(state,pattern,tree,rows,lib)
   let oldsolver = solver_state(state)["generation"]
   let state = solver_evolve(state,tree,rows,lib)
@@ -603,12 +636,9 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
     if saved[0] == null { return [saved[1],st,false] }
     let lib = saved[0]
     let call = lib[frame[0]]["call"]
-  } else if cached["rate_check"] != null and cached["rate_check"] != prior["rate_check"] {
-    # A legacy profile or an unsolicited example can require a comparison
-    # outside promotion and pending questions. Persist only on a real use.
-    let state = put(state,"library",put(state["library"],frame[0],cached))
-    if not cog_save(state) { return ["Could not save the updated rate comparison.",st,false] }
   }
+  let trace = world_decision(lib,frame)
+  if trace == null or trace[len(trace)-1][2] != value { return unresolved }
   let description = show(cog_mind(tree)) ++ ", where head(x) and last(x) are your first and second numbers"
   if method == "learned polynomial" or layer_method_fit(method) or call != null {
     let description = feature_formula(cog_mind(tree),call) ++ ", where @a and @b are your first and second numbers"
@@ -625,6 +655,12 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   if layer_method_fit(method) {
     let reason = reason ++ paired_reason(lib[frame[0]]["fit"],frame[0],rows)
   }
+  if method == "transferred distinction" {
+    let source = lib[frame[0]]
+    let reason = reason ++ " I reused the distinction from [" ++ source["basis"] ++ "]"
+    if source["basis_order"] != null { let reason = reason ++ " with the two inputs swapped" }
+    let reason = reason ++ " and learned both responses from these observations."
+  }
   let revision = lib[frame[0]]["revision"]
   if typeof(revision) == "list" and len(revision) == 3 and world_point(revision[0]) and typeof(revision[1]) == "int" and contains(rows,[revision[0],revision[2]]) {
     let reason = reason ++ "\nI replaced a rule that predicted " ++ str(revision[1]) ++ " for " ++ demo_fill(frame[0],revision[0]) ++ ". The recorded answer was " ++ str(revision[2]) ++ "."
@@ -638,13 +674,17 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
     let reason = reason ++ "\n" ++ feature_explain(lib,frame[0],frame[1])
   }
   let st = put(st,"number_reason",reason)
-  return cog_prediction_reply(st,prompt,frame,rows,value,str(value))
+  return cog_prediction_reply(st,prompt,frame,rows,value,str(value),lib,trace,data)
 }
 
 # A known answer is a retrieval, not a new test of the program. Ordinary
 # questions and direct predictions from inventory share one feedback route.
-skill cog_prediction_reply(st,prompt,frame,rows,value,reply) -> Any {
+skill cog_prediction_reply(st,prompt,frame,rows,value,reply,lib,trace,data) -> Any {
+  if not cog_save_comparisons(lib,frame[0]) {
+    return ["Could not save the updated rate comparison.",chat_clear_output(st),false]
+  }
   if contains(rows,[frame[1],value]) { return [reply,put(st,"cog_prediction",null),false] }
+  let st = prediction_remember(st,prediction_record(lib,trace,data))
   let st = put(st,"cog_prediction",[frame[0],frame[1],value,st["neuron_stats"]["events"]])
   if neuron_domain_gate(st,"math") {
     let reply = reply ++ "\nCan you check the result? Reply Example: " ++ prompt ++ " => observed number."

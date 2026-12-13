@@ -1,0 +1,204 @@
+# Keep the actual calls distinct from the sources of a borrowed predicate
+# or coordinate. A source that taught a concept need not run at prediction
+# time. Repeated calls to the same operation may take different arguments.
+import "worldtrace.pi"
+import "checkpoint.pi"
+import "walkenergy.pi"
+import "bodymemory.pi"
+
+skill prediction_record(lib,trace,data) -> Any {
+  if trace == null { return null }
+  let result = trace[len(trace)-1]
+  let sources = {}
+  for step in trace {
+    let name = step[0]
+    let basis = lib[name]["basis"]
+    for source in [basis,name] {
+      if source == null or sources[source] != null { continue }
+      let e = lib[source]
+      if e == null { return null }
+      let program = [e["method"],e["tree"],e["call"],e["basis"],e["rate_check"]]
+      if e["basis_order"] != null { let program = append(program,e["basis_order"]) }
+      let observed = observation_support(data,source,true)
+      let info = {"method":e["method"],"basis":e["basis"],"count":len(e["examples"]),
+                  "program":rt_sw_sha256_hex(json_text(program)),
+                  "evidence":rt_sw_sha256_hex(json_text(observed))}
+      if e["basis_order"] != null { let info = put(info,"basis_order",e["basis_order"]) }
+      let sources = put(sources,source,info)
+    }
+  }
+  return {"question":demo_fill(result[0],result[1]),"answer":result[2],"steps":trace,"sources":sources}
+}
+
+# Consult the saved body only through its normal decoder.
+# A historical flat cost cannot answer a terrain question. A numerical
+# operation with the same words remains directional until a physical study.
+skill prediction_frame(question,data) -> Any {
+  let frame = demo_frame(question)
+  if frame == null or len(frame[1]) != 2 { return null }
+  if frame[0] != "walk from @a to @b" { return frame }
+  let book = body_decode(body_read())
+  if book == null or terrain_active(book["scene"]) { return null }
+  if not walk_energy_owned(data) { return frame }
+  if not walk_endpoints(frame[1][0],frame[1][1]) { return null }
+  return [frame[0],sort(frame[1])]
+}
+
+# This path may never search for a replacement or take a new measurement.
+skill prediction_current(question) -> Any {
+  let data = read_file(chat_data("demonstrations.txt"))
+  let frame = prediction_frame(question,data)
+  if frame == null { return null }
+  let lib = world_library(discovery_load(),data,null)
+  return prediction_record(lib,world_decision(lib,frame),data)
+}
+
+# A managed chat checkpoint owns the history. In the live process use the
+# current turn directly, including an ask nested inside a conversation.
+# Standalone self can read a saved turn but cannot import it as evidence.
+skill prediction_state(st) -> Any {
+  if st == null and checkpoint_managed() { return checkpoint_parse(read_file(chat_data("pi_chat.state"))) }
+  return st
+}
+
+skill prediction_history(st) -> Any {
+  let items = prediction_state(st)["prediction_history"]
+  return if typeof(items) == "list" { items } else { [] }
+}
+
+# Keep the newest eight available for immediate use. Page older predictions
+# out in blocks of eight so ordinary turns never have to decode a lifetime.
+# The page index and the files both belong to the same profile generation.
+skill prediction_remember(st,record) -> Any {
+  if record == null { return st }
+  let items = prediction_history(st)
+  if len(items) > 0 and items[0] == record { return st }
+  if len(items) == 8 and checkpoint_managed() {
+    let st = put(st,"prediction_spill",[items[7]] ++ get(st,"prediction_spill",[]))
+  }
+  return put(st,"prediction_history",[record] ++ slice(items,0,min(len(items),7)))
+}
+
+# Internal callers can discard a tentative calculation. Only the final
+# state selected by a managed turn may publish an archive page.
+skill prediction_archive(st) -> Any {
+  let spill = st["prediction_spill"]
+  if spill == null or len(spill) < 8 { return st }
+  let n = len(spill)-8
+  let page = slice(spill,n,len(spill))
+  let digests = get(st,"prediction_pages",[])
+  let path = chat_data("predictions-" ++ str(len(digests)) ++ ".state")
+  # On a staging failure the checkpoint retains every pending record.
+  if not checkpoint_write(path,page) { return st }
+  let st = put(st,"prediction_pages",append(digests,rt_sw_sha256_hex(checkpoint_text(page))))
+  return put(st,"prediction_spill",slice(spill,0,n))
+}
+
+skill prediction_count(st) -> Any {
+  return len(prediction_history(st))+len(get(st,"prediction_spill",[]))+8*len(get(st,"prediction_pages",[]))
+}
+
+# Read at most two complete archive blocks for a single page. Verify the
+# digest before decoding any bytes. A damaged old page cannot affect a
+# fresh prediction or cause a different earlier record to take its place.
+skill prediction_page(st,skip,count) -> Any {
+  let digests = get(st,"prediction_pages",[])
+  let items = prediction_history(st) ++ get(st,"prediction_spill",[])
+  let out = []
+  if skip < len(items) {
+    let out = slice(items,skip,min(skip+count,len(items)))
+  }
+  let skip = max(0,skip-len(items))
+  let i = len(digests)-1-skip//8
+  let offset = skip%8
+  while len(out) < count and i >= 0 {
+    let blob = read_file(chat_data("predictions-" ++ str(i) ++ ".state"))
+    if blob == null or rt_sw_sha256_hex(blob) != digests[i] { return null }
+    let page = checkpoint_parse(blob)
+    let out = out ++ slice(page,offset,min(8,offset+count-len(out)))
+    let offset = 0
+    let i = i-1
+  }
+  return out
+}
+
+# Recompute independently of the old answer. A matching number with new
+# support is a different outcome from an identical replay. An actual
+# reading of the predicted point can also settle a withdrawn prediction.
+skill prediction_recheck(old) -> Any {
+  let current = prediction_current(old["question"])
+  let status = "unchanged"
+  if current == null { let status = "withdrawn" }
+  else if old["answer"] != current["answer"] { let status = "revised" }
+  else if old != current { let status = "refreshed" }
+  let data = read_file(chat_data("demonstrations.txt"))
+  # Revisit the original point even when a terrain change now prevents
+  # using this calculation as a walking forecast.
+  let frame = demo_frame(old["question"])
+  let readings = []
+  if frame != null {
+    for entry in observation_support(data,frame[0],true) {
+      let row = entry[0]
+      if row[0] == frame[1] and not contains(readings,row[1]) { let readings = append(readings,row[1]) }
+    }
+  }
+  let check = "unobserved"
+  if len(readings) > 1 { let check = "conflicting" }
+  if len(readings) == 1 { let check = if readings[0] == old["answer"] { "confirmed" } else { "refuted" } }
+  let changed = []
+  for source in keys(old["sources"]) {
+    let now = rt_sw_sha256_hex(json_text(observation_support(data,source,true)))
+    if now != old["sources"][source]["evidence"] { let changed = append(changed,source) }
+  }
+  return {"status":status,"original":old,"current":current,"outcome":check,"readings":readings,"changed_sources":changed}
+}
+
+skill prediction_query(st,text) -> Any {
+  let prefix = "trace prediction: "
+  if slice(text,0,len(prefix)) == prefix {
+    let record = prediction_current(trim(slice(text,len(prefix),len(text))))
+    if record == null { return "I cannot verify that prediction from the current examples." }
+    return json_text(record)
+  }
+  let page = "prediction history"
+  if text == page { return json_text(prediction_history(st)) }
+  let damaged = "I cannot verify that prediction archive."
+  if slice(text,0,len(page)+1) == page ++ " " {
+    let n = hm_number(trim(slice(text,len(page),len(text))))
+    let st = prediction_state(st)
+    if n == null or n < 1 or n > (prediction_count(st)+7)//8 { return "There is no such prediction page." }
+    let items = prediction_page(st,8*(n-1),8)
+    if items == null { return damaged }
+    return json_text(items)
+  }
+  let recheck = "recheck prediction"
+  let recall = contains(["what did you predict","what was your last prediction"],text)
+  let numbered = slice(text,0,len(recheck)+1) == recheck ++ " "
+  if not recall and text != recheck and not numbered { return null }
+  let st = prediction_state(st)
+  let total = prediction_count(st)
+  if total == 0 { return "I have no saved predictions yet." }
+  let index = 1
+  if numbered { let index = hm_number(trim(slice(text,len(recheck),len(text)))) }
+  if index == null or index < 1 or index > total {
+    return "Choose a prediction from 1 to " ++ str(total) ++ ", newest first."
+  }
+  let items = prediction_page(st,index-1,1)
+  if items == null { return damaged }
+  let old = items[0]
+  let result = prediction_recheck(old)
+  if not recall { return json_text(result) }
+  let answer = "I predicted " ++ str(old["answer"]) ++ " for '" ++ old["question"] ++ "'. "
+  if result["outcome"] == "refuted" { return answer ++ "The recorded answer is " ++ str(result["readings"][0]) ++ "." }
+  if result["outcome"] == "conflicting" { return answer ++ "The recorded answers disagree." }
+  if result["outcome"] == "confirmed" { return answer ++ "A recorded answer confirms it." }
+  if result["status"] == "withdrawn" {
+    let reply = answer ++ "I can no longer verify it."
+    let changed = result["changed_sources"]
+    if len(changed) > 0 { let reply = reply ++ " The evidence changed for " ++ join(changed,", ") ++ "." }
+    return reply
+  }
+  if result["status"] == "revised" { return answer ++ "I would now predict " ++ str(result["current"]["answer"]) ++ "." }
+  if result["status"] == "refreshed" { return answer ++ "The evidence changed, and the current rule still gives that answer." }
+  return answer ++ "The same evidence still supports it. I have no recorded answer for that input."
+}

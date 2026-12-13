@@ -110,17 +110,9 @@ skill cycle_bound(entry,lib) -> Any {
   return source != null and source["method"] == "learned cycle" and source["axis"] == axis
 }
 
-# The verified journal has already supplied these rows. Duplicating a
-# saved example cannot manufacture support for a position or a holdout.
+# discovery_evidence has already checked distinct inputs and live readings.
 skill cycle_evidence(entry) -> Any {
   let examples = entry["examples"]
-  let seen = []
-  for row in examples {
-    if typeof(row) != "list" or len(row) != 2 or typeof(row[0]) != "list" or len(row[0]) != 2 { return false }
-    for n in [row[0][0],row[0][1],row[1]] { if typeof(n) != "int" { return false } }
-    if contains(seen,row[0]) { return false }
-    let seen = append(seen,row[0])
-  }
   let train = slice(examples,0,len(examples)-2)
   return cycle_fit(train,entry["axis"],entry["method"] == "transferred cycle") == entry["levels"]
 }

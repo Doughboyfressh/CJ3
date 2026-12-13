@@ -133,12 +133,12 @@ def guest_clients(code, graph, errors):
 # These drivers use data instead of a function in optional slots. The two
 # offline solvers pass examples to search directly. The three policy tests
 # supply assembled words. Only chat and ask can run a new rate comparison.
-def optional(entry, site):
+def optional(entry, site, status):
     if site == "discovery_resolve.compare":
-        return entry not in ("chat", "ask")
+        return status == "null" and entry not in ("chat", "ask")
     if site == "examples_of.f":
-        return entry in ("arcmind", "oeis")
-    return site == "sw_assemble.sw_guest_builder_fn" and entry in (
+        return status == "null" and entry in ("arcmind", "oeis")
+    return status == "data" and site == "sw_assemble.sw_guest_builder_fn" and entry in (
         "objectcheck", "procedurecheck", "workcheck")
 
 
@@ -161,12 +161,14 @@ def executable_paths(files, graph, native, guests, errors):
         host = path not in guests and not path.startswith("softwell/pi/")
         skills = {fn: skill for dep in paths(graph, path, host)
                   for fn, skill in modules.get(dep, {}).items()}
-        calls, sites = trace(skills, builtins=primitives)
+        evidence = {}
+        calls, sites = trace(skills, builtins=primitives, evidence=evidence)
         if "main" not in calls:
             errors.append(f"{path}: no executable main")
         for site, choices in sites.items():
-            if not choices and not optional(name, site):
-                errors.append(f"{path}: no callback target for {site}")
+            status = evidence[site]["status"]
+            if status in ("unknown", "partial") or (not choices and not optional(name, site, status)):
+                errors.append(f"{path}: no callback target for {site} ({status})")
         programs[name] = calls
         indirect[name] = sites
     return programs, indirect
@@ -184,8 +186,12 @@ def shared_paths(programs, indirect, errors):
     # branch cannot stand in for a required caller, e.g. practice vs restore.
     common = {
         "load_lessons": ["lesson_tree", "hm_book"],
-        "memory_restore": ["memory_program", "memory_operations", "memory_same_program", "memory_task_rows", "verify"],
+        "memory_restore_lessons": ["memory_program", "memory_operations", "memory_same_program", "memory_task_rows", "verify"],
         "discovery_ingest": ["memory_program", "memory_operations", "transfer_programs", "memory_same_program"],
+        "memory_program": ["world_program"],
+        "world_program": ["discovery_supported", "cog_fit", "verify"],
+        "discovery_supported": ["dim_unique", "dim_project"],
+        "dim_unique": ["dim_transfer"],
         "memory_operations": ["discovery_operations", "world_alternatives"],
         "transfer_programs": ["transfer_bind"],
         "pair_replay": ["instrument_matches"],
@@ -193,21 +199,46 @@ def shared_paths(programs, indirect, errors):
         "memory_task_rows": ["examples_of", "held_inputs", "extra_inputs", "memory_executable", "check_candidate", "verify"],
     }
     questions = {
-        "situated_answer": ["history_programs", "flat_energy", "profile_word_report", "sw_clock_current"],
+        "prediction_query": ["world_library", "world_decision", "prediction_record"],
+        "prediction_record": ["observation_support"],
+        "prediction_recheck": ["prediction_current", "observation_support"],
+        "prediction_page": ["checkpoint_parse"],
+        "discovery_rows": ["observation_support"],
+        "situated_answer": ["prediction_query", "history_programs", "flat_energy", "profile_word_report", "sw_clock_current"],
         "history_programs": ["history_practice", "load_lessons", "memory_restore", "discovery_ingest",
                              "practice_curriculum", "profile_word_view"],
         "history_practice": ["practice_records"],
-        "flat_energy": ["world_value"],
-        "world_value": ["world_trace"],
+        "memory_restore": ["memory_restore_lessons"],
+        "flat_energy": ["world_program", "world_value"],
+        "world_value": ["world_decision"],
+        "world_decision": ["world_trace"],
         "world_trace": ["swc_value", "world_saved_models"],
     }
     dialogue = {
-        "chat_session_turn": ["situated_answer", "task_budget_visit", "task_turn", "transfer_fit",
+        "chat_session_turn": ["prediction_archive", "situated_answer", "task_budget_visit", "task_turn", "transfer_fit",
                               "chat_open_probe", "world_trial", "walk_study_agree"],
+        "prediction_archive": ["checkpoint_write"],
         "chat_mind_turn": ["chat_poll_wait", "chat_run", "chat_spawn"],
         "discovery_resolve": ["rates_compare"],
-        "task_turn": ["task_preview", "task_execute"],
-        "task_execute": ["task_route_count"],
+        "cog_library": ["world_library"],
+        "world_library": ["discovery_resolve", "world_program"],
+        "cog_answer_budget": ["world_decision", "swc_execute"],
+        "world_imagine": ["world_decision"],
+        "qty_compute": ["world_value"],
+        "qty_stock_answer": ["cog_prediction_reply"],
+        "cog_prediction_reply": ["prediction_remember", "prediction_record", "cog_save_comparisons"],
+        "cog_prepare": ["dim_unique", "dim_sources"],
+        "dim_search": ["dim_transfer"],
+        "dim_transfer": ["dim_tier", "dim_sources"],
+        "curiosity_run": ["curiosity_followup", "curiosity_experiment"],
+        "curiosity_followup": ["prediction_record", "world_decision"],
+        "curiosity_experiment": ["curiosity_forecast", "pair_read", "cog_save_comparisons"],
+        "task_turn": ["task_preview", "task_execute", "task_walk_plan"],
+        "task_walk_plan": ["task_phrase", "task_walk_search"],
+        "task_walk_search": ["station_policy", "walking_estimate"],
+        "walking_estimate": ["flat_energy", "terrain_predict"],
+        "future_action": ["world_ready", "swc_run"],
+        "task_execute": ["task_route_count", "task_walk", "walk_energy_reading", "body_commit"],
         "task_preview": ["task_route_count"],
         "world_trial": ["world_forecasts"],
         "world_forecasts": ["world_ready", "swc_readings"],
@@ -217,13 +248,13 @@ def shared_paths(programs, indirect, errors):
     }
     practice = {
         "live_state": ["practice_curriculum"],
-        "mind_checkpoint_restore": ["memory_restore", "memory_profile_wake", "memory_uses_chat", "word_wake"],
+        "mind_checkpoint_restore": ["memory_restore_lessons", "memory_profile_wake", "memory_uses_chat", "word_wake"],
         "word_wake": ["word_merge"],
         "memory_profile_wake": ["discovery_ingest"],
         "live_night": ["memory_uses_chat", "discovery_ingest"],
-        "memory_apply": ["memory_uses_chat", "memory_restore"],
+        "memory_apply": ["memory_uses_chat", "memory_restore_lessons"],
         "memory_trace_start": ["sw_clock_current"],
-        "live_day": ["sw_mind_schedule"],
+        "live_day": ["sw_mind_schedule", "practice_queue", "practice_queue_names"],
     }
     contracts = {}
     for name, entries in readers.items():
@@ -268,6 +299,9 @@ def shared_paths(programs, indirect, errors):
             "main": ["replay_life", "replay_evaluate"],
             "replay_life": ["replay_needs_chat", "replay_complete", "live_day", "live_night", "live_finish"],
             "replay_cache_populate": ["replay_needs_chat", "replay_complete"],
+            "replay_complete": ["replay_genome", "replay_curriculum", "replay_episodes", "practice_queue", "practice_queue_names"],
+            "replay_genome": ["replay_lessons", "load_lessons", "memory_trace_lessons"],
+            "replay_curriculum": ["practice_curriculum"],
             "live_day": ["attempt_cached"],
             "live_night": ["attempt_cached"],
             "attempt_cached": ["cache_verified", "attempt_task_g"],

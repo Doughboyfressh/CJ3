@@ -140,6 +140,15 @@ if errorlevel 1 (set fail=1) else (
   if errorlevel 1 set fail=1
   python tools\test_walk_budget.py out\checkpoint-chat.exe
   if errorlevel 1 set fail=1
+  python tools\test_walk_study.py out\checkpoint-chat.exe
+  if errorlevel 1 set fail=1
+  python tools\test_study_transfer.py out\checkpoint-chat.exe
+  if errorlevel 1 set fail=1
+  out\t_g2.exe examples\native\discoverynight.pi out\discoverynight.exe >nul
+  if errorlevel 1 (set fail=1) else (
+    python tools\test_study_night.py out\checkpoint-chat.exe out\discoverynight.exe out\t_g2.exe
+    if errorlevel 1 set fail=1
+  )
   python tools\test_grounded_tasks.py out\checkpoint-chat.exe
   if errorlevel 1 set fail=1
   python tools\test_shared_tasks.py out\checkpoint-chat.exe

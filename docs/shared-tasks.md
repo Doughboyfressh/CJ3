@@ -3,10 +3,65 @@
 A walk can teach Pi a calculation. A calculation can determine how much work
 Pi schedules after finding a crate. Both directions use the same managed
 profile. Start `./pi` or `pi.cmd` in a fresh checkout for the examples below.
-The first example teaches a numeric rule. The second combines a search,
-a calculation and a delivery instruction.
+Each example assumes a fresh profile.
 
-## Learn the cost of walking
+## Let Pi choose the walks
+
+Start at station 4, give Pi six visits and inspect what happened.
+
+```text
+Body episode 4 0 1
+Body study 6
+Why?
+Body study trace
+Body visit 9 within 13
+Body visit 9 within 14
+```
+
+Pi walks 4 → 3 → 1 → 2 → 3 → 5 → 2. The first five trips cost 2, 4,
+2, 2 and 4 units. Before the sixth trip it predicts **6**, a cost it
+has never observed. It then measures 6. On the new route from 2 to 9,
+Pi declines the 13-unit budget, then spends exactly 14 under the larger
+budget. The final trip adds no training example.
+
+The [selector](../src/pi/walkpolicy.pi) gets the current station, prior
+readings and competing programs. It prefers a trip that separates their
+predictions. Otherwise it tries an unseen predicted cost, changes distance
+when all readings match, or visits the nearest unmeasured pair. For example,
+five adjacent walks can support a constant cost of 2. One longer trip
+disproves it. Pi needs another successful prediction to verify a replacement.
+
+The [study](../src/pi/walkstudy.pi) checks a prediction against a new walk.
+It requires a supported program, varied costs and agreement among the
+candidate programs on all 66 distinct station pairs. That agreement is
+a computation. Only trips taken in the simulation supply observations.
+The visits use the ordinary Softwell travel policy, update tracked crate
+contacts and consume the episode's 12-visit allowance. Pi cannot use its
+own study trips as demonstrations for `Body teach`.
+
+- `Body study N` allows 1 to 8 visits and stops early on verification.
+  A later study can continue from the saved measurements.
+- `Body study` reports progress. `Body study trace` shows the active
+  observation count and the last batch of choices, reasons, predictions
+  and measurements. Neither command moves the body.
+- `Body curiosity on` allows up to six visits before `Sleep` or `Live a day`.
+  This setting defaults off, persists across launches and requires an active
+  episode. `Body curiosity` reports it. `Body curiosity off` disables it.
+  The global `Curiosity off` switch pauses all automatic experiments.
+- The study waits for pending questions, workers and unfinished deliveries.
+  It leaves separately taught walking formulas alone. Once the verified rule
+  is supported, the next night can explore another topic.
+- `Checkpoint Pi` and `Rollback Pi` include the body, examples, program,
+  study record, settings and Mind's episodes. The launcher recovers the last
+  complete generation if a study is interrupted. Older builds cannot replay
+  the new `study` action in a saved episode.
+
+See the [transfer tests](../tools/test_study_transfer.py) for all twelve
+starting stations, the [recovery tests](../tools/test_walk_study.py) for
+interrupted writes and the [night tests](../tools/test_study_night.py) for
+Mind and Softwell replay. Nothing runs while the launcher is closed.
+
+## Choose the visits yourself
 
 Start a simulated episode. The last number in each visit is a destination.
 
@@ -27,8 +82,8 @@ Pi records six measured costs. It has never made the trip from 2 to 9 in
 this episode. Asking about it triggers ordinary program discovery. The
 result is **14**. The fitted rule doubles the distance between stations.
 
-Close Pi and reopen it. The following two commands start from the same place
-because the first one leaves the record unchanged.
+Close Pi and reopen it. The two budgeted visits start from the same place
+because the first budget is too low.
 
 ```text
 walk from 9 to 2?
@@ -50,7 +105,7 @@ supply examples. Each pair is stored lower station first. On initial adoption,
 every pre-existing example of that pattern must agree with a measured pair.
 Conflicts stop the batch. Repeated recordings skip duplicate pairs.
 
-After an export, exact questions and simple `Imagine` queries about these
+After an export or a study, exact questions and simple `Imagine` queries about these
 pairs accept either order. Explicit model interventions such as
 `| set @a = 8` still address the underlying ordered inputs. The learned
 program is conditional on these observations. A different simulation
@@ -124,7 +179,8 @@ Use `What did you learn?` to review the simulation alongside earlier reports.
 
 ## Task rules
 
-- `Body plan` checks meanings and known constraints. A future contact can
+- `Body plan` checks meanings and reserves the minimum visits needed for
+  known moves and searches. A future contact can
   still change what is feasible. Planning records an answer for `Why?` without
   changing the world or adding training evidence.
 - `Body act` accepts one to eight clauses separated by `|`. A route clause

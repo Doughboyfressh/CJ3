@@ -56,6 +56,10 @@ skill walk_energy_query(text) -> Any {
 # Use the same active sources as ordinary demonstrations. Preflight the
 # whole batch before appending anything, even if the last pair conflicts.
 skill walk_energy_batch(samples,data) -> Any {
+  return walk_energy_prepare(samples,data,false)
+}
+
+skill walk_energy_prepare(samples,data,study) -> Any {
   let known = []
   if data != null {
     let owned = walk_energy_owned(data)
@@ -65,6 +69,13 @@ skill walk_energy_batch(samples,data) -> Any {
       let frame = demo_frame(row[1])
       if frame == null or frame[0] != "walk from @a to @b" { continue }
       if row[0] == "instrument" and not discovery_source_current(row[2]) { continue }
+      # Automatic experiments may only extend the body's own journal.
+      # Even a matching user example needs explicit manual adoption.
+      if study {
+        let y = hm_number(row[3])
+        if row[0] != "answer" or row[2] != "body-energy" or frame[1][0] < 1 or
+            frame[1][1] > 12 or y == null or y <= 0 or str(y) != row[3] { return null }
+      }
       let item = [frame[1],row[3]]
       # Adopt an existing pattern only when every prior example is
       # corroborated by a physical reading on the first export.

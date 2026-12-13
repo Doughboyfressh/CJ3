@@ -205,6 +205,8 @@ fi
   python3 tools/test_trust_history.py "$profile/chat"
   python3 tools/test_walk_energy.py "$profile/chat"
   python3 tools/test_walk_budget.py "$profile/chat"
+  python3 tools/test_walk_study.py "$profile/chat"
+  python3 tools/test_study_transfer.py "$profile/chat"
   python3 tools/test_grounded_tasks.py "$profile/chat"
   python3 tools/test_shared_tasks.py "$profile/chat"
   python3 tools/test_body_watch.py "$profile/chat"
@@ -216,6 +218,7 @@ fi
   python3 tools/benchmark_autonomy.py "$profile/chat" --rounds 2 --seed 1836914662
   out/t_g2 examples/native/discoverynight.pi "$profile/discoverynight" >/dev/null
   python3 tools/test_discovery_night.py "$profile/chat" "$profile/discoverynight"
+  python3 tools/test_study_night.py "$profile/chat" "$profile/discoverynight" out/t_g2
   out/t_g2 examples/native/memorycheck.pi "$profile/memorycheck" >/dev/null
   python3 tools/test_mind_memory.py "$profile/memorycheck" "$profile/chat" "$root/out/t_mind"
   out/t_g2 examples/native/checkpointcheck.pi "$profile/checkpointcheck" >/dev/null

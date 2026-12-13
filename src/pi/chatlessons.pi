@@ -166,6 +166,9 @@ skill chat_dispatch(st,line,text) -> Any {
     let grounded = station_gloss(st,slice(text,10,len(text)))
     if grounded != null { return grounded }
   }
+  if contains(["body curiosity","body curiosity status","body curiosity on","body curiosity off"],text) {
+    return body_curiosity_control(st,text)
+  }
   let embodied = body_turn(st,text)
   if embodied != null { return embodied }
   let probes = probe_turn(st,text)
@@ -184,11 +187,14 @@ skill chat_dispatch(st,line,text) -> Any {
   if priced != null { return priced }
   let cognition = cog_turn(st,text)
   if cognition != null { return cognition }
-  if st["demo_probe"] != null {
+  # Keep unanswered prompts visible to the pre-sleep movement guard and
+  # to the next turn. A request for a night is not an observation.
+  let night = st["body_curiosity"] == true and contains(["sleep","live a day"],text)
+  if st["demo_probe"] != null and not night {
     if text == "cancel" or text == "what do you need" or hm_number(text) != null { return chat_demonstration(st,text) }
     let st = put(st,"demo_probe",null)
   }
-  if st["stock_await_number"] {
+  if st["stock_await_number"] and not night {
     let st = put(st,"stock_await_number",false)
     if qty_spoken(text) != null { return stock_clarify(st,"the starting count was " ++ text) }
   }

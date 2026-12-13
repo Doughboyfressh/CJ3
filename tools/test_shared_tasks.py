@@ -154,6 +154,25 @@ class SharedTasks(ManagedChat):
         self.assertEqual(journal.read_bytes(), examples)
         self.assertEqual(self.unchanged(*REPORTS), reports)
 
+    def test_study_drives_a_translated_delivery_without_a_numeric_prompt(self):
+        self.chat("Teach language entrega => continue", "Body episode 4 0 1",
+                  "Body call luna", "Body study 6", "Checkpoint Pi")
+        # No ordinary question or manual export between the study and
+        # execution. The program takes one argument from the last contact.
+        task = "route 6 2 for walk from 6 to @station | entrega"
+        journal = self.state.parent / "demonstrations.txt"
+        examples = journal.read_bytes()
+        self.assertNotIn(b"walk from 2 to 6|", examples)
+        self.assertIn("job 1 of 8", self.unchanged("Body plan " + task)[0])
+        reply, why, route = self.chat("Body act " + task, "Why?", "Body route trace")
+        self.assertIn("2 of 8", reply)
+        self.assertIn("walk from 2 to 6", why)
+        self.assertEqual(json.loads(route)["remaining"], 6)
+        self.assertEqual(journal.read_bytes(), examples)
+        self.chat("Rollback Pi", "Example: walk from 2 to 5 => 99")
+        self.assertFalse(json.loads(self.unchanged("Body study trace")[0])["verified"])
+        self.reject(task)
+
     def test_overshoot_and_ninth_clause_leave_the_walk_unstarted(self):
         self.chat("Body episode 4 0 1", *WALKS, "Body episode 9 0 1",
                   "Teach language avanza => sava nera")
@@ -195,6 +214,18 @@ class SharedTasks(ManagedChat):
         self.assertTrue(result.startswith("Task complete."), result)
         self.assertEqual(len(json.loads(trace)["visits"]), 12)
         self.assertIn("already touching luna", result)
+
+    def test_preview_reserves_the_last_visit_for_a_distinct_mark(self):
+        self.chat("Body episode 4 0 1", *WALKS, *SETUP,
+                  *(("Body visit 11", "Body visit 12") * 5), "Body visit 4", "Body call sol")
+        self.reject_both("busca luna | sava nera")
+        self.reject_both("busca luna | busca sol")
+        # Rechecking the same mark after the search needs no further visit.
+        task = "busca luna | busca luna"
+        self.assertIn("keep contact", self.unchanged("Body plan " + task)[0])
+        result, stations = self.chat("Body act " + task, STATIONS)
+        self.assertIn("Task complete.", result)
+        self.assertEqual(len(json.loads(stations)["visits"]), 12)
 
     def test_exhausted_search_keeps_real_contacts_but_never_starts_delivery(self):
         self.teach(*ROTATE, *(("Body visit 11", "Body visit 12") * 5))

@@ -119,11 +119,24 @@ skill sense_challenge(saved,deep) -> Any {
       }
       let route = route ++ "BA"
     }
+    # A long approach can leave enough fatigue after recovery that
+    # testing one crate changes whether the other can be lifted.
+    let long = "RAGUHUHXUHXUHUHDBAGXUHDBLR"
+    for i in range(0,15) { let long = long ++ "AB" }
+    for delta in range(1,6) {
+      for matched in [0,1] {
+        for kind in range(0,3) {
+          let f = sense_route(2,long ++ "AG",kind,delta,matched)
+          if f == null { return release(m,null) }
+          let tests = append(tests,f)
+        }
+      }
+    }
   }
   let report = saved
   let data = null
   let added = 0
-  let witness = null
+  let revisions = []
   # Reconstruct the same evidence in the same order for deeper runs.
   # Original rows plus at most 52 counterexamples fit the learner.
   if deep and saved["checked"] != null and saved["checked"] < len(tests) {
@@ -132,7 +145,8 @@ skill sense_challenge(saved,deep) -> Any {
   }
   for pass in range(0,53) {
     let missed = null
-    for f in tests {
+    for i in range(0,len(tests)) {
+      let f = tests[i]
       let n = mark()
       let run = sense_run(report["model"],f)
       if run == null { return release(m,null) }
@@ -140,8 +154,8 @@ skill sense_challenge(saved,deep) -> Any {
       if observed == null { return release(m,null) }
       if observed != run["prediction"] {
         let missed = f
-        if witness == null { let witness = release(n,put(run,"observed",observed)) }
-        else { do release(n,null) }
+        let evidence = put(put(put(run,"observed",observed),"model",report["model"]),"case",i+1)
+        let revisions = append(revisions,release(n,evidence))
         break
       }
       do release(n,null)
@@ -149,7 +163,7 @@ skill sense_challenge(saved,deep) -> Any {
     if missed == null {
       if added == 0 { return release(m,saved) }
       let report = put(put(report,"added",added),"checked",len(tests))
-      return release(m,put(report,"example",witness))
+      return release(m,put(report,"revisions",revisions))
     }
     if added >= 52 { return release(m,null) }
     if data == null { let data = sense_material() }

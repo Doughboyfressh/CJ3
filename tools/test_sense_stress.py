@@ -15,9 +15,9 @@ import tempfile
 import unittest
 
 if __package__:
-    from .test_sense_transfer import probe, replay
+    from .test_sense_transfer import probe, replay, start_state
 else:
-    from test_sense_transfer import probe, replay
+    from test_sense_transfer import probe, replay, start_state
 
 
 CHECK = Path(sys.argv.pop(1)).resolve() if __name__ == "__main__" and len(sys.argv) > 1 else None
@@ -26,14 +26,16 @@ BASELINES = {"fixed": [2, 26, -1, 1, 2, 0, 0], "cautious": [3, 27, -1, 1, 2, 0, 
 # Correct, wrong, unknown, physical actions, rests, probes, charged cost.
 EXPECTED = {"fit": (84, 36, 0, 768, 240, 192, 624),
             "challenge": (112, 8, 0, 723, 321, 201, 723),
-            "deep": (120, 0, 0, 920, 360, 200, 760),
+            "previous": (120, 0, 0, 920, 360, 200, 760),
+            "deep": (120, 0, 0, 840, 440, 200, 840),
             "fixed": (119, 1, 0, 804, 402, 201, 804),
             "cautious": (120, 0, 0, 1000, 600, 200, 1000)}
 
 
 HOLDOUT = {"fit": (1772, 328, 0, 13728, 4200, 3432, 11064),
            "challenge": (2016, 84, 0, 12600, 5600, 3500, 12600),
-           "deep": (2100, 0, 0, 16100, 6300, 3500, 13300),
+           "previous": (2100, 0, 0, 16100, 6300, 3500, 13300),
+           "deep": (2100, 0, 0, 14700, 7700, 3500, 14700),
            "fixed": (2100, 0, 0, 14000, 7000, 3500, 14000),
            "cautious": (2100, 0, 0, 17500, 10500, 3500, 17500)}
 
@@ -50,28 +52,10 @@ def cases():
     return rows
 
 
-def start_state(at, route, kind, delta, matched):
-    # R/L stride, A reach, B retract, G grip, D release, U lift, H lower,
-    # X rest. The driver separately checks pose, movement and lift legality.
-    energy, heat, fatigue = 100, 20, 0
-    for step in route:
-        if step == "X":
-            energy = min(100, energy + 30)
-            heat = max(20, heat - 12)
-            fatigue = max(0, fatigue - 30)
-        elif step not in "BDH":
-            cost = {"R": 2, "L": 2, "A": 2, "G": 1, "U": 14}[step]
-            energy -= cost
-            heat += (cost + 2) // 3
-            fatigue += cost + (6 if step == "U" else 0)
-    strength = 6 - delta if kind == 1 else 6
-    original = 6 + delta if kind == 2 else 6
-    # The failed lift starts with a grip. A matched trial retains the same
-    # aftermath as a six-unit failure, regardless of the actual new mass.
-    load = 6 if matched else original
-    cost = 2 + 2 * load
-    state = energy - cost, min(50, heat + (cost + 2) // 3), min(100, fatigue + cost + load)
-    return state, strength, original
+def boundary_route(preparation, repeats):
+    # Reaching again (BAG) costs one more fatigue unit than regripping
+    # twice (GDG). Each final reach/retract pair adds another two.
+    return "RAGUHUHXUHXUHUHD" + preparation + "XUHDBLR" + "AB" * repeats + "AG"
 
 
 def query(requests):
@@ -97,6 +81,7 @@ class SenseStress(unittest.TestCase):
         old = {(r[0], r[1]) for r in cases()}
         old.update([(1, "AGUHUH"), (2, "RAGUHUH"), (3, "RRAXGUHUH")])
         old.update((1, "AGUHUHD" + "BA" * n + "G") for n in range(12))
+        old.add((2, boundary_route("BAG", 15)))
         known = {start_state(a, p, 2, d, 0)[0] for a, p in old for d in range(6)}
         data = Path(__file__).with_name("sense_holdout.jsonl").read_bytes()
         self.assertEqual(hashlib.sha256(data).hexdigest(),
@@ -114,6 +99,39 @@ class SenseStress(unittest.TestCase):
         self.assertFalse(known.intersection(s[0] for s in states))
         self.score(rows, HOLDOUT)
 
+    def test_counterexample_at_the_fatigue_boundary(self):
+        # Only the 95-unit route was given to the deeper challenge.
+        # The previous tree rests three times, lifts a known six, then
+        # retries immediately. Fatigue before that retry equals
+        # max(0, initial - 90) + 22, exceeding 25 at initial fatigue 94.
+        previous = [27, -1, 0, 1, 1, 2, 0]
+        revised = query([["deep"]])[0]["model"]
+        self.assertEqual(revised, [3, 25, -1, 1, 2, 0, 0])
+        rows = []
+        for fatigue in range(90, 95):
+            route = boundary_route("BAG" if fatigue % 2 else "GDG", (fatigue - 64) // 2)
+            self.assertEqual(start_state(2, route, 0, 1, 0)[0][2], fatigue)
+            for d, m, k in product(range(1, 6), range(2), range(3)):
+                rows.append([2, route, k, d, m])
+        old = query([["route", previous, *r] for r in rows])
+        new = query([["route", revised, *r] for r in rows])
+        for case, before, after in zip(rows, old, new):
+            start = start_state(*case)
+            # Grade on independent copies. A preceding lift changes the
+            # outcome of the second measurement in the failing schedule.
+            recovered = (probe(start, 3)[1], probe(start, 27)[1])
+            target = {(1, 1): 0, (0, 0): 1, (0, 1): 2}[recovered]
+            self.assertEqual(target, case[2])
+            for model, run in ((previous, before), (revised, after)):
+                self.assertEqual((run["ops"], run["bits"], run["prediction"]),
+                                 replay(model, start), case)
+            if target == 0 and start[0][2] == 94:
+                self.assertEqual(before["bits"], [1, 0])
+                self.assertEqual(before["prediction"], 2)
+            else:
+                self.assertEqual(before["prediction"], target, case)
+            self.assertEqual(after["prediction"], target, case)
+
     def test_reject_illegal_or_incomplete_histories(self):
         model = BASELINES["cautious"]
         bad = [None, "", 1, "AGUH", "AUGUHUH", "AGUHU", "AGUHUHZ",
@@ -124,6 +142,7 @@ class SenseStress(unittest.TestCase):
         stages = ["fit", "challenge", "deep"]
         reports = query([[s] for s in stages])
         models = {name: report["model"] for name, report in zip(stages, reports)}
+        models["previous"] = reports[-1]["revisions"][-1]["model"]
         self.assertEqual(models["fit"], [26, -1, 0, 1, 1, 2, 0])
         self.assertEqual(models["challenge"], [2, 25, -1, 1, 2, 0, 0])
         starts = [start_state(*r) for r in rows]

@@ -60,7 +60,7 @@ skill sense_consult(st,fields,report) -> Any {
 skill sense_chat(st,fields) -> Any {
   let cmd = fields[1]
   let n = len(fields)
-  let usage = ["Try 'Body invent', 'Body instrument', 'Body challenge', 'Body diagnose 2 0 1' 'Body consult' or 'Body forget instrument'.",st,false]
+  let usage = ["Try 'Body invent', 'Body instrument', 'Body challenge', 'Body challenge deep', 'Body diagnose 2 0 1', 'Body consult' or 'Body forget instrument'.",st,false]
   if cmd == "forget" {
     if n != 3 or fields[2] != "instrument" { return usage }
     return ["Cleared my simulated lift test.",put(st,"lift_instrument",null),false]
@@ -114,12 +114,13 @@ skill sense_chat(st,fields) -> Any {
     }
   }
   if trace { return [json_text(report),st,false] }
-  if report["example"] != null {
-    let example = report["example"]
+  let changes = report["revisions"]
+  if typeof(changes) == "list" and len(changes) > 0 {
+    let example = changes[len(changes)-1]
     let results = ["both would lift","neither would lift","only the reference would lift"]
-    let why = why ++ " On another route I predicted " ++ results[example["prediction"]]
-      ++ ". Rested tests showed " ++ results[example["observed"]] ++ ". I added "
-      ++ str(report["added"]) ++ " conflicting " ++ (if report["added"] == 1 { "example." } else { "examples." })
+    let why = why ++ " On challenge case " ++ str(example["case"]) ++ " my previous test predicted " ++ results[example["prediction"]]
+      ++ ". Rested tests showed " ++ results[example["observed"]] ++ ". I learned from "
+      ++ str(len(changes)) ++ (if len(changes) == 1 { " counterexample." } else { " counterexamples." })
   }
   return sense_reply(st,title ++ sense_plan(report["model"]),why)
 }

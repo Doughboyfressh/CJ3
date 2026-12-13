@@ -131,7 +131,7 @@ class SenseChat(unittest.TestCase):
             self.assertNotEqual(old["model"], revised["model"])
             self.assertEqual(correction["checked"], 24)
             self.assertTrue(0 < correction["added"] <= 24)
-            self.assertEqual(correction["example"], dict(wrong, observed=0))
+            self.assertEqual(correction["revisions"], [dict(wrong, observed=0, model=old["model"], case=1)])
             self.assertEqual(correction["resolved"], old["resolved"] + correction["added"])
             for key in ("model", "cost", "probes", "resolved"):
                 self.assertEqual(correction[key], revised[key])
@@ -185,6 +185,21 @@ class SenseChat(unittest.TestCase):
         self.assertRegex(extra.lower(), r"extra|stop|second|body consult")
         for error in errors:
             self.assertIn("Body consult", error)
+        self.assertFalse((self.profile / "body.state").exists())
+
+    def test_consult_uses_the_deep_test_without_a_simulated_case(self):
+        _, _, why, deep, first, follow, temporary, weaker, heavier, extra, saved = self.chat(
+            "Body invent", "Body challenge deep", "Why?", INSPECT, "Body consult", "Body consult 0",
+            "Body consult 1", "Body consult 0 0", "Body consult 0 1", "Body consult 1 0", INSPECT)
+        self.assertRegex(why, r"case 241.*only the reference.*both would lift.*4 counterexamples")
+        self.assertEqual(json.loads(deep)["model"], [3, 25, -1, 1, 2, 0, 0])
+        self.assertRegex(first, r"rest 3 steps.*original crate")
+        self.assertRegex(follow, r"rest 1 step.*6-unit reference")
+        self.assertIn("both objects", temporary)
+        self.assertIn("neither object", weaker)
+        self.assertIn("only the six-unit reference", heavier)
+        self.assertIn("Body consult", extra)
+        self.assertEqual(json.loads(saved), json.loads(deep))
         self.assertFalse((self.profile / "body.state").exists())
 
     def test_checkpoint_before_forgetting_restores_program_and_predictions(self):

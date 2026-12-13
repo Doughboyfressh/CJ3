@@ -419,9 +419,9 @@ challenge exposes additional mistakes.
 | `Body invent` | Learn from 12 station-one rehearsals, or recall the existing procedure. |
 | `Body instrument` | Describe the current procedure. |
 | `Body challenge` | Check 24 cases on two additional approaches. Learn from contradictions. |
-| `Body challenge deep` | Include 216 more cases with different amounts of work before the failure. |
+| `Body challenge deep` | Run all 270 cases, including repeated reaches and a long approach that exhausts the body. |
 | `Body diagnose 2 2 5` | Run a simulated trial at station 2 with a five-unit increase in the original crate's mass. |
-| `Body consult` | Ask for the next measurement without opening the simulator. Supply all outcomes so far, as in `Body consult 1` or `Body consult 1 0`. One means lifted and zero means failed. |
+| `Body consult` | Ask for the next measurement without opening the simulator. After the deep challenge try `Body consult 0`, then `Body consult 0 1`. One means lifted and zero means failed. |
 | `Body forget instrument` | Remove just this procedure from the chat profile. |
 
 For `Body diagnose STATION CHANGE SIZE`, use stations 1–12 and sizes 1–5.
@@ -468,11 +468,36 @@ two rested observations. Each counterexample contributes a new full
 measurement table. A replacement has to replay all its training examples
 in Softwell and pass the entire challenge. Starting with changes of one
 and three units, the first challenge adds one example. The deep challenge
-also varies repeated reaches and includes changes of five units. It adds
-three examples in total. The resulting procedure rests three times, tries
-the reference and, only if that succeeds, tries the original immediately.
-This order and timing came from the search. We supplied the measurements,
-possible actions, cost rule and the three interpretations.
+replays the search from the original 12 examples, varies repeated reaches
+and includes changes up to five units. Its trace retains the earlier model,
+probe results and rested observation at each of four revisions.
+
+| Challenge case | What the previous test predicted | What lifted after recovery |
+| ---: | --- | --- |
+| 1 | Only the reference | Both |
+| 39 | Neither | Only the reference |
+| 93 | Neither | Only the reference |
+| 241 | Only the reference | Both |
+
+The test after three revisions passed the first 240 cases. Then we found
+a 58-action route that left the body at 95 fatigue after failure. The
+reference lifted after three rests, but lifting it tired the body enough
+to spoil the immediate retry. The original crate had never changed.
+We added 30 variants of this route. The fourth counterexample changed
+the order of the measurements.
+
+1. Rest three steps and try the original crate. If it lifts, stop. The
+   failure looks temporary.
+2. If it fails, rest one step and try a known six-unit reference. A
+   success suggests the crate became heavier. Another failure suggests
+   the body became weaker.
+
+The search chose this order and timing. We supplied the measurements,
+possible actions, cost rule and three interpretations. Under these rules
+three rests leave at most 10 fatigue, at least 90 energy and a temperature
+of 20. Even after trying the heaviest allowed crate and failing, one more
+rest and a grip leave at most 17 fatigue and enough energy to test the
+reference at full strength.
 
 ### What transfers
 
@@ -484,10 +509,11 @@ get 19 of the 20 states right. The mistake moves from a temporary failure
 to a heavier crate.
 
 The [stress tests](../tools/test_sense_stress.py) include 40 development
-histories with three scenarios each. After fixing the procedures, we
-selected [70 additional histories](../tools/sense_holdout.jsonl) across
-seven fatigue bands. No resulting energy, heat and fatigue triple overlaps
-the earlier sets. Each new history has five change magnitudes, two control
+histories with three scenarios each. We selected
+[70 additional histories](../tools/sense_holdout.jsonl) across seven
+fatigue bands before discovering the fourth counterexample. No resulting
+energy, heat and fatigue triple overlaps training, challenge or development
+cases. Each additional history has five change magnitudes, two control
 settings and three scenarios, giving 2,100 cases and 1,118 distinct starting
 states. Cases sharing a history are related. Both sets are now public
 regression tests.
@@ -497,16 +523,27 @@ regression tests.
 | First learned test | 84 | 1,772 | 4,200 | 13,728 |
 | After one counterexample | 112 | 2,016 | 5,600 | 12,600 |
 | After three counterexamples | 120 | 2,100 | 6,300 | 16,100 |
+| After four counterexamples | 120 | 2,100 | 7,700 | 14,700 |
 | Original first, two rests before each attempt | 119 | 2,100 | 7,000 | 14,000 |
 | Original first, three rests before each attempt | 120 | 2,100 | 10,500 | 17,500 |
 
-Both fixed tests stop if the original lifts. The deep test used 10% fewer
-rests but 15% more actions than the two-rest rule on the new cases. Total
+Both fixed tests stop if the original lifts. The final test used 5% more
+actions than the two-rest rule on the 2,100 cases. On another 150 cases
+at fatigue levels 90 through 94, the third revision missed 10 and the
+fourth got all 150 right. Total
 actions include lowering and releasing a successful first lift before
 changing crates, which the learning cost leaves out. The table excludes
 common preparation, training, grading and guest execution time. The
 diagnosis trace reports guest instructions separately. The comparisons
 do not establish transfer to new physics or an unknown starting limit.
+
+An optional [wider replay](../tools/sense_sweep.py) generates 8,547
+preparations under a limited set of movement sequences up to 64 actions.
+It includes cases already seen above and omits the extreme approach
+that broke the third revision. The 256,410 trials cover 107,718 distinct
+starting states. Counting repeated cases, the final test got all right
+in 1,794,870 actions. The two-rest rule missed 110 cases in 1,709,840
+actions. The three-rest rule got all right in 2,136,750 actions.
 
 To reproduce from the repository root on Linux, run
 
@@ -515,6 +552,7 @@ To reproduce from the repository root on Linux, run
 python3 tools/test_sense_learning.py out/sensecheck
 python3 tools/test_sense_transfer.py out/sensecheck
 python3 tools/test_sense_stress.py out/sensecheck
+python3 tools/sense_sweep.py out/sensecheck  # optional, several minutes
 ./build.sh examples/native/chat.pi out/pi-chat
 python3 tools/test_sense_chat.py out/pi-chat
 ```

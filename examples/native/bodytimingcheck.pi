@@ -1,0 +1,30 @@
+# One window per line, [past work, previously learned limit, eight jobs].
+# This driver has no information about hidden changes or test outcomes.
+import "../../src/pi/bodytiming.pi"
+import "json.pi"
+
+skill timing_check(input_row) -> Any {
+  if typeof(input_row) != "list" or len(input_row) != 3 { return null }
+  let jobs = input_row[2]
+  if typeof(jobs) != "list" or len(jobs) != 8 { return null }
+  let policy = if arg(1) == "net" { body_timing_net(input_row[0],input_row[1]) }
+    else { body_timing(input_row[0],input_row[1]) }
+  if policy == null { return null }
+  let slot = null
+  for i in range(0,8) {
+    let due = body_timing_due(policy,i,jobs[i])
+    if due == null { return null }
+    if due and slot == null { let slot = i }
+  }
+  return if slot == null { 8 } else { slot }
+}
+
+skill main() -> Any {
+  while true {
+    let m = mark()
+    let line = input()
+    if line == null { do exit(0) }
+    do print(json_text(timing_check(json_parse(line))))
+    do release(m,null)
+  }
+}

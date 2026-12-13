@@ -6,9 +6,10 @@ Give Pi a simulated body that can sense its surroundings, coordinate movement
 through Softwell, learn its changing limits, and carry those experiences into
 language and new tasks. The [embodiment roadmap](docs/embodiment.md) connects
 the eight stages below to measurable tests. Pi now checks for a change in
-rested strength and uses its revised estimate to plan repeated lifts. Its
-next challenge is to learn when to check for change during ordinary work,
-under a limited budget for extra trials.
+rested strength and uses its revised estimate to plan repeated lifts. It
+can fit a checking policy from previous job sizes, skip an uneconomical
+check and recover from overload during a simulated shift. The next test
+is whether Pi can learn the frequency of change from ambiguous history.
 
 ## Earlier integration
 

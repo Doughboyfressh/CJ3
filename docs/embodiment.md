@@ -40,6 +40,7 @@ experience. It does not establish fluency in Spanish or Japanese.
 | `Body adapt 3` / `Body adapt` | After calibration, change the simulated strength to 1–12 and run a check, or recheck the current setting. The check starts fresh scenes. |
 | `Body audit` | Inspect the latest check as JSON, including predictions made before each observation. A null prediction means Pi suspended judgment. |
 | `Body work 19` / `Body work 19 trace` | Rehearse moving 1–48 units in batches. Get a summary or a JSON record of lifts, recovery and execution costs. The active scene and saved evidence stay unchanged. |
+| `Body watch 4 9` / `Body watch 4 9 trace` | In an eight-job rehearsal, change simulated strength to nine before job four. Pi decides when to check. The trace separates work and checking attempts. |
 
 To see fatigue, run `Body start 12 6`, `Body auto`, `Body lower`, then
 `Body lift`. The second lift fails. Pi leaves the rested estimate alone.
@@ -99,6 +100,62 @@ check. The new format saves the previous boundary trials, the latest audit
 outcomes, the active scene and the original evidence behind each word. Pi
 replays the audit and checks the results when it loads the profile.
 
+## Decide when a check pays for itself
+
+After `Body learn`, try `Body watch 4 9`, then `Why?`. In this example the
+six-unit body checks before the fourth job. Try `Body watch 7 9` with the
+same workload. Familiar loads still succeed after the later gain, so the
+body has no evidence that its limit increased. Compare `Body watch 7 3`.
+If an ordinary lift unexpectedly overloads, Pi checks immediately and
+replans only the undelivered part. Each job starts rested. Fatigue carries
+through its lifts until completion or a fresh restart after an overload.
+The rehearsal preserves the active body and its memory.
+
+For a custom trace, enter the change position and new simulated strength,
+then 1–96 historical job sizes, a vertical bar, and eight new job sizes.
+Each size is between 1 and 48. For example, try these lines in chat.
+
+```text
+Body watch 4 9 5 4 3 2 | 5 4 2 3 4 2 6 4
+Body watch 4 9 48 48 48 | 48 48 48 48 48 48 48 48
+```
+
+The [timing policy](../src/pi/bodytiming.pi) fits eight thresholds from the
+frequency of job sizes in the supplied history. The short command supplies
+an example history. Before each job, Pi can spend one voluntary check per
+shift. It sees the current job size and position. Only the [simulated
+world](../src/pi/bodywatch.pi) receives the change time and new strength.
+An emergency check after a failed lift counts separately and cancels any
+unused voluntary check.
+
+Pi works backward from the last job. It estimates how many shipment lifts
+a check could save now and later, subtracts the expected number of check
+attempts, then compares that value with waiting. It can skip the check
+entirely. The calculation assumes one increase with a uniformly distributed
+time and higher strength. Pi learns the job distribution. The change model
+and decision algorithm are supplied.
+
+### Timing evidence
+
+The [timing tests](../tools/test_body_timing.py) compare policies on two
+sets of 3,072 previously unseen eight-job schedules. The score counts extra
+shipment lifts compared with knowing the strength at every job, plus each
+attempt used for confirmation and recalibration. Lower is better. The tests
+use measured native audit costs and the minimum lift count for each job.
+They check decisions against an independent calculation using exact fractions.
+
+| Workload | Optional check | Best fixed slot | Always spend the check at a chosen time | Never check |
+| --- | ---: | ---: | ---: | ---: |
+| Uniform job sizes | 31,730 | 35,731 | 34,615 | 54,553 |
+| Mostly small jobs | 10,140 | 17,552 | 17,982 | 15,224 |
+
+Always spending the check reduces excess shipment lifts but can cost more
+than doing nothing on small jobs. The optional policy skipped 1,578 checks
+in the first set and 2,467 in the second. These scores cover hidden gains
+and count attempts. They do not measure wall time, walking, motor energy
+or performance under arbitrary changes. Separate native chat tests exercise
+losses, unchanged strength, late gains, partial delivery and overload recovery.
+
 ## Five capabilities and the next tests
 
 | Capability | First working version | Next evidence to require |
@@ -109,11 +166,12 @@ replays the audit and checks the results when it loads the profile.
 | Control | [A fixed feedback program](../src/pi/bodymotor.pi) on the Softwell virtual CPU | Learn a new movement strategy and outperform this controller on held-out tasks with the same action budget. |
 | Continuity and language | [Replayable experiences](../src/pi/bodymemory.pi), stable labels and transfer to batch plans | Learn when previously useful experience is stale during a task. |
 
-**Next experiment.** Hide the timing of changes inside a stream of jobs.
-Give Pi a limited budget for extra checks. Compare a learned decision about
-when to recheck with a fixed schedule and checking only after a failed lift.
-Measure completed work, missed gains in strength, overloads, recovery delay
-and false alarms on unseen schedules. Include long stretches of fatigue alone.
+**Next experiment.** Let Pi learn how often strength changes from multiple
+shifts. An uneventful shift may hide a gain that no lift tested. Track
+which changes the observations could have revealed. Compare with the
+current fixed change model on unseen mixtures of stable, improving and
+declining strength. Measure total actions, missed gains, recovery delay,
+overloads and false alarms under cumulative fatigue.
 
 This is a discrete model of one activity. It has no access to real sensors
 or actuators. It does not model a complete human body. A persistent record of

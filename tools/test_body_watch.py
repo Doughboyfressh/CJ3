@@ -1,0 +1,178 @@
+"""Check watch rehearsals through native chat and isolated saved profiles."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+CHAT = Path(sys.argv.pop(1)).resolve() if __name__ == "__main__" else None
+JOBS = (19,) * 8
+
+
+def request(change, setting, history=JOBS, jobs=JOBS):
+    return " ".join(map(str, ["Body watch", change, setting, *history, "|", *jobs]))
+
+
+@unittest.skipUnless(CHAT, "supply native chat")
+class BodyWatch(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        (self.root / "out").mkdir()
+        self.profile = self.root / ".pi-profile"
+        self.profile.mkdir()
+        (self.profile / "active").write_bytes(b"1\n")
+
+    def chat(self, *lines):
+        data = ("\n".join(lines) + "\n").encode()
+        stdout = subprocess.check_output([CHAT], input=data, cwd=self.root, timeout=60)
+        replies = stdout.decode().splitlines()
+        self.assertTrue(replies[-1].startswith("Goodbye."))
+        return replies[:-1]
+
+    def snapshot(self):
+        return {p.name: p.read_bytes() for p in self.profile.iterdir() if p.is_file()}
+
+    def check_run(self, run, old, change, setting, totals=JOBS):
+        self.assertEqual(run["old"], old)
+        self.assertEqual(len(run["jobs"]), 8)
+        self.assertLessEqual(sum(c["reason"] == "scheduled" for c in run["checks"]), 1)
+        estimate = old
+        pending = list(run["checks"])
+        for i, (job, total) in enumerate(zip(run["jobs"], totals), 1):
+            actual = old if i < change else setting
+            planned = estimate
+            overloads = 0
+            while pending and pending[0]["job"] == i:
+                check = pending.pop(0)
+                self.assertEqual((check["old"], check["updated"]), (estimate, actual))
+                self.assertTrue(check["trials"])
+                for trial in check["trials"]:
+                    self.assertEqual(trial["fresh"], 1)
+                    self.assertEqual(trial["outcome"], "lifted" if trial["load"] <= actual else "overload")
+                if check["reason"] == "scheduled":
+                    planned = actual
+                else:
+                    self.assertEqual(check["reason"], "overload")
+                    self.assertLess(actual, planned)
+                    overloads += 1
+                estimate = actual
+            self.assertEqual((job["planned"], job["estimate"]), (planned, estimate))
+            self.assertEqual(job["overloads"], overloads)
+            self.assertEqual((job["total"], job["delivered"], sum(job["loads"])), (total,) * 3)
+            self.assertEqual(job["lifts"], len(job["loads"]))
+            self.assertTrue(all(1 <= load <= min(actual, planned) for load in job["loads"]))
+            self.assertGreater(job["steps"], 0)
+            self.assertGreater(job["actions"], job["rests"])
+        self.assertFalse(pending)
+        self.assertEqual(run["updated"], estimate)
+        work = sum(j["lifts"] + j["overloads"] for j in run["jobs"])
+        audits = sum(len(c["trials"]) for c in run["checks"])
+        self.assertEqual((run["work_attempts"], run["check_attempts"], run["attempts"]),
+                         (work, audits, work + audits))
+
+    def test_timing_cannot_peek_at_the_hidden_change(self):
+        self.chat("Body learn", "Body adapt 1")
+        early, stable, late = map(json.loads, self.chat(
+            request(1, 12), request(1, 1), request(5, 12)))
+        for run, change, setting in ((early, 1, 12), (stable, 1, 1), (late, 5, 12)):
+            self.check_run(run, 1, change, setting)
+            self.assertEqual([(c["job"], c["reason"]) for c in run["checks"]], [(4, "scheduled")])
+            self.assertEqual(run["jobs"][:3], stable["jobs"][:3])
+        self.assertEqual(early["updated"], 12)
+        self.assertEqual(early["jobs"][3]["lifts"], 2)
+        # All the old loads are still feasible after the one check. Pi has
+        # no evidence of a late gain and must keep the original estimate.
+        self.assertEqual(late["updated"], 1)
+        self.assertEqual(late["jobs"], stable["jobs"])
+        self.assertEqual(late["checks"], stable["checks"])
+
+    def test_overload_retries_only_undelivered_work(self):
+        self.chat("Body learn", "Body adapt 12")
+        result = json.loads(self.chat(request(3, 8))[0])
+        self.check_run(result, 12, 3, 8)
+        self.assertEqual([(c["job"], c["reason"]) for c in result["checks"]], [(3, "overload")])
+        # The first seven succeed, twelve fails, and only twelve remain.
+        job = result["jobs"][2]
+        self.assertEqual(job["loads"], [7, 4, 8])
+        self.assertEqual((job["lifts"], job["rests"], job["overloads"]), (3, 1, 1))
+        self.assertEqual((job["actions"], job["steps"]), (15, 110))
+
+    def test_unobserved_loss_is_detected_only_on_the_first_failed_job(self):
+        self.chat("Body learn", "Body adapt 12")
+        jobs = (19, 3, 8, 1, 8, 9, 4, 8)
+        hidden, stable = map(json.loads, self.chat(
+            request(2, 8, JOBS, jobs), request(2, 12, JOBS, jobs)))
+        self.check_run(hidden, 12, 2, 8, jobs)
+        self.check_run(stable, 12, 2, 12, jobs)
+        self.assertEqual(stable["checks"], [])
+        self.assertEqual(hidden["jobs"][:5], stable["jobs"][:5])
+        self.assertEqual([(c["job"], c["reason"]) for c in hidden["checks"]], [(6, "overload")])
+        self.assertIn("maximum known strength", self.chat("Body watch 4 9", "Why?")[1])
+
+    def test_emergency_supersedes_a_future_check_and_survives_a_past_check(self):
+        self.chat("Body learn")
+        heavy = (48,) * 8
+        early, late = map(json.loads, self.chat(request(2, 3, heavy, heavy), request(8, 3, heavy, heavy)))
+        self.check_run(early, 6, 2, 3, heavy)
+        self.check_run(late, 6, 8, 3, heavy)
+        self.assertEqual([(c["job"], c["reason"]) for c in early["checks"]], [(2, "overload")])
+        self.assertEqual([(c["job"], c["reason"]) for c in late["checks"]],
+                         [(4, "scheduled"), (8, "overload")])
+
+    def test_skip_check_when_recalibration_costs_more_than_expected_savings(self):
+        self.chat("Body learn")
+        stable, late, gain = map(json.loads, self.chat(request(1, 6), request(8, 3), request(1, 12)))
+        self.check_run(stable, 6, 1, 6)
+        self.check_run(late, 6, 8, 3)
+        self.check_run(gain, 6, 1, 12)
+        self.assertEqual(stable["checks"], [])
+        self.assertEqual([(c["job"], c["reason"]) for c in late["checks"]], [(8, "overload")])
+        self.assertEqual(stable, gain)
+
+    def test_read_only_rehearsals_leave_pose_labels_and_audit_untouched(self):
+        self.chat("Body learn", "Body adapt 7", "Body name resultado",
+                  "Body start 12 7", "Body auto", "Body lower", "Body lift")
+        queries = ["Body sense", "Body memory", "Body audit"]
+        initial = self.chat(*queries)
+        self.assertEqual(json.loads(initial[0])["event"], "exhausted")
+        self.assertIn("resultado", initial[1])
+        before = self.snapshot()
+        text, why, trace = self.chat("Body watch 4 9", "Why?", "Body watch 4 9 trace")
+        self.assertIn("saved body unchanged", text)
+        self.assertIn("past job sizes", why)
+        default = json.loads(trace)
+        self.check_run(default, 7, 4, 9, (12, 14, 6, 48, 19, 6, 23, 35))
+        self.assertIn(f'Final estimate {default["updated"]} units', text)
+        jobs = (1, 2, 7, 2, 14, 3, 18, 44)
+        custom = request(4, 9, (6, 5, 7, 4, 1, 4, 7, 2), jobs)
+        self.check_run(json.loads(self.chat(custom)[0]), 7, 4, 9, jobs)
+        self.assertEqual(before, self.snapshot())
+        self.assertEqual(self.chat(*queries), initial)
+
+    def test_incomplete_prior_invalid_input_and_history_limits(self):
+        self.assertIn("Body learn", self.chat("Body watch 4 9")[0])
+        self.chat("Body explore")
+        before = self.snapshot()
+        self.assertIn("Body learn", self.chat(request(4, 9))[0])
+        self.assertEqual(before, self.snapshot())
+        self.chat("Body learn")
+        before = self.snapshot()
+        invalid = [request(0, 4), request(9, 4), request(1, 0), request(1, 13),
+                   request(1, 1, ()), request(1, 1, (19,) * 97), request(2, 3, (49,)),
+                   request(2, 3, ("4x",)), request(2, 3, JOBS, JOBS[:-1]),
+                   request(2, 3, JOBS, JOBS + (3,)), request(1, 4, JOBS, JOBS[:-1] + (0,))]
+        replies = self.chat(*invalid)
+        self.assertEqual(len(replies), len(invalid))
+        self.assertTrue(all("Body watch" in r for r in replies))
+        for size in (1, 96):
+            trace = json.loads(self.chat(request(4, 6, (48,) * size))[0])
+            self.check_run(trace, 6, 4, 6)
+        self.assertEqual(before, self.snapshot())
+
+
+if __name__ == "__main__":
+    unittest.main()

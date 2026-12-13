@@ -1,0 +1,90 @@
+import "bodywork.pi"
+import "bodyadapt.pi"
+import "bodytiming.pi"
+
+# A voluntary check has a timing budget. A contradicted belief always
+# triggers recovery. Both pay for the actual trials and keep their evidence.
+skill body_job_check(limit,setting,job,reason) -> Any {
+  let m = mark()
+  let run = body_audit(limit,setting,job)
+  if run == null { return release(m,null) }
+  return release(m,put(put(run[0],"job",job),"reason",reason))
+}
+
+skill body_job(limit,total,setting,job,scheduled) -> Any {
+  let checks = []
+  if scheduled {
+    let report = body_job_check(limit,setting,job,"scheduled")
+    if report == null { return null }
+    let limit = report["updated"]
+    let checks = append(checks,report)
+  }
+  let planned = limit
+  let delivered = 0
+  let loads = []
+  let rests = 0
+  let actions = 0
+  let steps = 0
+  let overloads = 0
+  # One change is possible between jobs. At most one fresh restart is
+  # needed. Never repeat a completed delivery or retry a failed plan blindly.
+  for attempt in range(0,2) {
+    let m = mark()
+    let plan = body_work_plan(limit,total-delivered)
+    if plan == null { return release(m,null) }
+    let run = body_dispatch(plan,setting)
+    if run == null { return release(m,null) }
+    let rests = rests+run["rests"]
+    let steps = steps+run["steps"]
+    let actions = actions+run["actions"]
+    let events = release(m,run["events"])
+    for event in events {
+      if event["result"] == "overload" { overloads += 1 break }
+      let delivered = delivered+event["load"]
+      let loads = append(loads,event["load"])
+    }
+    if delivered == total { break }
+    if attempt != 0 or overloads != 1 { return null }
+    let report = body_job_check(limit,setting,job,"overload")
+    if report == null or report["updated"] >= limit { return null }
+    let limit = report["updated"]
+    let checks = append(checks,report)
+  }
+  if delivered != total { return null }
+  let row = {"total":total,"planned":planned,"estimate":limit,"lifts":len(loads),"loads":loads,
+    "rests":rests,"overloads":overloads,"actions":actions,"steps":steps,"delivered":delivered}
+  return [row,checks]
+}
+
+# The simulator owns the change schedule. A policy gets only past work,
+# the previous estimate, the current index and the current job size.
+skill body_watch(limit,initial,history,jobs,change,setting) -> Any {
+  if typeof(jobs) != "list" or len(jobs) != 8 or change < 1 or change > 8 { return null }
+  let policy = if limit == 12 { null } else { body_timing_net(history,limit) }
+  if policy == null and limit != 12 { return null }
+  let old = limit
+  let rows = []
+  let checks = []
+  for i in range(0,8) {
+    let total = jobs[i]
+    if typeof(total) != "int" or total < 1 or total > 48 { return null }
+    let scheduled = false
+    if policy != null and len(checks) == 0 {
+      let scheduled = body_timing_due(policy,i,total)
+      if scheduled == null { return null }
+    }
+    let m = mark()
+    let world = if i+1 < change { initial } else { setting }
+    let result = release(m,body_job(limit,total,world,i+1,scheduled))
+    if result == null { return null }
+    let rows = append(rows,result[0])
+    let checks = checks ++ result[1]
+    let limit = result[0]["estimate"]
+  }
+  let work = 0
+  let trials = 0
+  for row in rows { let work = work+row["lifts"]+row["overloads"] }
+  for check in checks { let trials = trials+len(check["trials"]) }
+  return {"old":old,"updated":limit,"jobs":rows,"checks":checks,
+    "work_attempts":work,"check_attempts":trials,"attempts":work+trials}
+}

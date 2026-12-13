@@ -57,7 +57,7 @@ def practice_rate(records):
     return int(1000 * mean + Fraction(1, 2))
 
 
-def cargo_rule(history, old, audits, rate=1000):
+def cargo_rule(history, old, audits, rate=1000, following=0):
     # Compare with never checking. The current job includes the check itself,
     # while subsequent jobs use the new limit on the entire shipment.
     count = 12 - old
@@ -76,7 +76,8 @@ def cargo_rule(history, old, audits, rate=1000):
             return Fraction(0)
         p = frequency * Fraction(i + 1, 8)
         # Before the gain the first probe fails and costs exactly one attempt.
-        return p * (current[total] + (7 - i) * future_gain) - (1 - p)
+        # A return shift adds expected savings, never extra check slots.
+        return p * (current[total] + (7 - i + following) * future_gain) - (1 - p)
 
     future = [Fraction(0)] * 9
     for i in reversed(SLOTS):
@@ -227,6 +228,61 @@ class BodyShiftTiming(unittest.TestCase):
         row = ([48], 1, [48] * 8)
         cases = [(*row, records) for records in invalid] + [row, (*row, [1], [2])]
         self.assertEqual(query(CHECK, cases, "practice"), [None] * len(cases))
+        self.assertEqual(query(CHECK, cases, "return"), [None] * len(cases))
+
+    def test_return_assignments_after_independent_practice(self):
+        from benchmark_body_practice import schedule
+
+        # Replicate the benchmark's draws only. Reconstruct the training
+        # readings, posterior and decisions independently of native chat.
+        rows, expected = [], []
+        for percentage in (5, 45, 85):
+            for old in range(2, 12):
+                seed = 774839 + old * 3
+                work, train, test = (random.Random(seed + k) for k in range(3))
+                history = [work.randint(1, 48) for _ in range(48)]
+                assign = cargo_rule(history, old, self.audits)
+                records = []
+                for _ in range(96):
+                    _, _, when, new, _, jobs = schedule(train, old, percentage, history)
+                    slot = assign(jobs)
+                    if slot < 8:
+                        # Earlier loss cancels execution, not assignment.
+                        j = slot + 1
+                        records.append(j if new > old and when <= j else -j)
+                self.assertTrue(records)
+                rate = practice_rate(records)
+                decide = cargo_rule(history, old, self.audits, rate, following=8)
+                for _ in range(96):
+                    jobs = schedule(test, old, percentage, history)[-1]
+                    rows.append((history, old, jobs, records))
+                    expected.append([rate, decide(jobs)])
+        self.assertEqual(len(rows), 2880)
+        for row, actual, target in zip(rows, query(CHECK, rows, "return"), expected):
+            self.assertEqual(actual, target, row)
+
+    def test_return_last_job_and_extreme_check_costs(self):
+        # At maximum history length and the lowest lifting limit, the two
+        # smallest rates straddle the break-even point for heavy orders.
+        rows = [([48] * 48, 1, [48] * 8, records)
+                for records in ([-8] * 96, [-8] * 80, [8] * 96)]
+        rows += [([12], 11, [11] * 7 + [12], [-5]),
+                 ([12], 11, [11] * 8, [8]),
+                 ([1], 11, [11] * 7 + [12], [-5])]
+        expected = []
+        for history, old, jobs, records in rows:
+            rate = practice_rate(records)
+            decide = cargo_rule(history, old, self.audits, rate, following=8)
+            expected.append([rate, decide(jobs)])
+        self.assertEqual(expected, [[2, 8], [3, 7], [998, 7], [420, 7], [677, 8], [420, 8]])
+        self.assertEqual(query(CHECK, rows, "return"), expected)
+
+    def test_return_rejects_invalid_or_future_work(self):
+        cases = [(h, 1, [48] * 8, [1]) for h in ([], [1] * 49, [0], [49], [1.5])]
+        cases += [([1], old, [48] * 8, [1]) for old in (0, 12, "1", 1.5)]
+        # No second-shift orders, even if all of them are valid.
+        cases += [([1], 1, jobs, [1]) for jobs in ([48] * 7, [48] * 16, [48] * 7 + [0])]
+        self.assertEqual(query(CHECK, cases, "return"), [None] * len(cases))
 
 
 if __name__ == "__main__":

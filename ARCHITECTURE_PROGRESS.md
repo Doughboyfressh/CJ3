@@ -12,8 +12,12 @@ check and recover from overload during a simulated shift. It can use cargo
 as a test load and recover from a failed lift using the loads already
 moved in that job. Practice estimates the probability of a gain from
 partially observed shifts. Applying that estimate reduces some costs but
-can miss gains, so it remains optional. The next test is whether discovery
-pays for itself when a body returns for another shift.
+can miss gains, so it remains optional. With `Body return`, Pi can spend
+one check across two shifts. In 2,880 simulated pairs it found 998 of
+1,284 gains, up from 621 with single-shift planning. The second shift
+saved more attempts than the first shift cost. When gains were rare,
+ordinary planning found more of them. The [comparison](docs/embodiment.md#when-the-same-body-returns)
+includes all three policies and their costs.
 
 ## Earlier integration
 

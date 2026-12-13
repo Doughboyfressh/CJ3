@@ -313,6 +313,70 @@ class BodyWatch(unittest.TestCase):
         with ProfileStore(self.root).session():
             self.assertEqual(self.chat(*queries), expected)
 
+    def test_return_preserves_the_estimate_and_changes_the_timing(self):
+        self.chat("Body learn")
+        before = self.snapshot()
+        message, why, single, double = self.chat(
+            "Body return 8 9", "Why?", "Body shift 8 9 trace", "Body return 8 9 trace")
+        self.assertIn("second with a limit estimate of 9", message)
+        self.assertIn("eight more jobs", why)
+        single, double = json.loads(single), json.loads(double)
+        self.assertEqual((single["updated"], double["updated"]), (6, 9))
+        self.assertEqual(len(double["jobs"]), 16)
+        self.assertEqual([(c["reason"], c["job"]) for c in double["checks"]], [("cargo", 8)])
+        self.assertTrue(all(row["planned"] == 9 for row in double["jobs"][8:]))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_return_cannot_see_later_orders_or_spend_a_second_check(self):
+        self.chat("Body learn")
+        job = "Body return 8 11 48 | " + "48 " * 8 + "| "
+        tiny, big = map(json.loads, self.chat(job + "1 " * 8, job + "48 " * 8))
+        self.assertEqual(tiny["jobs"][:8], big["jobs"][:8])
+        self.assertEqual(tiny["checks"], big["checks"])
+        self.assertEqual(len(big["checks"]), 1)
+        self.assertEqual(big["jobs"][8]["lifts"], 5)
+        # Even a heavy return can't grant a check skipped on the first shift.
+        none = "Body return 1 12 1 | " + "1 " * 8 + "| " + "48 " * 8
+        unseen = json.loads(self.chat(none)[0])
+        self.assertEqual((unseen["checks"], unseen["updated"]), ([], 6))
+
+    def test_first_overload_after_return_reuses_only_that_jobs_evidence(self):
+        self.chat("Body learn", "Body adapt 12")
+        prompt = "Body return 8 4 9 | 12 12 12 12 12 12 12 3 | 1 3 6 9 2 7 8 10"
+        run = json.loads(self.chat(prompt)[0])
+        check, = run["checks"]
+        self.assertEqual((check["job"], check["reason"], check["trigger"]), (11, "overload", 6))
+        self.assertEqual((check["proved"], check["updated"]), (0, 4))
+        self.assertTrue(all(j["estimate"] == 12 for j in run["jobs"][:10]))
+        self.assertTrue(all(j["estimate"] == 4 for j in run["jobs"][10:]))
+        self.assertTrue(all(sum(j["loads"]) == j["total"] for j in run["jobs"]))
+
+    def test_return_reuses_practice_but_never_updates_it(self):
+        lines = ["Body learn", "Body practice 8 9", "Body outlook trace"]
+        first = shift(2, 10)
+        pair = first + " | " + "21 " * 8
+        result = self.chat(*lines, first, pair, pair.replace("shift", "return"),
+                           pair.replace("shift", "economy"), "Body outlook trace")
+        outlook, one, two, planned, economy, end = map(json.loads, result[2:])
+        self.assertEqual(outlook, end)
+        self.assertEqual(one["jobs"], two["jobs"][:8])
+        self.assertEqual(planned["gain_per_mille"], outlook["per_mille"])
+        self.assertEqual(economy["gain_per_mille"], outlook["per_mille"])
+        self.assertNotIn("gain_per_mille", two)
+
+    def test_return_requires_two_complete_groups_and_bounded_history(self):
+        self.chat("Body learn")
+        request = "Body return 1 9 "
+        groups = "| " + "12 " * 8 + "| " + "13 " * 8
+        invalid = [request + groups, request + "5 " * 49 + groups,
+                   request + "5 " + groups + "2", request + "5 " + groups[:-3],
+                   request + "5 " + groups.replace("13 ", "0 ", 1),
+                   request + "5 " + groups.replace("|", "", 1)]
+        for reply in self.chat(*invalid):
+            self.assertIn("Body return", reply)
+        valid = json.loads(self.chat(request + "5 " * 48 + groups)[0])
+        self.assertEqual(len(valid["jobs"]), 16)
+
     def test_incomplete_prior_invalid_input_and_history_limits(self):
         self.assertIn("Body learn", self.chat("Body watch 4 9")[0])
         self.chat("Body explore")

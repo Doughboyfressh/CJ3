@@ -47,7 +47,9 @@ skill body_practice_reply(st,report,records,trace) -> Any {
 skill body_watch_reply(st,book,fields) -> Any {
   let cmd = fields[1]
   let cargo = cmd != "watch"
+  let returning = cmd == "return"
   let usage = ["Try 'Body " ++ cmd ++ " 4 9' to change strength before job 4 of 8. Use a job from 1 to 8 and strength from 1 to 12.",st,false]
+  if returning { let usage = ["Try 'Body return 4 9' or supply 1 to 48 past sizes and two groups of eight jobs separated by |.",st,false] }
   let n = len(fields)
   if body_next(book["bounds"]) != null { return body_reply(st,book,"First finish calibrating with 'Body learn'.") }
   let limit = book["bounds"][0]
@@ -63,32 +65,42 @@ skill body_watch_reply(st,book,fields) -> Any {
   if change == null or change > 8 or setting == null { return usage }
   let history = [20,32,30,44,45,30,31,28]
   let jobs = [12,14,6,48,19,6,23,35]
+  if returning { let jobs = jobs ++ [31,6,12,23,44,18,30,40] }
   if n > 4 and not (n == 5 and fields[4] == "trace") {
-    if n < 14 or n > 109 or fields[n-9] != "|" { return usage }
+    if n < 14 or fields[n-9] != "|" { return usage }
+    let divider = n-9
+    if n >= 23 and fields[n-18] == "|" {
+      if not cargo or cmd == "practice" { return usage }
+      let divider = n-18
+    } else if returning { return usage }
+    if divider > 100 or (returning and divider > 52) { return usage }
     let history = []
     let jobs = []
     for i in range(4,n) {
-      if i == n-9 { continue }
+      if i == n-9 or i == divider { continue }
       let total = body_batch_value(fields[i])
       if total == null { return usage }
-      if i < n-9 { let history = append(history,total) }
+      if i < divider { let history = append(history,total) }
       else { let jobs = append(jobs,total) }
     }
   }
   # Practice and ordinary shifts keep the original collection policy.
   # Spending fewer attempts can cost missed gains, so the estimate is
-  # applied only when the user asks for an economy shift.
+  # applied only to economy and return plans.
   let rate = if cargo { 1000 } else { null }
   if cmd == "economy" and limit < 12 {
     if len(records) == 0 { return ["First collect a reading. " ++ body_rate_hint(),st,false] }
     let rate = body_gain_rate(records)
   }
-  let report = body_shift(limit,book["setting"],history,jobs,change,setting,rate,cmd == "practice")
+  if returning and len(records) > 0 { let rate = body_gain_rate(records) }
+  let report = body_shift(limit,book["setting"],history,jobs,change,setting,rate,cmd == "practice",returning)
   if report == null { return ["Rehearsal stopped. No changes made.",st,false] }
   if cmd == "practice" { return body_practice_reply(st,report,records,n > 4) }
-  if cmd == "economy" and limit < 12 { let report = put(report,"gain_per_mille",rate) }
+  if (cmd == "economy" or returning) and limit < 12 { let report = put(report,"gain_per_mille",rate) }
   if n > 4 { return [json_text(report),st,false] }
-  let message = "All eight simulated jobs finished. I made " ++ str(report["work_attempts"])
+  let start = if returning { "Both shifts finished. I began the second with a limit estimate of " ++ str(report["jobs"][7]["estimate"]) ++ " units." }
+    else { "All eight simulated jobs finished." }
+  let message = start ++ " I made " ++ str(report["work_attempts"])
     ++ " work attempts and " ++ str(report["check_attempts"]) ++ " test attempts. "
   for check in report["checks"] {
     if check["reason"] == "cargo" {
@@ -111,6 +123,10 @@ skill body_watch_reply(st,book,fields) -> Any {
   }
   if cmd == "economy" and limit < 12 {
     let why = body_rate_summary(records) ++ " I used that estimate to save attempts, even if I miss a gain. " ++ why
+  }
+  if returning {
+    let prior = if len(records) > 0 { body_rate_summary(records) } else { "Without practice I planned for one possible gain." }
+    let why = prior ++ " I valued a discovery for eight more jobs. I can check voluntarily only in the first shift. I used past job sizes to estimate the later savings and kept the same estimate until a lift contradicted it."
   }
   if report["old"] == 12 { let why = "At maximum known strength there is no gain to look for. I recheck only after an unexpected overload." }
   return [message,put(st,"evidence_reason",why),false]
@@ -168,7 +184,7 @@ skill body_reply(st,book,message) -> Any {
 }
 
 skill body_help() -> Any {
-  return "Simulated body. Try 'Body explore', 'Body learn', 'Body predict 5', 'Body choose 5 8', 'Body adapt 3', 'Body audit', 'Body work 19', 'Body watch 4 9', 'Body shift 4 9', 'Body practice 4 9', 'Body outlook', 'Body economy 4 9', 'Body memory' or 'Body trace'. For manual control use 'Body start STATION LOAD', then Body followed by left, right, reach, grip, lift, lower, release, retract, rest or auto. Use 'Body sense' to inspect the sensors. After a rested lift attempt, try 'Body name WORD' and 'Body means WORD LOAD'."
+  return "Simulated body. Try 'Body explore', 'Body learn', 'Body predict 5', 'Body choose 5 8', 'Body adapt 3', 'Body audit', 'Body work 19', 'Body watch 4 9', 'Body shift 4 9', 'Body practice 4 9', 'Body outlook', 'Body economy 4 9', 'Body return 4 9', 'Body memory' or 'Body trace'. For manual control use 'Body start STATION LOAD', then Body followed by left, right, reach, grip, lift, lower, release, retract, rest or auto. Use 'Body sense' to inspect the sensors. After a rested lift attempt, try 'Body name WORD' and 'Body means WORD LOAD'."
 }
 
 skill body_turn(st,text) -> Any {
@@ -191,7 +207,7 @@ skill body_turn(st,text) -> Any {
     if book["audit"] == null { return ["No change check yet. Try 'Body learn' and then 'Body adapt'.",st,false] }
     return body_reply(st,book,json_text(book["audit"]["report"]))
   }
-  if contains(["watch","shift","practice","outlook","economy"],cmd) { return body_watch_reply(st,book,fields) }
+  if contains(["watch","shift","practice","outlook","economy","return"],cmd) { return body_watch_reply(st,book,fields) }
   if cmd == "work" and (n == 3 or (n == 4 and fields[3] == "trace")) {
     return body_rehearse(st,book,fields)
   }

@@ -86,7 +86,7 @@ def score(case, run):
         # that the old limit itself still holds. A loss can remain hidden.
         screen_failed = reason == "cargo" and check["trials"][0]["outcome"] == "overload"
         expected = check["old"] if screen_failed else actual
-        if i not in SLOTS or check["updated"] != expected:
+        if not 1 <= i <= len(jobs) or check["updated"] != expected:
             raise ValueError(f"inaccurate check in {case}")
         counts["checks"] += 1
         for trial in check["trials"]:

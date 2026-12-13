@@ -63,10 +63,18 @@ skill body_timing_cargo(history,limit) -> Any {
 # start at any job. The check at index i detects it in i+1 of eight cases.
 # Learn future job sizes from the observed history, including repetitions.
 skill body_timing_fit(history,limit,net,rate) -> Any {
+  return body_timing_plan(history,limit,net,rate,false)
+}
+
+# A return shift extends the value of a discovery by eight more jobs.
+# The opportunity to check is still confined to the first eight. The
+# planner sees the length of the extension, never the coming orders.
+skill body_timing_plan(history,limit,net,rate,returning) -> Any {
   let cargo = rate != null
   if cargo and (typeof(rate) != "int" or rate < 1 or rate > 1000 or not net) { return null }
   if typeof(history) != "list" or len(history) < 1 or len(history) > 96
       or typeof(limit) != "int" or limit < 1 or limit > 11 { return null }
+  if returning and (not cargo or len(history) > 48) { return null }
   let m = mark()
   let paths = null
   if cargo { let paths = body_cargo_paths(limit+1,12,[limit+1,limit+1]) }
@@ -88,26 +96,36 @@ skill body_timing_fit(history,limit,net,rate) -> Any {
     # Divide the whole objective by the estimated probability of a gain.
     # Only the unconditional cost changes. Round it up conservatively,
     # by less than 1/(8*(12-limit)) attempts, before the exact recurrence.
-    if cargo { let fixed = min(10561,(fixed*1000+rate-1)//rate) }
+    if cargo {
+      let cap = if returning { 38017 } else { 10561 }
+      let fixed = min(cap,(fixed*1000+rate-1)//rate)
+    }
   }
-  # The gross score never exceeds 20 * 11 * 48 = 10560. Above that
-  # price, checking never pays. A positive waiting value already pays
-  # the fixed charge, so it cancels in the gap. The greater of the cap
-  # and gross score plus 8 * (11 + 39), scaled by 96^7, fits below 2^60.
+  # Maximum gross savings are 20*11*48 on one shift or 72*11*48
+  # with a return. A larger price always abstains. A positive waiting
+  # value has already paid the fixed cost, which cancels in the gap.
+  # Return needs one more expectation even at slot eight, so begin
+  # with denominator n. (38017 + 8*(11+39) + 8)*48^8 fits below 2^60.
   let n = len(history)
-  let scale = 1
+  let scale = if returning { n } else { 1 }
+  let extension = if returning { 8 } else { 0 }
   let wait = 0
   let thresholds = []
   for left in range(0,8) {
     let elapsed = 8-left
-    let later = left*sum_gain*(scale//n)
+    let later = (left+extension)*sum_gain*(scale//n)
     let unit = elapsed*scale
     let base = elapsed*later-(fixed+elapsed*extra)*scale
     # Check on ties. When charging for probes require a strictly positive
     # return, even if waiting is worth zero. At most 11 bodies can each save 48 lifts.
     let required = if net and wait == 0 { 1 } else { wait }
     let gap = max(0,required-base)
-    let thresholds = [min(if cargo { 529 } else { 518 },(gap+unit-1)//unit)] ++ thresholds
+    let cut = (gap+unit-1)//unit
+    # With a return even the last slot can favor every eligible job.
+    # Each eligible shipment moves at least one crate in the stronger
+    # model, so a cut of one has the same decisions as zero.
+    if returning { let cut = max(1,cut) }
+    let thresholds = [min(if cargo { 529 } else { 518 },cut)] ++ thresholds
     if left == 7 { break }
     let value = 0
     for gain in gains {

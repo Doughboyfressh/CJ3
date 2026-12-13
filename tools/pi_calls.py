@@ -98,7 +98,10 @@ class Reader:
             self.skills[name] = skill
             while self.peek() and self.peek() != "{":
                 self.take()
+            end = self.end.get(self.i)
             self.block(skill)
+            if end is None or self.i != end + 1:
+                raise ValueError(f"Could not trace the full body of {name}")
 
     def peek(self, offset=0):
         return self.tokens[self.i + offset]
@@ -164,6 +167,10 @@ class Reader:
 
     def atom(self, skill):
         t = self.peek()
+        if t in ("-", "not", "!"):
+            self.take()
+            self.atom(skill)
+            return None
         if t == "fn" and self.peek(1) == "(":
             self.take()
             params = self.params()

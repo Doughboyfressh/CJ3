@@ -71,6 +71,19 @@ class CallbackPaths(unittest.TestCase):
         self.assertEqual(sites["main.invoke"], ["wrap@1"])
         self.assertNotIn("minus", calls)
 
+    def test_negative_branch_does_not_hide_following_calls(self):
+        calls, sites = trace(Reader("""
+            skill observe(x) -> Any { return x }
+            skill decide(x) -> Any { return x }
+            skill main() -> Any {
+              let x = if not false { -1 } else { 0 }
+              let apply_rule = decide
+              return apply_rule(observe(x))
+            }
+        """).skills)
+        self.assertEqual(calls["main"], ["decide", "observe"])
+        self.assertEqual(sites, {"main.apply_rule": ["decide"]})
+
     def test_indirect_return_forwards_the_next_callback(self):
         _, sites = trace(Reader("""
             skill value(x) -> Any { return x }

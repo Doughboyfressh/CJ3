@@ -30,7 +30,8 @@ skill mind_checkpoint_value(st,day,phase,end) -> Any {
 }
 
 skill mind_checkpoint_restore(st,value) -> Any {
-  if value == null { return st }
+  let managed = st["g"]["__managed_image"] == 1 or (st["g"]["__checkpoint"] == chat_data("pi_mind.state") and checkpoint_managed())
+  if value == null { return if managed { memory_profile_wake(st,false) } else { st } }
   if value["version"] != 1 or typeof(value["state"]) != "map" { do fail("mind: unsupported complete checkpoint") }
   if value["day"] < 1 or value["end"] < 1 or not contains(["day","night"],value["phase"]) { do fail("mind: invalid checkpoint schedule") }
   let complete = value["phase"] == "day" and value["day"] > value["end"]
@@ -51,6 +52,7 @@ skill mind_checkpoint_restore(st,value) -> Any {
     } else { let real = append(real,rec) }
   }
   let checked = memory_restore(real,data["lib"],st["tasks"],st["pre"])
+  let withdrawn = false
   if checked["rejected"] != 0 {
     # A complete historical snapshot is not authority over changed evidence.
     # Withdraw stale episodes and their accounting together; valid memories,
@@ -60,6 +62,9 @@ skill mind_checkpoint_restore(st,value) -> Any {
     for rec in real {
       if checked["episodes"][rec[0]] == null {
         let invalid = append(invalid,rec[0])
+        # The per-episode demonstration marker never contributed to
+        # live_day's domain counts. Do not subtract a real practice win.
+        if slice(rec[0],0,5) == "chat:" { let withdrawn = true continue }
         for pair in [["tried",3],["won",4]] {
           let data = put(data,pair[0],put(data[pair[0]],rec[2],max(0,data[pair[0]][rec[2]]-rec[pair[1]])))
         }
@@ -104,6 +109,14 @@ skill mind_checkpoint_restore(st,value) -> Any {
   }
   for key in keys(data) { let st = put(st,key,data[key]) }
   let st = put(put(put(st,"checkpoint_day",value["day"]),"checkpoint_phase",value["phase"]),"checkpoint_end",value["end"])
+  # Preserve the original schedule when resuming a partial run. Night
+  # still rechecks the journal before it learns anything.
+  if managed and complete {
+    # Report this restore, even after a previous wake had rejections.
+    let st = put(put(st,"memory_restored",checked["restored"]),"memory_rejected",checked["rejected"])
+    let st = put(st,"checkpoint_rejected",checked["rejected"])
+    let st = memory_profile_wake(st,withdrawn)
+  }
   return st
 }
 

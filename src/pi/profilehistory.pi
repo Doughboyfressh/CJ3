@@ -1,0 +1,79 @@
+import "mindcore.pi"
+
+# The episode journal and the active discoveries are snapshots. Their
+# order (and a practice age) says nothing about a calendar date.
+skill situated_history_query(text) -> Any {
+  if contains(["what have you learned","what have you learnt","what is your history",
+      "what's your history","what is your learning history","what is your latest discovery",
+      "what was the last thing you learned","what did you learn last"],text) { return true }
+  let words = split(text)
+  if len(words) < 4 { return false }
+  let stem = join(slice(words,0,4)," ")
+  if contains(["when did you learn","when did you last"],stem) { return contains(words,"learn") }
+  return len(words) == 5 and contains(["what did you learn","what have you learned","what have you learnt"],stem)
+    and contains(["recently","lately","today","yesterday"],words[4])
+}
+
+# Check the prefix arities before handing a possibly interrupted vocabulary
+# to Mind's recursive reader. Never renumber words past a damaged record.
+skill history_vocabulary(data) -> Any {
+  if data == null or len(data) > 65536 { return [] }
+  let lib = []
+  for line in split(data,"\n") {
+    let line = trim(line)
+    if line == "" { continue }
+    let w = null
+    if slice(line,0,1) == "[" {
+      if not memory_complete(line) { break }
+      let w = json_parse(line)
+    } else {
+      let tokens = split(line," ")
+      if len(tokens) < 3 or len(tokens) > 256 { break }
+      let needed = 1
+      for token in slice(tokens,2,len(tokens)) {
+        if needed == 0 or token == "" { return lib }
+        let needed = needed-1
+        if contains(["x","n","e","g","p0","p1"],token) or str(int(token)) == token { continue }
+        if slice(token,0,1) == "w" and len(token) > 1 {
+          let i = int(slice(token,1,len(token)))
+          if i < 0 or i >= len(lib) or "w" ++ str(i) != token { return lib }
+          let needed = needed+len(wtypes(lib[i]))
+        } else { let needed = needed+nargs(token) }
+      }
+      if needed != 0 { break }
+      let w = [parse_at(tokens,2,lib)[0],tokens[0],tokens[1]]
+    }
+    if typeof(w) != "list" or len(w) != 3 or typeof(w[1]) != "text" { break }
+    let lib = append(lib,w)
+  }
+  return lib
+}
+
+# Use the same restoration checks as Mind. Current demonstrations and
+# dependency checks replace old chat proposals. Do not read a job report
+# or persist a second history, including when no profile exists.
+skill history_programs() -> Any {
+  let records = memory_load(read_file(chat_data("pi_episodes.txt")))
+  if len(records) == 0 and read_file(chat_data("cognition.txt")) == null { return "" }
+  let pre = prelude()
+  let words = if len(records) == 0 { [] } else { history_vocabulary(read_file(chat_data("pi_vocab.txt"))) }
+  let st = memory_restore(records,words,all_tasks(false),pre)
+  let st = discovery_ingest(put(st,"pre",pre))
+  let tasks = []
+  let patterns = []
+  for name in sort(keys(st["episodes"])) {
+    if slice(name,0,5) == "chat:" { let patterns = append(patterns,slice(name,5,len(name))) }
+    else { let tasks = append(tasks,name) }
+  }
+  let parts = []
+  if len(tasks) > 0 {
+    let parts = append(parts,str(len(tasks)) ++ (if len(tasks) == 1 { " practice task" } else { " practice tasks" })
+      ++ " including " ++ tasks[0])
+  }
+  if len(patterns) > 0 {
+    let parts = append(parts,str(len(patterns)) ++ (if len(patterns) == 1 { " rule" } else { " rules" })
+      ++ " from examples including " ++ patterns[0])
+  }
+  if len(parts) == 0 { return "" }
+  return "I rechecked saved programs for " ++ join(parts," and ") ++ "."
+}

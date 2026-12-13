@@ -16,7 +16,7 @@ section 5.2. The job turn is driven interactively (lines are written with
 delays) so the chipsearch job has time to finish before it is polled.
 
 The proof runs in an isolated directory (~/workspace/run-chipworld-proof/),
-following the tools/w3_run.py pattern: the repo's examples/ and out/pic are
+following the tools/w3_run.py pattern: the repo's examples/, src/ and out/pic are
 symlinked in, so the run cannot touch the live profile. Exit code 0 = PASS
 on every check, 1 = any FAIL. The run directory is kept for audit.
 """
@@ -128,9 +128,9 @@ def main():
     if os.path.isdir(RUNDIR) and not keep:
         shutil.rmtree(RUNDIR)
     os.makedirs(os.path.join(RUNDIR, "out"), exist_ok=True)
-    if not os.path.islink(os.path.join(RUNDIR, "examples")):
-        os.symlink(os.path.join(REPO, "examples"),
-                   os.path.join(RUNDIR, "examples"))
+    for folder in ("examples", "src"):
+        if not os.path.islink(os.path.join(RUNDIR, folder)):
+            os.symlink(os.path.join(REPO, folder), os.path.join(RUNDIR, folder))
     if not os.path.islink(os.path.join(RUNDIR, "out", "pic")):
         os.symlink(os.path.join(REPO, "out", "pic"),
                    os.path.join(RUNDIR, "out", "pic"))
@@ -194,7 +194,7 @@ def main():
     with open(os.path.join(RUNDIR, "transcript-acceptance.txt"),
               "w") as f:
         f.write(t)
-    m = re.search(r"^chip: RAM 65536 bytes, SSD 8388608 bytes, page 4096 "
+    m = re.search(r"^chip: RAM 536870912 bytes, SSD 1073741824 bytes, page 4096 "
                   r"bytes, bus 32 bytes, SMs 256\. clock \d+, bus \d+, "
                   r"gpu-wait \d+\.$", t, re.M)
     check("accept check the chip line", m is not None)

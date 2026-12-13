@@ -254,6 +254,20 @@ Use `What did you learn?` to review the simulation alongside earlier reports.
 
 ## What is shared
 
+If equally supported translations imply different targets or delivery
+counts, Pi asks for clarification before acting. An explicit correction
+can resolve the ambiguity. Two phrasings that specify the same action
+can proceed. [Action tests](../tools/test_action_meanings.py) check
+these outcomes and verify that a refusal leaves the body unchanged.
+
+On a fresh start or after a completed schedule, the host and Softwell
+[recheck chat discoveries](../tools/test_mind_memory.py) against current
+examples before practice. Each keeps its own vocabulary indices, counters
+and schedule. Interrupted runs resume their existing schedule and check
+again at night. Withdrawing a chat rule does not subtract a practice win.
+The [self-check and chat](../tools/test_situated.py) use the same saved
+observations for walking estimates, search explanations and lesson history.
+
 | Component | Responsibility |
 | --- | --- |
 | [Task execution](../src/pi/tasks.pi) | Resolve meanings, bind observations to inputs and stage a single update. |

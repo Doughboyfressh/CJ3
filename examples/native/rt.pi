@@ -3176,7 +3176,7 @@ skill rt_gpu_seq(ptx, tg, st, lt, bt, nt, mt) -> Any {
   return rt_sw_seq(tg, st, lt, bt, nt, mt)
 }
 
-# ---- Softwell, the only machine (called by name). An address in the 64 KB is the GPU memory. A file is read
+# ---- Softwell, the only machine (called by name). The GPU shares native Softwell RAM. A file is read
 # by the host and copied in. Reals cross as doubles (their bits). No device, no driver, no second context.
 # A launch of a kernel this chip does not run returns -400. An allocation past the end of RAM returns -700.
 skill rt_sw_copy(d, s, n) -> Any {
@@ -3231,8 +3231,14 @@ skill rt_gpu_open() -> Any {
   return rt_tag(1)
 }
 
+# Raw capacities. The SSD image size and the allocator's page cursor
+# describe usage, while these limits describe the whole guest device.
+skill rt_sw_ram_bytes() -> Any { return 536870912 }
+skill rt_sw_ssd_bytes() -> Any { return 1073741824 }
+skill rt_sw_ssd_pages() -> Any { return rt_sw_ssd_bytes() // 4096 }
+
 skill rt_sw_ram() -> Any {
-  if peek(gaddr(22)) == 0 { do poke(gaddr(22), wcall("VirtualAlloc", 0, 536870912, 12288, 4)) }
+  if peek(gaddr(22)) == 0 { do poke(gaddr(22), wcall("VirtualAlloc", 0, rt_sw_ram_bytes(), 12288, 4)) }
   return peek(gaddr(22))
 }
 
@@ -3244,10 +3250,10 @@ skill rt_sw_prog() -> Any { return rt_tag(rt_sw_ram()) }
 # The program is replaced. An allocation already made is no longer in the count.
 skill rt_sw_page(src, nt) -> Any {
   let n = rt_untag(nt)
-  if n < 0 or n > 1073741824 { return rt_tag(0 - 800) }
+  if n < 0 or n > rt_sw_ssd_bytes() { return rt_tag(0 - 800) }
   let heap = 0
   if n > 0 { let heap = ((n + 7) // 8) * 8 }
-  if heap > 536870912 { return rt_tag(0 - 700) }
+  if heap > rt_sw_ram_bytes() { return rt_tag(0 - 700) }
   let base = rt_sw_ram()
   if base == 0 { return rt_tag(0 - 700) }
   let s = rt_untag(src)
@@ -3320,7 +3326,7 @@ skill rt_gpu_alloc(nt) -> Any {
   let n = rt_untag(nt)
   if n < 1 { let n = 1 }
   let used = peek(gaddr(21))
-  if used + n > 536870912 { return rt_tag(0 - 700) }
+  if used + n > rt_sw_ram_bytes() { return rt_tag(0 - 700) }
   let base = rt_sw_ram()
   if base == 0 { return rt_tag(0 - 700) }
   do poke(gaddr(21), used + n)
@@ -3328,10 +3334,13 @@ skill rt_gpu_alloc(nt) -> Any {
 }
 
 
-# 1 GB of SSD. The chip holds one 4 KB page of it, not a second RAM. A miss copies that page at
-# 4 bytes a cycle, which is 1,024. The bus still counts only the bytes the instruction uses.
+# A miss copies one 4 KiB page at 4 bytes a cycle. Reserve one extra
+# byte per page for host-side flags beyond the guest address range.
 skill rt_sw_ssd() -> Any {
-  if peek(gaddr(30)) == 0 { do poke(gaddr(30), wcall("VirtualAlloc", 0, 1074003968, 12288, 4)) }
+  if peek(gaddr(30)) == 0 {
+    let bytes = rt_sw_ssd_bytes() + rt_sw_ssd_pages()
+    do poke(gaddr(30), wcall("VirtualAlloc", 0, bytes, 12288, 4))
+  }
   return peek(gaddr(30))
 }
 
@@ -3340,16 +3349,16 @@ skill rt_sw_pg() -> Any { return rt_tag(peek(gaddr(24))) }
 skill rt_sw_ssd_alloc(nt) -> Any {
   let n = rt_untag(nt)
   if n < 1 { let n = 1 }
-  let n = ((n + 4095) // 4096) * 4096
+  # The boot floor and DMA use pages. Callers request and receive bytes.
+  let pages = (n + 4095) // 4096
   let used = peek(gaddr(31))
-  let used = ((used + 4095) // 4096) * 4096
-  if used + n > 1073741824 { return rt_tag(0 - 800) }
-  do poke(gaddr(31), used + n)
-  return rt_tag(used)
+  if used + pages > rt_sw_ssd_pages() { return rt_tag(0 - 800) }
+  do poke(gaddr(31), used + pages)
+  return rt_tag(used * 4096)
 }
 
 skill rt_sw_page_at(off) -> Any {
-  if off < 0 or off >= 1073741824 { return 0 }
+  if off < 0 or off >= rt_sw_ssd_bytes() { return 0 }
   let page = off // 4096
   let win = peek(gaddr(23))
   if win == 0 {
@@ -3422,6 +3431,7 @@ skill rt_sw_ssd_puts(bt, text) -> Any {
   let base = rt_untag(bt)
   let n = peek(text + 8)
   do rt_sw_ssd_st(base, 0, n)
+  let flags = peek(gaddr(30)) + rt_sw_ssd_bytes()
   let i = 0
   while i < n {
     let p = rt_sw_page_at(base + 8 + i)
@@ -3429,7 +3439,7 @@ skill rt_sw_ssd_puts(bt, text) -> Any {
       let c = peekb(text + 16 + i)
       do pokeb(p, c)
       do pokeb(rt_sw_ssd() + base + 8 + i, c)
-      do pokeb(peek(gaddr(30))+1073741824+(base+8+i)//4096,1)
+      do pokeb(flags+(base+8+i)//4096,1)
     }
     let i = i + 1
   }
@@ -3452,7 +3462,7 @@ skill rt_sw_ssd_gets(bt) -> Any {
   return s
 }
 
-# the bump goes back to the start of the 64 KB. The previous addresses are no longer RAM.
+# Reset the RAM allocator. Previously allocated addresses may be reused.
 skill rt_sw_rewind() -> Any {
   do poke(gaddr(21), 0)
   return rt_tag(0)
@@ -7737,8 +7747,8 @@ skill rt_sw_dma(dstt, offt, nt) -> Any {
   let rev = 0
   if band(n, 2147483648) != 0 { let rev = 1 }
   let nb = band(n, 2147483647)
-  if off < 0 or nb < 0 or off + nb > 1073741824 { return rt_tag(0 - 1) }
-  if dst < 0 or dst + nb > 536870912 { return rt_tag(0 - 1) }
+  if off < 0 or nb < 0 or off + nb > rt_sw_ssd_bytes() { return rt_tag(0 - 1) }
+  if dst < 0 or dst + nb > rt_sw_ram_bytes() { return rt_tag(0 - 1) }
   let ram = rt_sw_ram()
   let ssd = rt_sw_ssd()
   if ram == 0 or ssd == 0 { return rt_tag(0 - 1) }
@@ -7802,7 +7812,7 @@ skill rt_sw_code_put_at(txt, baset) -> Any {
   let base = rt_untag(baset)
   let n = peek(txt + 8)
   if n < 32 { return rt_tag(0 - 1) }
-  if base < 0 or base + n > 536870912 { return rt_tag(0 - 1) }
+  if base < 0 or base + n > rt_sw_ram_bytes() { return rt_tag(0 - 1) }
   if peekb(txt + 16) != 83 or peekb(txt + 17) != 87 or peekb(txt + 18) != 48 or peekb(txt + 19) != 49 { return rt_tag(0 - 1) }
   let dst = rt_sw_ram() + base
   if dst == 0 { return rt_tag(0 - 1) }
@@ -7838,11 +7848,12 @@ skill rt_sw_peek64(offt) -> Any {
 # 0 is known zero, 1 dirty, 2 checked nonzero. Never skip a newly dirty
 # page even when it was previously empty. The page window is write-through.
 skill rt_sw_dirty(base, off, n) -> Any {
-  if n <= 0 or off < 0 or off > 1073741824-n { return 0 }
+  let capacity = rt_sw_ssd_bytes()
+  if n <= 0 or off < 0 or off > capacity-n { return 0 }
   let i = off // 4096
   let end = (off+n+4095) // 4096
   while i < end {
-    do pokeb(base + 1073741824 + i, 1)
+    do pokeb(base + capacity + i, 1)
     let i = i+1
   }
   return 0
@@ -7850,9 +7861,10 @@ skill rt_sw_dirty(base, off, n) -> Any {
 
 skill rt_sw_image_reset(base) -> Any {
   # Reused machines must see zero in holes from the new image.
-  let flags = base + 1073741824
+  let flags = base + rt_sw_ssd_bytes()
+  let pages = rt_sw_ssd_pages()
   let i = 0
-  while i < 262144 {
+  while i < pages {
     if peekb(flags+i) != 0 {
       do rt_sw_zero(base+i*4096,4096)
       do pokeb(flags+i,0)
@@ -7889,7 +7901,7 @@ skill rt_sw_image_expand(text, base) -> Any {
   let src = text+16
   let hw = peek(src+8)
   let count = peek(src+16)
-  if hw < 131410*4096 or hw > 1073741824 or hw%4096 != 0 { return 0 - 1 }
+  if hw < 131410*4096 or hw > rt_sw_ssd_bytes() or hw%4096 != 0 { return 0 - 1 }
   if count < 1 or count > 4096 or peek(text+8) != 56+4104*count { return 0 - 1 }
   if rt_sw_image_digest(text,0) == 0 { return 0 - 1 }
   let prev = 0 - 1
@@ -7918,7 +7930,7 @@ skill rt_sw_image_expand(text, base) -> Any {
     let rec = src+24+i*4104
     let page = peek(rec)
     do rt_sw_copy(base+page*4096,rec+8,4096)
-    do pokeb(base+1073741824+page,2)
+    do pokeb(base+rt_sw_ssd_bytes()+page,2)
     let i = i+1
   }
   do poke(gaddr(8),hw)
@@ -7946,7 +7958,7 @@ skill rt_sw_image_io(h, buf, n, write) -> Any {
 }
 
 skill rt_sw_image_read(h, size) -> Any {
-  if size < 1 or size > 1073741824 { return 0 - 1 }
+  if size < 1 or size > rt_sw_ssd_bytes() { return 0 - 1 }
   let base = rt_sw_ssd()
   if base == 0 { return 0 - 1 }
   let head = rt_zero(rt_alloc(8),8)
@@ -8129,7 +8141,7 @@ skill rt_sw_mm_page_out(metat, pt) -> Any {
   }
   if sid < 0 { return rt_tag(0 - 1) }
   let page = peek(m + 56)
-  if page+(sz+4095)//4096 > 262144 { return rt_tag(0 - 1) }
+  if page+(sz+4095)//4096 > rt_sw_ssd_pages() { return rt_tag(0 - 1) }
   let ssd = rt_sw_ssd()
   if ssd == 0 { return rt_tag(0 - 1) }
   do rt_sw_dirty(ssd,page*4096,sz)
@@ -8198,7 +8210,7 @@ skill rt_sw_fs_wr32(page, off, v) -> Any {
   let p = rt_sw_page_at(page * 4096 + off)
   do rt_poke32(p, v)
   do rt_poke32(rt_sw_ssd() + page * 4096 + off, v)
-  do pokeb(peek(gaddr(30))+1073741824+page,1)
+  do pokeb(peek(gaddr(30))+rt_sw_ssd_bytes()+page,1)
   return 0
 }
 
@@ -8211,7 +8223,7 @@ skill rt_sw_fs_wr8(page, off, v) -> Any {
   let p = rt_sw_page_at(page * 4096 + off)
   do pokeb(p, v)
   do pokeb(rt_sw_ssd() + page * 4096 + off, v)
-  do pokeb(peek(gaddr(30))+1073741824+page,1)
+  do pokeb(peek(gaddr(30))+rt_sw_ssd_bytes()+page,1)
   return 0
 }
 
@@ -8598,7 +8610,7 @@ skill rt_sw_list_to_text(listt) -> Any {
 # Classify only pages changed since the last save. A cleared page becomes
 # a hole again. Dense tensor images stay in the original flat format.
 skill rt_sw_image_pack(base, hw) -> Any {
-  let flags = base+1073741824
+  let flags = base+rt_sw_ssd_bytes()
   let count = 0
   let i = 0
   while i < hw//4096 {
@@ -8743,7 +8755,7 @@ skill rt_sw_exec_loop(regst, ramt, budgett, pct, spt, partt, outt) -> Any {
     do poke(out + 24, 0)
     return rt_tag(3)
   }
-  let ramsize = 536870912
+  let ramsize = rt_sw_ram_bytes()
   let steps = 0
   do poke(gaddr(10), 0)
   do poke(gaddr(11), 0)
@@ -9081,7 +9093,7 @@ skill rt_sw_exec(entryt, budgett) -> Any {
   let budget = rt_untag(budgett)
   let ram = rt_sw_ram()
   if ram == 0 { return rt_tag(3) }
-  let ramsize = 536870912
+  let ramsize = rt_sw_ram_bytes()
   let regs = rt_alloc(256)
   let i = 0
   while i < 32 { do poke(regs + 8 * i, 0) let i = i + 1 }
@@ -9093,7 +9105,7 @@ skill rt_sw_exec(entryt, budgett) -> Any {
   do poke(part + 32, 8192)
   do poke(part + 40, ramsize)
   do poke(part + 48, 0)
-  do poke(part + 56, 262144)
+  do poke(part + 56, rt_sw_ssd_pages())
   let out = rt_alloc(32)
   let st = rt_sw_exec_loop(rt_tag(regs), rt_tag(ram), budgett, rt_tag(entry), rt_tag(ramsize), rt_tag(part), rt_tag(out))
   return st
@@ -9568,7 +9580,7 @@ skill rt_sw_code_put_list(listt, baset) -> Any {
   let base = rt_untag(baset)
   let n = peek(listt + 8)
   if n < 32 { return rt_tag(0 - 1) }
-  if base < 0 or base + n > 536870912 { return rt_tag(0 - 1) }
+  if base < 0 or base + n > rt_sw_ram_bytes() { return rt_tag(0 - 1) }
   if rt_untag(peek(listt + 16 + 0)) != 83 or rt_untag(peek(listt + 16 + 8)) != 87 or rt_untag(peek(listt + 16 + 16)) != 48 or rt_untag(peek(listt + 16 + 24)) != 49 { return rt_tag(0 - 1) }
   let dst = rt_sw_ram() + base
   if dst == 0 { return rt_tag(0 - 1) }
@@ -10002,8 +10014,8 @@ skill rt_pid(ht) -> Any { return rt_tag(rt_u32(wcallp(rt_proc("kernel32.dll", "G
 # The CPU retires one Pi statement per cycle. The kernel body is not the CPU.
 skill rt_softwell() -> Any {
   let out = rt_list_new(0)
-  let out = rt_append(out, rt_tag(536870912))
-  let out = rt_append(out, rt_tag(1073741824))
+  let out = rt_append(out, rt_tag(rt_sw_ram_bytes()))
+  let out = rt_append(out, rt_tag(rt_sw_ssd_bytes()))
   let out = rt_append(out, rt_tag(4096))
   let out = rt_append(out, rt_tag(32))
   return rt_append(out, rt_tag(256))
@@ -10011,7 +10023,7 @@ skill rt_softwell() -> Any {
 
 # the GPU's memory -> [free bytes, total bytes]
 skill rt_gpu_meminfo() -> Any {
-  let total = 65536
+  let total = rt_sw_ram_bytes()
   let used = peek(gaddr(21))
   let out = rt_list_new(0)
   let out = rt_append(out, rt_tag(total - used))

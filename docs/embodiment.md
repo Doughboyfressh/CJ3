@@ -1112,10 +1112,23 @@ chance of a correct clue as `(2h + 1) / (2n + 2)`. It spreads the remaining
 probability equally among other unchecked stations. If only the proposed
 station remains, it gets all the weight. The [Softwell guest](../src/pi/trustguest.pi)
 compares the estimated chance of missing the target before visits run out.
-It breaks ties by estimated cost, charging seven units per stop plus one
-per stride. This is a planning approximation. The body still pays the
-actual costs of walking, lifting and resting. The two route templates,
-costs and eight-result window are supplied.
+A tie goes to the lower estimated cost. For a configured map, Pi uses
+the step prices observed with the current pack and the measured handling
+cost of the last completed visit. It weights each leg by the chance that
+the crate still needs to be found. If either route lacks a needed price
+or the handling cost is unknown, **both** use seven units per stop plus
+one per stride. The default world and older `plan` records also use
+this distance estimate. New `energy` records replay only readings from
+completed visits before the choice. Rest and future changes of load
+can still make the estimate wrong.
+
+For example, after one failed clue, Pi walked from station 8 to 1 with
+pack 3 on a ridge. It chose the nearby route over the clue at station 12.
+With two hidden swaps, measured search energy fell from 353 to 80.
+With a single swap, the clue was right and energy rose from 138 to 291.
+Both routes succeeded in both layouts. The same observations preceded
+both decisions. The [search tests](../tools/test_search_energy.py)
+compare route scores with an independent calculation from sensor readings.
 
 A search scores the clue once, at the first decisive contact. Feeling
 the wrong mark at the proposed station or finding the target elsewhere
@@ -1131,7 +1144,10 @@ including the evidence counts **before** the choice, both candidate paths,
 weighted miss and cost totals, and any later contact that settled the
 question. Compare the totals within that decision. They use a common
 integer scale and are not clock ticks. Use `Body stations trace` for the
-actual stops. `Why?` after a search explains its choices.
+actual stops. `Why?` after a search explains its choices. Ask
+`Why did you choose that route?` after reopening the same episode
+to see the decision and the later contact that confirmed or disproved
+the clue. The native self-check gives the same explanation.
 
 [Replay](../src/pi/trusthistory.pi) rebuilds the active search history
 from observations. Earlier journal versions still load. The first new

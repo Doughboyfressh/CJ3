@@ -88,7 +88,7 @@ skill md_build_state(g, tasks) -> Any {
     let value = checkpoint_parse(swmem_bytes_text(checkpoint))
     if value["state"]["lib"] != lib { do fail("minddriver: checkpoint and word registry disagree") }
     let st = mind_checkpoint_restore(st,value)
-  }
+  } else if g["__managed_image"] == 1 { let st = mind_checkpoint_restore(st,null) }
   return memory_trace_start(st)
 }
 

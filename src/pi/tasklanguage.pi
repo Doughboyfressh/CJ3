@@ -24,23 +24,36 @@ skill task_groundings(book,words) -> Any {
   return choices
 }
 
-# Resolve one clause against the verified demonstrations and current
-# language lessons. A translation may reach a demonstration directly.
+# Compare the action itself. Reversing a noun and verb can give the
+# same search, and two different expressions may name the same walk.
+skill task_same_action(a,b) -> Any {
+  if a["kind"] != b["kind"] { return false }
+  if a["kind"] == "walk" { return a["motion"] == b["motion"] }
+  if a["kind"] == "find" { return a["noun"] == b["noun"] }
+  return a["count"] == b["count"]
+}
+
+# Every best translation must independently ground the same action.
 # Never interpret a further translation, a command or part of a phrase.
 skill task_phrase(book,text) -> Any {
   if book == null or typeof(text) != "text" or trim(text) == "" { return null }
   let m = mark()
   let direct = task_groundings(book,split(text))
-  let meaning = chat_meaning(text)
-  if meaning == null {
+  let readings = chat_readings(text,true)
+  if readings == null {
     if len(direct) == 1 { return release(m,direct[0]) }
     return release(m,null)
   }
   if len(direct) != 0 { return release(m,null) }
-  let translated = lower(meaning)
-  let choices = task_groundings(book,split(translated))
-  let count = route_action_count(meaning)
-  if count != null { let choices = append(choices,{"kind":"continue","count":count}) }
-  if len(choices) != 1 or chat_meaning(translated) != null { return release(m,null) }
-  return release(m,choices[0])
+  let action = null
+  for meaning in readings {
+    let translated = lower(meaning)
+    let choices = task_groundings(book,split(translated))
+    let count = route_action_count(meaning)
+    if count != null { let choices = append(choices,{"kind":"continue","count":count}) }
+    if len(choices) != 1 or chat_meaning(translated) != null { return release(m,null) }
+    if action == null { let action = choices[0] }
+    else if not task_same_action(action,choices[0]) { return release(m,null) }
+  }
+  return release(m,action)
 }

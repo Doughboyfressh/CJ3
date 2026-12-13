@@ -1,3 +1,6 @@
+import "trustchat.pi"
+import "walkenergy.pi"
+import "profilehistory.pi"
 import "bodymemory.pi"
 import "terrainmodel.pi"
 
@@ -101,6 +104,53 @@ skill spoken_energy(a,b,cost) -> Any {
   return "From station " ++ str(a) ++ " to " ++ str(b) ++ ", I predict " ++ str(cost) ++ " walking energy units."
 }
 
+# Read the same journal in both interfaces without running the learner.
+# A cached study result is not evidence. Recheck its support, dependencies,
+# two representations and current examples before evaluating a new pair.
+skill flat_energy(a,b) -> Any {
+  let data = read_file(chat_data("demonstrations.txt"))
+  let state = discovery_load()
+  let name = "walk from @a to @b"
+  let entry = state["library"][name]
+  if typeof(entry) != "map" { return null }
+  let tree = entry["tree"]
+  let pre = prelude()
+  if discovery_named(entry) {
+    if discovery_operations(state,data,pre)[name] == null { return null }
+  } else {
+    let rows = discovery_rows(data,name)
+    if len(rows) < 5 or len(rows) > 128 or not discovery_supported(entry,rows,state,data,pre) { return null }
+    if not cog_fit(tree,rows) or not verify(entry["mind"],rows,[],pre) { return null }
+  }
+  let pair = if walk_energy_owned(data) { sort([a,b]) } else { [a,b] }
+  let cost = cog_eval(tree,pair,0)
+  if typeof(cost) != "int" or cost <= 0 or sev(entry["mind"],null,pair,null,[]) != cost { return null }
+  return cost
+}
+
+# The same rule serves spoken questions, budgets and deliveries. Never
+# substitute a flat rule for missing measurements on configured terrain.
+skill walking_estimate(scene,a,b) -> Any {
+  if terrain_active(scene) { return terrain_predict(terrain_model(scene),scene["world"]["terrain"],a,b) }
+  return flat_energy(a,b)
+}
+
+skill walking_forecast(scene,a,b,mode) -> Any {
+  if a == b { return ["Choose two different stations.",null] }
+  let cost = walking_estimate(scene,a,b)
+  if cost == null or cost <= 0 {
+    let why = if terrain_active(scene) { terrain_reason(scene,a,b) } else { "I need a verified walking energy rule. Try 'Body study 6' in an active episode." }
+    return [why,null]
+  }
+  let why = if terrain_active(scene) { terrain_reason(scene,a,b) } else {
+    "I rechecked the saved walking program against its examples and evaluated it from station " ++ str(a) ++ " to " ++ str(b) ++ "."
+  }
+  let answer = str(cost)
+  if mode == "imagine" { let answer = "Simulated prediction: " ++ answer ++ "." }
+  if mode == "spoken" { let answer = spoken_energy(a,b,cost) }
+  return [answer,why]
+}
+
 skill recalled_name(words) -> Any {
   if len(words) == 4 and slice(words,0,3) == ["do","you","remember"] { return words[3] }
   if len(words) == 6 and contains(["what do you remember about","where did you last touch",
@@ -108,9 +158,22 @@ skill recalled_name(words) -> Any {
   return null
 }
 
+skill situated_history() -> Any {
+  let lines = ["My saved lessons have no calendar dates."]
+  let programs = history_programs()
+  if programs != "" { let lines = append(lines,programs) }
+  let book = body_decode(body_read())
+  if book == null { let lines = append(lines,"I could not verify the saved body.") }
+  else if book["scene"] != null { let lines = append(lines,walking_summary(book["scene"])) }
+  if len(lines) == 1 { let lines = append(lines,"I have no verified lessons to report yet.") }
+  return join(lines," ")
+}
+
 # Shared by normal chat and the native self-check. Rebuild answers from
 # the saved scene. Neither interface can inspect an unseen crate's bay.
 skill situated_answer(text) -> Any {
+  if situated_history_query(text) { return situated_history() }
+  if search_history_query(text) { return search_history() }
   let identity = contains(["who are you","what are you","hello, pi. who are you"],text)
   let position = contains(["where are you","where are you now","what station are you at"],text)
   let condition = contains(["how are you feeling","how much energy do you have","what does it feel like to lift a crate"],text)
@@ -130,15 +193,9 @@ skill situated_answer(text) -> Any {
     return object_recall(o,noun)
   }
   let scene = book["scene"]
+  if pair != null { return walking_forecast(scene,pair[0],pair[1],"spoken")[0] }
   let intro = if identity { "I'm Pi. I learn programs from examples and test predictions in a simulated world. " } else { "" }
   if scene == null { return intro ++ "I have no active simulated body yet." }
-  if pair != null {
-    if pair[0] == pair[1] { return "Choose two different stations." }
-    if not terrain_active(scene) { return "Ask in regular chat to check my saved walking program." }
-    let cost = terrain_predict(terrain_model(scene),scene["world"]["terrain"],pair[0],pair[1])
-    if cost == null { return terrain_reason(scene,pair[0],pair[1]) }
-    return spoken_energy(pair[0],pair[1],cost)
-  }
   if learning { return walking_summary(scene) }
   let s = body_last(scene)
   let at = "My simulated body is at station " ++ str(s["x"]+1) ++ "."

@@ -2,21 +2,14 @@
 #   body     -- Pi reads its own source: every module, what it is for (its header comment), how many skills it
 #               defines; its memories and stores (line counts)
 #   values   -- the rules Pi lives by, and a check of a proposed action against them
-#   history  -- no diary file: Pi generates its identity summary from its recorded life (the full-life output
-#               mind.pi produces: episodes, words invented, surprises) plus its genome, predicts its own
-#               per-domain success from the practice record only, and is scored for calibration against the
-#               never-practised section it did not use for the prediction (see selfmodel.pi). Self-checks
-#               over time are kept in the active profile or out/self.mem.
+#   history  -- situated.pi replays the current profile for personal questions. The standalone
+#               selfmodel.pi benchmark scores a supplied record. It never supplies memories.
 #   voice    -- one consistent way of speaking: the answer first, honest about failure, careful with its hands,
 #               numbers for claims, curious about what is next
 # Imported by self.pi and selfmodel.pi.
 import "chatprofile.pi"
 
 skill SRC_DIR() -> Any { return "examples\\native" }
-# No diary file: DIARY() stays "" for compatibility; history lookups generate the summary from the recorded life.
-skill DIARY() -> Any { return "" }
-skill HISTORY_PATH() -> Any { return "examples/native/golden/mind.out" }
-
 skill lines_of(path) -> Any {
   let t = read_file(path)
   if t == null { return 0 - 1 }
@@ -142,89 +135,18 @@ skill check_action(qwords) -> Any {
   return null
 }
 
-# ---- history ---------------------------------------------------------------------------------------------------
-# my generated identity summary as one section -> [[heading, [lines]]]; [] when no recorded life is readable
-skill diary_sections() -> Any {
-  let text = sm_read_history()
-  if text == null { return [] }
-  let hist = sm_hist(text)
-  let summary = identity_summary(hist, "", "", HISTORY_PATH())
-  return [["my recorded life, summarised by Pi (no diary file)", split(summary, "\n")]]
-}
-
-# what I learned most recently, from the recorded life: its last day and the last word I invented
-skill latest_learned() -> Any {
-  let text = sm_read_history()
-  if text == null { return "I have no recorded life yet." }
-  let hist = sm_hist(text)
-  let last_word = "none"
-  if len(hist[4]) > 0 { let last_word = hist[4][len(hist[4]) - 1] }
-  let tried = 0
-  let won = 0
-  for i in range(0, len(hist[0])) {
-    let tried = tried + hist[1][i]
-    let won = won + hist[2][i]
-  }
-  return "Most recently in my recorded life: " ++ hist[10] ++ "; the last word I invented was " ++ last_word ++ "; practice learned " ++ str(won) ++ "/" ++ str(tried) ++ ". Generated from " ++ HISTORY_PATH() ++ ", not from a diary."
-}
-
-# when did I learn about X: the generated-summary lines that share the most content words with the question
-skill when_did(qwords) -> Any {
-  let skip = ["when", "did", "you", "learn", "learned", "how", "to", "the", "a", "what", "do", "your", "about", "i", "is", "was", "first", "use", "used", "using", "make", "made", "get", "start", "started", "begin", "begun"]
-  let want = []
-  for w in qwords {
-    let s = false
-    for k in skip {
-      if k == w { let s = true }
-    }
-    if s == false and len(w) >= 3 { let want = append(want, slice(w, 0, 5)) }
-  }
-  if len(want) == 0 { return null }
-  let best = null
-  let bs = 0
-  let bh = ""
-  for s in diary_sections() {
-    for l in s[1] {
-      let ll = lower(l)
-      let sc = 0
-      for w in want {
-        let k = len(split(ll, w)) - 1
-        if k > 0 { let sc = sc + 100 + k }
-      }
-      if sc > bs {
-        let bs = sc
-        let best = l
-        let bh = s[0]
-      }
-    }
-  }
-  if best == null { return null }
-  let b = best
-  if len(b) > 260 { let b = slice(b, 0, 260) ++ "..." }
-  return "From my recorded life (" ++ bh ++ "): " ++ b
-}
-
 # ---- voice -----------------------------------------------------------------------------------------------------
 skill personality() -> Any {
   return "I am curious, and I like to measure: if I cannot count it, I am careful about saying it. I say what failed as plainly as what worked -- most of what I have learned came from failures I measured. I am careful with my hands: I look before I act, and I act only when allowed. I learn best from what I make myself -- my own words, my own laws, my own letters, my own exams."
 }
 
-# ---- self-model: identity generated from the recorded life, scored for calibration ------------------------------
-# The recorded life is the full-life output mind.pi prints (golden/mind.out is the verified one). live() does
-# NOT persist episodes to a file -- only the word library, and only when a vocabulary file is given -- so this
-# printed record is the episode/word history Pi actually produces. The predictor below reads ONLY the part
-# before the "never practised:" heading (days, practice tried/learned per domain, words invented, awake
-# words, surprises, episodes stated); the calibration scorer reads ONLY that heading's per-domain lines.
+# ---- standalone selfmodel calibration -----------------------------------------------------------
+# The predictor sees only the practice section of the supplied run. The scorer
+# compares its predictions with the separate never-practised section.
 # Prediction rule is Pi's own in-life rule (mindcore.pi predict_permille with no per-task record):
 #   p = 1000 * won // (tried + 1)   permille, from the domain's practice record alone.
 # It is not fitted to the measured section. Locked core: exact verification, honest reporting, and human
 # override are stated in the summary and are not Pi's to revise; they live in this code, under Christopher.
-
-skill sm_read_history() -> Any {
-  let t = read_file(HISTORY_PATH())
-  if t != null { return t }
-  return read_file("examples\\native\\golden\\mind.out")
-}
 
 skill sm_index(xs, x) -> Any {
   for i in range(0, len(xs)) {
@@ -371,22 +293,21 @@ skill identity_summary(hist, genome_text, genome_source, source) -> Any {
     if p < lo { let lo = p }
   }
   let lines = []
-  let lines = append(lines, "I am Pi. This summary is generated by Pi from its recorded life, not read from a diary written for it.")
-  let lines = append(lines, "Source: " ++ source ++ " -- the full-life record mind.pi prints; the prediction below uses only its practice/episode/word part, before the never-practised measure.")
-  let lines = append(lines, "I lived " ++ str(hist[3]) ++ " days and learned " ++ str(tot_won) ++ "/" ++ str(tot_tried) ++ " practice tasks (" ++ join(practice, ", ") ++ "). Episodes I can state in my own words: " ++ str(hist[8]) ++ " (" ++ str(hist[9]) ++ " not yet).")
-  let lines = append(lines, "Words I invented (" ++ str(len(hist[4])) ++ "): " ++ join(hist[4], "; ") ++ ".")
-  let lines = append(lines, "Awake words by domain at the end of that life: " ++ join(awake_parts, ", ") ++ " (of " ++ str(hist[6]) ++ ").")
+  let lines = append(lines, "Calibration uses the practice section of " ++ source ++ " to predict results on unseen tasks.")
+  let lines = append(lines, "The recorded run lasted " ++ str(hist[3]) ++ " days and solved " ++ str(tot_won) ++ "/" ++ str(tot_tried) ++ " practice tasks (" ++ join(practice, ", ") ++ "). It described " ++ str(hist[8]) ++ " episodes in learned words and left " ++ str(hist[9]) ++ " undescribed.")
+  let lines = append(lines, "Words learned (" ++ str(len(hist[4])) ++ "): " ++ join(hist[4], "; ") ++ ".")
+  let lines = append(lines, "Awake words by domain at the end of the run: " ++ join(awake_parts, ", ") ++ " (of " ++ str(hist[6]) ++ ").")
   if hist[7] >= 0 {
-    let s = "Surprises (clear prediction errors) in that life: " ++ str(hist[7]) ++ "."
-    if hist[11] >= 0 { let s = s ++ " My in-life mean |outcome-p| on practice predictions was " ++ str(hist[11]) ++ "/1000." }
+    let s = "Surprises (clear prediction errors) in the run: " ++ str(hist[7]) ++ "."
+    if hist[11] >= 0 { let s = s ++ " The mean |outcome-p| on practice predictions was " ++ str(hist[11]) ++ "/1000." }
     let lines = append(lines, s)
   }
   if genome_text != "" {
     let lines = append(lines, "Temperament (genome, from " ++ genome_source ++ "): " ++ join(split(trim(genome_text), "\n"), "; ") ++ ".")
   }
-  let lines = append(lines, "Claimed strength from the practice record alone: " ++ join(sm_ties(domains, preds, hi), ", ") ++ " at predicted " ++ str(hi) ++ "/1000. Claimed weakest: " ++ join(sm_ties(domains, preds, lo), ", ") ++ " at predicted " ++ str(lo) ++ "/1000. Every practice task was learned, so this ranking mostly measures how much practice each domain had; it does not by itself prove a weakness.")
+  let lines = append(lines, "Claimed strength from the practice record alone: " ++ join(sm_ties(domains, preds, hi), ", ") ++ " at predicted " ++ str(hi) ++ "/1000. Claimed weakest: " ++ join(sm_ties(domains, preds, lo), ", ") ++ " at predicted " ++ str(lo) ++ "/1000. Practice counts affect the ranking.")
   let lines = append(lines, "Locked core I cannot revise: " ++ join(locked_core(), "; ") ++ ".")
-  let lines = append(lines, "Limits: episodes are not persisted by live() except the word library when a vocabulary file is given, so this printed record is my episode history; I claim no capability beyond the domains measured here, and I do not claim to be human.")
+  let lines = append(lines, "These measurements describe this run only.")
   return join(lines, "\n")
 }
 
@@ -399,7 +320,7 @@ skill sm_pad3(n) -> Any {
 # calibration: predicted (practice record only) vs measured never-practised, with Pi's words; exact integers
 skill calibration_report(hist, measured) -> Any {
   let domains = hist[0]
-  let lines = ["Calibration -- predicted from the practice record only (p = 1000*won//(tried+1) permille, Pi's own in-life rule) vs measured never-practised with my words:"]
+  let lines = ["Calibration -- predicted from the practice record only (p = 1000*won//(tried+1) permille, Pi's own in-life rule) vs measured never-practised with learned words:"]
   let err_sum = 0
   let sq_sum = 0
   let expected_milli = 0
@@ -481,5 +402,5 @@ skill sm_next_goal(hist, measured) -> Any {
   if idx >= 0 { let p = sm_predict(hist[2][idx], hist[1][idx]) }
   let frontier = "the frontier domain in this record"
   if ties > 1 { let frontier = "a frontier domain in this record (" ++ str(ties) ++ " tied)" }
-  return "Next goal I choose for myself: practise " ++ best[0] ++ " -- measured " ++ str(best[3]) ++ "/" ++ str(best[4]) ++ " never-practised with my words against predicted " ++ str(p) ++ "/1000, " ++ frontier ++ ", so that is where practice goes next unless Christopher redirects me."
+  return "The benchmark suggests practising " ++ best[0] ++ " -- measured " ++ str(best[3]) ++ "/" ++ str(best[4]) ++ " never-practised with learned words against predicted " ++ str(p) ++ "/1000, " ++ frontier ++ "."
 }

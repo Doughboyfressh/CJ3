@@ -1,4 +1,5 @@
-import "objecthistory.pi"
+import "stationhistory.pi"
+import "objectworld.pi"
 
 # A visit ends after handling the crate. Trace the observed path backwards
 # to collect just the walking steps. Rest and handling may change energy
@@ -41,5 +42,23 @@ skill walk_energy_reading(scene,entry) -> Any {
   if steps == null { return null }
   let spent = 0
   for step in steps { spent += step[3] }
+  return spent
+}
+
+# Use the last completed visit to estimate the cost of handling another
+# crate. Ignore recovery and walking, which have separate measurements.
+skill visit_handling(scene,entry) -> Any {
+  let frames = scene["frames"]
+  let tick = entry["visit"]["tick"]
+  let events = ["lifted","gripped","touched"]
+  let spent = 0
+  for event in events {
+    while tick > 0 and frames[tick]["sense"]["event"] == "rested" { let tick = tick-1 }
+    if tick <= 0 or frames[tick]["sense"]["event"] != event { return null }
+    let cost = frames[tick-1]["sense"]["energy"]-frames[tick]["sense"]["energy"]
+    if cost < 1 { return null }
+    let spent = spent+cost
+    let tick = tick-1
+  }
   return spent
 }

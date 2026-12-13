@@ -538,7 +538,15 @@ skill chat_grounded(st,text,line) -> Any {
   let recalled = chat_body_recall(st,words)
   if recalled != null { return recalled }
   let answer = situated_answer(text)
-  if answer != null { return [answer,put(st,"evidence_reason","I replayed the saved body and checked the last observed position, contacts and sensor readings."),false] }
+  if answer != null {
+    let why = "I replayed the saved body and checked the last observed position, contacts and sensor readings."
+    if situated_history_query(text) {
+      let why = "I checked my active lessons and saved body. These records do not tell me the date of a lesson."
+    } else if search_history_query(text) {
+      let why = "I checked the current episode for a search decision. Only observations before that choice can affect its scores."
+    }
+    return [answer,put(st,"evidence_reason",why),false]
+  }
   let notes = mem_find(text,3)
   if len(notes) == 0 { return null }
   let reply = "Related notebook entries:\n" ++ join(notes,"\n")

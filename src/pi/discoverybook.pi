@@ -71,6 +71,15 @@ skill cog_unmind(t) -> Any {
   return tree
 }
 
+# Chat evaluates the numeric tree while Mind restores its compiled form.
+# Validate the bounded Mind expression before walking it. A saved record
+# must describe the same program to both readers, even on unseen inputs.
+skill discovery_same_program(entry) -> Any {
+  if typeof(entry) != "map" or not discovery_tree_ok(entry["mind"],0) { return false }
+  let tree = cog_unmind(entry["mind"])
+  return tree != null and tree == entry["tree"]
+}
+
 skill discovery_levels() -> Any { return 4 }
 
 skill discovery_depth(call,lib) -> Any {
@@ -173,9 +182,7 @@ skill discovery_graph(lib) -> Any {
           if not cycle_bound(e,lib) { continue }
         } else if e["method"] != "learned polynomial" or e["call"] != null { continue }
       } else if not discovery_binding(e,ready) { continue }
-      if not discovery_tree_ok(e["mind"],0) { continue }
-      let tree = cog_unmind(e["mind"])
-      if tree == null or tree != e["tree"] { continue }
+      if not discovery_same_program(e) { continue }
       let next = put(next,name,put(e,"depth",depth))
     }
     if len(keys(next)) == len(keys(ready)) { break }
@@ -250,16 +257,15 @@ skill discovery_resolve(state,data,pre,compare) -> Any {
 # Recheck that source in chat, nightly import and memory restoration.
 # Only original discoveries can be sources, so references cannot cycle.
 skill discovery_supported(entry,rows,state,data,pre) -> Any {
-  if not discovery_evidence(entry,rows) { return false }
+  if not discovery_same_program(entry) or not discovery_evidence(entry,rows) { return false }
   if discovery_named(entry) or entry["call"] != null { return false }
   if entry["method"] != "transferred distinction" { return true }
   let name = entry["basis"]
   if typeof(name) != "text" { return false }
   let source = state["library"][name]
-  if source == null or source["method"] != "learned distinction" { return false }
+  if not discovery_same_program(source) or source["method"] != "learned distinction" { return false }
   let a = source["mind"]
   let b = entry["mind"]
-  if not discovery_tree_ok(a,0) or not discovery_tree_ok(b,0) { return false }
   if a[1] != "ite" or b[1] != "ite" or a[2][0] != b[2][0] { return false }
   let evidence = discovery_rows(data,name)
   return len(evidence) <= 128 and discovery_evidence(source,evidence) and verify(a,evidence,[],pre)

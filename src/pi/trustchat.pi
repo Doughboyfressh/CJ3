@@ -1,8 +1,24 @@
-import "trusthistory.pi"
+import "bodymemory.pi"
 
 # Explanations use the pre-decision counts. A new observation must not
 # make the choice that produced it look more informed than it was.
 skill trust_reason(plan) -> Any {
+  let reason = trust_choice_reason(plan)
+  if plan["basis"] == null { return reason }
+  if plan["basis"] == "distance" {
+    return reason ++ " I used distance for both routes because I lacked some energy readings when I chose."
+  }
+  let rates = []
+  for label in sort(keys(plan["rates"])) {
+    let rates = append(rates,label ++ " " ++ str(plan["rates"][label]))
+  }
+  return reason ++ " On " ++ plan["terrain"] ++ " with pack " ++ str(plan["pack"])
+    ++ " I measured " ++ join(rates,", ") ++ " per step and estimated " ++ str(plan["handling"])
+    ++ " energy units for handling at each stop. The weighted energy scores were "
+    ++ str(plan["clue_cost"]) ++ " for the clue and " ++ str(plan["near_cost"]) ++ " for the nearby route."
+}
+
+skill trust_choice_reason(plan) -> Any {
   let total = plan["total"]
   let visits = str(plan["budget"]) ++ if plan["budget"] == 1 { " visit" } else { " visits" }
   let lead = "With " ++ visits ++ " left, "
@@ -46,4 +62,24 @@ skill trust_reply(st,book,fields) -> Any {
     else { let text = text ++ " Contact at station " ++ str(last["witness"][2]) ++ " disproved it." }
   }
   return [text,put(st,"evidence_reason",why),false]
+}
+
+# The stored decision belongs to this episode. Later contacts resolve the
+# clue, but cannot change the costs or the evidence used to choose a path.
+skill search_history_query(text) -> Any {
+  return contains(["why did you choose that search route","why did you choose that route",
+    "why did you search there","why did you follow that clue","why did you start nearby",
+    "how did you choose your search route"],text)
+}
+
+skill search_history() -> Any {
+  let book = body_decode(body_read())
+  if book == null { return "I could not verify the saved body." }
+  let objects = book["objects"]
+  if objects == null or objects["last"] == null { return "I have no search route based on a clue in this episode." }
+  let last = objects["last"]
+  let answer = trust_reason(last)
+  if last["result"] == "unresolved" { return answer ++ " I could not check that clue." }
+  let outcome = if last["result"] == "hit" { "confirmed" } else { "disproved" }
+  return answer ++ " Contact at station " ++ str(last["witness"][2]) ++ " " ++ outcome ++ " the clue."
 }

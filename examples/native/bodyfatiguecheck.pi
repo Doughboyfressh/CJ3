@@ -1,0 +1,36 @@
+# One request per line:
+# [policy, learned limit, hidden limit, one-based change job, job totals, recovery records].
+# A stable control may use change job 99. The hidden limit and schedule stay
+# outside the learner; its trace contains only actions and collapsed outcomes.
+import "../../src/pi/bodyfatigue.pi"
+import "json.pi"
+
+skill body_fatigue_check(request) -> Any {
+  if typeof(request) != "list" or len(request) != 6 { return null }
+  let mode = request[0]
+  let old = request[1]
+  let setting = request[2]
+  let change = request[3]
+  let jobs = request[4]
+  let policy = body_recovery_fit(request[5])
+  if policy == null or typeof(jobs) != "list" or len(jobs) < 2 or
+      typeof(change) != "int" { return null }
+  if change == 99 and setting == old { let change = len(jobs)-1 }
+  else {
+    if change < 1 or change > len(jobs) { return null }
+    let change = change-1
+  }
+  let report = body_fatigue_run(mode,policy,old,change,setting,jobs)
+  if report == null { return null }
+  return put(report,"updated",report["final"])
+}
+
+skill main() -> Any {
+  while true {
+    let m = mark()
+    let line = input()
+    if line == null { do exit(0) }
+    do print(json_text(body_fatigue_check(json_parse(line))))
+    do release(m,null)
+  }
+}

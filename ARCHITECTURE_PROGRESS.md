@@ -17,7 +17,14 @@ one check across two shifts. In 2,880 simulated pairs it found 998 of
 1,284 gains, up from 621 with single-shift planning. The second shift
 saved more attempts than the first shift cost. When gains were rare,
 ordinary planning found more of them. The [comparison](docs/embodiment.md#when-the-same-body-returns)
-includes all three policies and their costs.
+includes all three policies and their costs. Pi can now carry physiology across
+jobs without receiving the simulator's `fresh` or failure-type labels. It uses
+rest-and-retry as a causal test: 114 held-out streams produced no false stable
+revisions or missed detectable losses, while using 53.5% fewer rests than an
+always-recover baseline on loss streams. The cost was 41.1% more lift attempts.
+The [causal recovery comparison](docs/embodiment.md#causal-recovery-without-fatigue-labels)
+records both results. Next, Pi should learn its recovery horizon from raw
+episodes and transfer it across routes before gradual strength drift is added.
 
 ## Earlier integration
 

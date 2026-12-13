@@ -647,6 +647,146 @@ python3 tools/test_episode_transfer.py out/episodecheck
 python3 tools/test_episode_chat.py out/pi-chat
 ```
 
+## Continue working in the same world
+
+Start `./pi` on Linux or `.\pi.cmd` on Windows. In a fresh profile, try
+
+```text
+Body episode 2 1 3
+Body route 1 6 2
+Why?
+Body route 4 6 2
+Why?
+Checkpoint Pi
+```
+
+Pi lifted a crate twice, then lost strength. It knows its current rested
+limit is somewhere from one through five. The first order asks for one
+lift of up to six units. A test costs two cargo units, so Pi skips the
+test and lifts one unit. The next order has four jobs at the same price.
+A three-unit test now pays in expectation. It succeeds, and Pi lifts
+three units for the first job. The test itself earns no cargo.
+
+Quit and relaunch Pi. The next commands use the same pose, energy,
+fatigue, heat, clock, learned instrument and outstanding work.
+
+```text
+Body continue
+Body finish
+Body route trace
+Body trace
+```
+
+All four jobs together lift 12 units and cost two in tests. Try
+`Rollback Pi` followed by `Body finish` to repeat the remaining jobs at
+once. Both paths produce identical frames. A new order reuses the
+current strength bounds. `Body memory` describes the separate calibration
+record. Use `Body route` and `Why?` for the current work.
+
+| Command | Effect |
+| --- | --- |
+| `Body route COUNT LOAD PRICE` | Start a route after a pending or completed lift experiment, or after another completed route. Perform the first delivery. COUNT is 1–12, LOAD is 2–6, PRICE is 0–99. |
+| `Body continue` or `Body auto` | Perform one pending delivery. |
+| `Body finish` | Complete every remaining job in the current order. |
+| `Body route` or `Body route trace` | Inspect progress or the JSON report without moving. |
+| `Body say PHRASE` | Use a [taught phrase](#give-a-learned-instruction) for one or more pending deliveries. |
+
+Append `trace` to the route, continue or finish command to get JSON.
+The report gives the initial and current bounds, each test weight
+(`probe`, zero if skipped), result (one for success, zero for failure,
+minus one for skipped), chosen cargo, lift outcome, cumulative world
+tick and Softwell instructions per job. `cargo` counts successful lifts
+at the station. `spent` counts test prices on this route. The physical
+trace includes cleanup, rest, failed attempts and the original episode.
+
+A route replaces the pending `Body next` decision. A manual move closes
+automatic work. Starting another episode or a new scene replaces the
+active scene. The [journal](../src/pi/routehistory.pi) stores order
+inputs and progress alongside the original experiment. Reload replays
+the guest and the body to reconstruct the evidence. Each delivery uses
+a short motor command window on the continuing clock. The history holds
+up to 48 jobs across orders and 64 subsequent manual actions. Strength
+is fixed after the surprise. Work advances when commanded.
+
+### When a test earns its cost
+
+The [Softwell program](../src/pi/workpolicy.pi) receives a strength
+interval, the request, the remaining job count and the test price.
+The [controller](../src/pi/route.pi) derives the interval from
+observations after the surprise. A failed lift of the original crate
+alone cannot prove weakness. The guest gets no hidden strength or
+change label.
+
+Each possible rested strength is equally likely under this policy.
+With five possibilities from one through five, a three-unit test
+raises guaranteed cargo by two on three of the five outcomes. That
+is worth 6/5 units for one job and 24/5 for four. Pi tries the smallest
+weight with the greatest expected gain if its gain exceeds the price.
+It can test once before each job. A successful test raises the lower
+bound. An overload lowers the upper bound. The following delivery uses
+the largest guaranteed weight up to the request. The decision rule
+is supplied and values one test at a time. It does not optimize future
+sequences of tests or learn a probability distribution.
+
+The [native chat comparison](../tools/test_work_chat.py) starts from
+five indistinguishable observations at station two, one for each
+possible reduced strength. Each body gets four requests for six.
+All three policies are scored at two units per test.
+
+| Test policy | Cargo lifted | Tests | Net cargo | World ticks after diagnosis |
+| --- | ---: | ---: | ---: | ---: |
+| Never test | 20 | 0 | 20 | 75 |
+| Test whenever informative | 55 | 12 | 31 | 148 |
+| Compare benefit with price | 44 | 5 | 34 | 106 |
+
+In the two weakest worlds the priced policy earned two units each,
+compared with four each without testing. These are five deterministic
+cases. The [policy test](../tools/test_work_policy.py) additionally
+checks all 126,000 valid guest inputs against an independent enumeration.
+Its larger comparison uses ideal rested outcomes and excludes elapsed
+time and fatigue.
+
+### Give a learned instruction
+
+Teach a small vocabulary and two ways to ask for repetition.
+
+```text
+Teach language entrega => continue
+Teach language espera => wait
+Teach language entrega dos veces => continue continue
+Teach language espera dos veces => wait wait
+Teach language 運ぶ => continue
+Teach language 待つ => wait
+Teach language 二回 運ぶ => continue continue
+Teach language 二回 待つ => wait wait
+```
+
+After restart, try two combinations missing from the lessons.
+
+```text
+Body episode 2 0 1
+Body route 6 6 3
+Interpret 運ぶ dos veces
+Body say 運ぶ dos veces
+Body say 二回 entrega
+Body say entrega
+Body route trace
+```
+
+`Interpret` returns `continue continue` without movement. The three
+`Body say` commands finish the five remaining deliveries. The [adapter](../src/pi/routetongue.pi)
+accepts only a sequence of 1–12 `continue` tokens that fits the order.
+Unsupported actions and excess work leave the whole route untouched.
+Teaching a correction changes future requests. Replay preserves past
+movements independently of later interpretations.
+
+The [language tests](../tools/test_route_tongue.py) also teach a literal
+`for i in range(2):` pattern with two example calls. Pi applies the pattern
+to a new call, `deliver()`, and abstains on an unseen `range(3):`.
+Tongue uses whitespace-separated words. It never runs the input as code.
+These demonstrations establish limited composition, without establishing
+fluency or a Python interpreter.
+
 ## Five capabilities and the next tests
 
 | Capability | First working version | Next evidence to require |
@@ -700,8 +840,9 @@ at strength six. The [benchmark](../examples/native/bodycheck.pi) varies it.
 
 Run `./test.sh` or `test.cmd` for the mechanics, controller, independent
 [transfer checks](../tools/test_body_transfer.py), chat and replay tests.
-Each automatic attempt allows 24 actions and 32 virtual CPU instructions per
-decision. The profile keeps up to 64 actions in a scene, the first rested
-trial per load and 32 labels. On reload, Pi verifies the checksum and replays
+Ordinary automatic attempts allow 24 actions and 32 virtual CPU instructions
+per decision. The profile keeps up to 64 actions in a basic scene, the first
+rested trial per load and 32 labels. [Routes](#continue-working-in-the-same-world)
+extend the timeline with replayable deliveries. On reload, Pi verifies the checksum and replays
 the actions to recover its bounds. `Checkpoint Pi` and `Rollback Pi` include
 this record along with the rest of a managed profile.

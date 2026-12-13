@@ -1,0 +1,46 @@
+import "episodehistory.pi"
+import "route.pi"
+
+skill route_number(raw) -> Any {
+  if typeof(raw) != "text" or len(raw) < 1 or len(raw) > 2 { return null }
+  for digit in chars(raw) { if not contains("0123456789",digit) { return null } }
+  let value = int(raw)
+  if str(value) != raw { return null }
+  return value
+}
+
+# Each group is count, requested weight, price and jobs completed.
+# Only the last group can be unfinished. Store neither computed bounds
+# nor motor decisions. Both are replayed from the original episode.
+skill route_line(scene) -> Any {
+  let line = episode_line(scene)
+  let report = scene["route"]
+  if report == null { return line }
+  let current = [report["count"],report["request"],report["price"],len(report["jobs"])]
+  let fields = ["route"]
+  for group in append(scene["contracts"],current) {
+    for value in group { let fields = append(fields,str(value)) }
+  }
+  return line ++ " " ++ join(fields ++ ["end"] ++ scene["manual"]," ")
+}
+
+skill route_restore(fields) -> Any {
+  let n = len(fields)
+  let i = 0
+  while i < n and fields[i] != "route" { let i = i+1 }
+  if i == n { return episode_restore(fields) }
+  if i < 15 or i > 79 or n > i+2+4*48+64 or fields[i-1] != "/" { return null }
+  let scene = episode_restore(slice(fields,0,i))
+  if scene == null { return null }
+  let i = i+1
+  while i < n and fields[i] != "end" {
+    if i+4 >= n { return null }
+    let scene = route_open(scene,route_number(fields[i]),route_number(fields[i+1]),route_number(fields[i+2]))
+    let scene = route_advance(scene,route_number(fields[i+3]))
+    if scene == null { return null }
+    let i = i+4
+  }
+  if i >= n or scene["route"] == null { return null }
+  if i+1 < n { return route_manual(scene,slice(fields,i+1,n)) }
+  return scene
+}

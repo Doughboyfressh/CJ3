@@ -1,0 +1,21 @@
+# Only evidence bounds, order size, remaining work and price reach the guest.
+import "../../src/pi/workpolicy.pi"
+import "json.pi"
+
+skill work_check(line) -> Any {
+  # Native JSON booleans otherwise become numeric 0 and 1.
+  if contains(line,"true") or contains(line,"false") { return null }
+  let q = json_parse(line)
+  if typeof(q) != "list" or len(q) != 5 { return null }
+  return work_policy(q[0],q[1],q[2],q[3],q[4])
+}
+
+skill main() -> Any {
+  while true {
+    let m = mark()
+    let line = input()
+    if line == null { do exit(0) }
+    do print(json_text(work_check(line)))
+    do release(m,null)
+  }
+}

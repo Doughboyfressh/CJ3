@@ -1,0 +1,37 @@
+import "episode.pi"
+
+# Lower and release cost ticks but no energy. Use the motor's freshness
+# rule at the instant of the lift, including the cost of the new grip.
+skill episode_work_rests(sense) -> Any {
+  for rests in range(0,4) {
+    let ready = {"energy":min(100,sense["energy"]+30*rests)-1,
+      "temperature":max(20,sense["temperature"]-12*rests)+1,
+      "fatigue":max(0,sense["fatigue"]-30*rests)+1}
+    if body_fresh(ready) == 1 { return rests }
+  }
+  return null
+}
+
+skill episode_work_attempt(scene,load,check) -> Any {
+  let minimum = if check { 2 } else { 1 }
+  if typeof(load) != "int" or load < minimum or load > 6 or typeof(scene) != "map" or
+      typeof(scene["frames"]) != "list" or len(scene["frames"]) < 1 { return null }
+  let sense = body_last(scene)
+  if typeof(sense) != "map" or sense["contact"] != 1 { return null }
+  let rests = if check { 3 } else { episode_work_rests(sense) }
+  if rests == null or len(scene["moves"])+sense["raised"]+sense["grip"]+rests+2 > 64 { return null }
+  # Every operation here selects a new known weight. Object zero, the
+  # original suspect crate, is never requested. Keep an overload in the
+  # physical history so the next decision pays for the failed attempt.
+  let world = episode_probe({"scene":scene,"original":6},4*load+rests)
+  if world == null { return null }
+  return world["scene"]
+}
+
+skill episode_work_move(scene,load) -> Any {
+  return episode_work_attempt(scene,load,false)
+}
+
+skill episode_work_test(scene,load) -> Any {
+  return episode_work_attempt(scene,load,true)
+}

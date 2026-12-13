@@ -12,7 +12,9 @@ skill body_exchange(scene,load) -> Any {
   return {"world":w,"frames":[first],"at":1,"load":load,"moves":[],"steps":0}
 }
 
-skill body_work_run(loads,strength) -> Any {
+# Return the actual prefix, including an unexpected overload. A caller
+# that can replan needs to know which crates were already delivered.
+skill body_dispatch(loads,strength) -> Any {
   let scene = body_begin(1,loads[0],strength)
   if scene == null { return null }
   let events = []
@@ -27,7 +29,7 @@ skill body_work_run(loads,strength) -> Any {
     let frames = scene["frames"]
     let prior = frames[len(frames)-2]["sense"]
     let end = body_last(scene)
-    if prior["fresh"] != 1 or end["event"] != "lifted" or end["effort"] != loads[i] { return release(m,null) }
+    if prior["fresh"] != 1 or not contains(["lifted","overload"],end["event"]) or end["effort"] != loads[i] { return release(m,null) }
     let pauses = 0
     for frame in frames { if frame["action"] == "rest" { pauses += 1 } }
     let event = {"load":end["effort"],"before":prior["fresh"],"result":end["event"],
@@ -38,9 +40,16 @@ skill body_work_run(loads,strength) -> Any {
     let events = append(events,pair[1])
     let rests = rests+pair[1]["rests"]
     let steps = steps+scene["steps"]
+    if pair[1]["result"] == "overload" { break }
   }
   return {"loads":loads,"rests":rests,"steps":steps,"actions":body_last(scene)["tick"],
     "scene":scene,"events":events}
+}
+
+skill body_work_run(loads,strength) -> Any {
+  let run = body_dispatch(loads,strength)
+  if run == null or body_last(run["scene"])["event"] != "lifted" { return null }
+  return run
 }
 
 # A confirmed limit gives a minimum lift count. Test every placement of

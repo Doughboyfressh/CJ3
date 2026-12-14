@@ -5,10 +5,9 @@ import "mindcore.pi"
 skill reuse_read(path) -> Any {
   let text = read_file(path)
   if text == null { return null }
-  let cs = chars(text)
-  let item = word_json_at(cs,0,0)
-  if item == null or js_ws(cs,item[1]) != len(cs) or typeof(item[0]) != "list" { return null }
-  return item[0]
+  let item = word_json(text)
+  if typeof(item) != "list" { return null }
+  return item
 }
 
 # The two flags are experimental controls. Do not wake either disabled

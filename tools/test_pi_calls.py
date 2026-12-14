@@ -1,12 +1,13 @@
 """Check the call audit against executable Pi, including negative controls."""
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
 
 from pi_calls import Reader, trace
-from check_integration import declarations, enforce_boundaries, sources
+from check_integration import declarations, enforce_boundaries, observation_access, sources
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,6 +60,162 @@ class CallbackPaths(unittest.TestCase):
         declarations(files, errors)
         self.assertEqual(errors, [
             "studies/extra.pi: evidence_resolve must use the definition in src/pi/reasoning.pi"])
+
+    def test_journal_literals_are_owned_even_in_an_unused_helper(self):
+        for value in ('"demonstrations.txt"', "'cognition.txt'", '"demon" ++ "strations.txt"',
+                      r'"out\/cognition.txt"', '"out/trial/../demonstrations.txt"'):
+            with self.subTest(value=value):
+                errors = []
+                declarations({"studies/extra.pi": """
+                    skill factory() -> Any {
+                      let resolve = chat_data
+                      let names = {"key": VALUE}
+                      return fn() => resolve(names["key"])
+                    }
+                    skill main() -> Any { return 42 }
+                """.replace("VALUE", value)}, errors)
+                self.assertEqual(len(errors), 1)
+                self.assertIn("belongs to", errors[0])
+        errors = []
+        declarations({"studies/private.pi": """
+            # chat_data("demonstrations.txt")
+            skill main() -> Any {
+              do print("Example file: cognition.txt.")
+              return [read_file("fixtures/cognition.txt"),read_file("out/trial/demonstrations.txt")]
+            }
+        """}, errors)
+        self.assertEqual(errors, [])
+
+    def test_journal_owner_names_are_reserved_in_standalone_programs(self):
+        for name in ("observation_source", "discovery_source", "profile_path", "observation_path",
+                     "observation_commit", "observation_save", "cog_save", "pair_remember", "cog_turn"):
+            with self.subTest(name=name):
+                errors = []
+                declarations({"studies/new.pi": f"skill {name}() -> Any {{ return null }}"}, errors)
+                self.assertEqual(len(errors), 1)
+                self.assertIn(f"{name} must use the definition", errors[0])
+
+    def test_compiler_rule_cannot_be_removed_duplicated_or_relaxed(self):
+        path = "src/pi/cognition.pi"
+        original = (ROOT / path).read_text(encoding="utf-8")
+        rule = re.search(r"reach\s*\{\s*direct\s+cog_save\s+from\s+([^}]*)}", original)
+        self.assertIsNotNone(rule)
+        owners = rule[1].split()
+
+        def directive(names):
+            return "reach { direct cog_save from " + " ".join(names) + " }"
+
+        # The production declaration spans lines. Ordering and comments
+        # are irrelevant, but every owner must appear exactly once.
+        for valid in (rule[0], directive(reversed(owners)).replace("from ", "from # owners\n")):
+            errors = []
+            declarations({path: original.replace(rule[0], valid)}, errors)
+            self.assertEqual(errors, [])
+        for replacement, expected in (
+            ("", "missing"),
+            ("# " + directive(owners), "missing"),
+            ("skill example() -> Any { return '" + directive(owners) + "' }", "missing"),
+            (rule[0] + "\n" + rule[0], "duplicate"),
+            (directive([*owners, "other"]), "exactly"),
+            (directive(owners[:-1]), "exactly"),
+            (directive([*owners, owners[0]]), "exactly"),
+            (directive([*owners[:-1], "other"]), "exactly"),
+            (directive(owners).replace("from ", "by "), "exactly"),
+        ):
+            with self.subTest(replacement=replacement):
+                errors = []
+                declarations({path: original.replace(rule[0], replacement)}, errors)
+                self.assertEqual(len(errors), 1)
+                self.assertIn("reach direct cog_save", errors[0])
+                self.assertIn(expected, errors[0])
+
+    def test_only_the_defining_module_can_supply_the_fixture_rule(self):
+        path = "src/pi/observations.pi"
+        original = (ROOT / path).read_text(encoding="utf-8")
+        rule = re.search(r"reach\s*\{\s*direct\s+observation_fixture\b[^}]*}", original)
+        self.assertIsNotNone(rule)
+        errors = []
+        declarations({path: original.replace(rule[0], ""), "studies/extra.pi": rule[0]}, errors)
+        self.assertIn(f"{path}: missing reach direct observation_fixture", errors)
+        self.assertIn(f"studies/extra.pi: reach direct observation_fixture belongs in {path}", errors)
+
+    def test_observation_writers_reject_an_extra_callback_or_closure(self):
+        program = """
+            skill pair_remember(before,value) -> Any { return observation_commit(before,value) }
+            skill factory() -> Any { return {"save": ACTION} }
+            skill invoke(cb,x) -> Any { return cb(null,x) }
+            skill main() -> Any {
+              do pair_remember(null,1)
+              return invoke(factory()["save"],42)
+            }
+        """
+        # Execute with a harmless stand-in, then trace the same caller
+        # against the real observation writer and its profile dependencies.
+        library = {}
+        for path in ("examples/native/rt.pi", "src/pi/chatprofile.pi", "src/pi/profilelock.pi",
+                     "src/pi/observations.pi", "src/pi/discoverybook.pi"):
+            library.update(Reader((ROOT / path).read_text(encoding="utf-8")).skills)
+        for action, caller in (("pair_remember", None), ("observation_commit", "invoke"),
+                               ("fn(before,x) => observation_commit(before,x)", "factory@1")):
+            with self.subTest(action=action):
+                source = program.replace("ACTION", action)
+                self.assert_native("skill observation_commit(before,x) -> Any { return x }\n" + source)
+                calls, _ = trace({**library, **Reader(source).skills}, builtins={"read_file", "read_at", "write_file"})
+                errors = []
+                enforce_boundaries("experiment", calls, errors)
+                routes = observation_access({"experiment": calls})["experiment"]["observation_commit"]
+                self.assertEqual(routes["pair_remember"], ["main", "pair_remember", "observation_commit"])
+                if caller:
+                    self.assertEqual(errors, [
+                        f"experiment: {caller} bypasses the shared entry to observation_commit"])
+                    self.assertEqual(routes[caller][-2:], [caller, "observation_commit"])
+                else:
+                    self.assertEqual(errors, [])
+
+    def test_fixture_permission_is_bound_to_the_actual_driver_and_its_main(self):
+        for path, caller, allowed in (("examples/native/discoverynight.pi", "main", True),
+                                      ("studies/discoverynight.pi", "main", False),
+                                      ("examples/native/discoverynight.pi", "main@1", False)):
+            with self.subTest(path=path, caller=caller):
+                errors = []
+                enforce_boundaries("discoverynight", {caller: ["observation_fixture"]}, errors, path)
+                self.assertEqual(errors, [] if allowed else [
+                    f"discoverynight: {caller} bypasses the shared entry to observation_fixture"])
+
+    def test_publication_must_verify_both_journals_and_the_record_itself(self):
+        required = {"observation_journal", "discovery_journal", "discovery_record", "observation_lock", "rt_deploy_unlock"}
+        writes = {"discovery_path", "rt_append_file", "rt_profile_kind", "rt_file_size"}
+        for missing in required:
+            with self.subTest(missing=missing):
+                calls = {"observation_save": writes | (required - {missing}), "other": [missing]}
+                errors = []
+                enforce_boundaries("study", calls, errors)
+                expected = [f"study: observation_save must call {missing} directly"]
+                if missing == "observation_lock":
+                    expected.append("study: other bypasses the shared entry to observation_lock")
+                self.assertEqual(errors, expected)
+
+    def test_preview_cannot_acquire_the_journal_writer_lock_via_a_helper(self):
+        calls = {"task_preview": ["helper"], "helper": ["rt_deploy_lock"]}
+        errors = []
+        enforce_boundaries("trial", calls, errors)
+        self.assertEqual(errors, ["trial: read-only path reaches a writer: task_preview -> helper -> rt_deploy_lock"])
+
+    def test_closure_cannot_expose_a_private_resolver_or_state_writer(self):
+        for target in ("profile_path", "observation_path", "discovery_path", "observation_save", "cog_save"):
+            with self.subTest(target=target):
+                source = """
+                    skill TARGET(x) -> Any { return x }
+                    skill main() -> Any {
+                      let op = TARGET
+                      let callback = fn(x) => op(x)
+                      return callback(42)
+                    }
+                """.replace("TARGET", target)
+                calls, _ = trace(Reader(source).skills)
+                errors = []
+                enforce_boundaries("study", calls, errors)
+                self.assertIn(f"study: main@1 bypasses the shared entry to {target}", errors)
 
     def test_a_valid_forecast_cannot_stand_in_for_a_checked_goal(self):
         calls = {"world_compare": {"world_forecasts"},
@@ -137,19 +294,20 @@ class CallbackPaths(unittest.TestCase):
 
     def test_new_driver_cannot_hide_an_indirect_write_behind_a_valid_reader(self):
         # The new executable has no entry in the named contract table.
-        # Both variants contain the writer and a genuine verification call.
+        # Use a leaf writer here. A composite writer like body_commit has
+        # its own direct-call contract, independent of callback resolution.
         template = """
             skill verify(x) -> Any { return x }
-            skill body_commit(x) -> Any { return x }
+            skill rt_append_file(x) -> Any { return x }
             skill dispatch(read) -> Any { return read(42) }
             skill task_preview() -> Any { return dispatch(CHOSEN) }
             skill main() -> Any {
               do verify(1)
-              do body_commit(1)
+              do rt_append_file(1)
               return task_preview()
             }
         """
-        for target in ("verify", "body_commit"):
+        for target in ("verify", "rt_append_file"):
             program = template.replace("CHOSEN", target)
             calls, _ = trace(Reader(program).skills)
             errors = []
@@ -158,7 +316,7 @@ class CallbackPaths(unittest.TestCase):
                 self.assertFalse(errors)
             else:
                 self.assertEqual(len(errors), 1)
-                self.assertIn("task_preview -> dispatch -> body_commit", errors[0])
+                self.assertIn("task_preview -> dispatch -> rt_append_file", errors[0])
 
     def test_prediction_history_cannot_bypass_admission_via_a_callback(self):
         program = """

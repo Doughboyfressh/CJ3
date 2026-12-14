@@ -11,9 +11,9 @@ import subprocess
 import tempfile
 
 if __package__:
-    from .repair_memory import checked_history
+    from .repair_memory import bind_history
 else:
-    from repair_memory import checked_history
+    from repair_memory import bind_history
 
 
 def goal_sensor(examples):
@@ -440,7 +440,7 @@ def read_comparisons(db, key, budget, width):
         raise ValueError("Invalid paired repair costs")
     row = totals[0] if totals else None
     tasks, ordinary, library = row or (0, 0, 0)
-    records = db.execute("SELECT bits, ordinary, library, tasks FROM diagnostic_cases WHERE context=?",
+    records = db.execute("SELECT bits, ordinary, library, tasks FROM diagnostic_cases WHERE context=? ORDER BY bits",
                          (key,)).fetchall()
     seen = set()
     for bits, first, second, count in records:
@@ -468,7 +468,8 @@ def cost_aware_transfer(binary, source, actions, examples, observe, bound, budge
     key = json.dumps([1, source, bound, budget, sorted(json.dumps(p, sort_keys=True) for p in patterns)])
     probes = list(islice(chain.from_iterable(product(range(len(actions)), repeat=n)
                                             for n in range(4)), 256))
-    with closing(sqlite3.connect(checked_history(history))) as db, db:
+    current_history = bind_history(history)
+    with closing(sqlite3.connect(current_history())) as db, db:
         db.execute("BEGIN")
         db.execute("CREATE TABLE IF NOT EXISTS costs "
                    "(context TEXT PRIMARY KEY, tasks INTEGER, ordinary INTEGER, library INTEGER)")
@@ -476,6 +477,7 @@ def cost_aware_transfer(binary, source, actions, examples, observe, bound, budge
                    "(context TEXT, bits TEXT, ordinary INTEGER, library INTEGER, tasks INTEGER, "
                    "PRIMARY KEY(context,bits))")
         row, records = read_comparisons(db, key, budget, len(probes))
+        current_history()
     consult = row is not None and (row[2] < row[1] or (row[2] == row[1] and prefer_library_on_tie))
     choice = choose_diagnostic(records) if diagnostic and budget > 0 else None
     early = None
@@ -500,24 +502,32 @@ def cost_aware_transfer(binary, source, actions, examples, observe, bound, budge
         result["early_observation"] = early
     result["strategy"] = "library" if consult else "ordinary"
     result["prior_tasks"] = row[0] if row else 0
-    if "table" not in result:
-        return result
-    indices = {action: i for i, action in enumerate(actions)}
-    def replay(trace):
-        return {sensor: predict(result["table"], [indices[a] for a in trace])}
-    other = grow_transfer(binary, source, actions, examples, replay, bound, budget,
-                          None if consult else patterns)
-    # An unfinished alternative has unknown completion cost. Its cost so
-    # far is a lower bound; leave this pair out of the historical averages.
-    if "table" not in other:
-        return result
-    actual, alternate = repair_cost, other["target_episodes"]
-    ordinary, library = (alternate, actual) if consult else (actual, alternate)
-    with closing(sqlite3.connect(checked_history(history))) as db, db:
-        db.execute("BEGIN IMMEDIATE")
-        # The observer ran outside the transaction. Reject a damaged history
-        # even if it changed between selecting a policy and recording its cost.
-        read_comparisons(db, key, budget, len(probes))
+    pair = None
+    if "table" in result:
+        indices = {action: i for i, action in enumerate(actions)}
+
+        def replay(trace):
+            return {sensor: predict(result["table"], [indices[a] for a in trace])}
+
+        other = grow_transfer(binary, source, actions, examples, replay, bound, budget,
+                              None if consult else patterns)
+        if "table" in other:
+            alternate = other["target_episodes"]
+            pair = (alternate, repair_cost) if consult else (repair_cost, alternate)
+
+    # Observations and replay run without holding a database lock. Compare
+    # only this policy's evidence under the lock used to append its costs.
+    # Never recreate a history removed by a rollback while observing.
+    with closing(sqlite3.connect(current_history().as_uri() + "?mode=rw", uri=True)) as db, db:
+        db.execute("BEGIN IMMEDIATE" if pair else "BEGIN")
+        current_history()
+        if read_comparisons(db, key, budget, len(probes)) != (row, records):
+            raise ValueError("Repair evidence changed during observation.")
+        if pair is None:
+            # Incomplete trials can still feed a diagnostic back to chat,
+            # but their lower bounds cannot enter the paired cost history.
+            return result
+        ordinary, library = pair
         db.execute("INSERT INTO costs VALUES (?,1,?,?) ON CONFLICT(context) DO UPDATE SET "
                    "tasks=tasks+1, ordinary=ordinary+excluded.ordinary, library=library+excluded.library",
                    (key, ordinary, library))
@@ -527,6 +537,7 @@ def cost_aware_transfer(binary, source, actions, examples, observe, bound, budge
                        "DO UPDATE SET tasks=tasks+1, ordinary=ordinary+excluded.ordinary, "
                        "library=library+excluded.library", (key, bits, ordinary, library))
         read_comparisons(db, key, budget, len(probes))
+        current_history()
     result["paired_costs"] = {"ordinary": ordinary, "library": library}
     return result
 

@@ -16,11 +16,15 @@ skill pair_inventory() -> Any {
   return found
 }
 
-skill pair_remember(tool,key,value) -> Any {
+skill pair_record(tool,key,value) -> Any {
   let xs = []
   for n in split(key) { let xs = append(xs,hm_number(n)) }
   let prompt = demo_fill(tool["input"],xs)
-  return rt_append_file(chat_data("demonstrations.txt"),"\ninstrument|" ++ prompt ++ "|" ++ tool["stamp"] ++ "|" ++ str(value) ++ "|end\n")
+  return "\ninstrument|" ++ prompt ++ "|" ++ tool["stamp"] ++ "|" ++ str(value) ++ "|end\n"
+}
+
+skill pair_remember(snapshot,tool,key,value) -> Any {
+  return observation_commit(snapshot,pair_record(tool,key,value))
 }
 
 # With no candidate yet, prefer settings that add an independent
@@ -76,15 +80,15 @@ skill pair_unique(tools,pattern) -> Any {
   return found
 }
 
-skill pair_read(tool,key,reason) -> Any {
+skill pair_read(snapshot,tool,key,reason) -> Any {
   let value = instrument_call(tool,key)
-  if value == null or not pair_remember(tool,key,value) { return null }
+  if value == null or not pair_remember(snapshot,tool,key,value) { return null }
   let report = "Measured " ++ tool["id"] ++ " at " ++ key ++ ": " ++ str(value) ++ "."
   do pi_report_append("cognition: " ++ report ++ " " ++ reason ++ " Source " ++ tool["source"] ++ ".\n")
-  return [report,value]
+  return [report,value,pair_record(tool,key,value)]
 }
 
-skill pair_probe(lib,models,frame,rows) -> Any {
+skill pair_probe(lib,models,frame,rows,snapshot) -> Any {
   let trees = models[0]
   let pattern = frame[0]
   if len(rows) >= 128 { return null }
@@ -103,9 +107,9 @@ skill pair_probe(lib,models,frame,rows) -> Any {
   for n in split(key) { let point = append(point,hm_number(n)) }
   let trial = world_trial(lib,models,frame,point,rows)
   if len(trees) > 0 and trial == null { return null }
-  let result = pair_read(tool,key,why)
+  let result = pair_read(snapshot,tool,key,why)
   if result == null { return null }
-  if trial != null and not cog_save(world_observed(cog_load(),trial,result[1])) {
+  if trial != null and not cog_save(observation_extend(snapshot,result[2]),world_observed(snapshot["state"],trial,result[1])) {
     return result[0] ++ " Could not save the comparison."
   }
   return result[0]
@@ -114,7 +118,9 @@ skill pair_probe(lib,models,frame,rows) -> Any {
 # Revisit only settings previously observed through the same instrument.
 # A saved prediction is never an observation. Skip missing user examples,
 # ambiguous devices and any source whose current readings contradict it.
-skill pair_recover(state,data,pattern,budget) -> Any {
+skill pair_recover(snapshot,pattern,budget) -> Any {
+  let state = snapshot["state"]
+  let data = snapshot["journal"]
   let graph = discovery_graph(state["library"])
   if graph[pattern] == null { return null }
   let needs = []
@@ -167,9 +173,10 @@ skill pair_recover(state,data,pattern,budget) -> Any {
     }
     let name = item[0]
     let tool = pair_unique(tools,name)
-    let result = pair_read(tool,item[1],why)
+    let result = pair_read(snapshot,tool,item[1],why)
     let budget = budget-1
     if result == null { return ["I could not save a new measurement.",0,true] }
+    let snapshot = observation_extend(snapshot,result[2])
     let lines = append(lines,result[0])
     if result[1] != cog_eval(graph[name]["tree"],item[2],0) {
       let lines = append(lines,"The new reading contradicts " ++ name ++ ".")

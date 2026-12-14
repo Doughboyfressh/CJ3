@@ -14,8 +14,15 @@
 # message (exit 1, visible in the driver's spawn log).
 import "../../src/pi/induce.pi"
 
+# Compare parent identities to catch aliases like ./lib and /cwd/lib.
+skill heedsvc_file(path) -> Any {
+  let location = explicit_memory_location(path)
+  let parts = split(location[0],"/")
+  return [join(slice(parts,0,len(parts)-1),"/") ++ "/.",location[1]]
+}
+
 skill main() -> Any {
-  if arg(1) == null or arg(5) == null {
+  if arg(1) == null or arg(5) == null or arg(6) != null {
     do fail("heedsvc: usage: heedsvc HEED TONGUE CTX LIB OUT")
   }
   let heed_path = arg(1)
@@ -23,19 +30,42 @@ skill main() -> Any {
   let ctx_path = arg(3)
   let lib_path = arg(4)
   let out_path = arg(5)
-  let heed = if heed_path == "-" { null } else { read_file(heed_path) }
+  if ctx_path == "-" or lib_path == "-" { do fail("heedsvc: missing context or library path") }
+  if out_path == "-" or not explicit_memory_path_ok(out_path) { do fail("heedsvc: invalid output path") }
+  let target = heedsvc_file(out_path)
+  for input in [heed_path,tongue_path,ctx_path,lib_path] {
+    if input == "-" { continue }
+    if not explicit_memory_path_ok(input) { do fail("heedsvc: invalid input path") }
+    let source = heedsvc_file(input)
+    if target[1] == source[1] and rt_deploy_same_dir(target[0],source[0]) {
+      do fail("heedsvc: output would replace an input")
+    }
+  }
+  let heed = if heed_path == "-" { null } else { induce_service_read(heed_path) }
   if heed_path != "-" and heed == null { do fail("heedsvc: heed bundle missing") }
-  let tongue = if tongue_path == "-" { null } else { read_file(tongue_path) }
+  let tongue = if tongue_path == "-" { null } else { induce_service_read(tongue_path) }
   if tongue_path != "-" and tongue == null { do fail("heedsvc: tongue bundle missing") }
-  let ctx_text = read_file(ctx_path)
+  let ctx_text = induce_service_read(ctx_path)
   if ctx_text == null { do fail("heedsvc: ctx missing") }
-  let ctx = json_parse(ctx_text)
-  if ctx == null { do fail("heedsvc: ctx not JSON") }
-  let lib_text = read_file(lib_path)
+  let ctx = json_record(ctx_text,[],true)
+  if ctx == null and contains(ctx_text,"\n") {
+    # The original driver embedded literal line breaks in genome_text.
+    # Accept only an exact round trip through that writer.
+    let ctx = json_record(join(split(ctx_text,"\n"),"\\n"),[],true)
+    if typeof(ctx) != "map" or typeof(ctx["genome"]) != "text" or json_text(ctx) != ctx_text or
+        len(split(ctx["genome"],"\n")) != len(split(ctx_text,"\n")) {
+      do fail("heedsvc: invalid context")
+    }
+  }
+  if typeof(ctx) != "map" { do fail("heedsvc: invalid context") }
+  let lib_text = induce_service_read(lib_path)
   if lib_text == null { do fail("heedsvc: library snapshot missing") }
   let res = induce_packages(heed, tongue, lib_text, ctx)
-  if res == 0 - 1 { do fail("heedsvc: induction failed (bad library or genome)") }
+  if res == 0 - 1 { do fail("heedsvc: induction failed (invalid context, library or Tongue record)") }
   let out = {"packages": res["packages"], "rules": res["rules"], "skipped": res["skipped"]}
-  do write_file(out_path, json_text(out))
+  let text = json_record_text(out)
+  if json_record(text,["skipped"],true) != out or not induce_service_save(out_path,text) {
+    do fail("heedsvc: could not verify output")
+  }
   return "heedsvc packages " ++ str(len(res["packages"])) ++ " skipped " ++ str(res["skipped"]) ++ "\n"
 }

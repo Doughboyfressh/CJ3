@@ -27,6 +27,14 @@ skill hd_told(rules, fam, steps, task, domain, readings) -> Any {
 skill hd_pct(a, b) -> Any { return str(a) ++ " of " ++ str(b) }
 
 skill main() -> Any {
+  let path = arg(2)
+  if path != null and contains(["states","states-plan","states-check","states-refine"],arg(1)) {
+    if not explicit_memory_path_ok(path) { return "Choose a separate memory file." }
+  }
+  if path != null and contains(["grid","order","review"],arg(1)) {
+    let path = explicit_lesson_path(path)
+    if path == null { return "Choose a separate memory file." }
+  }
   if arg(1) == "states-plan" {
     let goal = if arg(3) == null { null } else { hm_number(arg(3)) }
     if goal != 0 and goal != 1 { return "Usage: heed states-plan FILE 0|1 [trace]" }
@@ -41,12 +49,12 @@ skill main() -> Any {
   if arg(1) == "states" { return ts_command(arg(2),arg(3),null,null) }
   if arg(1) == "inquire" { return sl_session(arg(2), arg(3)) }
   if arg(1) == "memory" { return hm_command(arg(2),arg(3),arg(4),arg(5),arg(6)) }
-  if contains(["grid","order"],arg(1)) { return ht_command(arg(1),arg(2),arg(3),arg(4),arg(5),arg(6)) }
+  if contains(["grid","order"],arg(1)) { return ht_command(arg(1),path,arg(3),arg(4),arg(5),arg(6)) }
   if arg(1) != "review" { return hd_rounds() }
   let readings = {}
   if arg(1) == "review" {
-    if arg(2) == null { return "Usage: heed review FILE" }
-    let book = hm_load(arg(2))
+    if path == null { return "Usage: heed review FILE" }
+    let book = hm_load(path)
     if book == null { return "Unreadable or incomplete lesson file." }
     for word in keys(book) {
       if hm_word(word) { readings = put(readings,word,hm_laws(book[word])) }
@@ -126,7 +134,7 @@ skill main() -> Any {
           if len(laws) > 1 and hm_question(laws) != null {
             let records = ""
             for ex in obs { records = records ++ hm_line(phrase[1],ex) }
-            if not rt_append_file(arg(2),records) { return "Could not save the practice observations." }
+            if explicit_lesson_path(path) == null or not rt_append_file(path,records) { return "Could not save the practice observations." }
             readings = put(readings,phrase[1],laws)
             do print("  " ++ hm_ask(phrase[1],laws))
           }

@@ -324,7 +324,6 @@ skill body_commit(original,book) -> Any {
   if clock == null { return false }
   let book = put(book,"clock_base",clock["base"])
   let path = chat_data("body.state")
-  let temp = path ++ ".next-" ++ str(rt_chat_pid())
   let blob = body_encode(book)
   let limit = if book["objects"] == null { 32768 } else { 65536 }
   if len(blob) > limit or original != body_read() { return false }
@@ -337,9 +336,5 @@ skill body_commit(original,book) -> Any {
     }
   }
   if not release(m,valid) { return false }
-  if write_file(temp,blob) == null or read_file(temp) != blob or original != body_read() or not rt_move(temp,path) {
-    do rt_chat_unlink(temp)
-    return false
-  }
-  return true
+  return profile_replace(path,blob,[original])
 }

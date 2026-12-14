@@ -126,8 +126,9 @@ skill future_paths(node,states,actions) -> Any {
 skill future_compare(p) -> Any {
   let name = p["pattern"]
   if p["lo"]*p["steps"] > p["budget"] { return "The budget cannot cover the minimum input at every step." }
-  let state = cog_load()
-  let data = read_file(chat_data("demonstrations.txt"))
+  let snapshot = observation_snapshot()
+  let state = snapshot["state"]
+  let data = snapshot["journal"]
   let rows = cog_rows(data,name)
   if len(rows) < 5 or len(rows) > 128 { return "I need 5 to 128 observations of that two-input rule before comparing futures." }
   let p = put(p,"inferred",demo_inferred(data,name,rows))

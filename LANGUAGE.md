@@ -133,7 +133,28 @@ skill name(a, b) -> Any {             # a function; main() is the program's entr
 | `== != < <= > >=`, `and or not` | comparison (1 == 1.0), short-circuit logic |
 | `fn(a) => e`, `fn(a) { ... }` | function values; call one as `f(x)` |
 
-`reach { ... }` declarations are accepted and ignored.
+### Restricting calls
+
+```pi
+reach { direct publish from save_checked restore_fixture }
+```
+
+The compiler accepts a direct call to the application skill `publish`
+only inside one of the two named top-level skills. A caller cannot take
+its address or pass it as a value. A nested function has no permission
+of its own, even inside an allowed caller. A local variable can still
+shadow the name when used as a value.
+
+Each protected skill needs one declaration and at least one distinct
+caller name. The target must be present in the build. A caller may be
+absent, so several executables can import the same module. The rule
+applies to native and Softwell targets. It excludes `main`, builtins,
+raw primitives and compiler-generated runtime helpers as targets.
+Other declarations such as `reach { folders "out" }` remain informational.
+
+This checks names within one compilation. The repository audit also
+checks the source file defining each protected skill. Neither check
+restricts arbitrary operating system calls.
 
 ## Words
 

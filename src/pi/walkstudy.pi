@@ -107,15 +107,15 @@ skill walk_study_stage(book,state,lib,data,pattern,rows,limit) -> Any {
 
 # Managed chat restores the last completed generation after an interrupted
 # turn. Stop before another command or night can commit a partial write.
-skill walk_study_publish(original,result,before,cognition) -> Any {
-  let path = chat_data("demonstrations.txt")
-  let journal = chat_data("cognition.txt")
-  let data = (if before == null { "" } else { before }) ++ result["suffix"]
-  let snapshot = (if cognition == null { "" } else { cognition }) ++ "\n" ++ json_text(result["state"]) ++ "|end\n"
+skill walk_study_publish(original,result,snapshot) -> Any {
+  let before = snapshot["journal"]
+  let measured = observation_extend(snapshot,result["suffix"])
+  let expected = observation_advance(measured,result["state"])
   if not chat_checkpoint_commit(chat_checkpoint_pipes())[0] { return false }
-  if read_file(path) != before or read_file(journal) != cognition or not body_commit(original,result["book"]) { return false }
-  if read_file(path) != before or not rt_append_file(path,result["suffix"]) or read_file(path) != data or
-      read_file(journal) != cognition or not cog_save(result["state"]) or read_file(journal) != snapshot {
+  if observation_journal() != before or discovery_journal() != snapshot["cognition"] or
+      not body_commit(original,result["book"]) { return false }
+  if not observation_commit(snapshot,result["suffix"]) or not cog_save(measured,result["state"]) or
+      discovery_journal() != expected["cognition"] {
     do fail("Walking study interrupted. Restart ./pi to recover the previous generation.")
   }
   return true
@@ -145,12 +145,8 @@ skill walk_study_turn(st,original,book,fields) -> Any {
     return terrain_study(st,original,book,limit,inspect and len(fields) == 3)
   }
   let pattern = "walk from @a to @b"
-  let before = read_file(chat_data("demonstrations.txt"))
-  let cognition = read_file(chat_data("cognition.txt"))
-  if (before == null and contains(listdir(chat_data("")),"demonstrations.txt")) or
-      (cognition == null and contains(listdir(chat_data("")),"cognition.txt")) {
-    return ["I could not read the learning records. No changes made.",st,false]
-  }
+  let snapshot = observation_snapshot()
+  let before = snapshot["journal"]
   let data = if before == null { "" } else { before }
   if walk_energy_prepare([],data,true) == null {
     if inspect and len(fields) == 3 {
@@ -159,7 +155,7 @@ skill walk_study_turn(st,original,book,fields) -> Any {
     return ["The walking examples conflict or include a different lesson. No changes made.",st,false]
   }
   let rows = observation_rows(data,pattern)
-  let state = cog_load()
+  let state = snapshot["state"]
   let lib = cog_library(state,data)
   let status = walk_study_status(state,lib,pattern,rows)
   if inspect and len(fields) == 3 { return [json_text(status),st,false] }
@@ -172,7 +168,7 @@ skill walk_study_turn(st,original,book,fields) -> Any {
   if lib[pattern] == null and len(keys(lib)) >= 32 { return ["The discovery library is full. I did not move.",st,false] }
   let result = walk_study_stage(book,state,lib,data,pattern,rows,limit)
   if result == null { return ["I could not verify a new walking experiment. No changes made.",st,false] }
-  if not walk_study_publish(original,result,before,cognition) {
+  if not walk_study_publish(original,result,snapshot) {
     return ["I could not verify and save the study. No changes made.",st,false]
   }
   let record = result["state"]["walk_study"]

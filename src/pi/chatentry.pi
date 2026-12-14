@@ -49,13 +49,23 @@ skill chat_resume(saved,path,probe) -> Any {
     for k in keys(facts) { let saved = put(saved,k,facts[k]) }
   }
   let answer = saved["current_answer"]
-  # Older answers have no way to tell a profile query from a local
-  # computation. Only a stamped Heed lesson can be checked on upgrade.
+  let query = answer["profile_request"]
+  let legacy = answer != null and answer["format"] == null
+  # An old empty query could be either a local result or an unbound
+  # estimate. Keep only replayable queries and stamped Heed lessons.
   if changed or saved["lesson_probe"] != probe or
-      (answer != null and answer["profile_request"] == null and answer["lesson"] == null) or
+      (answer != null and answer["lesson"] == null and (typeof(query) != "list" or (legacy and query == []))) or
       (answer["lesson"] != null and (answer["lesson_stamp"] == null or
        answer["lesson_stamp"] != chat_lesson_stamp(answer["lesson"]))) {
     let saved = put(saved,"current_answer",null)
+  } else if legacy and typeof(query) == "list" and len(query) > 0 {
+    # Map equality preserves insertion order. Match chat_record_answer
+    # without changing any of the evidence checked on the next follow-up.
+    let upgraded = {"format":1}
+    for key in keys(answer) {
+      if key != "format" { let upgraded = put(upgraded,key,answer[key]) }
+    }
+    let saved = put(saved,"current_answer",upgraded)
   }
   return put(saved,"lesson_probe",probe)
 }

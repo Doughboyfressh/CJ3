@@ -36,6 +36,19 @@ import "wordlib.pi"
 import "swmem.pi"
 import "swpkg.pi"
 
+# Both ends of a service job use isolated files. Verify the staged write
+# and the published bytes before the next process can consume the result.
+skill induce_service_read(path) -> Any {
+  if not explicit_memory_path_ok(path) { return null }
+  return profile_read(join(split(path,"\\"),"/"))
+}
+
+skill induce_service_save(path,text) -> Any {
+  if not explicit_memory_path_ok(path) { return false }
+  let path = join(split(path,"\\"),"/")
+  return memory_save(path,text) and induce_service_read(path) == text
+}
+
 # A service bundle is a complete message, so its last newline is optional.
 # A malformed observation may be a correction. Reject the batch instead
 # of inducing the old meaning from the remaining rows.
@@ -134,23 +147,23 @@ skill induce_word_cert(word, idx, lib, tasks, obs, use_doms, tried, pl, pre, g) 
 # Returns {"packages": [[word_text, manifest, snap_hash], ...] sorted by
 # word text, "rules": the structured tg_learn rules, "skipped": count of
 # bundle lines and tongue lines not packaged, "obs": {word_text: observations}}.
-# The rules are structured, not tg_show text: the rendered text embeds
-# double-quotes, and Pi's json_text does not escape them, so rendered
-# rules would corrupt the service JSON (json_parse then drops the keys
-# after them). The receiver renders with tg_show. -1 on a bad library
-# snapshot or genome.
+# The receiver renders the structured rules with tg_show. Return -1 for
+# an invalid context, library snapshot or malformed Tongue record.
 skill induce_packages(bundle_text, tongue_text, lib_text, ctx) -> Any {
+  if typeof(ctx) != "map" or typeof(ctx["genome"]) != "text" { return 0 - 1 }
+  let g = mind_settings_text(ctx["genome"])
+  if g == null { return 0 - 1 }
+  let domain = if contains(keys(ctx),"domain") { ctx["domain"] } else { "lists" }
+  let tried = if contains(keys(ctx),"tried") { ctx["tried"] } else { {} }
+  if not contains(mind_domains(),domain) or typeof(tried) != "map" { return 0 - 1 }
+  for name in keys(tried) {
+    if trim(name) == "" or typeof(tried[name]) != "int" or tried[name] < 0 { return 0 - 1 }
+  }
   let lib = word_decode_local(lib_text)
   if lib == null { return 0 - 1 }
-  let g = genome_of(ctx["genome"])
-  if g == null { return 0 - 1 }
   let tasks = all_tasks(false)
   let pl = pools()
   let pre = prelude()
-  let domain = ctx["domain"]
-  if domain == null { let domain = "lists" }
-  let tried = ctx["tried"]
-  if tried == null { let tried = {} }
   let parsed = induce_parse_bundle(bundle_text)
   let book = parsed[0]
   let skipped = parsed[1]
@@ -192,10 +205,18 @@ skill induce_packages(bundle_text, tongue_text, lib_text, ctx) -> Any {
   # Tongue pairs: one JSON line per pair, [utterance-words, meaning-tree].
   let pairs = []
   if tongue_text != null {
+    let valid = memory_word_mask(lib)
     for line in split(tongue_text, "\n") {
       if trim(line) != "" {
-        let pair = json_parse(line)
-        if pair == null or len(pair) != 2 {
+        let pair = json_record(line,[],true)
+        if pair == null { return 0 - 1 }
+        let ok = typeof(pair) == "list" and len(pair) == 2 and typeof(pair[0]) == "list" and len(pair[0]) > 0
+        if ok {
+          for token in pair[0] {
+            if typeof(token) != "text" or trim(token) == "" { let ok = false break }
+          }
+        }
+        if not ok or not memory_shape(pair[1],lib,valid,0,0) {
           let skipped = skipped + 1
         } else {
           let pairs = append(pairs, pair)
@@ -223,7 +244,7 @@ skill induce_bundle_obs(bundle_text) -> Any {
 
 # One Tongue observation line: [utterance-words, meaning-tree] as JSON.
 skill induce_tongue_line(name, tree) -> Any {
-  return json_text([hd_words(name), tree])
+  return json_record_text([hd_words(name), tree])
 }
 
 # Extend an active map (domain -> per-word flags) by one word: awake in its

@@ -49,7 +49,7 @@ skill history_programs() -> Any {
   let records = local[0]
   let peer = word_peer("softwell")
   let practice = if peer == null or peer["practice"] == null { [] } else { peer["practice"] }
-  if len(practice) == 0 and len(records) == 0 and read_file(chat_data("cognition.txt")) == null and read_file(chat_data("demonstrations.txt")) == null { return "" }
+  if len(practice) == 0 and len(records) == 0 and discovery_journal() == null and observation_journal() == null { return "" }
   let pre = prelude()
   let curriculum = all_tasks(false)
   if profile_active() {

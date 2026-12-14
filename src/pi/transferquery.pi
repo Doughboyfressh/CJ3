@@ -4,6 +4,8 @@ import "demoframe.pi"
 import "instrumentreader.pi"
 import "polynomialvalue.pi"
 
+reach { direct transfer_examples from evidence_transfers }
+
 skill demo_value(code,args,order) -> Any {
   let expr = []
   for tok in split(code) {

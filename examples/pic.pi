@@ -2409,19 +2409,84 @@ skill hoist_stmts(stmts, globals, hidden) -> Any {
 # the executable: .text = [entry stub][skills]; .data = [IAT | skill table | 32 globals | text objects]
 # [ILT][import descriptor][names], with r15 at the start of .data. For Linux the same code and the same data
 # table go into an ELF file instead (no imports: the IAT's slots stay, empty, so every offset is the same).
+# A module may reserve a skill for direct calls from named owners.
+# Check before closure lifting, so an owner's returned function cannot
+# inherit permission. Hosts need not import every possible owner.
+skill reach_rules(chunks, ar) -> Any {
+  let rules = {}
+  for ch in chunks {
+    if ch[0] != "reach" or ch[1] != "{" or ch[2] != "direct" { continue }
+    let n = len(ch)
+    if n < 7 or ch[4] != "from" or ch[n-1] != "}" {
+      do fail("pic: expected reach { direct NAME from OWNER ... }")
+    }
+    let name = ch[3]
+    # Comprehensions, gpu for and par for insert calls to these runtime
+    # skills without a source token for skill_refs to find.
+    if tkind(name) != "id" or ar[name] == null or name == "main" or slice(name,0,3) == "rt_" or
+        contains(["map","filter","reduce","gpu_map","par_info","par_workers","par_enc","par_file","par_gather"],name) or
+        contains(builtin_names(),name) or contains(primitives(),name) {
+      do fail("pic: reach direct requires a declared application skill: " ++ name)
+    }
+    if rules[name] != null { do fail("pic: duplicate reach rule for " ++ name) }
+    let owners = []
+    for owner in slice(ch,5,n-1) {
+      if tkind(owner) != "id" or contains(owners,owner) { do fail("pic: invalid reach owner for " ++ name) }
+      let owners = append(owners,owner)
+    }
+    let rules = put(rules,name,owners)
+  }
+  return rules
+}
+
+skill reach_check(node,owner,rules,bound) -> Any {
+  if typeof(node) == "list" {
+    for item in node { do reach_check(item,owner,rules,bound) }
+  } else if typeof(node) == "map" {
+    let t = node["t"]
+    let name = node["name"]
+    if t == "fn" {
+      let owner = ""
+      let bound = collect(node["body"], bound ++ node["params"])
+    }
+    # gen_expr resolves values through locals and captures first. A named
+    # call still resolves to a declared skill even with a same-named local.
+    if rules[name] != null and (t == "call" or (t == "var" and not contains(bound,name))) {
+      if t != "call" or not contains(rules[name],owner) {
+        do fail("pic: reach violation for " ++ name ++ " in " ++ (if owner == "" { "closure" } else { owner }))
+      }
+    }
+    if t == "call" and name == "faddr" {
+      let raw = node["args"][0]["raw"]
+      if raw != null and rules[slice(raw,1,len(raw)-1)] != null {
+        do fail("pic: reach forbids taking the address of " ++ raw)
+      }
+    }
+    for child in values(node) { do reach_check(child,owner,rules,bound) }
+  }
+  return null
+}
+
 # the skills a program names without calling them (handle in serve_http(handle)): a wrapper __ref_<name>(params,
 # __clos) for each, so the name can be a value; found from the tokens (a skill name not after "skill", not before "(")
 skill skill_refs(chunks, decls) -> Any {
   let ar = {}
   for d in decls { let ar = put(ar, d["name"], d["params"]) }
+  let rules = reach_rules(chunks,ar)
+  let guarded = len(keys(rules)) > 0
   let seen = {}
   let out = []
+  let decl = 0
   for ch in chunks {
+    if ch[0] != "skill" { continue }
     let n = len(ch)
     let i = 0
+    let check = false
     while i < n {
       let tk = ch[i]
-      if ar[tk] != null and seen[tk] == null {
+      if guarded and (tk == "faddr" or rules[tk] != null) {
+        let check = true
+      } else if ar[tk] != null and seen[tk] == null {
         let before = ""
         if i > 0 { let before = ch[i - 1] }
         let after = ""
@@ -2435,6 +2500,11 @@ skill skill_refs(chunks, decls) -> Any {
       }
       let i = i + 1
     }
+    if check {
+      let d = decls[decl]
+      do reach_check(d["body"],d["name"],rules,collect(d["body"],d["params"]))
+    }
+    let decl = decl + 1
   }
   return out
 }
@@ -3084,6 +3154,14 @@ skill job_cache_publish(path, key, image) -> Any {
   return false
 }
 
+# Report an image size or cache hit only after the requested output exists in full.
+skill pic_write_image(out_path, image) -> Any {
+  if write_file(out_path, image) == null or rt_file_size(out_path) != len(image) {
+    do fail("pic: cannot write " ++ out_path)
+  }
+  return len(image)
+}
+
 skill compile_job(src_path, out_path, os, ex, rt) -> Any {
   let path = "out/pic-job-" ++ os ++ "-" ++ rt_sw_sha256_hex(src_path)
   let key = job_cache_key(os, ex, rt)
@@ -3097,12 +3175,10 @@ skill compile_job(src_path, out_path, os, ex, rt) -> Any {
   }
   let hit = image != null
   if not hit { let image = rt_sw_list_to_text(compile_text(ex[0], rt, os)) }
-  if write_file(out_path, image) == null or rt_file_size(out_path) != len(image) {
-    do fail("pic: cannot write " ++ out_path)
-  }
+  let size = pic_write_image(out_path, image)
   if hit { return "pic: cached" }
   if key != null { do job_cache_publish(path, key, image) }
-  return len(image)
+  return size
 }
 
 skill compile_file(src_path, out_path, os, base) -> Any {
@@ -3111,15 +3187,13 @@ skill compile_file(src_path, out_path, os, base) -> Any {
   let ex = expand(src_path, [])
   if os == "softwell" {
     let exe = compile_text_sw(ex[0], base)
-    do write_file(out_path, exe)
-    return len(exe)
+    return pic_write_image(out_path, exe)
   }
   let rt = read_file("examples/native/rt.pi")
   if rt == null { do fail("pic: cannot read examples/native/rt.pi") }
   if base == "--cache" { return compile_job(src_path, out_path, os, ex, rt) }
   let exe = compile_text(ex[0], rt, os)
-  do write_file(out_path, exe)
-  return len(exe)
+  return pic_write_image(out_path, exe)
 }
 
 # compiled by pic, this is the native compiler: pic SOURCE OUTPUT [windows | linux]. Without a target it compiles

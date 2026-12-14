@@ -122,7 +122,7 @@ skill chat_record_answer(turn) -> Any {
   let answer = null
   if result != null {
     let query = st["answer_query"]
-    let answer = {"result":result,"reason":reason,"numeric":numeric,"lesson":st["last_prediction"],
+    let answer = {"format":1,"result":result,"reason":reason,"numeric":numeric,"lesson":st["last_prediction"],
                   "profile_request":if query == null { [] } else { query },"prediction":st["prediction_proof"]}
   }
   return [turn[0],put(chat_clear_output(st),"current_answer",answer),turn[2]]
@@ -160,7 +160,20 @@ skill chat_read_turn(st,query) -> Any {
   }
   if kind == "terrain" { let turn = terrain_query(st,query[1]) }
   if kind == "interpret" { let turn = station_gloss(st,query[1]) }
-  if kind == "grounded" { let turn = chat_grounded(st,query[1],query[2]) }
+  if kind == "grounded" {
+    let turn = chat_grounded(st,query[1],query[2])
+    # A learned alias may select an observed function. Recheck both the
+    # alias and the evidence bound by the resolved expression.
+    let query = ["grounded",query[1],query[2]]
+    let resolved = turn[1]["answer_query"]
+    if resolved[0] == "polynomial" { let query = append(query,resolved) }
+  }
+  if kind == "research" { let turn = chat_research_memory(st,query[1]) }
+  # Quantity readers rebuild their evidence stamp from the current profile.
+  if kind == "relationship" { return qty_relationship(st,query[1],query[2]) }
+  if kind == "estimate" or kind == "minimum" { return qty_replay(st,query) }
+  if kind == "polynomial" { return chat_polynomial(st,query[1]) }
+  if kind == "action_cost" { return action_replay(st,query) }
   if kind == "apply" { let turn = chat_apply_steps(st,query[1],query[2],query[3]) }
   if kind == "evidence" { let turn = evidence_query(st,query[1]) }
   if kind == "probability" { let turn = probability_query(st,query[1]) }
@@ -323,7 +336,7 @@ skill chat_dispatch(st,line,text) -> Any {
   if stock != null { return stock }
   let estimate = chat_quantities(st,text)
   if estimate != null { return estimate }
-  let symbolic = chat_polynomial(st,text)
+  let symbolic = chat_read_turn(st,["polynomial",text])
   if symbolic != null { return symbolic }
   let repair = chat_repair(st,text)
   if repair != null { return repair }
@@ -584,8 +597,10 @@ skill chat_grounded(st,text,line) -> Any {
   if not ends(trim(line),"?") and not contains(["who","what","when","where","which","how","why"],words[0]) {
     return chat_body_recall(st,words)
   }
-  let item = research_recall(text)
+  let item = research_recall(line)
   if item != null {
+    let refusal = research_refusal(trim(line),item)
+    if refusal != null { return [refusal,st,false] }
     let reply = item[1] ++ "\nevidence: " ++ item[3] ++ "\nsource: " ++ item[2]
     return [reply,put(st,"program_result",reply),false]
   }

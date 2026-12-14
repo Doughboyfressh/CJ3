@@ -27,10 +27,30 @@ skill main() -> Any {
   let search = [[tree],1,"forward enumeration"]
   let entry = {"method":search[2],"examples":rows,"mind":body,"tree":tree}
   let state = put(fresh,"library",put({},name,entry))
+  if arg(1) == "journal" {
+    return chat_data(arg(2) ++ arg(3))
+  }
   if arg(1) == "admit" {
-    let expected = if arg(2) == "valid" { 11 } else { 12 }
-    let saved = cog_admit(fresh,{},data,name,rows,search,[question,expected])
-    return json_text([saved[0] != null,read_file(chat_data("cognition.txt")) != null])
+    let snapshot = observation_snapshot()
+    # Simulate a separate profile writer after evaluating the old rows.
+    if arg(2) == "journal" { do write_file("out/demonstrations.txt",data ++ "answer|combine 2 crates with 3 extras||11|end\n") }
+    if arg(2) == "cognition" { do write_file("out/cognition.txt",json_text(put(fresh,"generation",9)) ++ "|end\n") }
+    if arg(2) == "stale-measurement" {
+      do write_file("out/cognition.txt",json_text(put(fresh,"generation",9)) ++ "|end\n")
+      let tool = {"input":name,"stamp":"test"}
+      return json_text([pair_remember(snapshot,tool,"2 3",5),pair_remember(observation_snapshot(),tool,"2 3",5)])
+    }
+    let expected = if arg(2) == "mismatch" { 12 } else { 11 }
+    if arg(2) == "busy" {
+      let handle = rt_deploy_lock(chat_data("pi_observations.lock"))
+      if handle == null { do fail("unable to set up contention") }
+      let lesson = chat_demonstration({},"example: combine 2 crates with 3 extras => 5")
+      let saved = cog_admit(fresh,{},snapshot,name,rows,search,[question,expected])
+      do rt_deploy_unlock(handle)
+      return json_text([saved[0] != null,discovery_journal() != null,contains(lesson[0],"Could not save")])
+    }
+    let saved = cog_admit(fresh,{},snapshot,name,rows,search,[question,expected])
+    return json_text([saved[0] != null,discovery_journal() != null])
   }
   if arg(1) == "evaluate" {
     let xs = question[1]
@@ -101,9 +121,64 @@ class Reasoning(unittest.TestCase):
         self.assertEqual([wrong_body, wrong_guest, fault], [None] * 3)
         self.assertEqual(native, [11, None])
 
-    def test_rejected_prediction_cannot_publish_a_discovery(self):
-        self.assertEqual(self.invoke("admit", "mismatch"), [False, False])
+    def test_computed_name_cannot_open_a_private_journal(self):
+        for name in ("demonstrations.txt", "cognition.txt", "COGNITION.txt", "cognition.txt.  "):
+            with self.subTest(name=name):
+                r = subprocess.run([self.binary, "journal", name[:3], name[3:]], cwd=self.home,
+                                   capture_output=True, timeout=45)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(b"observation journal", r.stderr + r.stdout)
         self.assertFalse(list((self.home / "out").iterdir()))
+
+    def test_busy_writer_blocks_both_journals_and_releases_for_retry(self):
+        journal = self.home / "out/demonstrations.txt"
+        journal.write_bytes(self.observations.encode())
+        self.assertEqual(self.invoke("admit", "busy"), [False, False, True])
+        self.assertEqual(journal.read_bytes(), self.observations.encode())
+        self.assertFalse((self.home / "out/cognition.txt").exists())
+        self.assertEqual(self.invoke("admit", "valid"), [True, True])
+
+    def test_unreadable_journal_cannot_be_treated_as_empty(self):
+        (self.home / "out/demonstrations.txt").mkdir()
+        result = subprocess.run([self.binary, "admit", "valid"], cwd=self.home,
+                                capture_output=True, timeout=45)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Could not read the learning records", result.stderr + result.stdout)
+        self.assertFalse((self.home / "out/cognition.txt").exists())
+
+    def test_linked_journals_cannot_write_through_each_other(self):
+        journal = self.home / "out/demonstrations.txt"
+        journal.write_bytes(self.observations.encode())
+        try:
+            (self.home / "out/cognition.txt").hardlink_to(journal)
+        except OSError as exc:
+            self.skipTest(str(exc))
+        result = subprocess.run([self.binary, "admit", "valid"], cwd=self.home,
+                                capture_output=True, timeout=45)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Could not read the learning records", result.stderr + result.stdout)
+        self.assertEqual(journal.read_bytes(), self.observations.encode())
+
+    def test_measurement_rechecks_cognition_before_it_appends(self):
+        self.assertEqual(self.invoke("admit", "stale-measurement"), [False, True])
+        self.assertEqual((self.home / "out/demonstrations.txt").read_bytes(),
+                         b"\ninstrument|combine 2 crates with 3 extras|test|5|end\n")
+
+    def test_newer_evidence_or_state_blocks_admission(self):
+        journal = self.home / "out/demonstrations.txt"
+        journal.write_bytes(self.observations.encode())
+        self.assertEqual(self.invoke("admit", "journal"), [False, False])
+        self.assertIn("||11|end", journal.read_text())
+        journal.write_bytes(self.observations.encode())
+        self.assertEqual(self.invoke("admit", "cognition"), [False, True])
+        saved = (self.home / "out/cognition.txt").read_text().splitlines()
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(json.loads(saved[0].removesuffix("|end"))["generation"], 9)
+
+    def test_rejected_prediction_cannot_publish_a_discovery(self):
+        (self.home / "out/demonstrations.txt").write_bytes(self.observations.encode())
+        self.assertEqual(self.invoke("admit", "mismatch"), [False, False])
+        self.assertFalse((self.home / "out/cognition.txt").exists())
         self.assertEqual(self.invoke("admit", "valid"), [True, True])
 
 

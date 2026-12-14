@@ -1,41 +1,59 @@
 # Find the smallest input meeting a numerical goal, allowing nonmonotone
 # relationships. A missing prediction at a smaller input prevents claiming
 # a minimum. Scenarios stay local to this search.
-skill qty_goal(st,goal) -> Any {
+skill qty_valid_range(lo,hi) -> Any {
+  return typeof(lo) == "int" and typeof(hi) == "int" and lo >= 0 and hi >= lo and hi-lo < 512
+}
+
+skill qty_goal_range(st,goal) -> Any {
   let from = goal[0]
   let lo = goal[1]
   let hi = goal[2]
+  if st["qty_stock"] != null {
+    let limit = st["qty_counts"][from]
+    if limit == null { return [null,"I need a count of " ++ from ++ " on hand."] }
+    if limit < lo { return [null,"There are only " ++ str(limit) ++ " " ++ from ++ " on hand, below the requested range."] }
+    if limit < hi { let hi = limit }
+  }
+  return [hi,null]
+}
+
+skill qty_goal_base(st,goal,net) -> Any {
+  let fixed = qty_fixed(st,net,goal[0])
+  return put(put(st,"qty_variable",goal[0]),"qty_counts",put(fixed,goal[0],goal[1]))
+}
+
+skill qty_goal(st,goal) -> Any {
+  let bounds = qty_goal_range(st,goal)
+  if bounds[0] == null { return [bounds[1],st,false] }
+  let net = qty_network(st,goal[5])
+  let base = qty_goal_base(st,goal,net)
+  let trial = qty_investigate(base,goal[5],net)
+  let updated = put(put(st,"qty_pending_unit",trial[3]),"qty_wait",trial[4])
+  let turn = qty_search(updated,goal,bounds[0],base,trial[2],trial[0])
+  return [join(append(trial[1],turn[0]),"\n"),turn[1],false]
+}
+
+# Recheck the entire earlier range, including a claim that no setting
+# works. Only a new request can supply a result from discovery at lo.
+skill qty_search(st,goal,hi,base,net,first) -> Any {
+  let from = goal[0]
+  let lo = goal[1]
   let cmp = goal[3]
   let threshold = goal[4]
   let to = goal[5]
-  let stock = st["qty_stock"]
-  if stock != null {
-    let limit = st["qty_counts"][from]
-    if limit == null { return ["I need a count of " ++ from ++ " on hand.",st,false] }
-    if limit < lo { return ["There are only " ++ str(limit) ++ " " ++ from ++ " on hand, below the requested range.",st,false] }
-    if limit < hi { let hi = limit }
-  }
-  let net = qty_network(st,to)
-  let fixed = qty_fixed(st,net,from)
-  let base = put(put(st,"qty_variable",from),"qty_counts",put(fixed,from,lo))
-  let trial = qty_investigate(base,to,net)
-  let net = trial[2]
-  let prefix = trial[1]
   let steps = 0
   let answer = null
   let why = null
-  let blocked = false
   for x in range(lo,hi+1) {
-    let estimate = trial[0]
-    if x != lo {
-      let scenario = put(base,"qty_counts",put(fixed,from,x))
+    let estimate = first
+    if x != lo or first == null {
+      let scenario = put(base,"qty_counts",put(base["qty_counts"],from,x))
       let estimate = qty_estimate_with(scenario,to,net)
     }
     if len(estimate) != 3 {
       let answer = "I cannot establish a minimum. " ++ estimate[0]
-      let why = estimate[0]
-      let blocked = true
-      break
+      return [answer,put(chat_clear_output(st),"qty_objective",goal),false]
     }
     let value = estimate[2]
     let required = threshold*value[1]
@@ -49,14 +67,10 @@ skill qty_goal(st,goal) -> Any {
   }
   if answer == null {
     let answer = "No modeled setting in the requested range meets the goal."
-    if stock != null { let answer = "No modeled setting up to " ++ str(hi) ++ " " ++ from ++ " within the available inventory meets the goal." }
+    if st["qty_stock"] != null { let answer = "No modeled setting up to " ++ str(hi) ++ " " ++ from ++ " within the available inventory meets the goal." }
     let why = "I checked all " ++ str(steps) ++ " integer settings from " ++ str(lo) ++ " through " ++ str(hi) ++ "."
   }
-  let pending = if blocked { goal } else { null }
-  let updated = put(put(put(st,"qty_objective",pending),"qty_pending_unit",trial[3]),"number_reason",why)
-  let updated = put(updated,"qty_wait",trial[4])
-  let reply = join(append(prefix,answer),"\n")
-  return [reply,put(updated,"program_result",reply),false]
+  return qty_result(put(st,"qty_objective",null),answer,why,qty_query(st,net,"minimum",goal))
 }
 
 skill chat_qty_goal(st,text) -> Any {
@@ -76,6 +90,6 @@ skill chat_qty_goal(st,text) -> Any {
   let cmp = join(slice(words,0,2)," ")
   let target = qty_amount(join(slice(words,2,len(words))," "))
   if target == null or not contains(["at least","at most"],cmp) { return [usage,st,false] }
-  if lo == null or hi == null or lo < 0 or hi < lo or hi-lo >= 512 { return ["Choose a nonnegative range of up to 512 consecutive integer settings.",st,false] }
+  if not qty_valid_range(lo,hi) { return ["Choose a nonnegative range of up to 512 consecutive integer settings.",st,false] }
   return qty_goal(put(st,"qty_target",null),[from,lo,hi,cmp,target[0],target[1]])
 }

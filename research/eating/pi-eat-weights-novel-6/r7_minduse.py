@@ -5,18 +5,22 @@ The subsequent transfer tasks have their own practice, validation and audit
 splits of 16, 12 and 34 lists respectively.
 """
 import argparse
-import hashlib
+from functools import partial
 import json
 import os
-import random
-import subprocess
+import runpy
 from pathlib import Path
-
-from r7_scores import fresh_scores
 
 HERE = Path(__file__).resolve().parent
 REUSE = HERE.parent / "pi-mind-reuse"
 BINARY = HERE.parents[2] / "out" / ("mind-reuse.exe" if os.name == "nt" else "mind-reuse")
+
+# The portable study directory has a hyphen in its name. Load both helpers
+# by their paths without changing the calling interpreter's import search.
+study = runpy.run_path(str(REUSE / "run.py"))
+fresh_scores = runpy.run_path(str(HERE / "r7_scores.py"))["fresh_scores"]
+invoke = study["invoke"]
+
 
 # The eaten word: last element + 1, defined on 4-lists (null otherwise).
 # Decoy: same shape, wrong constant (+2).
@@ -29,22 +33,7 @@ def law(xs):
     return xs[-1] + 1
 
 
-def task_answer(task, xs):
-    if task == "reverse":
-        return law(xs[::-1])
-    if task == "sort":
-        return law(sorted(xs))
-    if task == "increment":
-        return law([x + 1 for x in xs])
-    if task == "checksum":
-        return sum(xs) + law(xs)
-    if task == "unrelated":
-        return max(xs) - min(xs)
-    raise ValueError(task)
-
-
-def invoke(binary, *args):
-    return subprocess.check_output([str(binary), *map(str, args)], text=True).strip()
+task_answer = partial(study["task_answer"], oracle=law)
 
 
 def predictions(binary, lib, tree, domain, scratch):
@@ -66,18 +55,8 @@ def main():
     if not proposal or proposal["program"] != "(last + 1)":
         raise ValueError("missing or changed next-number proposal")
     observed = json.loads((HERE / "r7_warm2.json").read_bytes())["nextnum_fresh_model"]
-    output = args.output.resolve()
-    output.mkdir(parents=True, exist_ok=False)
-
-    libs = {}
-    for name in ("true", "decoy"):
-        source = output / f"import-{name}.txt"
-        source.write_text(import_word(decoy=name == "decoy"))
-        lib = output / f"library-{name}.txt"
-        receipt = json.loads(invoke(binary, "prepare", REUSE / "heed-lessons.txt", source, lib))
-        libs[name] = lib
-        if name == "true":
-            print("Heed word:", receipt[0], "imported word:", receipt[1], flush=True)
+    output = args.output.absolute()
+    libs = study["prepare"](binary, output, import_word)
 
     # Check the serialized word, the saved outputs and the arithmetic separately.
     donor_tree = ["w", 1, [["v", "x"]]]
@@ -89,60 +68,10 @@ def main():
         raise ValueError("word, saved model outputs and task law disagree")
     print("word matches all 62 saved next-number outputs", flush=True)
 
-    tasks = ("reverse", "sort", "increment", "checksum", "unrelated")
-    conditions = (("none", "true", "off", "off"), ("heed", "true", "on", "off"),
-                  ("import", "true", "off", "on"), ("both", "true", "on", "on"),
-                  ("wrong_word", "decoy", "on", "on"))
-    records = []
-    for index, task in enumerate(tasks):
-        ordered = domain.copy()
-        random.Random(10007 + index).shuffle(ordered)
-        practice, validation = ordered[:16], ordered[16:28]
-        shown = {tuple(x) for x in practice + validation}
-        lesson_path = output / f"{task}-examples.json"
-        lesson = [[[x, task_answer(task, x)] for x in part] for part in [practice, validation]]
-        lesson_path.write_text(json.dumps(lesson))
-        for arm, name, old, new in conditions:
-            lib = libs[name]
-            tree, effort, formula = json.loads(invoke(binary, "search", lib, lesson_path, old, new))
-            row = dict(task=task, arm=arm, effort=effort, tree=tree, formula=formula,
-                       audit_correct=None, audit_size=len(domain) - len(shown))
-            if tree is not None:
-                pred = predictions(binary, lib, tree, domain, output)
-                row["audit_correct"] = sum(
-                    y == task_answer(task, x)
-                    for x, y in zip(domain, pred, strict=True) if tuple(x) not in shown)
-            records.append(row)
-            print(task, arm, formula, effort, row["audit_correct"], flush=True)
-        (output / "results.json").write_text(json.dumps(records, indent=2) + "\n")
-    if any(r["audit_correct"] not in (None, r["audit_size"]) for r in records):
-        raise ValueError("audit mismatch")
-
-    depth_check = []
-    for arm, old, new in (("heed", "on", "off"), ("import", "off", "on"), ("both", "on", "on")):
-        tree, effort, formula = json.loads(invoke(
-            binary, "search", libs["true"], output / "increment-examples.json", old, new, 6))
-        row = dict(arm=arm, effort=effort, tree=tree, formula=formula, full_correct=None)
-        if tree is not None:
-            pred = predictions(binary, libs["true"], tree, domain, output)
-            row["full_correct"] = sum(
-                y == task_answer("increment", x)
-                for x, y in zip(domain, pred, strict=True))
-        depth_check.append(row)
-        print("size 6", arm, formula, effort, row["full_correct"], flush=True)
-    (output / "depth-check.json").write_text(json.dumps(depth_check, indent=2) + "\n")
-
-    curriculum = {}
-    for flag in ("off", "on"):
-        lines = invoke(binary, "curriculum", libs["true"], flag).splitlines()
-        if lines[-1] != "done":
-            raise RuntimeError("incomplete list curriculum")
-        curriculum[flag] = [json.loads(line) for line in lines[:-1]]
-    (output / "curriculum.json").write_text(json.dumps(curriculum, indent=2) + "\n")
-    (output / "setup.json").write_text(json.dumps(dict(
-        source_word="last+1 fitted to SmolLM-135M nextnum slice (starts 0..61, 62/62 saved outputs)",
-        size=4, forward_cap=20000, training=16, validation=12, audit=34,
-        library_sha256=hashlib.sha256(libs["true"].read_bytes()).hexdigest()), indent=2) + "\n")
+    study["run_study"](
+        binary, output, libs, domain, task_answer,
+        lambda lib, tree: predictions(binary, lib, tree, domain, output),
+        dict(source_word="last+1 fitted to SmolLM-135M nextnum slice (starts 0..61, 62/62 saved outputs)"))
 
 
 if __name__ == "__main__":

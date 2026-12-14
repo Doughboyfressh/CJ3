@@ -1,9 +1,11 @@
 """Ordinary chat and the native self-check share verified profile evidence."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 import sequence_lessons as seq
@@ -25,6 +27,162 @@ NAME = "What do you remember about Nova?"
 WALK = "How much energy would it take to walk from station 5 to station 11?"
 RECENT = "What did you learn recently?"
 TODAY = "What did you learn today?"
+
+
+@unittest.skipUnless(CHAT, "supply native chat")
+class Research(ManagedChat):
+    binary = CHAT
+
+    @classmethod
+    def setUpClass(cls):
+        root = Path(__file__).resolve().parents[1]
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.research = Path(folder.name) / ("research" + CHAT.suffix)
+        compiler = root / "out" / ("t_g2" + CHAT.suffix)
+        if not compiler.exists():
+            compiler = root / "seed" / ("pic" + CHAT.suffix)
+        subprocess.check_output([compiler, "examples/native/research.pi", cls.research],
+                                cwd=root, timeout=120)
+
+    def invoke(self, question, cli=False):
+        command = [self.research, "--question"] if cli else [CHAT, "ask"]
+        with self.store.session():
+            return subprocess.check_output([*command, question], cwd=self.root,
+                                           encoding="utf-8", timeout=60).strip()
+
+    def cached_search(self):
+        # The native fast search's url_key for the terms "juniper founded".
+        # Exercise real evidence extraction and persistence without a request.
+        page = {"pageid": 1, "index": 1, "title": "Juniper",
+                "extract": "Juniper was founded in 1987 as a small observatory dedicated to studying the night sky."}
+        (self.root / "out/wc_644921557.html").write_text(
+            json.dumps({"query": {"pages": {"1": page}}}, separators=(",", ":")))
+        return [self.research, "--question", "When was Juniper founded?", "fast"]
+
+    def test_native_research_appends_only_after_reading_the_notebook(self):
+        command = self.cached_search()
+        book = self.state.with_name("research.kb")
+        original = b"Original? ||| Cedar ||| log ||| Old entry"
+        book.write_bytes(original)
+        lock = book.with_name("pi_research.lock")
+        lock.mkdir()
+        failure = subprocess.check_output(command, cwd=self.root, text=True, timeout=30)
+        self.assertIn("could not verify", failure)
+        self.assertEqual(book.read_bytes(), original)
+        lock.rmdir()
+        fresh = subprocess.check_output(command, cwd=self.root, text=True, timeout=30)
+        self.assertIn("A: 1987", fresh)
+        saved = book.read_bytes()
+        self.assertTrue(saved.startswith(original + b"\nWhen was Juniper founded? ||| 1987 ||| "))
+        self.assertIn("from memory", self.invoke(command[2], cli=True))
+        self.assertEqual(book.read_bytes(), saved)
+        book.unlink()
+        book.mkdir()
+        (book / "prior").write_bytes(original)
+        failed = subprocess.run(command, cwd=self.root, text=True, capture_output=True, timeout=30)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("Could not read", failed.stdout + failed.stderr)
+        self.assertEqual((book / "prior").read_bytes(), original)
+
+    @unittest.skipUnless(sys.platform == "linux" and os.geteuid() != 0, "requires Unix file permissions")
+    def test_write_only_notebook_cannot_be_replaced_on_a_failed_read(self):
+        book = self.state.with_name("research.kb")
+        original = b"Original? ||| Cedar ||| log ||| Old entry"
+        book.write_bytes(original)
+        book.chmod(0o200)
+        try:
+            failed = subprocess.run(self.cached_search(), cwd=self.root, text=True,
+                                    capture_output=True, timeout=30)
+        finally:
+            book.chmod(0o600)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("Could not read", failed.stdout + failed.stderr)
+        self.assertEqual(book.read_bytes(), original)
+
+    @unittest.skipUnless(sys.platform == "linux", "requires Linux file size limits")
+    def test_native_research_reports_a_failed_append_without_replacing_prior_rows(self):
+        import resource
+        import signal
+
+        book = self.state.with_name("research.kb")
+        original = b"Original? ||| Cedar ||| log ||| Old entry\r\n"
+        book.write_bytes(original)
+
+        def block_growth():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (len(original), len(original)))
+
+        failure = subprocess.check_output(self.cached_search(), cwd=self.root, text=True,
+                                          preexec_fn=block_growth, timeout=30)
+        self.assertIn("could not verify", failure)
+        self.assertNotIn("A: 1987", failure)
+        self.assertEqual(book.read_bytes(), original)
+
+    def test_sourced_recall_rechecks_conflicts_after_restart(self):
+        book = self.state.with_name("research.kb")
+        valid = "Demo? ||| Juniper ||| local ||| Telescope log"
+        alternate = "Demo? ||| Juniper ||| second ||| Second citation"
+        disagreement = " DEMO. ||| Cedar ||| catalog ||| Survey"
+        rows = [valid, alternate, valid, "Demo? ||| Cedar |||   ||| Survey",
+                "Demo? ||| Cedar ||| book |||   ", "Demo? |||  ||| book ||| Survey",
+                "Demo? ||| Cedar ||| book ||| Survey ||| extra"]
+        for order in (rows, rows[::-1]):
+            book.write_bytes("\r\n".join(order).encode())
+            self.assertEqual(self.invoke("Demo?"), "Juniper\nevidence: Telescope log\nsource: local")
+            self.assertEqual(self.invoke("Research Demo?"), self.invoke("Demo?", cli=True))
+            self.assertIn("source: local", self.invoke("Run program research | --question | Demo?"))
+            book.write_text("\n".join([*order[:1], disagreement, *order[1:]]))
+            before = book.read_bytes()
+            self.assertIn("ask for a result first", self.invoke("Remember that result"))
+            for command in ("Demo?", "Research Demo?", "Run program research | Demo?",
+                            "Run program research | Demo"):
+                self.assertEqual(self.invoke(command), "Sources disagree: " + command.split()[-1])
+            self.assertEqual(self.invoke("Demo?", cli=True), "Sources disagree: Demo?")
+            self.assertIn("ask for a result first", self.invoke("Remember that result"))
+            self.assertEqual(book.read_bytes(), before)
+            self.assertFalse(self.state.with_name("brain_memory.txt").exists())
+
+    def test_planner_uses_the_same_binary_evidence_in_either_order(self):
+        book = self.state.with_name("research.kb")
+        q = "For lamp A, starting from reset, what is the outcome before any events?"
+        zero = q + " ||| 0 ||| log ||| Measured dark"
+        one = q + " ||| 1 ||| manual ||| Expected light"
+        for first, second in ((zero, one), (one, zero)):
+            book.write_text("\n".join([first, second, first]))
+            self.assertEqual(self.invoke(q), "Sources disagree: " + q)
+            self.assertEqual(self.invoke(q, cli=True), "Sources disagree: " + q)
+            self.assertIn("Sources disagree: " + q, self.invoke("Plan goal 1 for lamp A using events on"))
+            self.assertIn("ask for a result first", self.invoke("Remember that result"))
+            self.assertIn("Sources disagree: " + q, self.invoke("Research plan"))
+            self.assertEqual(self.invoke("What do you need?"), q)
+            self.invoke("Cancel plan")
+        missing = q + " ||| unknown ||| log ||| No reading"
+        for order in ([missing, zero], [zero, missing]):
+            book.write_text("\n".join(order))
+            self.assertIn("evidence: Measured dark", self.invoke(q))
+            self.assertIn("evidence: Measured dark", self.invoke("Plan goal 1 for lamp A using events on"))
+            self.invoke("Cancel plan")
+        self.invoke("Plan goal 1 using events on")
+        self.assertIn("evidence: Measured dark", self.invoke("Research plan for lamp A"))
+        book.write_text("\n".join([zero, one]))
+        self.assertIn("ask for a result first", self.invoke("Remember that result"))
+
+    def test_direct_recall_checks_the_same_saved_bench_as_the_planner(self):
+        sample = Path("examples/native/benches/studio-lamp.bench")
+        (self.root / sample.parent).mkdir(parents=True)
+        shutil.copyfile(Path(__file__).resolve().parents[1] / sample, self.root / sample)
+        self.assertIn("plan brighten", self.invoke("Find a way to turn on studio lamp."))
+        probes = self.state.with_name("probes_studio-lamp.txt")
+        before = probes.read_bytes()
+        q = "For studio lamp, starting from reset, what is the outcome after brighten?"
+        self.assertIn("with measured outcome 1.", self.invoke(q, cli=True))
+        self.state.with_name("research.kb").write_text(q + " ||| 0 ||| manual ||| Expected dark")
+        self.assertEqual(self.invoke(q), "Sources disagree: " + q)
+        self.assertEqual(self.invoke(q, cli=True), "Sources disagree: " + q)
+        self.assertIn("Sources disagree: " + q, self.invoke("Find a way to turn on studio lamp."))
+        self.assertIn("Sources disagree: " + q, self.invoke("Research plan"))
+        self.assertEqual(probes.read_bytes(), before)
 
 
 @unittest.skipUnless(CHAT and SELF, "supply native chat and self")

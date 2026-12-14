@@ -500,12 +500,38 @@ class Checkpoints(unittest.TestCase):
         self.assertEqual(restored["tried"]["numbers"], 0)
 
     @unittest.skipUnless(CHECK, "native executable not supplied")
+    def test_independent_checks_cannot_publish_inside_the_profile_or_history(self):
+        for mode, path in (("codec", self.root / "out/cognition.txt"),
+                           ("day", self.store.control / "HEAD"),
+                           ("host", self.profile / "pi_mind.state"),
+                           ("driver", self.profile / "pi_softwell.swssd"),
+                           ("driver-resume", self.profile / "pi_softwell.swssd")):
+            with self.subTest(mode=mode):
+                path.write_bytes(b"preserve this record")
+                result = subprocess.run([CHECK, mode, path], cwd=self.root, capture_output=True,
+                                        text=True, timeout=30)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("invalid experiment checkpoint path", result.stdout + result.stderr)
+                self.assertEqual(path.read_bytes(), b"preserve this record")
+
+    @unittest.skipUnless(CHECK, "native executable not supplied")
     def test_real_softwell_image_continues_the_learning_schedule(self):
         image = self.profile / "pi_softwell.swssd"
-        first = native_value(self.native("driver", image))
+        trial = self.root / "trial.swssd"
+
+        def run_image(mode):
+            # Only the profile owner installs the completed trial image.
+            with self.store.session():
+                if mode == "driver-resume":
+                    shutil.copyfile(image, trial)
+                result = native_value(self.native(mode, trial))
+                trial.replace(image)
+                return result
+
+        first = run_image("driver")
         self.assertEqual(first["day"], 2)
         anchor = self.store.commit(anchor=True)
-        resumed = native_value(self.native("driver-resume", image))
+        resumed = run_image("driver-resume")
         self.assertEqual(resumed["day"], 4)
         host_path = self.root / "host3.state"
         self.native("host3", host_path)
@@ -514,7 +540,7 @@ class Checkpoints(unittest.TestCase):
             self.assertEqual(host[key], resumed["state"][key], key)
         # The same profile rollback also rewinds the actual saved machine image.
         self.store.restore(anchor)
-        replay = native_value(self.native("driver-resume", image))
+        replay = run_image("driver-resume")
         self.assertEqual(resumed, replay)
 
     @unittest.skipUnless(CHECK, "native executable not supplied")

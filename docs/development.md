@@ -11,6 +11,8 @@ open conversation's lessons or use evaluation labels for practice.
 
 | Decision | Shared implementation | What can proceed |
 | --- | --- | --- |
+| Publish a measurement or discovery | [observations.pi](../src/pi/observations.pi) | Both the observation journal and the saved learning state still match the evidence used by the writer |
+| Recall a research answer | [researchmemory.pi](../src/pi/researchmemory.pi) | The notebook and available bench readings agree, regardless of row order |
 | Resolve a saved rule | [reasoning.pi](../src/pi/reasoning.pi) | A rule that still passes its observations, dependencies and independent Mind check |
 | Answer a concrete question | [worldtrace.pi](../src/pi/worldtrace.pi) | Every required intermediate call works on its actual arguments and the competing answers agree there |
 | Choose a measurement | [simulation.pi](../src/pi/simulation.pi) | A fresh search or saved comparison with the same pairing of programs and source calls |
@@ -26,7 +28,24 @@ program can teach a worker a unique rule until another observation resolves
 the ambiguity. If an intermediate call is disputed, simplifying the final
 expression cannot rescue that answer.
 
-New callers should pass the captured journal and discovery state to
+Use `observation_snapshot()` before evaluating a proposal from the
+active profile. It reads the journal on either side of the saved state
+and retains the raw bytes of both. Missing and empty files are distinct.
+An unreadable file stops the decision. Use `observation_commit` for
+a batch of measurements and `cog_save` for a proposed state. Each
+rechecks both files with the profile's `pi_observations.lock` held,
+then verifies the bytes it wrote. Leave the lock file in place after
+closing the handle. On contention or changed evidence, start over with
+a fresh snapshot. Multi-file recovery still uses checkpoints.
+
+For a whole-file replacement, `profile_replace` creates the staging
+file exclusively, checks the bytes and renames it into place. The body
+and legacy learners also supply the previous bytes. A staging collision
+must leave the other writer's file intact. Custom worker destinations
+pass through `explicit_memory_path_ok`. Keep experiment files outside
+managed profiles and checkpoint directories.
+
+Pass the captured journal and discovery state to
 `cog_library` for point queries or `evidence_reusable` for general reuse.
 Use `world_decision` for an explanation or `world_value` for the number.
 A proposed answer passes the same checks before publication. For a new
@@ -59,12 +78,17 @@ possible calls per executable. The `indirect_calls` table groups the
 targets by caller and variable. For example, `instrument_call.read` can
 reach a table reader or the simulated bench in chat. A name like
 `prepare_eval@1` identifies the first closure created in that skill.
-`shared_paths` gives one path for each required check. A new executable
+`observation_access` gives the shortest route to each journal operation
+through each direct caller. `shared_paths` gives one path for each required
+check. A new executable
 that calls a shared verifier inherits that verifier's checks, even if its
 name is absent from the list of deployed readers. The audit checks which source
 file owns each protected function and who can call it, directly or through
 a stored function. A local copy with the same name fails this check. A valid path in
 one branch cannot excuse another caller that skips admission.
+The compiler's [direct call rules](../LANGUAGE.md#restricting-calls)
+must agree with the audit's allowed callers. Removing or widening a
+declaration in a source file also fails the audit.
 
 The audit follows named values, parameters, captures, returned callbacks
 and the closures the compiler creates for comprehensions. It tracks
@@ -89,15 +113,23 @@ To check actual decisions on Linux, build `chat`, `ask` and `self` from
 `python3 tools/test_decision_consistency.py out/chat out/ask out/self`.
 The [test](../tools/test_decision_consistency.py) restores a checkpoint
 and rotates which question Pi answers first. It compares live responses,
-nested calls, saved predictions and physical actions, then supplies one
-example that distinguishes the rules. Both platform suites run this test.
+nested calls, saved predictions and physical actions. One check replaces
+six tiles in two cartons with nine in three. The fitted rate is still
+three, so nine cartons at four marks per tile still gives 108 marks.
+Pi must ask for a fresh calculation before saving that answer. Replacing
+an unrelated bolt count in the same file must leave the answer usable.
+Both platform suites run this test.
 
 With a bootstrap compiler, run
 `python3 tools/test_reasoning.py seed/pic` to exercise the decision rules
 directly, through a stored function, and through practice. The test
 substitutes a different Mind expression, a mismatched guest, a missing
 dependency, and conflicting evidence. It also checks that a failed
-prediction cannot leave a successful discovery on disk.
+prediction cannot leave a successful discovery on disk. It exercises
+lock contention, linked files and changes to each journal between
+evaluation and publication. Run `python3 tools/test_reach.py seed/pic`
+for the compiler checks and `python3 tools/test_transfer_studies.py seed/pic`
+for the independent reuse experiments.
 
 See [shared tasks](shared-tasks.md) for a full cross-domain example and
 [build targets](shared-tasks.md#host-programs-and-softwell-guests) for how

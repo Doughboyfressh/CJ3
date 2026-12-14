@@ -93,6 +93,7 @@ skill chat_polynomial(st,text) -> Any {
   if not equation and len(sides) != 1 { return error }
   let functions = {}
   let sources = []
+  let models = {}
   for side in sides {
     let tokens = poly_tokens(side)
     if tokens == null { return error }
@@ -107,6 +108,7 @@ skill chat_polynomial(st,text) -> Any {
         return [reply,st,false]
       }
       if not contains(sources,entry[1]) { let sources = append(sources,entry[1]) }
+      let models = put(models,tok,entry[2])
     }
   }
   let left = poly_parse(sides[0],functions)
@@ -154,6 +156,7 @@ skill chat_polynomial(st,text) -> Any {
     let basis = join(sources,"\n")
     let reason = basis ++ "\n" ++ reason
     let answer = answer ++ "\n" ++ basis
+    return qty_result(st,answer,reason,["polynomial",text,rt_sw_sha256_hex(json_text(models))])
   }
   return [answer,put(put(st,"number_reason",reason),"program_result",answer),false]
 }

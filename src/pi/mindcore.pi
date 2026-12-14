@@ -11,6 +11,8 @@ import "mindrecall.pi"
 import "worddecode.pi"
 import "swmind.pi"
 
+reach { direct practice_result_valid from attempt_cached practice_attempt }
+
 # ---- the language ----------------------------------------------------------------------------------------------
 skill optable() -> Any {
   return [
@@ -4577,6 +4579,8 @@ skill failures_line(nstate, day) -> Any {
 # the failure; rt_append_file does not, so the open is the check).
 skill trace_write(g, rec) -> Any {
   if g["__trace_out"] == null { return null }
+  let trace_mark = mark()
+  if not release(trace_mark,memory_trace_path_ok(g["__trace_out"])) { return null }
   let line = json_text(rec)
   let back = json_parse(line)
   if back == null or back["k"] != rec["k"] { return null }

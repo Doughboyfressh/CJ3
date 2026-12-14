@@ -9,8 +9,8 @@ import "routechat.pi"
 
 # A task gets the same supported programs as Imagine. Recheck the current
 # journal, including dependencies, without running a probe or saving a fit.
-skill task_library(data) -> Any {
-  return cog_library(cog_load(),data)
+skill task_library(snapshot) -> Any {
+  return cog_library(snapshot["state"],snapshot["journal"])
 }
 
 skill task_error(st,why) -> Any {
@@ -43,7 +43,7 @@ skill task_compile(book,clauses) -> Any {
   let lib = null
   # Capture the examples once for all programs and contact substitutions.
   let data = null
-  let loaded = false
+  let snapshot = null
   for raw in clauses {
     let text = trim(raw)
     if text == "" or len(text) > 512 { return null }
@@ -59,9 +59,9 @@ skill task_compile(book,clauses) -> Any {
       for n in shape[0][1] { if n > 1000000 { return null } }
       let walking = shape[0][0] == "walk from @a to @b"
       let terrain = terrain_active(book["scene"]) and walking
-      if not terrain and not loaded {
-        let data = read_file(chat_data("demonstrations.txt"))
-        let loaded = true
+      if not terrain and snapshot == null {
+        let snapshot = observation_snapshot()
+        let data = snapshot["journal"]
       }
       # Only a body-owned rule refers to physical stations. Preserve a
       # user's independent calculation with the same phrase and check
@@ -82,7 +82,7 @@ skill task_compile(book,clauses) -> Any {
         let transfer = transfer_fit(data,shape[0])
         if transfer == null { return {"error":"I need a verified program for " ++ join(query," ") ++ "."} }
       } else if not terrain {
-        if lib == null { let lib = task_library(data) }
+        if lib == null { let lib = task_library(snapshot) }
         if lib[shape[0][0]] == null { return {"error":"I need a verified program for " ++ join(query," ") ++ "."} }
       }
       let step = {"kind":"route","load":load,"price":price,"query":query,"terrain":terrain,"physical":physical,"transfer":transfer}

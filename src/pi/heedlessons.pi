@@ -254,6 +254,8 @@ skill hm_command(path, command, phrase, csv, answer) -> Any {
   if ws == null or xs == null or path == null or not contains(["teach", "use"], command) or extra {
     return "Usage: heed memory FILE teach|use \"sum of WORD\" 2,3 [answer]"
   }
+  let path = explicit_lesson_path(path)
+  if path == null { return "Choose a separate memory file." }
   return hm_turn(path,command,ws,phrase,xs,answer)[0]
 }
 

@@ -2,6 +2,8 @@ import "walkenergy.pi"
 import "terrainmodel.pi"
 import "worldtrace.pi"
 
+reach { direct flat_energy from walking_decision }
+
 skill terrain_active(scene) -> Any {
   return scene != null and scene["world"]["terrain"] != null
 }
@@ -22,9 +24,10 @@ skill walking_terrain(scene,rates) -> Any {
 
 skill walking_model(scene) -> Any {
   if terrain_active(scene) { return walking_terrain(scene,null) }
-  let state = discovery_load()
+  let snapshot = observation_snapshot()
+  let state = snapshot["state"]
   if typeof(state["library"]["walk from @a to @b"]) != "map" { return null }
-  let data = read_file(chat_data("demonstrations.txt"))
+  let data = snapshot["journal"]
   return walking_flat(cog_library(state,data),walk_energy_owned(data))
 }
 

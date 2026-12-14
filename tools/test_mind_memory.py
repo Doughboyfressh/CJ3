@@ -1037,6 +1037,62 @@ class MindMemory(unittest.TestCase):
         self.assertEqual((directory/"kept").read_text(),"original")
         self.assertFalse(list(self.root.glob("existing.next-*")))
 
+    def test_memory_checks_can_read_but_never_replace_managed_inputs(self):
+        profile = self.root / ".pi-profile"
+        profile.mkdir()
+        (profile / "active").write_bytes(b"1\n")
+        vocab = profile / "pi_vocab.txt"
+        original = b"I I * p0 p0\n"
+        vocab.write_bytes(original)
+        self.store(self.sample())
+        self.assertEqual(self.run_check("host", self.records, vocab)["memory_restored"], 3)
+        self.assertEqual(vocab.read_bytes(), original)
+        for target in (vocab, self.root / "out/demonstrations.txt"):
+            with self.subTest(target=target):
+                target.write_bytes(original)
+                self.assertFalse(self.run_check("write", target)["saved"])
+                self.assertEqual(self.run_check("seed", self.records, target)["saved"], -1)
+                self.assertEqual(target.read_bytes(), original)
+
+    def test_service_experiments_cannot_replace_evidence_or_managed_images(self):
+        service = self.managed_service()
+        profile = self.root / ".pi-profile"
+        profile.mkdir()
+        (profile / "active").write_bytes(b"1\n")
+        genome = profile / "pi.genome"
+        genome.write_bytes(b"days 1\nattempts 0\ncap 40\nshards 1\ndreams 0\nnightwords 0\n")
+        image = profile / "pi_softwell.swssd"
+        out = self.root / "out"
+        store = ProfileStore(self.root)
+        with store.session():
+            subprocess.check_output([service], cwd=self.root, timeout=120)
+            original = image.read_bytes()
+            # hostday checkpoints its vocabulary indirectly in live_night.
+            # Give it valid words so a decoder error cannot mask a write.
+            for target, args in (
+                    (profile / "demonstrations.txt", ["seed", genome]),
+                    (out / "cognition.txt", ["run", image]),
+                    (image, ["run", image]),
+                    (out / "research.kb", ["m5", "off"]),
+                    (store.control / "words", ["hostday"])):
+                with self.subTest(target=target):
+                    if target != image:
+                        target.write_bytes(b"I I * p0 p0\n")
+                    before = target.read_bytes()
+                    command = [service, *args, target]
+                    if args[0] == "hostday":
+                        command.append(genome)
+                    result = subprocess.run(command, cwd=self.root, capture_output=True, text=True, timeout=30)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("invalid experiment", result.stdout + result.stderr)
+                    self.assertEqual(target.read_bytes(), before)
+            # Read-only inspection and a separate branch remain available.
+            branch = out / "branch.swssd"
+            subprocess.check_output([service, "load", image], cwd=self.root, timeout=120)
+            subprocess.check_output([service, "run", image, branch], cwd=self.root, timeout=120)
+            self.assertGreater(branch.stat().st_size, 0)
+            self.assertEqual(image.read_bytes(), original)
+
     def test_standalone_vocabulary_keeps_profile_episodes_and_lessons_separate(self):
         profile = self.root / ".pi-profile"
         profile.mkdir()

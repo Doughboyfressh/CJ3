@@ -7,6 +7,7 @@ import hashlib
 from importlib.util import find_spec
 import itertools
 import json
+import os
 from pathlib import Path
 import runpy
 import shutil
@@ -108,6 +109,74 @@ class FrozenEvidence(unittest.TestCase):
 class ModelWord(ManagedChat):
     binary = CHAT
 
+    def test_standalone_vocabulary_cannot_replace_locks_or_research(self):
+        self.state.with_name("active").unlink()
+        output = self.root / "out"
+        genome = output / "job.genome"
+        genome.write_bytes(b"days 1\nattempts 0\ncap 40\nshards 1\ndreams 0\nnightwords 0\n")
+        for name in ("pi_observations.lock", "pi_deploy.lock", "pi_research.lock", "pi_m5.lock", "research.kb"):
+            target = output / name
+            target.write_bytes(b"original\n")
+            with target.open("rb") as held:
+                if sys.platform == "linux":
+                    import fcntl
+                    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                for alias in (target, "out/./" + name.upper() + "."):
+                    with self.subTest(alias=alias):
+                        run = subprocess.run([MIND, alias, "half", "nodream", genome], cwd=self.root,
+                                             capture_output=True, timeout=30)
+                        self.assertIn(b"invalid experiment vocabulary path", run.stdout + run.stderr)
+                        self.assertTrue(os.path.samestat(os.fstat(held.fileno()), target.stat()))
+                        self.assertEqual(target.read_bytes(), b"original\n")
+
+    def test_trace_and_shard_paths_keep_the_journals_intact(self):
+        output = self.root / "out"
+        profile = self.state.parent
+        genome = output / "job.genome"
+        genome.write_bytes(b"days 1\nattempts 0\ncap 40\nshards 1\ndreams 0\nnightwords 0\ntiming 1\n")
+        args = [output / "local-vocab.txt", "half", "nodream", genome]
+        trace = output / "local.trace"
+        subprocess.check_output([MIND, *args, "-", trace], cwd=self.root, timeout=90)
+        self.assertEqual(json.loads(trace.read_text().splitlines()[0])["k"], "meta")
+        state = output / "mind-state.txt"
+        units = output / "units"
+        units.write_bytes(b"")
+        shard = output / "result.json"
+        reply = subprocess.check_output([MIND, "shard", state, units, shard], cwd=self.root, timeout=30)
+        self.assertIn(b"shard done", reply)
+        self.assertEqual(json.loads(shard.read_bytes())["units"], 0)
+
+        for name in ("demonstrations.txt", "cognition.txt"):
+            journal = profile / name
+            journal.write_bytes(b"saved evidence\n")
+            alias = "out/../.pi-profile/" + name
+            for argv, message in (([*args, "-", alias], b"invalid trace path"),
+                                  ([journal, *args[1:]], b"invalid experiment vocabulary path"),
+                                  ([*args, journal], b"invalid lesson path"),
+                                  (["shard", state, units, journal], b"shard failed: invalid file path"),
+                                  (["shard", state, alias, shard], b"shard failed: invalid file path"),
+                                  (["shard", alias, units, shard], b"shard failed: invalid file path")):
+                with self.subTest(argv=argv):
+                    result = subprocess.run([MIND, *argv], cwd=self.root, capture_output=True, timeout=30)
+                    self.assertIn(message, result.stdout + result.stderr)
+                    self.assertEqual(journal.read_bytes(), b"saved evidence\n")
+
+    def test_trace_and_shard_reject_an_existing_alias_of_a_journal(self):
+        journal = self.state.with_name("cognition.txt")
+        journal.write_bytes(b"saved evidence\n")
+        alias = self.root / "out" / "different-name.trace"
+        try:
+            os.link(journal, alias)
+        except OSError as exc:
+            self.skipTest(f"Hard links unavailable on this volume ({exc})")
+        commands = [([MIND, "trial.txt", "half", "nodream", "-", "-", alias], b"invalid trace path"),
+                    ([MIND, "shard", "state", "units", alias], b"shard failed: invalid file path")]
+        for cmd, message in commands:
+            with self.subTest(cmd=cmd):
+                result = subprocess.run(cmd, cwd=self.root, capture_output=True, timeout=30)
+                self.assertIn(message, result.stdout + result.stderr)
+                self.assertEqual(journal.read_bytes(), b"saved evidence\n")
+
     def test_shard_state_preserves_solved_calls_and_colour_tables(self):
         # Exercise the production writer and reader in the same source
         # layout as the native driver, without exposing a new CLI command.
@@ -165,6 +234,9 @@ skill main() -> Any {
             # detected. Older states used prefix syntax with library arity.
             header, marker, rows = state.read_bytes().replace(b"\r\n", b"\n").partition(b"--solved--\n")
             self.assertTrue(marker)
+            self.assertIsNone(inspect(header.rstrip()+b"junk\n"+marker+rows))
+            self.assertIsNone(inspect(header+header.splitlines()[-1]+b"\n"+marker+rows))
+            self.assertIsNone(inspect(header+marker+rows.rstrip()+b"junk\n"))
             self.assertIsNone(inspect(header + marker + rows.splitlines(keepends=True)[0]))
             legacy = header.replace(b"state v2", b"state v1") + marker
             call = b"lists|add one to each||w0 + e 1 x"

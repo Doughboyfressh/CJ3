@@ -32,6 +32,7 @@ import "induce.pi"
 import "mindcore.pi"
 import "judge.pi"
 import "mindreport.pi"
+import "profilelock.pi"
 
 # ---- seeding / loading ----
 
@@ -320,6 +321,20 @@ skill md_induction_night(st, g) -> Any {
   let mode = st["induce_mode"]
   if mode == null { let mode = "off" }
   if lessons == "" or mode == "off" { return [st, []] }
+  if mode != "service" and mode != "service-noadmit" { return md_induction_run(st,g,lessons,mode) }
+  # Both service modes share one set of files. Keep their inputs, retries
+  # and final result together even if another life starts in this checkout.
+  let lock = "out/pi_m5.lock"
+  let h = null
+  if rt_profile_kind("out") == 2 and explicit_memory_file_ok(lock) { let h = rt_deploy_lock(lock) }
+  if h == null { return [st, ["induction pending (service busy or lock unavailable)"]] }
+  let result = md_induction_run(st,g,lessons,mode)
+  do rt_deploy_unlock(h)
+  return result
+}
+
+reach { direct md_induction_run from md_induction_night }
+skill md_induction_run(st,g,lessons,mode) -> Any {
   let tasks = st["tasks"]
   let tongue = ""
   for nm in sort(keys(st["episodes"])) {
@@ -333,24 +348,25 @@ skill md_induction_night(st, g) -> Any {
   let obs_map = null
   if mode == "inproc" {
     let res = induce_packages(lessons, tongue, lib_text, ctx)
-    if res == 0 - 1 { return [st, ["induction failed (bad library or genome)"]] }
+    if res == 0 - 1 { return [st, ["induction failed (invalid context, library or Tongue record)"]] }
     let packages = res["packages"]
     let rules = res["rules"]
     let skipped = res["skipped"]
     let obs_map = res["obs"]
   } else if mode == "service" or mode == "service-noadmit" {
     let obs_map = induce_bundle_obs(lessons)
-    do write_file("out/m5-heed.txt", lessons)
-    do write_file("out/m5-tongue.txt", tongue)
-    do write_file("out/m5-ctx.json", json_text(ctx))
-    do write_file("out/m5-lib.txt", lib_text)
+    if not induce_service_save("out/m5-heed.txt",lessons) or not induce_service_save("out/m5-tongue.txt",tongue) or
+        not induce_service_save("out/m5-ctx.json",json_record_text(ctx)) or not induce_service_save("out/m5-lib.txt",lib_text) {
+      return [st, ["induction pending (could not publish service inputs)"]]
+    }
     # Compile the service binary on first use (the compiler is the same
     # one the chat spawns with: out/pic, or the test compiler out/t_g2
     # when pic is not built).
-    let exe = "out/heedsvc"
+    let suffix = if platform() == "windows" { ".exe" } else { "" }
+    let exe = "out/heedsvc" ++ suffix
     if rt_file_size(exe) == 0 {
-      let compiler = "out/pic"
-      if rt_file_size(compiler) == 0 { let compiler = "out/t_g2" }
+      let compiler = "out/pic" ++ suffix
+      if rt_file_size(compiler) == 0 { let compiler = "out/t_g2" ++ suffix }
       if rt_file_size(compiler) == 0 { return [st, ["induction pending (no compiler)"]] }
       let rc = md_spawn_wait(compiler ++ " examples/native/heedsvc.pi " ++ exe, "out/m5-heedsvc-compile.log", 120000)
       if rc != 0 or rt_file_size(exe) == 0 { return [st, ["induction pending (service compile failed)"]] }
@@ -366,10 +382,13 @@ skill md_induction_night(st, g) -> Any {
       if rc == null { return [st, ["induction pending (service timed out)"]] }
       return [st, ["induction pending (service exit " ++ str(rc) ++ ")"]]
     }
-    let out_text = read_file("out/m5-out.json")
+    let out_text = induce_service_read("out/m5-out.json")
     if out_text == null { return [st, ["induction pending (service wrote no output)"]] }
-    let out = json_parse(out_text)
-    if out == null { return [st, ["induction pending (service output not JSON)"]] }
+    let out = json_record(out_text,["skipped"],true)
+    if typeof(out) != "map" or typeof(out["packages"]) != "list" or typeof(out["rules"]) != "list" or
+        typeof(out["skipped"]) != "int" or out["skipped"] < 0 {
+      return [st, ["induction pending (invalid service output)"]]
+    }
     let packages = out["packages"]
     let rules = out["rules"]
     let skipped = out["skipped"]

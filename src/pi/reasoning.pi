@@ -3,6 +3,9 @@
 # It may recheck a proposal, never publish one or take a new measurement.
 import "discoverybook.pi"
 
+reach { direct world_program from evidence_resolve discovery_supported }
+reach { direct world_reusable from evidence_reusable }
+
 # All readers of standalone two-input programs rebind support to the
 # current journal. A copied predicate must still have its original source.
 skill world_program(state,data,pre,name) -> Any {

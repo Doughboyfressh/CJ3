@@ -53,6 +53,7 @@ skill md_test_mode() -> Any {
 
 skill md_seed_mode(gfile, img) -> Any {
   if gfile == null or img == null { do fail("mindsvc: seed needs GENOME_FILE IMG") }
+  if not explicit_memory_path_ok(img) { do fail("mindsvc: invalid experiment image path") }
   do sys_boot()
   let gtext = read_file(gfile)
   if gtext == null { do fail("mindsvc: genome file missing") }
@@ -69,6 +70,9 @@ skill md_seed_mode(gfile, img) -> Any {
 
 skill md_run_mode(img_in, img_out, profile_genome) -> Any {
   if img_in == null or img_out == null { do fail("mindsvc: run needs IMG_IN IMG_OUT") }
+  # An experiment can read a profile image to branch it. Only the managed
+  # wake path can publish a day back to that image.
+  if profile_genome == null and not explicit_memory_path_ok(img_out) { do fail("mindsvc: invalid experiment image path") }
   let n = rt_sw_ssd_load(img_in)
   if n <= 0 { do fail("mindsvc: image load failed") }
   do sys_boot()
@@ -177,6 +181,7 @@ skill md_m5_lessons() -> Any {
 skill md_m5_mode(mode, img_out) -> Any {
   if mode == null or img_out == null { do fail("mindsvc: m5 needs MODE IMG_OUT") }
   if mode != "inproc" and mode != "service" and mode != "service-noadmit" and mode != "off" { do fail("mindsvc: m5 mode must be inproc, service, service-noadmit or off") }
+  if not explicit_memory_path_ok(img_out) { do fail("mindsvc: invalid experiment image path") }
   do sys_boot()
   if md_seed(md_test_genome()) != 0 { do fail("mindsvc: m5 seed failed") }
   let g = md_load_genome()
@@ -210,6 +215,8 @@ skill md_m5_mode(mode, img_out) -> Any {
 
 skill md_hostday_mode(vocab, gfile, day_s) -> Any {
   if vocab == null or gfile == null { do fail("mindsvc: hostday needs VOCAB GENOME [DAY]") }
+  # live_night checkpoints the supplied vocabulary even on a quiet day.
+  if not explicit_memory_path_ok(vocab) { do fail("mindsvc: invalid experiment vocabulary path") }
   let gtext = read_file(gfile)
   if gtext == null { do fail("mindsvc: genome file missing") }
   let g = mind_settings_text(gtext)

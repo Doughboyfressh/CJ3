@@ -29,6 +29,9 @@ python tools\check_integration.py || exit /b 1
 python tools\test_pi_calls.py out\t_g2.exe || exit /b 1
 python tools\test_reasoning.py out\t_g2.exe || exit /b 1
 python tools\test_experiment_unity.py out\t_g2.exe || exit /b 1
+python tools\test_write_receipts.py out\t_g2.exe || exit /b 1
+python tools\test_reach.py out\t_g2.exe || exit /b 1
+python tools\test_transfer_studies.py out\t_g2.exe || exit /b 1
 python tools\test_w3_score.py || exit /b 1
 python tools\test_trace_transfer.py || exit /b 1
 for %%f in (examples\native\golden\*.out) do (
@@ -86,6 +89,7 @@ if exist out\t_heed.exe (
   fc /b out\t_heed_memory.txt examples\native\golden\heed_memory.expect >nul
   if errorlevel 1 (echo FAIL Heed lesson memory & set fail=1) else (echo ok   Heed transfers corrections across runs)
 )
+python tools\test_representation.py out\t_representation.exe || exit /b 1
 python tools\test_legacy_words.py out\t_learn.exe out\t_listlearn.exe || exit /b 1
 rem Simulated body, motor controller and transfer to new loads.
 for %%b in (bodyworldcheck bodymotorcheck bodycheck bodyadaptcheck bodyworkcheck bodytimingcheck bodyfatiguecheck sensecheck episodecheck workcheck stationcheck objectcheck trustcheck guestcheck) do (
@@ -199,6 +203,8 @@ if errorlevel 1 (set fail=1) else (
   if errorlevel 1 set fail=1
   out\t_g2.exe examples\native\discoverynight.pi out\discoverynight.exe >nul
   if errorlevel 1 (set fail=1) else (
+    python tools\test_discovery_night.py out\checkpoint-chat.exe out\discoverynight.exe
+    if errorlevel 1 set fail=1
     python tools\test_study_night.py out\checkpoint-chat.exe out\discoverynight.exe out\t_g2.exe
     if errorlevel 1 set fail=1
   )
@@ -220,7 +226,7 @@ if errorlevel 1 (set fail=1) else (
   if errorlevel 1 set fail=1
   python tools\test_body_replay.py out\checkpoint-chat.exe
   if errorlevel 1 set fail=1
-  python tools\test_cognition.py out\checkpoint-chat.exe -k curiosity -k future -k action_cost -k bench_rejects -k pair_replay
+  python tools\test_cognition.py out\checkpoint-chat.exe -k curiosity -k future -k action_cost -k bench_rejects -k pair_replay -k cognition_record
   if errorlevel 1 set fail=1
   python tools\test_neuron_evolution.py out\checkpoint-chat.exe
   if errorlevel 1 set fail=1

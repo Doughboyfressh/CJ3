@@ -1,4 +1,5 @@
 """Replay the same decision from a checkpoint with different first readers."""
+from itertools import product
 import json
 from pathlib import Path
 import shutil
@@ -41,6 +42,68 @@ class DecisionConsistency(ManagedChat):
         for args in [(ASK,), (SELF, "ask")]:
             self.assertEqual(self.ask(*args, TRACE), trace, args)
         return trace
+
+    def test_quantity_followups_revalidate_before_the_first_reader(self):
+        # Start each case at the same checkpoint. If Why ran before
+        # Remember, it could have hidden an unconditional stale save.
+        question = "How many seats from 7 vans?"
+        answer = "Estimated 35 seats from the assumptions."
+        self.chat("I counted 20 seats in 4 vans", "I counted 10 seats in 2 vans",
+                  "I counted 15 seats in 3 vans", "Checkpoint Pi")
+        journal = self.state.with_name("quantity_observations.txt")
+        notes = self.state.with_name("brain_memory.txt")
+        readers = [(ASK,), (CHAT, "ask")]
+        changes = ("", "I counted 12 wheels in 4 carts", "I counted 17 seats in 4 vans")
+        for i, change, follow in product(range(2), changes, ("Why?", "Remember that result")):
+            with self.subTest(first=readers[i][0].name, change=change, follow=follow):
+                self.assertIn("restored", self.chat("Rollback Pi")[0])
+                first, second = readers[i], readers[1-i]
+                self.assertEqual(self.ask(*first, question), answer)
+                if change:
+                    response = subprocess.check_output([*second, change], cwd=self.root,
+                                                       encoding="utf-8", timeout=60)
+                    self.assertIn("Recorded.", response)
+                    self.assertIn(change[10:], journal.read_text())
+                before = journal.read_bytes()
+                reply = self.ask(*second, follow)
+                self.assertEqual(journal.read_bytes(), before)
+                stale = change == changes[-1]
+                if follow == "Why?":
+                    self.assertIn("Which result" if stale else "= 35 seats.", reply)
+                else:
+                    self.assertIn("ask for a result first" if stale else "saved (1 notes)", reply)
+                saved = notes.read_text() if notes.exists() else ""
+                self.assertEqual(answer in saved, not stale and follow != "Why?")
+                current = self.ask(*first, question)
+                self.assertEqual(current == answer, not stale)
+                if stale:
+                    self.assertIn("need more information", current)
+
+    def test_same_number_after_replacing_support_is_a_new_decision(self):
+        # Changing one supporting point preserves the fitted rate, example
+        # count and final number. Changing the same file elsewhere must
+        # leave the saved decision usable. Reopen a process on each read.
+        question = "How many marks from 9 cartons?"
+        answer = "Estimated 108 marks from the assumptions."
+        self.chat("I counted 6 tiles in 2 cartons", "I counted 12 tiles in 4 cartons",
+                  "I counted 15 tiles in 5 cartons", "I counted 20 bolts in 4 kits",
+                  "Assume 4 marks per 1 tiles", "Checkpoint Pi")
+        journal = self.state.with_name("quantity_observations.txt")
+        notes = self.state.with_name("brain_memory.txt")
+        for old, new, valid in ((b"6 tiles in 2 cartons", b"9 tiles in 3 cartons", False),
+                                (b"20 bolts in 4 kits", b"17 bolts in 4 kits", True)):
+            with self.subTest(replacement=new):
+                self.assertIn("restored", self.chat("Rollback Pi")[0])
+                self.assertEqual(self.ask(CHAT, "ask", question), answer)
+                before = journal.read_bytes()
+                self.assertEqual(before.count(old), 1)
+                changed = before.replace(old, new)
+                journal.write_bytes(changed)
+                reply = self.ask(ASK, "Remember that result")
+                self.assertIn("saved (1 notes)" if valid else "ask for a result first", reply)
+                self.assertEqual(notes.exists() and answer in notes.read_text(), valid)
+                self.assertEqual(self.ask(CHAT, "ask", question), answer)
+                self.assertEqual(journal.read_bytes(), changed)
 
     def test_nested_body_shifts_keep_history_jobs_and_practice_evidence(self):
         self.chat("Body learn", "Checkpoint Pi")

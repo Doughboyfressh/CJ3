@@ -30,6 +30,7 @@ python tools\test_pi_calls.py out\t_g2.exe || exit /b 1
 python tools\test_reasoning.py out\t_g2.exe || exit /b 1
 python tools\test_experiment_unity.py out\t_g2.exe || exit /b 1
 python tools\test_w3_score.py || exit /b 1
+python tools\test_trace_transfer.py || exit /b 1
 for %%f in (examples\native\golden\*.out) do (
   set p=%%~nf
   set skip=0

@@ -292,7 +292,8 @@ skill score_unit(st, d, i, arm) -> Any {
 # measurements can include practice from a different profile.
 # v11: shared unit scoring, verified certificate types and analogy sources.
 # v12: shared scored attempts, independent programs and verified practice.
-skill crep_version() -> Any { return "crep-v12" }
+# v13: shared attempt pools for fresh search and cached transport checks.
+skill crep_version() -> Any { return "crep-v13" }
 
 # the certificate key. "|" separated, never "\n": json_text does not escape,
 # so a newline inside a stored string would corrupt the certificate file.
@@ -508,14 +509,6 @@ skill judge_verdict(sc, bs) -> Any {
 }
 
 skill judge_beats(sc, bs) -> Any { return judge_verdict(sc, bs) != "no" }
-
-skill judge_covers(candidate, baseline) -> Any {
-  if typeof(candidate) != "map" or typeof(baseline) != "map" { return false }
-  for key in keys(baseline) {
-    if candidate[key] != true { return false }
-  }
-  return true
-}
 
 # A count, a missing set, or a false entry cannot stand in for a verified
 # success. The fourth score element, if present, is a diagnostic report.

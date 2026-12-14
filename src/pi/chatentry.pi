@@ -36,14 +36,23 @@ skill chat_open_probe() -> Any {
 # or change a lesson. Rebuild only the changed part of the dialogue.
 skill chat_resume(saved,path,probe) -> Any {
   let text = read_file(path)
-  let changed = text != null and text != join(saved["said"],"\n")
+  # A missing journal means no facts, just as on a cold start. Never
+  # overwrite a present but unreadable journal with an empty snapshot.
+  if text == null {
+    if contains(listdir(chat_data(".")),"chat_facts.txt") { do fail("chat: cannot read facts") }
+    let text = ""
+  }
+  let changed = text != join(saved["said"],"\n")
   if changed {
     let facts = load_facts(path)
     if join(facts["said"],"\n") != trim(text) { do fail("chat: cannot replay changed facts") }
     for k in keys(facts) { let saved = put(saved,k,facts[k]) }
   }
   let answer = saved["current_answer"]
+  # Older answers have no way to tell a profile query from a local
+  # computation. Only a stamped Heed lesson can be checked on upgrade.
   if changed or saved["lesson_probe"] != probe or
+      (answer != null and answer["profile_request"] == null and answer["lesson"] == null) or
       (answer["lesson"] != null and (answer["lesson_stamp"] == null or
        answer["lesson_stamp"] != chat_lesson_stamp(answer["lesson"]))) {
     let saved = put(saved,"current_answer",null)

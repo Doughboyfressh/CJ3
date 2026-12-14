@@ -203,6 +203,13 @@ skill ht_command(domain, path, command, phrase, raw, reply) -> Any {
     let observations = get(book,key,[])
     return ht_question(domain,name,ht_laws(domain,observations),observations)
   }
+  return ht_use(domain,phrase,input,book)
+}
+
+# The native command and chat follow-ups share the same read-only use
+# path. The CLI alone checks its argv length or appends a teaching row.
+skill ht_use(domain,phrase,input,book) -> Any {
+  if book == null { return "Unreadable or incomplete lesson file." }
   let readings = {}
   let ops = if domain == "grid" { {"flip":"gflipv","transpose":"gtrans"} } else { {"reverse":"rev","sort":"sort"} }
   for op in keys(ops) { readings = put(readings,domain ++ ":" ++ op,[O(ops[op],[hd_hole()])]) }

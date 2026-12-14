@@ -1,6 +1,7 @@
 """One physical lesson carried through both workers and an actual delivery."""
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import unittest
@@ -38,6 +39,108 @@ class ProfileUnity(ManagedChat):
         self.profile = self.state.parent
         self.genome = self.profile / "pi.genome"
         self.genome.write_bytes(b"days 1\nattempts 0\ncap 40\nshards 1\ndreams 0\nnightwords 0\n")
+
+    def test_deleted_fact_journal_cannot_be_revived_by_a_saved_dialogue(self):
+        question = "Who is Ann's grandparent?"
+        answer = "Tom is Ann's grandparent."
+        replies = self.chat("Tom is Bob's parent.", "Bob is Ann's parent.", question, "Checkpoint Pi")
+        self.assertEqual(replies[2], answer)
+        facts = self.profile / "chat_facts.txt"
+        original = facts.read_bytes()
+        facts.unlink()
+        for _ in range(2):
+            self.assertIn("I don't know", self.chat(question)[0])
+            self.assertEqual(facts.read_bytes(), b"")
+        self.chat("Rollback Pi")
+        self.assertEqual(self.chat(question), [answer])
+        self.assertEqual(facts.read_bytes(), original)
+
+    def test_followups_only_read_their_current_sources(self):
+        def query(command, managed=True):
+            def run():
+                return subprocess.check_output([CHAT, "ask", command], cwd=self.root,
+                                               encoding="utf-8", timeout=60).strip()
+            if not managed:
+                return run()
+            with self.store.session():
+                return run()
+
+        cases = [
+            ("body.state", ["Body episode 1 0 1", "Body terrain ridge 1", "Body visit 6", "Body visit 5"],
+             "walk from 5 to 11?", "20", "uphill 5", "Body episode 1 0 1"),
+            ("attributed_facts.txt", ["According to Fieldbook, Kiri is a glider.",
+                                      "According to Manual, a glider can float."],
+             "Can Kiri float?", "Yes", "Manual", "According to Other, a glider cannot float."),
+            ("cohort_groups.txt", ["Cohort bench | flagged | 5 | signal, fault"],
+             "Probability of fault given signal in bench?", "probability: 1", "5 recorded cases",
+             "Cohort bench | flagged | 5 | signal, not fault"),
+            ("chat_language.txt", ["Teach language ableni => hello"], "ableni", "hello", None,
+             "Teach language ableni => goodbye"),
+            ("chat_lessons.txt", ["Biggest first maps list 2,1,3 to 3,2,1."],
+             "Apply biggest first to 4,9,1.", "[9, 4, 1]", None, "Biggest first maps list 2,1,3 to 1,2,3."),
+        ]
+        for name, lessons, request, expected, proof, change in cases:
+            with self.subTest(request=request):
+                self.chat(*lessons)
+                source = self.profile / name
+                before = source.read_bytes()
+                self.assertIn(expected, query(request))
+                if proof:
+                    self.assertIn(proof, query("Why?"))
+                self.assertEqual(source.read_bytes(), before)
+                query(change, managed=False)
+                after = source.read_bytes()
+                self.assertNotEqual(after, before)
+                self.assertIn("ask for a result first", query("Remember that result"))
+                self.assertIn("Which result", query("Why?"))
+                self.assertEqual(source.read_bytes(), after)
+                self.assertFalse((self.profile / "brain_memory.txt").exists())
+
+    @unittest.skipUnless(ASK, "supply --ask with the one-shot native reader")
+    def test_followups_recheck_the_answer_without_rewriting_prediction_history(self):
+        native = self.root / "examples/native"
+        native.mkdir(parents=True)
+        for name in ("self.pi", "ask.pi"):
+            shutil.copyfile(Path(__file__).resolve().parents[1] / "examples/native" / name, native / name)
+
+        def run(*args):
+            return subprocess.check_output(args, cwd=self.root, encoding="utf-8", timeout=60).strip()
+
+        def ask(request):
+            with self.store.session():
+                return run(ASK, request)
+
+        self.chat("Body episode 4 0 1", "Body study 6")
+        question = "How much energy to walk from 9 to 2?"
+        journal = self.profile / "demonstrations.txt"
+        notes = self.profile / "brain_memory.txt"
+        for request, proof, first in (
+            (question, "saved walking program", "Why?"),
+            ("Run program ask | Run program self | ask | " + question, "saved walking program", "Remember that result"),
+            ("walk from 9 to 2", "recorded examples", "How did you get that number?"),
+        ):
+            with self.subTest(request=request):
+                self.assertIn("14", ask(request))
+                explanation = ask("Why?")
+                self.assertIn(proof, explanation)
+                history = ask("Prediction history")
+                self.chat("Checkpoint Pi")
+                # A separate process can teach the profile without replacing
+                # the managed dialogue or consuming its current answer.
+                run(CHAT, "ask", "Example: weigh 3 beams with 1 struts => 4")
+                self.assertEqual(ask("Why?"), explanation)
+                run(CHAT, "ask", "Example: walk from 3 to 4 => 99")
+                before = journal.read_bytes(), self.state.read_bytes()
+                self.assertIn("need a verified", run(SELF, "ask", question))
+                refusals = {"Why?": "Which result", "How did you get that number?": "Which calculation",
+                            "Remember that result": "ask for a result first"}
+                for followup in [first, *[key for key in refusals if key != first]]:
+                    self.assertIn(refusals[followup], ask(followup))
+                self.assertFalse(notes.exists())
+                self.assertEqual(ask("Prediction history"), history)
+                self.assertEqual((journal.read_bytes(), self.state.read_bytes()), before)
+                self.chat("Rollback Pi")
+                self.assertEqual(ask("Why?"), explanation)
 
     @unittest.skipUnless(ASK, "supply --ask with the one-shot native reader")
     def test_taught_task_history_uses_the_current_lesson_before_practice(self):

@@ -60,6 +60,17 @@ class CallbackPaths(unittest.TestCase):
         self.assertEqual(errors, [
             "studies/extra.pi: evidence_resolve must use the definition in src/pi/reasoning.pi"])
 
+    def test_a_valid_forecast_cannot_stand_in_for_a_checked_goal(self):
+        calls = {"world_compare": {"world_forecasts"},
+                 "world_forecasts": {"evidence_inputs", "swc_readings"}}
+        errors = []
+        enforce_boundaries("study", calls, errors)
+        self.assertEqual(errors, ["study: world_compare must call evidence_inputs directly"])
+        calls["world_compare"].add("evidence_inputs")
+        errors.clear()
+        enforce_boundaries("study", calls, errors)
+        self.assertEqual(errors, [])
+
     def test_valid_path_cannot_hide_a_returned_or_parallel_bypass(self):
         template = """
             skill world_trace(x) -> Any { return x + 1 }

@@ -182,6 +182,7 @@ skill world_options(state,lib,pattern,rows,xs) -> Any {
 # them invalidates its forecast at either the test or the requested point.
 # Keep one representative for each (test reading, requested answer) pair.
 skill world_forecasts(lib,models,frame,point,rows) -> Any {
+  if not evidence_inputs(point,2) or (frame != null and not evidence_inputs(frame[1],2)) { return null }
   let trees = models[0]
   let pairs = []
   let indices = []
@@ -218,7 +219,7 @@ skill world_point(xs) -> Any {
 
 skill world_valid(test) -> Any {
   if typeof(test) != "map" or typeof(test["pattern"]) != "text" { return false }
-  if not world_point(test["point"]) or not world_point(test["target"]) { return false }
+  if not evidence_inputs(test["point"],2) or not evidence_inputs(test["target"],2) { return false }
   let pairs = test["pairs"]
   if typeof(pairs) != "list" or len(pairs) < 2 or len(pairs) > 16 { return false }
   for pair in pairs { if not world_point(pair) { return false } }
@@ -282,6 +283,7 @@ skill world_search(state,data,pattern,rows) -> Any {
 skill world_compare(prompt) -> Any {
   let frame = demo_frame(trim(prompt))
   if frame == null or len(frame[1]) != 2 { return "Give a two-input question after Compare models:." }
+  if not evidence_inputs(frame[1],2) { return "I cannot verify the comparison for those inputs." }
   let state = cog_load()
   let data = read_file(chat_data("demonstrations.txt"))
   let rows = cog_rows(data,frame[0])

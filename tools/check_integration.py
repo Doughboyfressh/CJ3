@@ -160,22 +160,25 @@ AUTHORITY = {
     "transferquery": {"transfer_examples"},
     "discoverybook": {"discovery_resolve", "discovery_supported"},
     "worldtrace": {"world_ready_with", "world_sources", "world_trace", "world_trace_with"},
-    "simulation": {"world_options", "world_imagine"},
+    "simulation": {"world_options", "world_imagine", "world_forecasts", "world_compare", "world_valid"},
     "swcognition": {"swc_run", "swc_word"},
-    "cognition": {"prediction_accept", "cog_admit", "cog_answer_checked", "cog_candidates", "cog_prediction_reply"},
+    "cognition": {"prediction_accept", "cog_admit", "cog_answer_checked", "cog_candidates", "cog_prediction_reply",
+                  "cog_pending_open", "cog_question"},
     "curiosity": {"curiosity_experiment"},
     "predictions": {"prediction_remember", "prediction_query", "prediction_current",
                     "prediction_replay", "prediction_recheck"},
     "situated": {"situated_answer"},
-    "chatlessons": {"chat_handle"},
-    "chatprofile": {"chat_data", "profile_active", "profile_mode", "rt_profile_lease"},
+    "chatlessons": {"chat_handle", "chat_read_turn"},
+    "chatprofile": {"chat_data", "profile_active", "profile_mode", "rt_profile_lease", "rt_profile_kind"},
     "bodymemory": {"body_commit"},
     "walkdecision": {"walking_decision", "walking_spent", "flat_energy"},
     "tasklanguage": {"task_typed"},
     "mindmemory": {"memory_program_valid", "memory_record_valid", "memory_task_rows", "memory_records", "memory_executable",
                    "memory_discoveries", "discovery_ingest", "memory_restore_lessons"},
     "mindcore": {"practice_result_valid", "attempt_cached", "attempt_task_g", "practice_attempt",
-                 "load_lib", "live_day", "live_night"},
+                 "load_lib", "live_day", "live_night", "attempt_pools", "try_transport",
+                 "night_offer", "effort_probe", "probe_retains", "judge_covers"},
+    "mindrecall": {"recall_flags"},
     "legacywords": {"legacy_load", "legacy_decode", "legacy_parse", "legacy_save"},
     "judge": {"judge_attempt", "judge_assess", "judge_selection", "judge_practice", "judge_run",
               "score_tasks", "score_unit", "judge_improves"},
@@ -265,6 +268,24 @@ def executable_paths(files, graph, native, guests, errors, entries=None):
 
 def enforce_boundaries(name, calls, errors):
     """Guard every entry, even if the same program has another valid route."""
+    # A later operation might perform the same check on different inputs.
+    # In particular, validating a proposed test does not validate the goal.
+    direct = {
+        "cog_answer_checked": {"evidence_inputs", "world_options"},
+        "world_compare": {"evidence_inputs", "world_forecasts"},
+        "world_forecasts": {"evidence_inputs", "swc_readings"},
+        "world_valid": {"evidence_inputs"},
+        "cog_pending_open": {"evidence_inputs", "cog_question", "world_trial"},
+        "cog_admit": {"cog_prepare", "world_decision"},
+        "practice_result_valid": {"memory_word_mask", "recall_flags", "try_transport", "memory_task_rows"},
+        "effort_probe": {"night_offer", "practice_attempt", "probe_retains"},
+        "probe_retains": {"judge_covers"},
+        "profile_mode": {"rt_profile_kind", "rt_profile_lease"},
+    }
+    for caller, checks in direct.items():
+        if caller in calls:
+            for target in sorted(checks.difference(calls[caller])):
+                errors.append(f"{name}: {caller} must call {target} directly")
     # Trace resolves closures and recorded function values into call edges.
     # A new direct or indirect caller of an internal operation needs review.
     owners = {
@@ -281,7 +302,7 @@ def enforce_boundaries(name, calls, errors):
         "cog_candidates": {"world_options"},
         "cog_admit": {"cog_answer_checked", "curiosity_experiment"},
         "flat_energy": {"walking_decision"},
-        "situated_answer": {"chat_handle"},
+        "situated_answer": {"chat_read_turn"},
         "prediction_query": {"situated_answer"},
         "prediction_current": {"prediction_query", "prediction_recheck"},
         "prediction_record": {"prediction_replay", "cog_prediction_reply"},
@@ -322,7 +343,7 @@ def enforce_boundaries(name, calls, errors):
                "memory_save", "checkpoint_write", "rt_append_file", "rt_write_file",
                "rt_chat_unlink", "rt_move", "rt_spawn", "rt_spawn_out", "rt_sw_ssd_save",
                "rt_sw_fs_write", "rt_sw_fs_append", "rt_sw_fs_create", "rt_sw_fs_delete"}
-    for reader in ("prediction_query", "situated_answer", "world_imagine", "task_preview",
+    for reader in ("prediction_query", "situated_answer", "chat_read_turn", "world_imagine", "task_preview",
                    "evidence_resolve", "evidence_decide", "evidence_reusable", "evidence_execution", "evidence_transfers",
                    "walking_decision", "memory_task_rows", "memory_program_valid", "memory_record_valid",
                    "memory_discoveries", "judge_practice", "judge_selection"):
@@ -347,7 +368,7 @@ def shared_paths(programs, indirect, errors):
         "load_lessons": ["lesson_tree", "hm_book"],
         "chat_data": ["profile_active"],
         "profile_active": ["profile_mode"],
-        "profile_mode": ["rt_profile_lease"],
+        "profile_mode": ["rt_profile_kind", "rt_profile_lease"],
         "memory_restore_lessons": ["memory_discoveries", "memory_record_valid", "memory_same_program", "memory_task_rows", "verify"],
         "discovery_ingest": ["memory_discoveries", "memory_same_program"],
         "memory_discoveries": ["evidence_reusable", "transfer_programs", "ser"],
@@ -407,7 +428,9 @@ def shared_paths(programs, indirect, errors):
         "chat_program_turn": ["population_indices"],
         "population_indices": ["population_genomes", "trial_policy_key"],
         "chat_ask": ["profile_question"],
-        "chat_handle": ["situated_answer", "chat_learning_report", "chat_body_lessons", "chat_self_question"],
+        "chat_handle": ["chat_read_turn", "prediction_recheck", "chat_self_question"],
+        "chat_read_turn": ["situated_answer", "chat_learning_report", "chat_body_lessons", "terrain_query",
+                           "evidence_query", "probability_query", "chat_apply_steps", "station_gloss", "chat_grounded"],
         "chat_state": ["prediction_state"],
         "chat_demonstration": ["demo_probe_open", "cog_chat_answer", "cog_compare_arithmetic", "prediction_word_record", "prediction_accept",
                                "cog_pending_stale"],
@@ -421,7 +444,7 @@ def shared_paths(programs, indirect, errors):
         "cog_library": ["evidence_resolve"],
         "cog_answer_budget": ["cog_answer_checked"],
         "cog_answer_checked": ["world_decision", "evidence_execution", "world_options", "demo_disputed", "demo_after_read"],
-        "cog_pending_open": ["world_options"],
+        "cog_pending_open": ["world_options", "cog_question", "evidence_inputs"],
         "world_options": ["world_saved_models", "world_rival_models", "cog_candidates"],
         "world_search": ["world_options"],
         "world_compare": ["world_search", "demo_disputed"],
@@ -465,7 +488,7 @@ def shared_paths(programs, indirect, errors):
         "task_crossings": ["terrain_forecast"],
         "task_preview": ["task_deferred_rates", "task_route_count", "task_search_stops", "task_walk_stops", "task_route_stops"],
         "world_trial": ["world_forecasts"],
-        "world_forecasts": ["world_ready", "swc_readings"],
+        "world_forecasts": ["world_ready", "swc_readings", "evidence_inputs"],
         "world_predictions": ["evidence_execution"],
         "swc_readings": ["evidence_execution"],
         "world_ready": ["world_ready_with"],
@@ -489,9 +512,9 @@ def shared_paths(programs, indirect, errors):
         "live_day": ["sw_mind_schedule", "practice_queue", "practice_queue_names", "attempt_cached", "memory_task_rows"],
         "attempt_cached": ["practice_result_valid", "practice_attempt"],
         "practice_attempt": ["attempt_task_g", "practice_result_valid"],
-        "effort_probe": ["practice_attempt"],
+        "effort_probe": ["night_offer", "practice_attempt", "judge_covers"],
         "hdpi_night": ["practice_attempt"],
-        "practice_result_valid": ["memory_program_valid", "memory_task_rows"],
+        "practice_result_valid": ["memory_program_valid", "memory_task_rows", "recall_flags", "try_transport"],
     }
     contracts = {}
     for name, entries in readers.items():

@@ -20,7 +20,66 @@ SQUARE=["op","*",[V,V]]
 RESUME_DRIVER = r'''
 import "../../src/pi/mindcore.pi"
 
+# Insert a proposal under the exact key the live attempt will request.
+# A miss must repair it. A second lookup must agree with the live attempt.
+skill check_offer(t,d,lib,active,pl,pre,g,offer,expected) -> Any {
+  let cold = attempt_cached(null,t,d,lib,active,pl,pre,g)[0]
+  let key = cache_key(g,d,t,lib,active,[],null)
+  let cache = {"hits":0,"misses":0,"map":put({},key,offer)}
+  let first = attempt_cached(cache,t,d,lib,active,pl,pre,g)
+  let next = attempt_cached(first[1],t,d,lib,active,pl,pre,g)
+  if first[0] != cold or next[0] != cold or first[1]["hits"] != expected or next[1]["hits"] != expected+1 {
+    do fail("cache disagrees with practice " ++ json_text([offer,cold,first[0],first[1]["hits"]]))
+  }
+  return cold
+}
+
 skill main() -> Any {
+  if arg(1) == "offers" {
+    # A gain cannot conceal a lost solution, even with repeated labels.
+    let lost = ["numbers","same","candidate",0,9,1,10]
+    let gain = ["numbers","same","candidate",1,9,0,10]
+    let kept = ["numbers","same","candidate",1,9,1,10]
+    if probe_retains([lost,gain]) or not probe_retains([kept,gain]) {
+      do fail("a new word must preserve individual successes")
+    }
+    let g = genome_of("days 1\nattempts 1\ncap 500\nmaxsize 2\nfallback 0\ndreams 0\nnightwords 0")
+    let task = ["x^2",fn(n) => n*n]
+    let st = live_state(g,null,put(all_tasks(false),"numbers",[task]))
+    let pre = st["pre"]
+    let pl = [st["pl"][0],st["pl"][1],[],null]
+    let lib = word_decode_local("I I * p0 p0")
+    let square = ["w",0,[V("n")]]
+    let forged = [square,1,null,0]
+    let cold = check_offer(task,"numbers",lib,[false],pl,pre,g,forged,0)
+    do check_offer(task,"numbers",lib,[false],pl,pre,g,[null,1,square,0],0)
+    do check_offer(task,"numbers",lib,[false],pl,pre,g,[square,1,null,2],0)
+    let prior = memory_restore([["x^2",square,"numbers",1,1,0,0]],lib,all_tasks(false),pre,false)
+    # An enabled alias cannot authorize another address. An enabled
+    # caller may depend on a dormant word inside its own definition.
+    let alias = check_offer(task,"numbers",lib ++ lib,[false,true],pl,pre,g,forged,0)
+    let nested = word_decode_local("I I * p0 p0\nI I w0 p0")
+    let caller = practice_attempt(task,"numbers",nested,[false,true],pl,pre,g)
+    do check_offer(task,"numbers",nested,[false,true],pl,pre,g,caller,1)
+    # Temporary recall applies to a verified win, never a failed proposal.
+    let inc = find_task(list_tasks(),"add one to each")
+    let words = word_decode_local("L L map + e 1 p0")
+    let recall = put(g,"__recall",1)
+    let win = practice_attempt(inc,"lists",words,[false],pl,pre,recall)
+    do check_offer(inc,"lists",words,[false],pl,pre,recall,win,1)
+    do check_offer(inc,"lists",words,[false],pl,pre,g,win,0)
+    do check_offer(inc,"lists",words,[false],pl,pre,recall,[null,1,win[0],0],0)
+    # Transport can use a sibling's slot, but cannot substitute its alias.
+    let src = ["text","letters",win[0],task_sig(examples_of(inc[1],train_inputs("text")))]
+    let transport = put(put(g,"analogy",1),"__solved",[src])
+    let direct = [win[0],1,null,2]
+    let wrong = [["w",1,[V("x")]],1,null,2]
+    do check_offer(inc,"lists",words ++ words,[false,false],pl,pre,transport,direct,1)
+    do check_offer(inc,"lists",words ++ words,[false,false],pl,pre,transport,wrong,0)
+    # The second proposal of a night must be tried at its new address.
+    let probe = effort_probe(word_decode_local("I I + p0 1"),lib[0],{"numbers":true},put(st,"tried",{}))
+    return json_text([cold[0],prior["restored"],alias[0],caller[0],win[0],probe[1],probe[2]])
+  }
   if arg(1) == "practice" {
     # The ordinary search only sees the identity. A real practice
     # solution also has to give the bonus at the extra input 12.
@@ -197,6 +256,15 @@ class MindMemory(unittest.TestCase):
                                      text=True, capture_output=True, timeout=45)
                 self.assertNotEqual(bad.returncode, 0)
                 self.assertIn("invalid vocabulary", bad.stdout + bad.stderr)
+
+    def test_cache_preserves_word_offers_recall_and_transport(self):
+        cold, restored, alias, caller, recalled, with_word, without = self.resume("offers")
+        self.assertIsNone(cold)
+        self.assertEqual(restored, 1)
+        self.assertEqual(alias, ["w", 1, [["v", "n"]]])
+        self.assertEqual(caller, alias)
+        self.assertEqual(recalled, ["w", 0, [["v", "x"]]])
+        self.assertEqual((with_word, without), (1, 0))
 
     def test_practice_cache_and_retrieval_reject_the_same_partial_solution(self):
         offer, cold, misses, warm, hits, episodes, wins, restored, failed, kept, gate = self.resume("practice")

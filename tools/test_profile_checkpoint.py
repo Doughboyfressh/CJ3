@@ -215,6 +215,59 @@ class Checkpoints(unittest.TestCase):
             finally:
                 marker.write_bytes(b"1\n")
 
+    def assert_profile_blocked(self):
+        head = self.store.read("HEAD")
+        for operation in (lambda: profile_active(self.root), self.store.commit,
+                          lambda: self.store.restore(head)):
+            with self.assertRaises(CheckpointError):
+                operation()
+        if CHAT:
+            result = subprocess.run([CHAT, "ask", "Tom is Bob's parent."], cwd=self.root,
+                                    timeout=30, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            for folder in (self.profile, self.root / "out"):
+                self.assertFalse((folder / "chat_facts.txt").exists())
+                self.assertFalse((folder / "pi_chat.state").exists())
+        self.assertEqual(self.store.read("HEAD"), head)
+
+    def test_expired_session_cannot_become_standalone(self):
+        with self.store.session():
+            expired = os.environ["PI_SESSION_TOKEN"]
+        self.assertTrue(profile_active(self.root))
+        with patch.dict(os.environ, PI_SESSION_TOKEN=expired):
+            self.assert_profile_blocked()
+            (self.profile / "active").unlink()
+            self.assert_profile_blocked()
+        self.assertFalse(profile_active(self.root))
+
+    def test_pending_restore_blocks_readers_until_recovery(self):
+        head = self.store.commit()
+        self.store.write("RESTORE", head)
+        (self.profile / "partial").write_text("unfinished")
+        self.assert_profile_blocked()
+        with self.store.session():
+            self.assertTrue(profile_active(self.root))
+            self.assertFalse((self.profile / "partial").exists())
+
+    def test_truncated_session_with_matching_token_is_not_a_lease(self):
+        self.store.commit()
+        (self.store.control / "SESSION").write_bytes(b'{"token":"old"')
+        with patch.dict(os.environ, PI_SESSION_TOKEN="old"):
+            self.assert_profile_blocked()
+
+    def test_linked_profile_marker_is_not_a_local_profile(self):
+        self.store.commit()
+        marker = self.profile / "active"
+        external = self.root / "external"
+        marker.rename(external)
+        try:
+            marker.symlink_to(external)
+        except OSError as exc:
+            self.skipTest(str(exc))
+        self.assert_profile_blocked()
+        external.unlink()
+        self.assert_profile_blocked()
+
     @unittest.skipUnless(CHAT, "native chat not supplied")
     def test_foreign_chat_cannot_publish_before_its_first_commit(self):
         link_or_copy(ROOT / "tools", self.root / "tools")

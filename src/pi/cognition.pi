@@ -329,18 +329,26 @@ skill cog_pending_stale(state) -> Any {
 # teaches. The requested inputs and the proposed test can be different.
 skill cog_pending_open(state,data) -> Any {
   let pending = state["pending"]
+  if typeof(pending) != "list" or len(pending) < 2 or len(pending) > 3 { return false }
+  if typeof(pending[0]) != "text" or typeof(pending[1]) != "text" { return false }
   let ask = demo_frame(pending[0])
   let frame = demo_frame(pending[1])
-  if frame == null or len(frame[1]) != 2 or ask == null or ask[0] != frame[0] { return false }
+  if frame == null or ask == null or ask[0] != frame[0] { return false }
+  if not evidence_inputs(ask[1],2) or not evidence_inputs(frame[1],2) { return false }
+  if pending[0] != demo_fill(ask[0],ask[1]) { return false }
   let rows = cog_rows(data,frame[0])
   if len(rows) < 5 or len(rows) > 128 { return false }
   for row in rows { if row[0] == ask[1] { return false } }
   let lib = cog_library(state,data)
-  let models = world_options(state,lib,frame[0],rows,frame[1])[1]
+  let options = world_options(state,lib,frame[0],rows,frame[1])
+  let models = options[1]
   let forms = demo_inferred(data,frame[0],rows)
   let disputed = demo_disputed(forms,models[0],frame[1])
   if cog_arithmetic_pending(pending) { return ask == frame and disputed }
   if disputed { return false }
+  # Reconstruct the question before accepting a bare numeric reply. Any
+  # number of other inputs could also separate the surviving candidates.
+  if ask[1] != cog_question(models[0],rows,frame[1],cog_fitting(options[2])) { return false }
   let trial = world_trial(lib,models,frame,ask[1],rows)
   if trial == null { return false }
   # Legacy questions had no forecasts. They can still accept a reading
@@ -514,7 +522,7 @@ skill cog_compare_arithmetic(st,prompt,frame) -> Any {
 # Chat can read a formula after its own measurements. Program consumers
 # need an admitted rule. A comparison already has arithmetic to fall back on.
 skill cog_answer_checked(st,prompt,frame,budget,mode) -> Any {
-  if frame == null or len(frame[1]) != 2 { return null }
+  if frame == null or not evidence_inputs(frame[1],2) { return null }
   let data = read_file(chat_data("demonstrations.txt"))
   let rows = cog_rows(data,frame[0])
   let inputs = []
@@ -738,6 +746,9 @@ skill cog_prediction_reply(st,prompt,frame,rows,value,reply,lib,trace,data) -> A
 # Verified numeric rules and word compositions share the same correction
 # target. A preview or a planned action never enters this path.
 skill prediction_accept(st,prompt,frame,rows,value,reply,record) -> Any {
+  # A retrieved example also needs a proof for answer follow-ups, even
+  # though it does not belong in the ledger of untested predictions.
+  let st = put(st,"prediction_proof",record)
   if contains(rows,[frame[1],value]) { return [reply,put(st,"cog_prediction",null),false] }
   let st = prediction_remember(st,record)
   let st = put(st,"cog_prediction",[frame[0],frame[1],value,st["neuron_stats"]["events"]])

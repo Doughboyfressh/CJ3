@@ -16,6 +16,7 @@ open conversation's lessons or use evaluation labels for practice.
 | Choose a measurement | [simulation.pi](../src/pi/simulation.pi) | A fresh search or saved comparison with the same pairing of programs and source calls |
 | Reuse a lesson | [mindmemory.pi](../src/pi/mindmemory.pi) | One supported meaning across inputs, with aliases, dependencies and vocabulary addresses checked again on restore |
 | Read a previous prediction | [predictions.pi](../src/pi/predictions.pi) | The historical answer stays distinct from what the latest evidence supports |
+| Explain or save a result | [chatlessons.pi](../src/pi/chatlessons.pi) | A saved query still returns the same result and supporting evidence without repeating a command |
 | Plan or perform a walk | [walkdecision.pi](../src/pi/walkdecision.pi) | The route uses the current terrain and direction. The body commits only after replaying its recorded observations |
 | Retain a new policy | [judge.pi](../src/pi/judge.pi) | Both policies were measured on the same suite and the candidate retains every earlier practice and validation success |
 
@@ -33,6 +34,18 @@ trial, bind its own initial words, episodes and policy. The evaluator
 checks the Pi expression against Mind and checks the compiled Softwell
 program when one exists. A supported guest that faults cannot fall back
 to the native answer.
+
+When adding a read-only question to chat, put the resolved arguments
+in `chat_read_turn` so an explanation can check the same query later.
+Keep commands that teach, measure or start workers outside that function.
+For a numeric comparison, check the requested inputs as well as the
+proposed measurement. A resumed question must still be the question Pi
+would ask now, even if its old forecasts are missing.
+
+Practice checks which words the current attempt can use. A dormant word
+may implement part of an enabled word without becoming available as an
+independent choice. A cache hit that claims transfer from a prior task
+must reproduce the same proposal and effort from the recorded sources.
 
 ## Verify a change
 

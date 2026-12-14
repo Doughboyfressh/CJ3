@@ -3112,9 +3112,39 @@ skill residual_search(task, domain, best, lib, pl, pre, diff) -> Any {
   return [[best, r[0]]]
 }
 
+# The night's library can already include words admitted since wake.
+# Keep existing flags and offer those new slots to both probe arms.
+skill night_offer(lib,active) -> Any {
+  if active == null { let active = [] }
+  while len(active) < len(lib) { let active = append(active,true) }
+  return active
+}
+
+# Trial policies and new words must retain the same successes. A gain on
+# a different task cannot compensate for a lost capability.
+skill judge_covers(candidate, baseline) -> Any {
+  if typeof(candidate) != "map" or typeof(baseline) != "map" { return false }
+  for key in keys(baseline) {
+    if candidate[key] != true { return false }
+  }
+  return true
+}
+
+# Each pair was measured on the same task in the same position. Use
+# positions so repeated task names cannot hide a regression.
+skill probe_retains(details) -> Any {
+  let proposed = {}
+  let prior = {}
+  for i in range(0,len(details)) {
+    if details[i][3] == 1 { let proposed = put(proposed,str(i),true) }
+    if details[i][5] == 1 { let prior = put(prior,str(i),true) }
+  }
+  return judge_covers(proposed,prior)
+}
+
 # effort probe (no reward): does this candidate word help or hurt real search?
 # Re-solve held-out probe tasks -- practice tasks not yet attempted, in the word's use
-# domains -- with and without the word. Keep only if solves(with) >= solves(without)
+# domains -- with and without the word. Keep only if every earlier success holds
 # AND effort(with) <= effort(without). Any solve loss or effort increase rejects it.
 # The probe never uses the locked 15 (a fixed file, never a practice task) and never
 # tasks already practised (the word was learned from those). A probe task that is later
@@ -3165,9 +3195,10 @@ skill effort_probe(lib, word, use_doms, probe) -> Any {
     if g["prior"] == 1 { let fc = fcounts[dd] }
     if g["prior"] == 2 { let fc = ["bysig", sigcounts] }
     let pl_dd = [pl[0], pl[1], consts[dd], fc]
-    let act_w = append(active[dd], true)
+    let act = night_offer(lib,active[dd])
+    let act_w = append(act,true)
     let aw = practice_attempt(t, dd, lib_w, act_w, pl_dd, pre, g)
-    let a0 = practice_attempt(t, dd, lib, active[dd], pl_dd, pre, g)
+    let a0 = practice_attempt(t, dd, lib, act, pl_dd, pre, g)
     if aw[0] != null { let sw = sw + 1 }
     if a0[0] != null { let s0 = s0 + 1 }
     let ew = ew + aw[1]
@@ -3178,7 +3209,7 @@ skill effort_probe(lib, word, use_doms, probe) -> Any {
     if a0[0] != null { let s0i = 1 }
     let details = append(details, [dd, t[0], ser(word), swi, aw[1], s0i, a0[1]])
   }
-  let keep = sw >= s0 and ew <= e0
+  let keep = probe_retains(details) and ew <= e0
   do tlog(probe["g"], "probe|" ++ str(ticks() - tp0) ++ "|" ++ str(sw) ++ "|" ++ str(s0) ++ "|" ++ str(ew) ++ "|" ++ str(e0) ++ "|" ++ str(keep))
   return [keep, sw, s0, ew, e0, len(probes), details]
 }
@@ -3455,9 +3486,7 @@ skill hdpi_night(nstate, lib, active, sols, real, doms, probe, g) -> Any {
     let f = failures[nm]
     let dd = f[0]
     let t = f[1]
-    let act = active[dd]
-    if act == null { let act = [] }
-    while len(act) < len(lib) { let act = append(act, true) }
+    let act = night_offer(lib,active[dd])
     let fc = null
     if g["prior"] == 1 { let fc = probe["fcounts"][dd] }
     if g["prior"] == 2 { let fc = ["bysig", probe["sigcounts"]] }
@@ -4256,18 +4285,7 @@ skill try_transport(task, domain, tr, hl, lib, pre, pl, g) -> Any {
   return [null, checks, 0, "", ""]
 }
 
-skill attempt_task_g(task, domain, lib, active, pl, pre, g) -> Any {
-  # time transfer saturates at the cap, not the size: "minutes into the week tomorrow" is a size-8 form
-  # ((1440 + tmins(x)) % (7 * 1440)) the 100000 cap never reaches -- measured found at effort 384197 with
-  # cap 400000, while adding 10080 as a clock magnitude widened the search and pushed two previously found
-  # tasks (three hours later, next midnight, effort ~80000) past the cap (time unseen 2/5 -> 1/5). So moment
-  # tasks search four times as deep; the genome's cap still scales it. Practice time tasks all solve far
-  # below the base cap, so their answers (and the life) are unchanged; only failing searches run longer.
-  if domain == "time" { let g = put(g, "cap", g["cap"] * 4) }
-  let f = task[1]
-  let m = mark()
-  let tr = examples_of(f, train_inputs(domain))
-  let hl = examples_of(f, held_inputs(domain))
+skill attempt_pools(tr,pl,g) -> Any {
   # const-difference harvesting: when the genome key is on, the constant difference between
   # this task's own train pairs joins the attempt's constants -- first, so it survives
   # solve()'s six-const cap (number sense + clock magnitudes already take up to four slots
@@ -4290,6 +4308,22 @@ skill attempt_task_g(task, domain, lib, active, pl, pre, g) -> Any {
       let pl2 = [pl[0], pl[1], c2] ++ tail
     }
   }
+  return pl2
+}
+
+skill attempt_task_g(task, domain, lib, active, pl, pre, g) -> Any {
+  # time transfer saturates at the cap, not the size: "minutes into the week tomorrow" is a size-8 form
+  # ((1440 + tmins(x)) % (7 * 1440)) the 100000 cap never reaches -- measured found at effort 384197 with
+  # cap 400000, while adding 10080 as a clock magnitude widened the search and pushed two previously found
+  # tasks (three hours later, next midnight, effort ~80000) past the cap (time unseen 2/5 -> 1/5). So moment
+  # tasks search four times as deep; the genome's cap still scales it. Practice time tasks all solve far
+  # below the base cap, so their answers (and the life) are unchanged; only failing searches run longer.
+  if domain == "time" { let g = put(g, "cap", g["cap"] * 4) }
+  let f = task[1]
+  let m = mark()
+  let tr = examples_of(f, train_inputs(domain))
+  let hl = examples_of(f, held_inputs(domain))
+  let pl2 = attempt_pools(tr,pl,g)
   # A1: try a transported shape from a sibling domain first. Proposal-only: a candidate counts only if it
   # passes exact verification on train + held-out. On failure the cost (at most the analogy budget in
   # checks) joins the search total below and the solver falls back to full search as before.
@@ -4571,7 +4605,7 @@ skill trace_text_lines(text) -> Any {
 # ---- replay-dreaming outcome cache (R2): library-indexed ----------------------
 # An attempt's outcome is a pure function of its input tuple (solve() is
 # deterministic): (task, domain, search keys, lib, active, consts, counts,
-# __solved, __recall). The key is the canonical JSON of that tuple, versioned "cache-v8"
+# __solved, __recall). The key is the canonical JSON of that tuple, versioned "cache-v9"
 # (bumped on ANY change to solve() / attempt_task_g / the curriculum / pools /
 # prelude / verify — the CREP contract). The search keys are the genome keys
 # that reach a with-library search: maxsize, cap, diffconst, analogy,
@@ -4586,19 +4620,43 @@ skill trace_text_lines(text) -> Any {
 skill cache_key(g, domain, task, lib, active, consts, counts) -> Any {
   let solved = g["__solved"]
   if solved == null { let solved = [] }
-  return json_canon({"v": "cache-v8", "recall": g["__recall"] == 1, "maxsize": g["maxsize"], "cap": g["cap"], "diffconst": g["diffconst"], "analogy": g["analogy"], "fallback": g["fallback"], "prior": g["prior"], "d": domain, "t": task[0], "lib": trace_text_lines(save_lib(lib)), "active": active, "consts": consts, "counts": counts, "solved": solved})
+  return json_canon({"v": "cache-v9", "recall": g["__recall"] == 1, "maxsize": g["maxsize"], "cap": g["cap"], "diffconst": g["diffconst"], "analogy": g["analogy"], "fallback": g["fallback"], "prior": g["prior"], "d": domain, "t": task[0], "lib": trace_text_lines(save_lib(lib)), "active": active, "consts": consts, "counts": counts, "solved": solved})
 }
 
 # A fresh search, a trace and the image cache all propose the same
 # outcome record. Failed attempts can retain an executable near miss,
 # but only a verified program can earn practice credit.
-skill practice_result_valid(hit,task,domain,lib,pre) -> Any {
+skill practice_result_valid(hit,task,domain,lib,active,pre,g,cached_pl) -> Any {
   if typeof(hit) != "list" or len(hit) != 4 or typeof(hit[1]) != "int" or hit[1] < 0 { return false }
+  if typeof(active) != "list" or len(active) != len(lib) { return false }
   if not contains([0,1,2],hit[3]) { return false }
+  if hit[3] != 0 and (g["analogy"] != 1 or g["__solved"] == null or len(g["__solved"]) == 0) { return false }
   let mask = memory_word_mask(lib)
+  let recall = domain == "lists" and g["__recall"] == 1
+  if hit[3] == 2 {
+    if hit[0] == null { return false }
+    # Transport may carry a word from another domain. A cache flag alone
+    # cannot authorize it. Reproduce the bounded proposal from its sources.
+    if cached_pl != null {
+      let tr = examples_of(task[1],train_inputs(domain))
+      let hl = examples_of(task[1],held_inputs(domain))
+      let tp = try_transport(task,domain,tr,hl,lib,pre,attempt_pools(tr,cached_pl,g),g)
+      if tp[0] != hit[0] or tp[1] != hit[1] { return false }
+    }
+  } else {
+    # Apply the offer only to calls in the proposed program. Dependencies
+    # inside an enabled word have already been resolved against the entire
+    # library. Even an identical definition in another slot is a different call.
+    let offered = active
+    if recall and hit[0] != null { let offered = recall_flags(lib,active) }
+    let allowed = []
+    for i in range(0,len(lib)) { let allowed = append(allowed,mask[i] and offered[i]) }
+    let mask = allowed
+  }
   if hit[0] == null {
-    if hit[3] == 2 { return false }
-    return hit[2] == null or memory_program_valid(hit[2],domain,lib,mask)
+    if hit[2] == null { return true }
+    if not memory_program_valid(hit[2],domain,lib,mask) { return false }
+    return not recall or len(recalled_words(lib,active,hit[2])) == 0
   }
   return hit[2] == null and memory_task_rows(task,domain,hit[0],lib,pre,mask) != null
 }
@@ -4610,7 +4668,7 @@ skill practice_attempt(task,domain,lib,active,pl,pre,g) -> Any {
   let result = attempt_task_g(task,domain,lib,active,pl,pre,g)
   if result[0] == null and result[2] == null { return result }
   let m = mark()
-  if release(m,practice_result_valid(result,task,domain,lib,pre)) { return result }
+  if release(m,practice_result_valid(result,task,domain,lib,active,pre,g,null)) { return result }
   return [null,result[1],null,min(1,result[3])]
 }
 
@@ -4622,7 +4680,7 @@ skill attempt_cached(cache, task, domain, lib, active, pl, pre, g) -> Any {
   let key = cache_key(g, domain, task, lib, active, pl[2], pl[3])
   let hit = cache["map"][key]
   let m = mark()
-  let valid = hit != null and practice_result_valid(hit,task,domain,lib,pre)
+  let valid = hit != null and practice_result_valid(hit,task,domain,lib,active,pre,g,pl)
   if release(m,valid) {
     let cache = put(cache, "hits", cache["hits"] + 1)
     return [hit, cache]

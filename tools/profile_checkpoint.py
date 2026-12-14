@@ -28,7 +28,7 @@ ACTIVE_MARKERS = (b"1", b"1\n", b"1\r\n")
 def _profile_marker(root):
     profile = root / ".pi-profile"
     marker = profile / "active"
-    if profile.is_symlink() or marker.is_symlink():
+    if profile.is_symlink() or (profile.exists() and not profile.is_dir()) or marker.is_symlink():
         raise CheckpointError("The profile and its marker must be local files.")
     if marker.is_file():
         with marker.open("rb") as stream:
@@ -41,15 +41,40 @@ def _profile_marker(root):
 
 def require_session(session):
     token = session.get("token") if isinstance(session, dict) else None
-    if not isinstance(token, str) or not token or os.environ.get("PI_SESSION_TOKEN") != token:
+    if not isinstance(token, str) or not 0 < len(token) <= 128 or os.environ.get("PI_SESSION_TOKEN") != token:
         raise CheckpointError("Start Pi through ./pi to use coordinated checkpoints.")
+
+
+def _active_session(root):
+    """Only a token-free process can become standalone when SESSION disappears."""
+    control = root / ".pi-checkpoints"
+    lease = control / "SESSION"
+    pending = control / "RESTORE"
+    if control.is_symlink() or (control.exists() and not control.is_dir()) or lease.is_symlink():
+        raise CheckpointError("Invalid Pi checkpoint directory or session.")
+    if pending.is_symlink() or pending.exists():
+        raise CheckpointError("An interrupted restore must finish. Restart ./pi.")
+    if not lease.exists():
+        if os.environ.get("PI_SESSION_TOKEN"):
+            raise CheckpointError("Expired Pi session. Restart ./pi.")
+        return None
+    if not lease.is_file():
+        raise CheckpointError("Unreadable Pi session. Restart ./pi.")
+    with lease.open("rb") as stream:
+        raw = stream.read(1025)
+    try:
+        record = json.loads(raw)
+    except ValueError as exc:
+        raise CheckpointError("Unreadable Pi session. Restart ./pi.") from exc
+    if len(raw) > 1024 or encoded(record) != raw:
+        raise CheckpointError("Invalid Pi session. Restart ./pi.")
+    require_session(record)
+    return record
 
 
 def profile_active(root=Path(".")):
     active = _profile_marker(root)
-    lease = root / ".pi-checkpoints/SESSION"
-    if lease.exists():
-        require_session(json.loads(lease.read_bytes()))
+    _active_session(root)
     return active
 
 
@@ -260,6 +285,8 @@ class ProfileStore:
 
     def read(self, name):
         path = self.control / name
+        if path.is_symlink():
+            raise CheckpointError("Checkpoint records cannot be links.")
         return json.loads(path.read_bytes()) if path.exists() else None
 
     def write(self, name, value):
@@ -278,8 +305,11 @@ class ProfileStore:
                     claim.unlink()
 
     def authorized(self):
-        require_session(self.read("SESSION"))
+        record = _active_session(self.root)
+        if record is None:
+            raise CheckpointError("Start Pi through ./pi to use coordinated checkpoints.")
         self.require_profile()
+        return record
 
     def require_profile(self):
         if not _profile_marker(self.root):
@@ -306,10 +336,8 @@ class ProfileStore:
     def commit(self, anchor=False):
         with locked(self.control / "gate.lock"):
             self.idle()
-            if self.read("RESTORE"):
-                raise CheckpointError("An interrupted restore must finish before saving.")
-            if (self.control / "SESSION").exists():
-                self.authorized()
+            if _active_session(self.root) is not None:
+                self.require_profile()
             files, dirs = self.inventory()
             previous = self.read("HEAD")
             previous_path, previous_meta = self.verify(previous) if previous else (None, None)
@@ -430,8 +458,8 @@ class ProfileStore:
 
     def _begin_restore(self, pointer, recovering):
         with locked(self.control / "gate.lock"):
-            if not recovering and (self.control / "SESSION").exists():
-                self.authorized()
+            if not recovering and _active_session(self.root) is not None:
+                self.require_profile()
             self.idle()
             self.verify(pointer)
             self.inventory()
@@ -492,8 +520,7 @@ class ProfileStore:
                     os.environ["PI_SESSION_TOKEN"] = old
 
     def run_chat(self, args):
-        self.authorized()
-        record = self.read("SESSION")
+        record = self.authorized()
         # Commit each quiescent turn before chat prints its reply. Only the
         # native child inherits the request writer and acknowledgement reader.
         with ExitStack() as parent:

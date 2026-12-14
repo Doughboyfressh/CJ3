@@ -6,7 +6,9 @@ skill trial_policy(base,candidate) -> Any {
   for k in keys(candidate) {
     if slice(k,0,2) != "__" { let base = put(base,k,candidate[k]) }
   }
-  return base
+  # Both a recorded base and a candidate can enable Mind's process-wide
+  # timing log. Independent workers must leave that file to the live mind.
+  return put(base,"timing",0)
 }
 
 # The population scheduler, policy search and both replay drivers identify

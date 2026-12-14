@@ -82,12 +82,17 @@ skill chat_demonstration(st,text) -> Any {
       let st = neuron_feedback(st,"math",if str(predicted[2]) == answer { 0 } else { 1 })
       let st = put(st,"cog_prediction",null)
     }
+    let state = cog_load()
+    let pending = state["pending"]
+    if kind == "answer" and pending != null and demo_frame(pending[0]) == frame {
+      return future_observed(cog_resume(st,state,hm_number(answer)),frame,hm_number(answer))
+    }
+    if cog_arithmetic_stale(state) {
+      if not cog_save(put(state,"pending",null)) { return ["Observation saved, but could not clear the question.",st,false] }
+      if kind != "answer" or demo_frame(pending[0])[0] != frame[0] { let st = cog_clear_wait(st,pending) }
+      let pending = null
+    }
     if kind == "answer" {
-      let state = cog_load()
-      let pending = state["pending"]
-      if pending != null and demo_frame(pending[0]) == frame {
-        return future_observed(cog_resume(st,state,hm_number(answer)),frame,hm_number(answer))
-      }
       let wait = qty_wait_prompt(st)
       if pending == null and wait != null and demo_frame(wait)[0] == frame[0] {
         let resumed = qty_resume(st)
@@ -121,12 +126,26 @@ skill chat_demonstration(st,text) -> Any {
     let st = put(st,"demo_cache",[data,put(cache[1],frame[0],candidates)])
   }
   let outputs = demo_outputs(candidates,frame[1])
+  # Inferred arithmetic is also a proposal. Once an integer program
+  # can compete, use the very same comparison as a quantity request.
+  # Explicit worked formulas keep their precedence through discovery_rows.
+  if len(frame[1]) == 2 and len(outputs) > 0 and max(frame[1][0],frame[1][1]) <= 1000000 {
+    let n = len(discovery_rows(data,frame[0]))
+    if n >= 5 and n <= 128 {
+      let compared = cog_compare_arithmetic(st,prompt,frame)
+      if compared != null { return compared }
+    }
+  }
   if len(outputs) == 0 {
     if len(frame[1]) == 3 {
       let m = mark()
       let fit = transfer_fit(data,frame)
       let y = transfer_value(fit,frame[1])
-      if y != null { return release(m,[str(y),put(st,"number_reason",fit["why"]),false]) }
+      if y != null {
+        let record = prediction_word_record(fit,frame,y,data)
+        let st = put(st,"number_reason",fit["why"])
+        return release(m,prediction_accept(st,prompt,frame,fit["rows"],y,str(y),record))
+      }
       do release(m,0)
     }
     let discovered = cog_answer(st,prompt,frame)

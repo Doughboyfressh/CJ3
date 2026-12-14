@@ -9,13 +9,3 @@ skill route_action_count(meaning) -> Any {
   let result = sw_contract_words(split(meaning),64)
   return if result == null { null } else { result[0] }
 }
-
-skill route_language_count(st,text) -> Any {
-  if typeof(text) != "text" or trim(text) == "" { return null }
-  let m = mark()
-  # One legal delivery count has exactly one spelling: that many
-  # copies of "continue". A tie with any other reading cannot move.
-  let readings = chat_readings(lower(trim(text)),true)
-  if readings == null or len(readings) != 1 { return release(m,null) }
-  return release(m,route_action_count(readings[0]))
-}

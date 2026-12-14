@@ -66,6 +66,7 @@ skill future_action(p,models,state,left,budget,a) -> Any {
     if execution == null { return null }
     let y = execution[0]
     if y == null or y < 0 or y > 1000000 or sev(model[1],null,xs,null,[]) != y { return null }
+    if not demo_agrees(p["inferred"],xs,y) { return null }
     let groups = put(groups,y,append(get(groups,y,[]),model))
   }
   let low = 1000000
@@ -129,6 +130,7 @@ skill future_compare(p) -> Any {
   let data = read_file(chat_data("demonstrations.txt"))
   let rows = cog_rows(data,name)
   if len(rows) < 5 or len(rows) > 128 { return "I need 5 to 128 observations of that two-input rule before comparing futures." }
+  let p = put(p,"inferred",demo_inferred(data,name,rows))
   let candidates = world_search(state,data,name,rows)
   let search = candidates[0]
   let p = put(p,"library",candidates[1])

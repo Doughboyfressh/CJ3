@@ -106,11 +106,13 @@ supply examples. Each pair is stored lower station first. On initial adoption,
 every pre-existing example of that pattern must agree with a measured pair.
 Conflicts stop the batch. Repeated recordings skip duplicate pairs.
 
-After an export or a study, exact questions and simple `Imagine` queries about these
-pairs accept either order. Explicit model interventions such as
-`| set @a = 8` still address the underlying ordered inputs. The learned
-program is conditional on these observations. A different simulation
-could have different costs.
+After an export or a study, questions and simulations of a flat walk
+accept either order. In `Imagine: walk from 9 to 2 | set @a = 8`, the
+origin becomes 8 and the destination stays 2. Pi checks both endpoints
+before sorting the pair for the measured rule. Setting the origin back
+to 9 leaves the prediction unchanged. A separate user calculation with
+the same wording keeps its input order. On configured terrain, ask
+about each trip directly because uphill and downhill costs can differ.
 
 ## Find Nova on a ridge
 
@@ -276,9 +278,11 @@ the two walks Pi actually made in this episode.
 
 ## Task rules
 
-- `Body plan` checks meanings and reserves the minimum visits needed for
-  known moves and searches. A future contact can
-  still change what is feasible. Planning records an answer for `Why?` without
+- `Body plan` checks meanings and tracks the stations and visit counts
+  still possible after a search. If finding a crate requires the last
+  visit, a later walk from `@visits` to 12 would start and end at 12.
+  Pi rejects that instruction before searching. Unknown contacts and
+  prices can still change what is feasible. Planning records an answer for `Why?` without
   changing the world or adding training evidence.
 - `Body act` accepts one to eight clauses separated by `|`. A route clause
   has the form `route LOAD PRICE for QUESTION`. LOAD is a request of 2 to 6
@@ -337,6 +341,12 @@ a shared episode. Pi considers up to 32 patterns. Each reader rebuilds
 its own word references from the same journal. No model file or external
 service participates in this calculation.
 
+For a three-input word, `Imagine: QUESTION` checks the same word chains
+as the live answer and the delivery planner. Append `| set @c = 7` to
+change the third input. Pi checks agreement separately at the original
+and changed inputs. Neither simulation adds a prediction to history or
+teaches a new example.
+
 A worked formula can also fit a different question with two or three
 inputs. While that formula fits, chat gives it priority. A saved program
 for the same question cannot authorize deliveries or stay in shared
@@ -345,6 +355,33 @@ history on that evidence alone. Another example can separate the rules.
 and how many examples Pi checked.
 
 ## What is shared
+
+In a fresh profile, try a set of examples that support two explanations.
+
+```text
+Example: pack 1 crates with 1 extras => 1
+Example: pack 4 crates with 2 extras => 2
+Example: pack 9 crates with 3 extras => 3
+Example: pack 16 crates with 4 extras => 4
+Example: pack 25 crates with 5 extras => 5
+Example: pack 36 crates with 6 extras => 6
+pack 49 crates with 7 extras
+Trace prediction: pack 49 crates with 7 extras
+pack 8 crates with 2 extras
+Example: pack 10 crates with 2 extras => 2
+pack 8 crates with 2 extras
+```
+
+Dividing crates by extras and copying the extras both give 7 for the
+first question. The trace lists the additional arithmetic rule in
+`inferred_checks`. At 8 and 2 the answers diverge. Pi asks for an
+observation and withholds delivery. The last example rules out division,
+so Pi can now answer 2. The [order test](../tools/test_decision_consistency.py)
+checks that asking about inventory first cannot settle the disagreement.
+The same check applies at each intermediate call in a calculation.
+When Pi investigates a table it compares both explanations against the
+reading. If the table changes while a question is pending, Pi rechecks
+whether it still needs that answer before recording a reply.
 
 If equally supported translations imply different targets or delivery
 counts, Pi asks for clarification before acting. An explicit correction
@@ -393,7 +430,11 @@ An instrument reading contributes its table version after replay. A
 digest identifies the inputs to a comparison and cannot validate a
 program by itself.
 
-This question only reads verified two-input discoveries. Pi withholds
+This question reads verified two-input discoveries and three-input word
+compositions. Word traces identify the definitions of the words and
+their dependencies, so moving a word to another slot preserves its
+identity. Live readers can recheck competing rates without saving a
+discovery or changing the original prediction. Pi withholds
 the trace if a required example, source or intermediate value fails a
 check. It leaves discovery, experiments, physical actions and the most
 recent explanation untouched. [Cross-reader tests](../tools/test_predictions.py)
@@ -401,7 +442,7 @@ exercise chat, nested and standalone questions and the self-check.
 
 #### Revisit an earlier prediction
 
-In a managed profile, a new prediction about two inputs is saved with its
+In a managed profile, a new prediction from either path is saved with its
 actual calculation. Direct inventory estimates from reported counts use
 the same history. A known answer, an imagined outcome and a planning
 preview leave it alone. Asking the same question twice in succession
@@ -453,6 +494,10 @@ Pi replays each source separately and counts a solved task once.
 
 All readers rebuild the current curriculum, including taught tasks. Changing
 a lesson can withdraw a result from history before the next practice run.
+Checkpoints identify each taught task by its domain and verification
+examples. Replacing a task under the same name discards its obsolete
+retries while retaining the domain's practice totals. Older checkpoints
+can reuse failed teacher attempts when the entire curriculum matches.
 Both managed workers adopt updated profile settings between completed
 runs. A managed host run keeps its vocabulary in `.pi-profile/pi_vocab.txt`
 so its numbered references match the checkpoint. Standalone Mind can use
@@ -504,6 +549,12 @@ contain chat programs without their evidence. Before Pi counts a cached
 solution, it checks the program against the current task. If that check
 fails, Pi searches again. Old frontier scores and search certificates
 must be measured again under these rules.
+
+Both dream drivers evaluate the baseline and each alternative for the
+recorded duration. A ten-day frontier trial can therefore inform an
+eighteen-day profile without shortening its practice schedule. Explicit
+replay checks still reject mismatched durations. Night diagnostics are
+saved as a list of lines so that each event occupies one trace record.
 
 The host, Softwell worker and replay engine finish each life with the same
 record of solved programs, counts and predictions. Host and Softwell use

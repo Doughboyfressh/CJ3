@@ -5,7 +5,7 @@ import "routehistory.pi"
 # Resolve each permitted movement in the guest. A missing or disputed
 # price cannot authorize a leg, even if a generous budget would cover it.
 # The first phrase for each motion wins ties in the supplied order.
-skill task_walk_edges(scene,at,choices) -> Any {
+skill task_walk_edges(model,at,choices) -> Any {
   let edges = []
   for step in choices {
     let motion = step["motion"]
@@ -14,7 +14,7 @@ skill task_walk_edges(scene,at,choices) -> Any {
     if move["target"] == 0 { continue }
     let to = move["target"]
     let m = mark()
-    let cost = release(m,walking_estimate(scene,at,to))
+    let cost = release(m,walking_estimate(model,at,to))
     if cost == null or cost <= 0 { continue }
     let leg = put(put(put(step,"from",at),"to",to),"energy",cost)
     let edges = append(edges,leg)
@@ -26,6 +26,8 @@ skill task_walk_edges(scene,at,choices) -> Any {
 # needs no more visits. Keep the previous layer's costs fixed until all
 # its paths have had their turn. Positive prices rule out useful cycles.
 skill task_walk_search(scene,start,target,choices,limit,budget) -> Any {
+  let model = walking_model(scene)
+  if model == null { return null }
   let edges = {}
   let frontier = [{"at":start,"energy":0,"steps":[]}]
   let lowest = put({},start,0)
@@ -38,7 +40,7 @@ skill task_walk_search(scene,start,target,choices,limit,budget) -> Any {
       let used = path["energy"]
       if used > prior[at] or (best != null and used >= best["energy"]) { continue }
       if edges[at] == null {
-        let walks = task_walk_edges(scene,at,choices)
+        let walks = task_walk_edges(model,at,choices)
         if walks == null { return null }
         let edges = put(edges,at,walks)
       }

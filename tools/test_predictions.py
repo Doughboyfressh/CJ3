@@ -44,6 +44,104 @@ class Predictions(ManagedChat):
     def journal(self):
         return [(self.profile / f).read_bytes() for f in ("cognition.txt", "demonstrations.txt")]
 
+    def test_compiled_word_forecast_accepts_corrections(self):
+        self.check_word_forecast("< 1 e", lambda x: x > 1, 11)
+
+    def test_native_word_forecast_accepts_corrections(self):
+        self.check_word_forecast("isprime e", lambda x: x in (2,3,5,7), 7)
+
+    def check_word_forecast(self, predicate, accept, answer):
+        pattern = "batch @a with @b plus @c"
+        question = "batch 4 with 2 plus 5"
+        trace = "Trace prediction: " + question
+        route = "route 6 2 for batch @station with 2 plus 5"
+        train = [(1,2,3),(0,3,4),(6,0,2),(1,2,0),(2,0,0),(0,5,0),(0,0,6),(1,4,5)]
+        (self.profile/"pi_vocab.txt").write_text(f"L I sum filter {predicate} p0\n")
+        self.chat("Body episode 4 0 1", *(
+            f"Example: batch {a} with {b} plus {c} => {sum(x for x in (a,b,c) if accept(x))}"
+            for a,b,c in train))
+        journal = self.profile/"demonstrations.txt"
+        before = journal.read_bytes()
+        record = json.loads(self.readers(trace))
+        self.assertEqual(record["steps"], [[pattern,[4,2,5],answer]])
+        self.assertEqual(record["sources"][pattern]["count"], 8)
+        self.assertIn(f"1 of {answer}", self.inspect("Body plan " + route)[0])
+        imagine = "Imagine: " + question
+        self.assertIn(f"Simulated prediction: {answer}.", self.inspect(imagine)[0])
+        changed = self.one(ASK, imagine + " | set @c = 7 | set @a = 3")
+        self.assertIn("batch 3 with 2 plus 7", changed)
+        self.assertIn(f"Simulated prediction: 12. Change: {12-answer}.", changed)
+        for suffix in ("@d = 1", "@c = -2", "@c = 1000001", "@c = 2 | set @c = 3"):
+            self.assertNotIn("Simulated prediction:", self.inspect(imagine + " | set " + suffix)[0])
+        self.assertEqual(self.chat("Prediction history"), ["[]"])
+        self.assertEqual(self.one(ASK, question), str(answer))
+        self.assertEqual(json.loads(self.chat("Prediction history")[0]), [record])
+        self.assertEqual(journal.read_bytes(), before)
+        self.chat("Checkpoint Pi", f"Example: {question} => {answer}")
+        checked = json.loads(self.chat("Recheck prediction")[0])
+        self.assertEqual((checked["status"], checked["outcome"]), ("refreshed", "confirmed"))
+        self.assertEqual(checked["changed_sources"], [pattern])
+        self.assertEqual((self.profile/"chat_neuron.log").read_text(), "@math\n0\n")
+        self.assertEqual(json.loads(self.chat(question, "Prediction history")[1]), [record])
+        self.chat("Rollback Pi", f"Example: {question} => 99")
+        checked = json.loads(self.readers("Recheck prediction"))
+        self.assertEqual((checked["status"], checked["outcome"]), ("withdrawn", "refuted"))
+        self.assertEqual(checked["original"], record)
+        self.assertEqual((self.profile/"chat_neuron.log").read_text(), "@math\n1\n")
+        self.assertEqual(self.chat(trace), [REFUSE])
+        self.assertNotIn("Simulated prediction:", self.inspect(imagine)[0])
+        self.assertIn("No changes made", self.inspect("Body act " + route)[0])
+        self.chat("Rollback Pi")
+        self.assertEqual(json.loads(self.chat("Recheck prediction")[0])["status"], "unchanged")
+
+    def test_word_provenance_tracks_dependencies_and_all_fitting_chains(self):
+        vocab = self.profile/"pi_vocab.txt"
+        question = "batch 4 with 2 plus 5"
+        name = "batch @a with @b plus @c"
+        initial = "L L map + e 1 p0\nL I head p0\n"
+        vocab.write_text(initial)
+        self.chat(*(f"Example: batch {i} with 2 plus {i} => {i+1}" for i in range(1,9)))
+        self.assertEqual(self.chat(question), ["5"])
+        old = json.loads(self.chat("Prediction history")[0])[0]
+        # Unrelated addresses, aliases and a changed dependency at the
+        # same word index have different effects on the original record.
+        vocab.write_text("I I + p0 0\n" + initial + "L I head p0\n")
+        self.assertEqual(json.loads(self.chat("Recheck prediction")[0])["status"], "unchanged")
+        vocab.write_text(initial.replace("map", "rev rev map"))
+        now = json.loads(self.chat("Recheck prediction")[0])
+        self.assertEqual((now["status"], now["changed_sources"]), ("refreshed", []))
+        self.assertIn("verified program changed", self.chat("What did you predict?")[0])
+        self.assertNotEqual(now["current"]["sources"][name]["program"], old["sources"][name]["program"])
+        vocab.write_text(initial.replace("map", "rev map"))
+        now = json.loads(self.chat("Recheck prediction")[0])
+        self.assertEqual((now["status"], now["current"]["answer"]), ("revised", 6))
+        vocab.write_text(initial + "L I last p0\n")
+        now = json.loads(self.chat("Recheck prediction")[0])
+        self.assertEqual((now["status"], now["outcome"]), ("withdrawn", "unobserved"))
+        self.assertEqual(now["original"], old)
+        self.assertEqual(self.chat("Trace prediction: " + question), [REFUSE])
+        # The two chains agree on the base but disagree after changing @c.
+        imagined = "Imagine: batch 4 with 2 plus 4"
+        self.assertIn("Simulated prediction: 5.", self.chat(imagined)[0])
+        self.assertNotIn("Simulated prediction:", self.chat(imagined + " | set @c = 5")[0])
+        self.assertEqual(json.loads(self.chat("Prediction history")[0]), [old])
+
+    def test_word_recheck_respects_worked_formulas_and_real_observations(self):
+        question = "batch 4 with 2 plus 5"
+        (self.profile/"pi_vocab.txt").write_text("L I sum p0\n")
+        self.chat(*(f"Example: batch {i} with 2 plus {i+2} => {2*i+4}" for i in range(1,9)))
+        self.assertEqual(self.chat(question), ["11"])
+        # A separate worked lesson can explain every batch. It supersedes
+        # the word without supplying an observation of the predicted point.
+        self.chat("Example: count 1 with 2 plus 3 => 1 + 2 + 3")
+        self.assertEqual(self.chat(question, "Trace prediction: " + question), ["11", REFUSE])
+        self.assertIn("need a verified", self.chat("Imagine: " + question)[0])
+        checked = json.loads(self.chat("Recheck prediction")[0])
+        self.assertEqual((checked["status"], checked["outcome"]), ("withdrawn", "unobserved"))
+        self.chat(f"Example: {question} => 4 + 2 / 5")
+        checked = json.loads(self.chat("Recheck prediction")[0])
+        self.assertEqual((checked["outcome"], checked["readings"]), ("refuted", ["22/5"]))
+
     def test_trace_uses_actual_arguments_and_withdraws_a_broken_chain(self):
         self.assertEqual(self.chat(*seq.lesson())[-1], "16907")
         before = self.journal()

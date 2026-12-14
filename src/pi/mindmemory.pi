@@ -96,6 +96,7 @@ skill memory_operations(state,data,pre) -> Any {
   let kept = {}
   for name in keys(live) {
     let entry = live[name]
+    if entry["inferred"] != null { continue }
     if entry["call"] != null and entry["call"][0] == "use" {
       let m = mark()
       let unique = release(m,len(world_alternatives(live,name,entry["examples"])) == 1)
@@ -115,7 +116,7 @@ skill memory_program(pattern,state,data,operations,pre) -> Any {
   if entry == null { return null }
   if discovery_named(entry) { return if operations[pattern] == null { null } else { entry["mind"] } }
   let live = world_program(state,data,pre,pattern)
-  return if live == null { null } else { live["mind"] }
+  return if live == null or live["inferred"] != null { null } else { live["mind"] }
 }
 
 # Shape checks resolve addresses and arity. Before running a saved call

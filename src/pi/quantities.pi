@@ -305,7 +305,12 @@ skill qty_investigate(st,target,net) -> Any {
     let prompt = result[5]
     if prompt != null {
       if contains(tried,prompt) or len(tried) >= 32 { break }
-      let pending = cog_load()["pending"]
+      let state = cog_load()
+      let pending = state["pending"]
+      if cog_arithmetic_stale(state) {
+        if not cog_save(put(state,"pending",null)) { return [["Could not clear the question.",null],log,net,null,null] }
+        let pending = null
+      }
       if pending != null {
         let result = ["First answer the outstanding observation: " ++ pending[0] ++ "?",null]
         if pending[1] == prompt { let waiting = prompt }

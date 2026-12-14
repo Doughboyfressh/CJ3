@@ -39,12 +39,21 @@ skill walk_endpoints(a,b) -> Any {
   return object_index(a) and object_index(b) and a != b
 }
 
-# Only body readings are symmetric. Preserve ordered inputs for explicit
-# interventions, directional user formulas and all corrections.
+# A measured flat walk stores the lower station first. Apply this mapping
+# after substituting any endpoints, so @a still means the spoken origin.
+skill walk_energy_pair(pair,symmetric) -> Any {
+  if not symmetric { return pair }
+  if not walk_endpoints(pair[0],pair[1]) { return null }
+  return sort(pair)
+}
+
+# Interventions still need the original order. Leave incomplete task
+# slots untouched until task_route_count binds them to actual contacts.
 skill walk_energy_query(text) -> Any {
   let request = walk_energy_request(text)
   if request == null or request[2] or not walk_energy_owned(read_file(chat_data("demonstrations.txt"))) { return text }
-  let pair = sort(request[1])
+  let pair = walk_energy_pair(request[1],true)
+  if pair == null { return text }
   return request[0] ++ "walk from " ++ str(pair[0]) ++ " to " ++ str(pair[1])
 }
 

@@ -73,15 +73,7 @@ skill task_compile(book,clauses) -> Any {
       }
       let transfer = null
       if len(shape[0][1]) == 3 {
-        # Keep formula teaching in charge of the same question in chat.
-        # A route may use a new composition only on an unclaimed frame.
-        let data = read_file(chat_data("demonstrations.txt"))
-        if data != null {
-          let rows = []
-          for line in split(data,"\n") { let rows = append(rows,split(line,"|")) }
-          let direct = demo_candidates(rows,shape[0])
-          if direct != null and len(direct) == 0 { let transfer = transfer_fit(data,shape[0]) }
-        }
+        let transfer = transfer_fit(read_file(chat_data("demonstrations.txt")),shape[0])
         if transfer == null { return {"error":"I need a verified program for " ++ join(query," ") ++ "."} }
       } else if not terrain {
         if lib == null { let lib = task_library() }
@@ -101,6 +93,10 @@ skill task_compile(book,clauses) -> Any {
 # that an earlier leg could measure. An unknown contact or pending rate
 # has no count yet. A rejected calculation must never look like a deferral.
 skill task_route_count(step,lib,at,visits,scene,pending) -> Any {
+  return task_count_with_rates(step,lib,at,visits,scene,pending,null)
+}
+
+skill task_count_with_rates(step,lib,at,visits,scene,pending,rates) -> Any {
   let invalid = {"error":"The verified result must be 1 to 12 jobs."}
   let question = task_question(step["query"],at,visits,step["terrain"])
   if question == null { return invalid }
@@ -110,7 +106,8 @@ skill task_route_count(step,lib,at,visits,scene,pending) -> Any {
   if step["physical"] and not walk_endpoints(xs[0],xs[1]) { return invalid }
   let y = null
   if step["terrain"] {
-    let forecast = terrain_forecast(terrain_model(scene),scene["world"]["terrain"],xs[0],xs[1])
+    if rates == null { let rates = terrain_model(scene) }
+    let forecast = terrain_forecast(rates,scene["world"]["terrain"],xs[0],xs[1])
     if forecast == null or len(forecast["conflicts"]) > 0 { return invalid }
     if len(forecast["missing"]) > 0 {
       for label in forecast["missing"] {
@@ -120,7 +117,7 @@ skill task_route_count(step,lib,at,visits,scene,pending) -> Any {
       let least = 0
       for cost in forecast["steps"] { least += if cost == null { 1 } else { cost } }
       if least > 12 { return invalid }
-      return {"count":null}
+      return {"count":null,"minimum":least,"forecast":forecast}
     }
     let y = forecast["energy"]
   } else if step["transfer"] != null { let y = transfer_value(step["transfer"],xs) }
@@ -129,7 +126,7 @@ skill task_route_count(step,lib,at,visits,scene,pending) -> Any {
     # A failed plan discards every staged contact. Its explanation may
     # name the request but cannot disclose a station found on that trip.
     let prompt = join(step["query"]," ")
-    return {"error":"I cannot verify a single job count for '" ++ prompt ++ "'.",
+    return {"error":"I cannot verify a single job count for '" ++ prompt ++ "'.","unresolved":true,
             "why":"The current evidence does not establish a single answer to '" ++ prompt ++ "'. I made no moves."}
   }
   if not object_index(y) { return invalid }
@@ -142,6 +139,119 @@ skill task_route_count(step,lib,at,visits,scene,pending) -> Any {
 skill task_decision_error(st,result) -> Any {
   if result["why"] != null { let st = put(st,"evidence_reason",result["why"]) }
   return task_error(st,result["error"])
+}
+
+# A successful search may finish at any unchecked station after a
+# new observation. Before the first touch we can use the same policy
+# as object_seek. Never consult the contents of an unobserved bay.
+skill task_search_stops(book,step,states,at,visits,held) -> Any {
+  let first = null
+  if states == null {
+    let states = [[at,visits]]
+    if held != null and visits == len(object_log(book["scene"])) {
+      let mode = if terrain_active(book["scene"]) { "energy" } else { "plan" }
+      let o = object_event(book["objects"],[mode,"do"] ++ step["words"],book["scene"])
+      if o == null { return [] }
+      let first = trust_target(o,at)
+      if not object_index(first) or first == at { return [] }
+      # A clue already under consideration fixes the whole itinerary.
+      if o["search"]["start"] != null {
+        let path = []
+        for n in range(visits,12) {
+          let target = trust_target(put(o,"index",n),at)
+          if not object_index(target) { break }
+          let path = append(path,[target,n+1])
+        }
+        return path
+      }
+    }
+  }
+  # A preceding walk could itself have found the mark. Otherwise
+  # each new touch consumes a visit, with no repeat during a search.
+  let stops = []
+  let seen = hset(13*12+1) # 0 to 12 visits, 12 stations
+  for state in states {
+    if held == null and hset_add(seen,12*state[1]+state[0]) { let stops = append(stops,state) }
+    for n in range(state[1]+1,min(12,state[1]+11)+1) {
+      for station in range(1,13) {
+        if station == state[0] { continue }
+        if first != null and (station == first) != (n == state[1]+1) { continue }
+        if hset_add(seen,12*n+station) { let stops = append(stops,[station,n]) }
+      }
+    }
+  }
+  return stops
+}
+
+skill task_walk_stops(states,motion) -> Any {
+  let stops = []
+  let targets = {}
+  for state in states {
+    if state[1] >= 12 { continue }
+    let at = state[0]
+    if targets[at] == null {
+      let move = station_policy(at,motion[0],motion[1])
+      if move == null { return [] }
+      let targets = put(targets,at,move["target"])
+    }
+    if targets[at] != 0 { let stops = append(stops,[targets[at],state[1]+1]) }
+  }
+  return stops
+}
+
+# Opening the route delivers once. A later walk, search or new route
+# requires the intervening continuations to finish the whole contract.
+skill task_route_bounds(steps,index,slots) -> Any {
+  let need = 1
+  let next = index+1
+  while next < len(steps) and steps[next]["kind"] == "continue" {
+    need += steps[next]["count"]
+    next += 1
+  }
+  if need > slots or need > 12 { return null }
+  let last = next == len(steps)
+  return {"need":need,"maximum":if last { min(12,slots) } else { need },"last":last}
+}
+
+# Raising one unknown rate by one adds a job for every step on that
+# surface. Starting at all ones, keep just the reachable totals up to 12.
+skill task_deferred_fits(result,bounds) -> Any {
+  let least = result["minimum"]
+  if least > bounds["maximum"] { return false }
+  if least >= bounds["need"] { return true }
+  let reachable = put({},least,true)
+  for label in result["forecast"]["missing"] {
+    let width = 0
+    for surface in result["forecast"]["materials"] { if surface == label { width += 1 } }
+    for n in range(least+width,bounds["maximum"]+1) {
+      if reachable[n-width] { let reachable = put(reachable,n,true) }
+    }
+  }
+  for n in range(bounds["need"],bounds["maximum"]+1) { if reachable[n] { return true } }
+  return false
+}
+
+# Resolve both placeholders together for each possible contact. Keep
+# these hypothetical answers out of the report and recheck the real one
+# on execution. A measurement or disputed prediction still needs contact.
+skill task_route_stops(states,step,lib,scene,bounds) -> Any {
+  let rates = if step["terrain"] { terrain_model(scene) } else { null }
+  let stops = []
+  for state in states {
+    let m = mark()
+    let result = task_count_with_rates(step,lib,state[0],state[1],scene,null,rates)
+    let count = result["count"]
+    let valid = if count == null {
+      result["unresolved"] == true or (result["error"] == null and task_deferred_fits(result,bounds))
+    } else { count >= bounds["need"] and count <= bounds["maximum"] }
+    if release(m,valid) {
+      let stops = append(stops,state)
+      # For a final contract one witness is enough. An action after it
+      # still needs all the stations at which it could start.
+      if bounds["last"] { break }
+    }
+  }
+  return stops
 }
 
 # Preview can predict a demonstrated walk. It cannot know where a search
@@ -158,10 +268,12 @@ skill task_preview(st,book,plan,describe) -> Any {
   # The exact count becomes unknown after a search. Keep a lower bound
   # for feasibility, never as a substitute for the observed @visits.
   let minimum = visits
+  let states = null
   let left = if scene["route"] == null { 0 } else { scene["route"]["remaining"] }
   let lines = []
   let evidence = []
-  for step in plan["steps"] {
+  for index in range(0,len(plan["steps"])) {
+    let step = plan["steps"][index]
     let kind = step["kind"]
     if kind == "continue" {
       if left != null {
@@ -193,6 +305,8 @@ skill task_preview(st,book,plan,describe) -> Any {
         }
         # A known different mark forces at least one more visit. A
         # planned walk with unknown contact could already reach this mark.
+        let states = task_search_stops(book,step,states,at,visits,held)
+        if len(states) == 0 { return task_error(st,"No visits remain for this search.") }
         if held != null { minimum += 1 }
         let held = id
         let lines = append(lines,"find " ++ step["noun"] ++ " by touch")
@@ -213,6 +327,9 @@ skill task_preview(st,book,plan,describe) -> Any {
           }
           let at = target["target"]
           let label = label ++ " to station " ++ str(at)
+        } else {
+          let states = task_walk_stops(states,motion)
+          if len(states) == 0 { return task_error(st,"No possible search stop leaves room for that walk.") }
         }
         if minimum >= 12 { return task_error(st,"No visits remain.") }
         minimum += 1
@@ -222,6 +339,16 @@ skill task_preview(st,book,plan,describe) -> Any {
         let result = task_route_count(step,plan["lib"],at,visits,scene,pending)
         if result["error"] != null { return task_decision_error(st,result) }
         let count = result["count"]
+        if count == null {
+          let bounds = task_route_bounds(plan["steps"],index,slots)
+          if bounds == null { return task_error(st,"Too few deliveries can remain.") }
+          if result["minimum"] != null {
+            if not task_deferred_fits(result,bounds) { return task_error(st,"No possible step cost fits these deliveries.") }
+          } else {
+            let states = task_route_stops(states,step,plan["lib"],scene,bounds)
+            if len(states) == 0 { return task_error(st,"No possible search stop gives a valid delivery count.") }
+          }
+        }
         let needed = if count == null { 1 } else { count }
         let slots = sw_reserve(slots,needed)
         if slots == null { return task_error(st,"That would exceed 48 jobs in this episode.") }
@@ -364,7 +491,7 @@ skill task_budget_visit(st,original,book,fields) -> Any {
   # Use the same direction as an ordinary question. Only recorded body
   # energy gives us permission to treat the two directions as equivalent.
   let scene = book["scene"]
-  let estimate = walking_estimate(scene,at,target)
+  let estimate = walking_estimate(walking_model(scene),at,target)
   if terrain_active(scene) and estimate == null { return task_error(st,terrain_reason(scene,at,target)) }
   if estimate == null or estimate < 1 {
     return task_error(st,"I need a verified walking energy rule. Record direct visits and ask about their energy first.")

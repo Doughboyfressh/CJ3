@@ -1,0 +1,126 @@
+# Shared verification and bounded numeric search. Keep profile changes in chat.
+import "mindcore.pi"
+import "learningprocedures.pi"
+import "dimensions.pi"
+import "learnedfeatures.pi"
+import "pairedsolver.pi"
+import "solverlayers.pi"
+import "competingrates.pi"
+import "recursiverates.pi"
+
+skill cog_verified(t,rows) -> Any {
+  return cog_verified_with(t,rows,prelude())
+}
+
+skill cog_verified_with(t,rows,pre) -> Any {
+  if not cog_fit(t,rows) { return false }
+  return verify(cog_mind(t),rows,[],pre)
+}
+
+# Never load a cached rule without checking all current observations. The
+# observation journal remains authoritative after correction or rollback.
+skill cog_library(state,data) -> Any {
+  let s = solver_state(state)
+  let compare = fn(tree,rows) => rates_compare(s,rows,[[tree],0,"learned polynomial",[]],8192)[2] == "learned polynomial"
+  return world_library(state,data,compare)
+}
+
+skill cog_add(found,t,train,valid) -> Any {
+  if len(found) >= 16 or contains(found,t) { return found }
+  if cog_fit(t,train) and cog_fit(t,valid) { return append(found,t) }
+  return found
+}
+
+skill cog_search_pool(rows,pool,policy,cap) -> Any {
+  if len(rows) < 5 or len(rows) > 128 { return [[],0] }
+  let train = slice(rows,0,len(rows)-2)
+  let valid = slice(rows,len(rows)-2,len(rows))
+  let found = []
+  let tries = 0
+  for guard in policy {
+    if cog_eval(guard[0],train[0][0],0) == 1 {
+      if tries >= cap { return [[],tries] }
+      let found = cog_add(found,guard[1],train,valid)
+      tries += 1
+      if len(found) > 0 { return [found,tries] }
+    }
+  }
+  # Keep all fits in the smallest grammar tier, so disagreement can drive a
+  # real question. Validation is for selection, never final evaluation.
+  for t in pool {
+    if tries >= cap { return [[],tries] }
+    let found = cog_add(found,t,train,valid) tries += 1
+  }
+  if len(found) > 0 { return [found,tries] }
+  let atoms = [["v",0],["v",1],["k",1],["k",2]]
+  for op in ["+","-","*"] {
+    for a in pool { for b in atoms {
+      if tries+2 > cap { return [[],tries] }
+      let found = cog_add(found,[op,a,b],train,valid)
+      let found = cog_add(found,[op,b,a],train,valid)
+      tries += 2
+    } }
+  }
+  if len(found) > 0 { return [found,tries] }
+  # Synthesize distinctions from input expressions, rather than require a
+  # supplied binary feature column. Both specialists need two training cases
+  # and an independently observed validation case.
+  for op in ["<","="] {
+    for a in [["v",0],["v",1]] {
+      for b in [["v",0],["v",1],["k",0],["k",1],["k",2]] {
+        let pred = [op,a,b]
+        let yes = []
+        let no = []
+        for r in train {
+          if cog_eval(pred,r[0],0) == 1 { let yes = append(yes,r) }
+          else { let no = append(no,r) }
+        }
+        if len(yes) < 2 or len(no) < 2 { continue }
+        let seen = []
+        for r in valid { let seen = append(seen,cog_eval(pred,r[0],0)) }
+        if not contains(seen,0) or not contains(seen,1) { continue }
+        let left = []
+        let right = []
+        for t in pool {
+          if tries+2 > cap { return [[],tries] }
+          if len(left) < 4 and cog_fit(t,yes) { let left = append(left,t) }
+          if len(right) < 4 and cog_fit(t,no) { let right = append(right,t) }
+          tries += 2
+        }
+        for l in left { for r in right {
+          if tries >= cap { return [[],tries] }
+          let found = cog_add(found,["if",pred,l,r],train,valid)
+          tries += 1
+        } }
+      }
+    }
+  }
+  return [found,tries]
+}
+
+skill cog_pipeline(rows,pool,lib,s) -> Any {
+  let search = solver_run(rows,pool,s["rules"],8192)
+  if len(search[0]) == 0 and search[1] < 8192 {
+    let search = dim_search(rows,lib,search[1],8192)
+    if search[2] == "no distinction" and search[1] < 8192 {
+      let search = feature_search(rows,lib,search[1],8192)
+      if search[2] == "learned polynomial" and s["rates"] != null {
+        return rates_compare(s,rows,search,8192)
+      }
+      if search[2] == "no operation" and search[1] < 8192 and s["paired"] != null {
+        let base = paired_active(s)
+        let search = paired_search(rows,lib,base,search[1],8192)
+        if search[2] == "no operation" and len(rows) >= 8 and s["rates"] != null and rates_check(s["rates"]) {
+          let search = tier_run(s,base,rows,search[1],8192)
+        }
+        if search[2] == "no operation" and s["layers"] != null {
+          let search = layer_run(s,rows,search[1],8192)
+        }
+      }
+    }
+  }
+  if search[2] == "no operation" and search[1] < 8192 {
+    return sequence_search(rows,lib,search[1],8192,discovery_levels())
+  }
+  return search
+}

@@ -24,6 +24,12 @@ class WalkEnergy(ManagedChat):
     def rows(self):
         return [line for line in self.examples.read_text().splitlines() if line]
 
+    def ask_many(self, prompts):
+        # Comparisons and interventions return multiline explanations.
+        with self.store.session():
+            return [subprocess.check_output([CHAT, "ask", prompt], cwd=self.root,
+                                            encoding="utf-8", timeout=90) for prompt in prompts]
+
     @staticmethod
     def measured(frames, start, end):
         # An independent forward scan. Do not assume a cost per step.
@@ -80,16 +86,41 @@ class WalkEnergy(ManagedChat):
         self.assertIn("Simulated prediction: 14.", self.inspect("Imagine: walk from 9 to 2??")[0])
         # Model comparisons produce multiple lines. Compare the same
         # physical pair in both directions without admitting any new fit.
-        with self.store.session():
-            comparisons = [subprocess.check_output(
-                [CHAT, "ask", "Compare models: walk from " + pair], cwd=self.root,
-                encoding="utf-8", timeout=90) for pair in ("2 to 9", "9 to 2")]
+        comparisons = self.ask_many("Compare models: walk from " + pair for pair in ("2 to 9", "9 to 2"))
         self.assertIn("Prediction 14 ", comparisons[0])
         self.assertEqual(comparisons[0], comparisons[1])
         for answer in self.inspect("walk from 0 to 3", "walk from 2 to 15?", "walk from 2 to 2",
                                    "Imagine: walk from 13 to 12", "Compare models: walk from 12 to 13"):
             self.assertIn("two different stations from 1 to 12", answer)
         self.assertEqual([p.read_bytes() for p in files], before)
+
+    def test_walk_interventions_edit_spoken_endpoints_before_pricing_each_trip(self):
+        self.chat("Body episode 4 0 1", "Body study 6", "Checkpoint Pi")
+        files = self.state, self.examples, self.examples.with_name("cognition.txt")
+        before = [p.read_bytes() for p in files]
+        # A no-op, either endpoint moved, and each endpoint crossing the
+        # other must all compare against the original cost of 14.
+        cases = {"@a = 9": 14, "@a = 7": 10, "@b = 5": 8, "@a = 1": 2, "@b = 11": 4,
+                 "@a = 2 | set @b = 9": 14}
+        replies = self.ask_many("Imagine: walk from 9 to 2 | set " + edit for edit in cases)
+        for (edit, cost), reply in zip(cases.items(), replies):
+            with self.subTest(edit=edit):
+                self.assertIn(f"Simulated prediction: {cost}. Change: {cost - 14}.", reply)
+        # A valid changed trip cannot repair an invalid baseline, or vice versa.
+        invalid = ("13 to 2 | set @a = 9", "2 to 2 | set @a = 9",
+                   "9 to 2 | set @a = 0", "9 to 2 | set @b = 13", "9 to 2 | set @b = 9")
+        for case, reply in zip(invalid, self.ask_many("Imagine: walk from " + q for q in invalid)):
+            with self.subTest(case=case):
+                self.assertIn("two different stations from 1 to 12", reply)
+                self.assertNotIn("Simulated prediction:", reply)
+        self.assertEqual([p.read_bytes() for p in files], before)
+
+    def test_user_walk_interventions_preserve_direction(self):
+        pairs = ((9, 4), (5, 3), (7, 2), (8, 5), (12, 6), (4, 3))
+        self.chat(*(f"Example: walk from {a} to {b} => {a - b}" for a, b in pairs),
+                  "Body episode 4 0 1", "walk from 9 to 2")
+        reply, = self.ask_many(["Imagine: walk from 9 to 2 | set @b = 11"])
+        self.assertIn("Simulated prediction: -2. Change: -9.", reply)
 
     def test_only_direct_visits_count_and_reverse_pairs_count_once(self):
         self.assertIn("direct walk", self.chat(RECORD)[0])

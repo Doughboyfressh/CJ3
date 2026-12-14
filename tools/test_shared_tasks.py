@@ -224,6 +224,75 @@ class SharedTasks(ManagedChat):
         for slot in ("@station", "@visits"):
             self.reject_both(f"busca luna | route 6 2 for walk from {slot} to {slot}")
 
+    def test_last_search_visit_constrains_both_contact_slots(self):
+        self.chat(*SETUP, "Body terrain ridge 1", *ROTATE,
+                  *(("Body visit 11", "Body visit 12") * 5), "Body visit 11")
+        prefix = "busca luna | route 6 2 for walk from "
+        # Visit 12 would check the remembered location, station 2.
+        # A successful search cannot supply any other pair of inputs.
+        for question in ("12 to 12", "@visits to 12", "@station to 2",
+                         "@station to @visits"):
+            with self.subTest(question=question):
+                self.reject_both(prefix + question)
+        before = json.loads(self.inspect(STATIONS)[0])
+        self.assertEqual((before["at"], len(before["visits"])), (11, 11))
+        # A feasible suffix may still follow an unsuccessful search.
+        task = prefix + "@visits to 11"
+        self.assertIn("Plan only.", self.unchanged("Body plan " + task)[0])
+        result, trace = self.chat("Body act " + task, STATIONS)
+        self.assertIn("Search incomplete.", result)
+        self.assertEqual(json.loads(trace)["visits"][-1]["to"], 2)
+
+    def test_search_must_leave_a_reachable_walk_and_a_valid_delivery(self):
+        self.chat("Body episode 4 0 1", *WALKS, *SETUP, "Body terrain plain 0",
+                  "Teach language entrega => continue",
+                  *(("Body visit 11", "Body visit 12") * 5))
+        # With only two visits left, the walk must start at the first
+        # search stop. Going left two from station 2 is impossible.
+        self.reject_both("busca luna | miro nera")
+        prefix = "busca luna | sava nera | route 6 2 for walk from "
+        for question in ("@visits to 12", "@station to 4"):
+            self.reject_both(prefix + question)
+        task = prefix + "@station to 6"
+        # Four jobs cannot be finished by starting one and doing one more.
+        self.reject_both(task + " | entrega | busca luna")
+        self.assertIn("Plan only.", self.unchanged("Body plan " + task)[0])
+        done, trace = self.chat("Body act " + task, STATIONS)
+        self.assertIn("1 of 4", done)
+        self.assertEqual([v["to"] for v in json.loads(trace)["visits"][-2:]], [2, 4])
+
+    def test_search_cannot_make_four_three_station_walks_fit(self):
+        self.chat("Body episode 4 0 1", *WALKS, *SETUP, *ROTATE)
+        self.reject_both("busca luna" + " | sava tala" * 4)
+        self.assertIn("Plan only.", self.unchanged("Body plan busca luna" + " | sava tala" * 3)[0])
+
+    def test_missing_rate_cannot_hide_too_many_jobs_after_search(self):
+        self.chat(*SETUP, "Body terrain rough 0", *ROTATE,
+                  *(("Body visit 11", "Body visit 12") * 5), "Body visit 11",
+                  "Teach language tres => continue continue continue")
+        # Only station 2 can be checked on visit 12. Two level steps cost
+        # four in total. The unmeasured rough step adds at least one.
+        # The final search needs a completed route, so four jobs cannot fit.
+        for start in ("@station", "2"):
+            task = f"busca luna | route 6 2 for walk from {start} to 5"
+            with self.subTest(start=start):
+                self.reject_both(task + " | tres | busca luna")
+                self.assertIn("Plan only.", self.unchanged("Body plan " + task + " | tres")[0])
+
+    def test_walk_can_defer_a_rate_but_cannot_erase_the_minimum(self):
+        self.chat("Body episode 4 0 1", *WALKS, "Body episode 4 0 1", "Body terrain plain 0",
+                  "Teach language doble => continue continue",
+                  "Teach language tres => continue continue continue")
+        task = "sava nera | route 6 2 for walk from 4 to 6"
+        # Both level steps have yet to be measured. Even the lowest
+        # possible count would still leave one job after opening the route.
+        self.reject_both(task + " | sava nera")
+        # Both steps have the same integer rate, so three is impossible.
+        self.reject_both(task + " | doble | sava nera")
+        self.assertIn("Plan only.", self.unchanged("Body plan " + task + " | tres | sava nera")[0])
+        self.assertIn("Plan only.", self.unchanged("Body plan " + task)[0])
+        self.assertIn("1 of 4", self.chat("Body act " + task)[0])
+
     def test_user_calculations_can_repeat_a_walk_input(self):
         # Without a body measurement this phrase is an ordinary calculation.
         pairs = ((2, 3), (3, 4), (4, 2), (5, 3), (6, 4), (7, 2))

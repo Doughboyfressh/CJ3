@@ -19,11 +19,22 @@ reach a table reader or the simulated bench in chat. A name like
 The audit follows named values, parameters, captures, returned callbacks
 and up to six nested field selections. It joins repeated assignments and
 branches, and allows all fields for a computed index. An empty target
-list needs an explicit explanation. Examples include a rate comparison
-that only chat can perform and a register loader supplied with assembled
-words. A possible path does not establish which branch ran. Run
+list needs an explicit explanation. For example, practice workers rely on
+saved rate comparisons, and a register loader may receive assembled words.
+Chat, ask and self can check rates against current evidence. The audit
+also checks that self cannot publish a discovery, log a prediction, take
+a measurement or move the body. A possible path does not establish which
+branch ran. Run
 `python3 tools/test_pi_calls.py` to check the analysis against a compiled
 callback and cases where a stored function must remain unused.
+
+To check actual decisions on Linux, build `chat`, `ask` and `self` from
+`examples/native` and run
+`python3 tools/test_decision_consistency.py out/chat out/ask out/self`.
+The [test](../tools/test_decision_consistency.py) restores a checkpoint
+and rotates which question Pi answers first. It compares live responses,
+nested calls, saved predictions and physical actions, then supplies one
+example that distinguishes the rules. Both platform suites run this test.
 
 See [shared tasks](shared-tasks.md) for a full cross-domain example and
 [build targets](shared-tasks.md#host-programs-and-softwell-guests) for how

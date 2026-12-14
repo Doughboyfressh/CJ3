@@ -1,5 +1,5 @@
 import "bodymemory.pi"
-import "routetongue.pi"
+import "tasklanguage.pi"
 
 skill route_usage(st) -> Any {
   return ["After a lift experiment, try 'Body route 4 6 2' for four requests of six units at two units per test. Use 1 to 12 jobs, 2 to 6 units and a price from 0 to 99.",st,false]
@@ -82,10 +82,13 @@ skill route_turn(st,original,book,fields) -> Any {
     if report == null or report["remaining"] == 0 or report["closed"] == 1 { return ["No pending route. Try 'Body route 4 6 2' after a lift experiment.",st,false] }
     if cmd == "say" {
       let trace = false
-      let amount = route_language_count(st,join(slice(fields,2,n)," "))
-      if amount == null or amount > report["remaining"] {
+      # Resolve the same competing translations and physical meanings as
+      # plan and act. A pending route only narrows which action is allowed.
+      let step = task_phrase(book,lower(join(slice(fields,2,n)," ")))
+      if step == null or step["kind"] != "continue" or step["count"] > report["remaining"] {
         return ["I can only carry out a learned phrase for continuing the remaining deliveries. No moves made.",st,false]
       }
+      let amount = step["count"]
     } else {
       if n != 2 and not trace { return route_usage(st) }
       if cmd == "finish" { let amount = report["remaining"] }

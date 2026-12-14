@@ -109,6 +109,7 @@ class Improve(unittest.TestCase):
             "duplicate field": rows[:-1] + ['{"work":0,' + rows[-1][1:]],
             "trailing junk": rows[:-1] + [rows[-1] + "x"],
             "reordered attempts": rows[:1] + [rows[2], rows[1]] + rows[3:],
+            "boolean day": replace(1, day=True),
             "wrong domain": replace(1, domain="lists"),
             "wrong library": replace(1, lib_night=1),
             "missing prediction": replace(1, p=None),
@@ -131,6 +132,79 @@ class Improve(unittest.TestCase):
                                      text=True, capture_output=True, timeout=10)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                 self.assertIn("rejected trace", run.stdout)
+
+    def test_frontier_dream_uses_trial_days_and_preserves_profile_schedule(self):
+        frontier = self.build_helper("frontier")
+        # The worker uses out/frontier as its report directory.
+        frontier = frontier.rename(self.root / frontier.name)
+        replay = self.build_helper("replay")
+        report = self.root / "out" / "frontier" / "single"
+        report.mkdir(parents=True)
+        # Keep the profile's default 18 days. Run a shorter trial with HDPI
+        # enabled only for the experiment and no external evaluation suite.
+        settings = b"attempts 2\nmaxsize 4\ncap 40\ndreams 0\nnightwords 0\nshards 1\n"
+        self.genome.write_bytes(settings)
+
+        def run(*args):
+            return subprocess.check_output(args, cwd=self.root, text=True, timeout=45)
+
+        self.assertIn("no locked verdict", run(frontier, "single", "absent.txt", "2", "1"))
+        trace = self.profile / "pi_trace_2.trace"
+        diary = report / "life2.txt"
+        rows = [json.loads(line) for line in trace.read_text().splitlines()]
+        self.assertEqual(rows[0]["days"], 2)
+        diagnostics = [line for line in diary.read_text().splitlines() if "night: HDPI" in line]
+        self.assertTrue(diagnostics)
+        self.assertEqual([line for row in rows if row["k"] == "night" for line in row["hdpi"]],
+                         diagnostics)
+        trial = self.root / "trial.genome"
+        trial.write_bytes(settings + b"days 2\nhdpi 1\n")
+        self.assertIn("REPLAY PROOF: PASS", run(replay, trace, trial, "check", diary))
+        self.assertIn("different trial length", run(replay, trace, self.genome, "check", diary))
+
+        # Do not let native true stand in for one recorded day.
+        run(frontier, "single", "absent.txt", "1")
+        short = self.profile / "pi_trace_3.trace"
+        lines = short.read_text().splitlines()
+        meta = json.loads(lines[0])
+        self.assertEqual(meta["days"], 1)
+        lines[0] = json.dumps({**meta, "days": True})
+        short.write_bytes(("\n".join(lines) + "\n").encode())
+        self.assertIn("cannot read trace", run(replay, short))
+        # Leave the two-day continuation as the most recent valid trial.
+        (self.profile / "pi_trace_4.trace").unlink()
+
+        daemon = self.build_helper("swmind4")
+        golden = Path("examples/native/golden")
+        (self.root / golden).mkdir(parents=True)
+        for guest in ("swmind-dreamd.sw", "swmind-dbidx.sw"):
+            shutil.copyfile(ROOT / golden / guest, self.root / golden / guest)
+        for malformed in (b"days 0\n", b"days 3 incomplete\n", b"days\t0\n", b"days\t3\n"):
+            self.genome.write_bytes(settings + malformed)
+            self.assertIn("invalid profile genome", run(replay, "pool", self.genome, "dream"))
+            failed = subprocess.run([daemon, "dream", trace, self.genome], cwd=self.root,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertIn("invalid profile genome", failed.stdout + failed.stderr)
+            self.assertEqual(self.genome.read_bytes(), settings + malformed)
+            self.assertFalse((self.profile / "pi_deploy.txt").exists())
+        self.genome.write_bytes(settings)
+        scheduled = run(daemon, "dream", trace, self.genome)
+        self.assertEqual(self.genome.read_bytes(), settings)
+        dream = run(replay, "pool", self.genome, "dream")
+        summary = re.search(r"(\d+) candidates, \1 evaluated, 0 skipped .*cost (\d+) tries", dream)
+        self.assertIsNotNone(summary, dream)
+        count, cost = map(int, summary.groups())
+        self.assertIn(f"evaluated {count} spent {cost} remaining", scheduled)
+        log = (self.root / "out" / "m4-dream.log").read_text()
+        ids = re.findall(r"daemon: spawn .*? id (\d+) ", log)
+        self.assertEqual(sorted(map(int, ids)), list(range(2, count + 1)))
+        self.assertIn("deployed: pi.genome", dream)
+        self.assertIn("winner " + dream.split("replay: winner ")[1].split(" (validation")[0],
+                      scheduled)
+        receipt = json.loads((self.profile / "pi_deploy.txt").read_text())["data"]
+        for policy in (receipt["prev"], receipt["winner"]):
+            self.assertEqual((policy["days"], policy["hdpi"]), (18, 0))
+        self.assertIn("days 18", self.genome.read_text().splitlines())
 
     def test_chat_discoveries_cannot_change_validation_or_final_comparison(self):
         def trial():

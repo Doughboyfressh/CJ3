@@ -4,14 +4,24 @@ import "checkpoint.pi"
 import "wordexchange.pi"
 import "bodymemory.pi"
 
-skill mind_checkpoint_tasks(tasks) -> Any {
+# Keep the original whole-curriculum digest for interrupted runs. A completed
+# schedule may change just one lesson, so also bind each teacher name to its
+# domain and the same training, held-out and extra examples used to verify it.
+skill mind_checkpoint_curriculum(tasks) -> Any {
   let identity = {}
+  let taught = {}
   for d in mind_domains() {
     let rows = []
-    for t in tasks[d] { let rows = append(rows,[t[0],examples_of(t[1],train_inputs(d) ++ held_inputs(d) ++ extra_inputs(d))]) }
+    for t in tasks[d] {
+      let examples = examples_of(t[1],train_inputs(d) ++ held_inputs(d) ++ extra_inputs(d))
+      let rows = append(rows,[t[0],examples])
+      if slice(t[0],0,8) == "taught: " {
+        let taught = put(taught,t[0],rt_sw_sha256_hex(checkpoint_text([d,examples])))
+      }
+    }
     let identity = put(identity,d,rows)
   }
-  return str(rt_sw_sha256_words(checkpoint_text(identity)))
+  return [str(rt_sw_sha256_words(checkpoint_text(identity))),taught]
 }
 
 skill mind_checkpoint_value(st,day,phase,end) -> Any {
@@ -33,7 +43,35 @@ skill mind_checkpoint_value(st,day,phase,end) -> Any {
   let near = []
   for item in st["nearmiss"] { let near = append(near,[item[0],item[1][0]]) }
   let data = put(data,"nearmiss",near)
-  return {"version":1,"state":data,"tasks":mind_checkpoint_tasks(st["tasks"]),"genome":genome_text(put(st["g"],"days",0)),"day":day,"phase":phase,"end":end}
+  let ids = mind_checkpoint_curriculum(st["tasks"])
+  let value = {"version":1,"state":data,"tasks":ids[0],"genome":genome_text(put(st["g"],"days",0)),"day":day,"phase":phase,"end":end}
+  return if len(keys(ids[1])) == 0 { value } else { put(value,"taught_ids",ids[1]) }
+}
+
+# Previous version-1 checkpoints identify only the entire curriculum. When
+# that still matches, every pending retry remains valid. Otherwise preserve
+# built-ins and verified successes, but require a matching lesson fingerprint
+# before carrying over a failed attempt, retry flag or failure-mining input.
+skill mind_checkpoint_stale(value,ids) -> Any {
+  if value["tasks"] == ids[0] { return {} }
+  let old = value["taught_ids"]
+  if typeof(old) != "map" { let old = {} }
+  let data = value["state"]
+  let stale = {}
+  for field in [data["task_tried"],data["nm_done"],data["nstate"]["used"],data["nstate"]["failures"]] {
+    for name in keys(field) {
+      if slice(name,0,8) == "taught: " and (old[name] == null or old[name] != ids[1][name]) {
+        let stale = put(stale,name,true)
+      }
+    }
+  }
+  return stale
+}
+
+skill mind_checkpoint_filter(field,stale) -> Any {
+  let kept = {}
+  for name in keys(field) { if stale[name] == null { let kept = put(kept,name,field[name]) } }
+  return kept
 }
 
 # A withdrawn episode may have been the only reason to keep a domain
@@ -79,8 +117,9 @@ skill mind_checkpoint_restore(st,value) -> Any {
   if value["version"] != 1 or typeof(value["state"]) != "map" { do fail("mind: unsupported complete checkpoint") }
   if value["day"] < 1 or value["end"] < 1 or not contains(["day","night"],value["phase"]) { do fail("mind: invalid checkpoint schedule") }
   let complete = value["phase"] == "day" and value["day"] > value["end"]
+  let ids = mind_checkpoint_curriculum(st["tasks"])
   if not complete {
-    if value["tasks"] != mind_checkpoint_tasks(st["tasks"]) { do fail("mind: unfinished checkpoint curriculum changed") }
+    if value["tasks"] != ids[0] { do fail("mind: unfinished checkpoint curriculum changed") }
     if value["genome"] != genome_text(put(st["g"],"days",0)) { do fail("mind: unfinished checkpoint genome changed") }
   }
   let data = value["state"]
@@ -157,8 +196,19 @@ skill mind_checkpoint_restore(st,value) -> Any {
     let data = put(data,"applied",applied)
     let data = put(data,"out",data["out"] ++ "Pi withdrew " ++ str(checked["rejected"]) ++ " checkpoint memories that no longer verify.\n")
   }
+  let stale = mind_checkpoint_stale(value,ids)
+  if len(keys(stale)) > 0 {
+    # Actual practice still counts towards the domain and lifetime totals.
+    # A reverified solution keeps its own record even on a legacy upgrade.
+    let failed = {}
+    for name in keys(stale) { if data["episodes"][name] == null { let failed = put(failed,name,true) } }
+    for key in ["task_tried","task_won"] { let data = put(data,key,mind_checkpoint_filter(data[key],failed)) }
+    let data = put(data,"nm_done",mind_checkpoint_filter(data["nm_done"],stale))
+    let data = put(data,"nstate",put(data["nstate"],"used",mind_checkpoint_filter(data["nstate"]["used"],stale)))
+  }
   let failures = {}
   for name in keys(data["nstate"]["failures"]) {
+    if stale[name] != null { continue }
     let f = data["nstate"]["failures"][name]
     if f == null { let failures = put(failures,name,null) continue }
     let task = find_task(st["tasks"][f[0]],f[1])
@@ -171,6 +221,7 @@ skill mind_checkpoint_restore(st,value) -> Any {
   let data = put(data,"nstate",put(data["nstate"],"failures",failures))
   let near = []
   for item in data["nearmiss"] {
+    if stale[item[1]] != null { continue }
     let task = find_task(st["tasks"][item[0]],item[1])
     if task != null { let near = append(near,[item[0],task]) }
     else if not complete { do fail("mind: checkpoint retry references an unavailable task") }

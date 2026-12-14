@@ -187,7 +187,8 @@ skill qty_gap(net,known,conflicts) -> Any {
     if known[a][1] != 1 or known[b][1] != 1 {
       return ["I need whole counts of " ++ a ++ " and " ++ b ++ " for " ++ dest ++ ".",null]
     }
-    if net["library"][spec[0]] != null and net["rivals"][spec[0]] == null {
+    let entry = net["library"][spec[0]]
+    if entry != null and entry["inferred"] == null and net["rivals"][spec[0]] == null {
       return ["I cannot verify a nonnegative result for " ++ dest ++ " at these inputs.",null]
     }
     let prompt = demo_fill(spec[0],[known[a][0],known[b][0]])

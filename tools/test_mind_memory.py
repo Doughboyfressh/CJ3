@@ -41,7 +41,9 @@ skill main() -> Any {
       let g = put(put(g,"__profile_discoveries",1),"__checkpoint",chat_data("pi_mind.state"))
     }
     if arg(1) == "image" { let g = put(g,"__managed_image",1) }
-    let st = mind_checkpoint_restore(put(st,"g",g),checkpoint_parse(read_file("saved")))
+    let value = checkpoint_parse(read_file("saved"))
+    if arg(2) == "legacy" { let value = put(value,"taught_ids",null) }
+    let st = mind_checkpoint_restore(put(st,"g",g),value)
     if arg(2) == "practice" { let st = live_day(st,2) }
   }
   let out = {}
@@ -50,7 +52,9 @@ skill main() -> Any {
       "checkpoint_day","checkpoint_phase","checkpoint_end","applied","taught_rewrites","rewrites"] {
     let out = put(out,key,st[key])
   }
-  return json_text(out)
+  let near = []
+  for item in st["nearmiss"] { let near = append(near,item[1][0]) }
+  return json_text(put(put(out,"nearmiss",near),"nm_done",st["nm_done"]))
 }
 '''
 
@@ -366,6 +370,69 @@ class MindMemory(unittest.TestCase):
                 self.assertEqual(after["applied"], {})
                 self.assertEqual((after["tried"]["lists"], after["won"]["lists"]), (5, 4))
 
+    def test_failed_teacher_retry_belongs_to_the_definition_on_both_workers(self):
+        from test_profile_checkpoint import native_value
+        store, _, _ = self.managed_workers()
+        profile = self.root / ".pi-profile"
+        lesson = profile / "chat_lessons.txt"
+        genome = profile / "pi.genome"
+        service = self.managed_service()
+        name = "taught: parcel count"
+        # Enough genuine successes for the difficult last task to earn
+        # one retry. The next domain in the rotation is lists.
+        warm = "".join(f"task numbers parcel {i} := n\n" for i in range(25))
+        original = warm + "task numbers parcel count := + * n * n n * 34 n\n"
+        changed = warm + "task numbers parcel count := n\n"
+
+        def practice(text, attempts):
+            lesson.write_bytes(text.encode())
+            genome.write_bytes(f"days 1\nattempts {attempts}\ncap 40\nshards 1\ndreams 0\nnightwords 0\n".encode())
+            subprocess.check_output([MIND], cwd=self.root, timeout=90)
+            subprocess.check_output([service], cwd=self.root, timeout=90)
+            host = native_value((profile / "pi_mind.state").read_text())["state"]
+            image = native_value((profile / "pi_softwell.words").read_text())
+            return host, {row[0] for row in image["practice"]}
+
+        with store.session():
+            before, image = practice(original, 64)
+            self.assertNotIn(name, image)
+            self.assertIn(name, before["nstate"]["failures"])
+            retries = [row[1] for row in before["nearmiss"]]
+            self.assertIn(name, retries)
+            self.assertGreater(len(retries), 1)
+            anchor = store.commit()
+            # Legacy checkpoints have only a whole-curriculum digest.
+            # An exact match retains all retries. A changed curriculum
+            # cannot establish the identity of an old teacher failure.
+            (self.root / "saved").write_bytes((profile / "pi_mind.state").read_bytes())
+            for text in (original, changed, warm):
+                (self.root / "lessons").write_bytes(text.encode())
+                old = self.resume("host", "legacy")
+                self.assertEqual(old["nearmiss"], [n for n in retries if n != name or text == original])
+                self.assertEqual(name in old["task_tried"], text == original)
+                self.assertEqual(name in old["nm_done"], text == original)
+                self.assertEqual(old["tried"], before["tried"])
+                self.assertEqual(old["won"], before["won"])
+
+            # An unrelated curriculum change preserves all pending retries.
+            unchanged, image = practice(original + "task numbers other := n\n", len(retries))
+            self.assertEqual(unchanged["task_tried"][name], 2)
+            self.assertEqual(unchanged["surprise_retries"], len(retries))
+            self.assertNotIn("sum", image)
+
+            # Changing only the failed definition frees exactly one slot
+            # for a real list exercise on both workers.
+            store.restore(anchor)
+            after, image = practice(changed, len(retries))
+            self.assertEqual(after["surprise_retries"], len(retries) - 1)
+            self.assertEqual(sum(after["tried"].values()), sum(before["tried"].values()) + len(retries))
+            for field in (after["task_tried"], after["task_won"], after["nm_done"],
+                          after["nstate"]["failures"], after["nstate"]["used"]):
+                self.assertNotIn(name, field)
+            for solved in (after["episodes"], image):
+                self.assertNotIn(name, solved)
+                self.assertIn("sum", solved)
+
     def test_managed_wake_refreshes_both_checkpoints_and_respects_rollback(self):
         from test_profile_checkpoint import native_value
         profile=self.root/".pi-profile"
@@ -556,6 +623,38 @@ class MindMemory(unittest.TestCase):
         # replace the single missing observation that picked this program.
         for mode,path in [("host",self.records),("softwell",image)]:
             self.assertEqual(self.run_check(mode,path)["memory_restored"],0)
+
+    def test_inferred_arithmetic_can_dispute_an_existing_episode(self):
+        profile = self.root / ".pi-profile"
+        profile.mkdir()
+        (profile / "active").write_bytes(b"1\n")
+
+        def chat(*lines):
+            return subprocess.check_output([CHAT], cwd=self.root, text=True,
+                                           input="\n".join(lines)+"\n", timeout=45)
+
+        prompt = "pack 8 crates with 2 extras"
+        chat(*(f"Example: pack {i} crates with {i} extras => 1" for i in range(1,7)),prompt)
+        name = "pack @a crates with @b extras"
+        state = json.loads((profile/"cognition.txt").read_bytes().strip().splitlines()[-1][:-4])
+        self.store([["chat:"+name,state["library"][name]["mind"],"lists",1,1,0,0]])
+        image = self.root / "memory.swssd"
+        self.assertGreater(self.run_check("seed",self.records,image)["saved"],0)
+
+        def restored(n):
+            for mode,path in [("host",self.records),("softwell",image)]:
+                self.assertEqual(self.run_check(mode,path)["memory_restored"],n)
+
+        restored(1)
+        # The second lesson exports division. Either orientation fits the
+        # first lesson. An episode cannot assume all future points agree.
+        chat("Example: split 8 nuts with 2 bolts => 4","Example: split 6 nuts with 3 bolts => 2")
+        restored(0)
+        self.assertIn("disagree",chat(prompt))
+        self.assertIn("Simulated prediction: 1.",chat("Imagine: pack 7 crates with 7 extras"))
+        chat("Example: split 9 nuts with 3 bolts => 7")
+        restored(1)
+        self.assertIn("Simulated prediction: 1.",chat("Imagine: "+prompt))
 
     def test_transfer_requires_original_distinction_on_restore(self):
         profile=self.root/".pi-profile"

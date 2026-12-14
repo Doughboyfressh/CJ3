@@ -222,8 +222,7 @@ skill m4_recompute_ests(pending, ordered, probe_lib, scored, work_est) -> Any {
   let ests = {}
   for id in pending {
     # ids are 1-based (id = index+1): id 0 is the daemon's "nothing fits"
-    # sentinel, so the candidate at index 0 needs id 1 (M5 fix for the M4
-    # off-by-one, where ordered[0] was never queued).
+    # sentinel. ID 1 is the baseline, scored before the queue is built.
     let c = ordered[id - 1]
     let est = work_est + m4_val_tasks() * c[0]["cap"]
     let pl = probe_lib[id]
@@ -280,13 +279,24 @@ skill m4_flush_log(log) -> Any {
   return 0
 }
 
+# Bank each walk's verified outcomes once, including the baseline's misses.
+skill m4_bank_walk(walk, extra) -> Any {
+  let outcomes = walk[6]["map"]
+  for k in keys(outcomes) {
+    if extra[k] == null {
+      if cache_write(k,outcomes[k]) != 0 - 1 { let extra = put(extra,k,outcomes[k]) }
+    }
+  }
+  return extra
+}
+
 # ---- dream mode ----
 skill m4_dream_mode(tpath, gpath) -> Any {
   do m4_boot()
   let trace = trace_read(tpath)
   if trace["meta"] == null { do fail("swmind4: cannot read trace") }
-  let deployed = genome_of(read_file(gpath))
-  if deployed == null { do fail("swmind4: cannot read genome") }
+  let deployed = replay_trial_policy(trace,read_file(gpath))
+  if deployed == null { do fail("swmind4: invalid profile genome") }
   let ordered = replay_ordered(deployed)
   let rb = replay_life(trace, deployed)
   if rb[0] == null { do fail("swmind4: baseline walk failed") }
@@ -311,7 +321,9 @@ skill m4_dream_mode(tpath, gpath) -> Any {
   let log = log ++ "dream: baseline solved " ++ str(base_sc[0]) ++ " effort " ++ str(base_sc[1]) ++ " learned " ++ str(base_sc[2]) ++ " work " ++ str(rb[2]) ++ " hits " ++ str(rb[3]) ++ " misses " ++ str(rb[4]) ++ "\n"
   let log = log ++ "dream: remaining_start " ++ str(remaining) ++ "\n"
   let probe_lib = {}
-  let ci = 0
+  # The deployed policy is ordered[0]. Charge it once and preserve the
+  # original one-based IDs for all alternatives.
+  let ci = 1
   while ci < len(ordered) {
     let c = ordered[ci]
     if can_probe and replay_tier(c[0], deployed) == 1 {
@@ -325,14 +337,13 @@ skill m4_dream_mode(tpath, gpath) -> Any {
   do m4_flush_log(log)
   do m4_log_reset()
   let pending = []
-  let ci = 0
+  let ci = 1
   while ci < len(ordered) { let pending = append(pending, ci + 1); let ci = ci + 1 }
   let ests = m4_recompute_ests(pending, ordered, probe_lib, scored, work_est)
   do m4_rewrite_queue(pending, ordered, ests, probe_lib, base_lib_lines)
   do print("dream: queue ok")
   do m4_flush_log(log)
-  let written = {}
-  let extra = {}
+  let extra = m4_bank_walk(rb,{})
   let evaluated = 1
   let best = null
   let best_sc = null
@@ -380,22 +391,7 @@ skill m4_dream_mode(tpath, gpath) -> Any {
       let memo = "miss"
     }
     let actual = w[2] + valcost
-    let fmap = null
-    if len(w) > 6 { let fmap = w[6] }
-    if fmap != null {
-      let cmap = fmap["map"]
-      if cmap != null {
-        for k in keys(cmap) {
-          if written[k] == null {
-            let wr = cache_write(k, cmap[k])
-            if wr != 0 - 1 {
-              let written = put(written, k, true)
-              let extra = put(extra, k, cmap[k])
-            }
-          }
-        }
-      }
-    }
+    let extra = m4_bank_walk(w,extra)
     let pl = probe_lib[id]
     let pnote = "-"
     if pl != null {

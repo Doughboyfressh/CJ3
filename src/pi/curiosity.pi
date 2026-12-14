@@ -134,7 +134,7 @@ skill curiosity_forecast(lib,models,rows,point) -> Any {
   return values
 }
 
-skill curiosity_experiment(state,lib,topic) -> Any {
+skill curiosity_experiment(state,lib,data,topic) -> Any {
   let tool = topic["tool"]
   let rows = topic["rows"]
   let plan = topic["plan"]
@@ -149,7 +149,17 @@ skill curiosity_experiment(state,lib,topic) -> Any {
   for i in range(0,8) {
     let cells = split(plan[0])
     let point = [hm_number(cells[0]),hm_number(cells[1])]
-    let forecasts = curiosity_forecast(lib,models,rows,point)
+    # Arithmetic can rival a learned program even when search found only
+    # one tree. Check all rivals together before opening the setting.
+    # world_forecasts collapses equal readings without losing call checks.
+    let rivals = models[0]
+    let calls = models[1]
+    for form in demo_inferred(data,name,rows) {
+      if contains(rivals,form) { continue }
+      let rivals = append(rivals,form)
+      let calls = append(calls,null)
+    }
+    let forecasts = curiosity_forecast(lib,[rivals,calls],rows,point)
     if forecasts == null or (follow and forecasts != [topic["expected"]]) {
       let outcome = "I could not verify the predictions."
       break
@@ -261,5 +271,5 @@ skill curiosity_run(st,focus,before) -> Any {
     }
   }
   if best == null { return "" }
-  return curiosity_experiment(state,lib,best)
+  return curiosity_experiment(state,lib,data,best)
 }

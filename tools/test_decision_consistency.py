@@ -152,6 +152,26 @@ class DecisionConsistency(ManagedChat):
         self.assertEqual(self.ask(ASK, "22"), "27")
         self.assertIn("answer|pack 11 crates with 2 extras||22|end", evidence.read_text())
 
+    def test_profile_reads_do_not_drop_a_pending_measurement(self):
+        self.chat("Body episode 4 0 1", "Body call nova",
+                  "Example: lift 2 bags with 3 boxes => 2 * 3",
+                  "Example: join 2 crates with 3 boxes => 2 + 3",
+                  "Example: pack 2 crates with 2 extras => 4")
+        self.assertIn("Two or more calculations fit", self.chat("pack 9 crates with 3 extras")[0])
+        pending = self.ask(ASK, "What do you need?")
+        self.assertIn("pack 11 crates with 2 extras", pending)
+        journal = self.state.with_name("demonstrations.txt")
+        saved = journal.read_bytes()
+        for question in ("Where is nova?", "What words can you reuse?", "What did you learn recently?",
+                         "Where are you?", "Prediction history", "What tick are you on?"):
+            with self.subTest(question=question):
+                result = self.ask(SELF, "ask", question)
+                self.assertEqual(self.inspect("Run program ask | " + question)[0], result)
+                self.assertEqual(self.ask(ASK, "What do you need?"), pending)
+        self.assertEqual(journal.read_bytes(), saved)
+        self.assertEqual(self.ask(ASK, "22"), "27")
+        self.assertEqual(journal.read_bytes().count(b"answer|pack 11 crates with 2 extras||22|end"), 1)
+
     def test_agreement_at_a_point_is_distinct_from_agreement_on_the_rule(self):
         pattern = "pack @a crates with @b extras"
         agreed = "pack 49 crates with 7 extras"

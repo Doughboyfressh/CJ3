@@ -1,0 +1,21 @@
+import "mindcore.pi"
+
+# A candidate supplies policy settings only. Recorded lessons, private
+# memory, checkpoint paths and cache ownership belong to the trial.
+skill trial_policy(base,candidate) -> Any {
+  for k in keys(candidate) {
+    if slice(k,0,2) != "__" { let base = put(base,k,candidate[k]) }
+  }
+  return base
+}
+
+# The population scheduler, policy search and both replay drivers identify
+# the same proposal. Preserve the canonical spelling in improvement history.
+skill trial_policy_key(g) -> Any {
+  let policy = {}
+  for k in keys(g) {
+    if slice(k,0,2) == "__" or contains(["surprise","hyperfocus","lp"],k) { continue }
+    let policy = put(policy,k,g[k])
+  }
+  return json_canon(policy)
+}

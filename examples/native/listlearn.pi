@@ -5,6 +5,7 @@
 # list word (written below, separately from the fast evaluator), on lists the search never saw.
 #   out\listlearn.exe [vocabulary-file]
 import "interp.pi"
+import "../../src/pi/legacywords.pi"
 
 # ---- the language ----------------------------------------------------------------------------------------------
 # [name, argument types, result type]
@@ -605,45 +606,34 @@ skill ser(t) -> Any {
   return join(parts, " ")
 }
 
-skill nargs(k) -> Any {
-  if k == "<" or k == "==" { return 2 }
-  for o in optable() {
-    if o[0] == k { return len(o[1]) }
-  }
-  return 1
+skill legacy_header(tokens) -> Any {
+  if len(tokens) < 3 or not contains(["I","L","F","P"],tokens[0]) or
+      not contains(["I","L"],tokens[1]) { return null }
+  return [2,tokens[0],tokens[1]]
 }
 
-skill parse_at(toks, i) -> Any {
-  let k = toks[i]
-  if k == "x" or k == "e" { return [["v", k], i + 1] }
-  if k == "p0" { return [["p", 0], i + 1] }
-  if contains("0123456789", slice(k, 0, 1)) { return [["q", num(k)], i + 1] }
-  let head = ["op", k]
-  let n = nargs(k)
-  if slice(k, 0, 1) == "w" and len(k) > 1 {
-    let head = ["w", num(slice(k, 1, len(k)))]
-    let n = 1
+skill legacy_symbol(k,lib,param,want) -> Any {
+  if k == "p0" and param == want { return [["p",0],[]] }
+  if k == "x" and want == "L" { return [["v","x"],[]] }
+  if want == "I" or want == "F" or want == "E" {
+    let n = legacy_number(k)
+    if n != null { return [["q",n],[]] }
   }
-  let args = []
-  let j = i + 1
-  for q in range(0, n) {
-    let r = parse_at(toks, j)
-    let args = append(args, r[0])
-    let j = r[1]
+  # E denotes a scalar inside the element expression, where p0 and x are unbound.
+  if want == "F" or want == "E" {
+    if k == "e" { return [["v","e"],[]] }
+    if contains(["+","-","*","//","%","max","min"],k) { return [["op",k],["E","E"]] }
+    return null
   }
-  return [[head[0], head[1], args], j]
-}
-
-skill load_lib(text) -> Any {
-  let lib = []
-  for line in split(text, "\n") {
-    let line = trim(line)
-    if line != "" {
-      let toks = split(line, " ")
-      let lib = append(lib, [parse_at(toks, 2)[0], toks[0], toks[1]])
-    }
+  if want == "P" {
+    return if k == "<" or k == "==" { [["op",k],["E","E"]] } else { null }
   }
-  return lib
+  for op in optable() {
+    if op[0] == k and op[2] == want { return [["op",k],op[1]] }
+  }
+  let index = legacy_index(k,lib)
+  if index == null or lib[index][2] != want { return null }
+  return [["w",index],[lib[index][1]]]
 }
 
 skill save_lib(lib) -> Any {
@@ -758,11 +748,9 @@ skill main() -> Any {
   let pl = pools()
   let pre = prelude()
   let mem = arg(1)
-  let lib = []
-  if mem != null {
-    let text = read_file(mem)
-    if text != null { let lib = load_lib(text) }
-  }
+  let snapshot = legacy_load(mem)
+  let lib = snapshot[0]
+  let previous = snapshot[1]
   let ps = problems()
   let out = "Pi starts with " ++ str(len(lib)) ++ " list words of its own.\n"
   let base = attempt(ps, [], pl, pre, maxsize, cap)
@@ -785,7 +773,7 @@ skill main() -> Any {
         let w = lib[a[0]]
         let out = out ++ "  new word w" ++ str(a[0]) ++ "(a: " ++ w[1] ++ ") -> " ++ w[2] ++ " = " ++ show(w[0]) ++ "   (saves " ++ str(a[1]) ++ ")\n"
       }
-      if mem != null { do write_file(mem, save_lib(lib)) }
+      if mem != null { let previous = legacy_save(mem,lib,previous) }
       let res = attempt(ps, lib, pl, pre, maxsize, cap)[0]
       let round = round + 1
     }

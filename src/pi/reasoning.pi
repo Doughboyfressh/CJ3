@@ -1,0 +1,180 @@
+# Reasoning over recorded evidence. This module owns the live and reusable
+# views, agreement between evaluators and admission of concrete decisions.
+# It may recheck a proposal, never publish one or take a new measurement.
+import "discoverybook.pi"
+
+# All readers of standalone two-input programs rebind support to the
+# current journal. A copied predicate must still have its original source.
+skill world_program(state,data,pre,name) -> Any {
+  let entry = state["library"][name]
+  let rows = discovery_rows(data,name)
+  if len(rows) < 5 or len(rows) > 128 or not discovery_supported(entry,rows,state,data,pre) { return null }
+  if not cog_fit(entry["tree"],rows) or not verify(entry["mind"],rows,[],pre) { return null }
+  return demo_guard(put(entry,"examples",rows),data,name,rows)
+}
+
+# No ambient profile here. The caller supplies a discovery snapshot and its
+# observation journal. Solve names first so a stale intermediate cannot be
+# recovered from its inlined copy. Then recheck standalone programs and the
+# origin of any transferred distinction against that same journal.
+skill evidence_resolve(state,data,pre) -> Any {
+  if typeof(state) != "map" or typeof(state["library"]) != "map" { return {} }
+  if len(keys(state["library"])) > 32 { return {} }
+  let lib = discovery_resolve(state,data,pre)
+  for name in keys(state["library"]) {
+    if discovery_named(state["library"][name]) { continue }
+    if pre == null { let pre = prelude() }
+    let entry = world_program(state,data,pre,name)
+    if entry != null { let lib = put(lib,name,entry) }
+  }
+  return lib
+}
+
+# A live point question can use alternatives that agree on those inputs.
+# A reusable lesson must retain its meaning outside the requested point.
+skill cog_library(state,data) -> Any {
+  return evidence_resolve(state,data,null)
+}
+
+skill evidence_reusable(state,data,pre) -> Any {
+  return world_reusable(evidence_resolve(state,data,pre))
+}
+
+# A point prediction can stand wherever several recipes agree. Practice
+# and status reports need one program for every input. Compare against
+# the entire graph before withdrawing any competing explanation.
+skill world_reusable(live) -> Any {
+  let kept = {}
+  for name in keys(live) {
+    let entry = live[name]
+    if entry["inferred"] != null { continue }
+    if entry["call"] != null {
+      let m = mark()
+      let unique = release(m,len(world_alternatives(live,name,entry["examples"])) == 1)
+      if not unique { continue }
+    }
+    let kept = put(kept,name,entry)
+  }
+  if len(keys(kept)) == len(keys(live)) { return live }
+  # Rebuild from names so an inlined descendant cannot keep a disputed
+  # call alive. Independent standalone programs have no named calls.
+  let graph = discovery_graph(kept)
+  for name in keys(kept) {
+    if not discovery_named(kept[name]) { let graph = put(graph,name,kept[name]) }
+  }
+  return graph
+}
+
+# User-supplied coordinates are nonnegative. A *derived* argument in a
+# sequence can be negative, so this bound belongs at the outer boundary.
+skill evidence_inputs(xs,arity) -> Any {
+  if typeof(xs) != "list" or len(xs) != arity { return false }
+  for x in xs { if typeof(x) != "int" or x < 0 or x > 1000000 { return false } }
+  return true
+}
+
+# Evaluate proposals, simulated branches and actual calls under one rule.
+# A caller ranking many settings may share the compiled program. A null
+# program is Softwell's native-only subset fallback. A fault, disagreement
+# or undefined result on either evaluator can never become a prediction.
+skill evidence_execution(tree,body,program,xs,budget) -> Any {
+  let value = cog_eval(tree,xs,0)
+  if typeof(value) != "int" or sev(body,null,xs,null,[]) != value { return null }
+  return swc_run(program,xs,value,budget)
+}
+
+skill evidence_value(tree,xs) -> Any {
+  let m = mark()
+  let run = evidence_execution(tree,cog_mind(tree),swc_compile(tree,2),xs,64)
+  return release(m,if run == null { null } else { run[0] })
+}
+
+# A simulation can replace named *inputs* only. Never accept a supplied
+# answer for the question itself. A cycle position selects its verified
+# level, so even that intervention has a result computed here. The caller
+# already applied @a and @b in spoken order before binding the frame.
+skill evidence_interventions(lib,frame,changes) -> Any {
+  let name = frame[0]
+  let allowed = null
+  let forced = {}
+  for key in keys(changes) {
+    let value = changes[key]
+    if typeof(value) != "int" or abs(value) > 1000000 { return null }
+    if key == "@a" or key == "@b" {
+      if value < 0 { return null }
+      continue
+    }
+    if key == "@position" {
+      let entry = lib[name]
+      if not cycle_method(entry["method"]) or value < 0 or value >= entry["axis"][0] { return null }
+      let table = entry["levels"]
+      let body = cycle_branch(Q(value),table,0,len(table))
+      let y = evidence_value(cog_unmind(body),frame[1])
+      if y == null or y != table[value] { return null }
+      let forced = put(forced,name,y)
+    } else {
+      if key == name or lib[name]["call"] == null { return null }
+      if allowed == null { let allowed = discovery_ancestry(lib,name) }
+      if not contains(allowed,key) { return null }
+      let forced = put(forced,key,value)
+    }
+  }
+  return forced
+}
+
+# A real prediction, including the baseline of an intervention, is one
+# replay of the current graph. Never substitute a flattened answer for
+# a disputed or out-of-range intermediate invocation.
+skill evidence_decide(lib,frame,forced) -> Any {
+  if typeof(frame) != "list" or len(frame) != 2 or typeof(frame[0]) != "text" { return null }
+  if lib[frame[0]] == null or not evidence_inputs(frame[1],2) { return null }
+  if typeof(forced) != "map" { return null }
+  if len(keys(forced)) != 0 {
+    let forced = evidence_interventions(lib,frame,forced)
+    if forced == null { return null }
+  }
+  let trace = world_trace(lib,frame[0],frame[1],forced)
+  if trace == null or len(trace) == 0 or typeof(trace[len(trace)-1][2]) != "int" { return null }
+  return trace
+}
+
+skill world_decision(lib,frame) -> Any {
+  return evidence_decide(lib,frame,{})
+}
+
+skill world_value(lib,frame) -> Any {
+  let m = mark()
+  let trace = world_decision(lib,frame)
+  if trace == null { return release(m,null) }
+  let y = trace[len(trace)-1][2]
+  return release(m,y)
+}
+
+# A worked formula, including one under another name, can claim a
+# three-input question. Apply that precedence before binding live words
+# or restoring a reusable episode. A null target requests the whole book.
+skill evidence_transfers(data,target) -> Any {
+  let catalog = transfer_examples(data)
+  if len(keys(catalog)) == 0 or not contains(data,"formula|") { return catalog }
+  let arithmetic = demo_worked(data,3,target)
+  let eligible = {}
+  for pattern in keys(catalog) {
+    if target != null and pattern != target { continue }
+    let direct = demo_matches(arithmetic,pattern)
+    if direct != null and len(direct) == 0 { let eligible = put(eligible,pattern,catalog[pattern]) }
+  }
+  return eligible
+}
+
+skill transfer_value(fit,xs) -> Any {
+  if fit == null or not evidence_inputs(xs,3) { return null }
+  let y = null
+  for t in fit["terms"] {
+    let result = swc_word(t,fit["lib"],xs,64)
+    if result == null { return null }
+    let current = result[0]
+    if y != null and y != current { return null }
+    let y = current
+  }
+  return y
+}

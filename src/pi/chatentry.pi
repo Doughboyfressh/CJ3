@@ -55,7 +55,7 @@ skill chat_state() -> Any {
   let path = chat_data("chat_facts.txt")
   let probe = chat_open_probe()
   if checkpoint_managed() {
-    let saved = checkpoint_parse(read_file(chat_data("pi_chat.state")))
+    let saved = prediction_state(null)
     # Never trust a teacher cache from disk, including on rollback.
     # Old profiles can contain a result and a correction target from
     # different turns. Only current_answer binds them to the same turn.

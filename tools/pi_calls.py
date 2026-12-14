@@ -9,12 +9,14 @@ from collections import defaultdict, deque
 import re
 
 
-TOKEN = re.compile(r"""^[ \t]*//[^\n]*|\#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|\w+|=>|==|!=|<=|>=|//|\+\+|&&|\|\||\S""", re.M)
+TOKEN = re.compile(r"""^[ \t]*//[^\n]*|\#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|\w+|=>|->|==|!=|<=|>=|//|\+\+|&&|\|\||\S""", re.M)
 ALIASES = {"&&": "and", "||": "or", "!": "not", "True": "true", "False": "false", "None": "null"}
 BINARY = set("and or + - * / // % ^ ++ == != < > <= >=".split())
 MAX_RECURSIVE_FIELDS = 4
 CLOSE = {"(": ")", "[": "]", "{": "}"}
 ANY = object()  # A computed key is distinct from the literal string "*".
+METHODS = {"strip": "trim", "push": "append", "toUpperCase": "upper",
+           "toLowerCase": "lower", "size": "len", "length": "len"}
 
 
 class Slot:
@@ -176,6 +178,8 @@ class Reader:
             if self.take() != "skill" or self.peek(1) != "(":
                 continue
             name = self.take()
+            if name in self.skills:
+                raise ValueError(f"Two skills named {name}")
             skill = Skill(name, self.params())
             self.skills[name] = skill
             while self.peek() and self.peek() != "{":
@@ -231,6 +235,26 @@ class Reader:
             elif self.accept("return"):
                 skill.result.add(Slot(kind="null") if self.peek() == "}" else self.expr(skill))
                 live = False
+            elif self.peek() in ("par", "gpu") and self.peek(1) == "for":
+                backend = self.take()
+                self.take()
+                target = self.take()
+                self.take()  # in
+                items = self.expr(skill)
+                self.take()  # ->
+                output = self.take()
+                if backend == "gpu":
+                    # pic.gpu_loop emits bytecode, never a Pi callback.
+                    self.i = self.end[self.i] + 1
+                    skill.bind(output, skill.call("gpu_map", []))
+                else:
+                    # pic.par_loop executes this body in a worker or,
+                    # for nested parallelism, serially in this process.
+                    skill.call("par_info", [])
+                    self.loop(skill, target, index(items))
+                    skill.call("par_enc", [skill.variable(output)])
+                    skill.call("write_file", [skill.call("par_file", []), None])
+                    skill.bind(output, skill.call("par_gather", [None, None, skill.call("par_workers", [])]))
             elif self.accept("for"):
                 parens = self.accept("(")
                 target = self.take()
@@ -252,6 +276,8 @@ class Reader:
                         and self.peek(1) == "(" and self.peek(3) in (",", ")")):
                     target = self.peek(2)
                 if self.peek(1) == "." and self.peek(2) in ("append", "push", "extend", "reverse", "sort"):
+                    target = self.peek()
+                if self.tokens[self.i - 1] == "do" and self.peek(1) == "." and self.peek(2) == "put":
                     target = self.peek()
                 value = self.expr(skill)
                 if target and target.isidentifier():
@@ -495,6 +521,7 @@ class Reader:
             else:
                 self.take()
                 name = self.take()
+                name = METHODS.get(name, name)
                 value = self.args(skill, ")", name, (value,)) if self.accept("(") else None
         return value
 
@@ -559,10 +586,13 @@ def trace(skills, entry="main", builtins=(), *, evidence=None):
             bindings = defaultdict(list)
             # pic.gen_expr dispatches a native builtin before a named
             # skill, and a named skill before a local closure. Raw rt_
-            # skills bypass the builtin table. Primitives remain opaque.
+            # skills bypass the builtin table. Leaf file operations and
+            # process launches matter even if their return is discarded.
             raw = owner.startswith("rt_") and "@" not in owner
             for name, local, args, result in skills[owner].calls:
                 if not raw and name in builtins:
+                    if name in ("write_file", "read_file", "spawn"):
+                        calls[owner].add("rt_" + name)
                     continue
                 if name in skills:
                     link(owner, name, args, result)

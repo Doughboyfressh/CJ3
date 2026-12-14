@@ -11,7 +11,7 @@
 #     trace's final record; print REPLAY PROOF: PASS/FAIL.
 #   mode "dream": compare candidates and publish a provisional winner.
 # The locked test is never read here. No reward: the comparison is
-# judge_verdict (replay_compare), never a scalar.
+# judge_selection, never a scalar.
 import "../../src/pi/replay.pi"
 
 skill main() -> Any {

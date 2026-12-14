@@ -125,6 +125,18 @@ skill chat_nested_question(args) -> Any {
   return join(args," ")
 }
 
+# A self worker can read the last checkpoint, but has no way to see a
+# live, standalone conversation. Offer only native self ask questions to
+# the shared profile reader. Never dispatch the inner text as a command.
+skill chat_self_question(request) -> Any {
+  if request == null or request[0] != "self" { return null }
+  let args = request[1]
+  if len(args) < 2 or args[0] != "ask" { return null }
+  let entry = chat_source("self")
+  if entry == null or entry[1] { return null }
+  return profile_prompt(join(slice(args,1,len(args))," "))
+}
+
 skill chat_session_turn(st,line) -> Any {
   # The native ask entry is a single chat turn. A second chat process
   # would checkpoint under its own worker lease and lose the live state.
@@ -141,7 +153,7 @@ skill chat_session_turn(st,line) -> Any {
   let text = lower(trim(line))
   if not checkpoint_managed() {
     if contains(["checkpoint pi","rollback pi","checkpoint status"],text) { return ["Start Pi through ./pi to use coordinated checkpoints.",st,false] }
-    return chat_respond(st,line)
+    return chat_respond(st,line,request)
   }
   let pipes = chat_checkpoint_pipes()
   let polled = chat_poll(st)
@@ -158,7 +170,7 @@ skill chat_session_turn(st,line) -> Any {
     }
     return [r[1],st,false]
   }
-  let r = chat_handle(st,line)
+  let r = chat_handle(st,line,request)
   let reply = r[0]
   let st = prediction_archive(r[1])
   if polled[0] != "" { let reply = polled[0] ++ "\n" ++ reply }

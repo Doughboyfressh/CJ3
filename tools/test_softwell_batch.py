@@ -58,8 +58,31 @@ class SoftwellBatch(unittest.TestCase):
         with self.assertRaises(ValueError):
             batch.requests([])
 
+    def test_batch_and_pool_require_the_same_complete_profile(self):
+        from softwell_pool import SoftwellPool
+        files = {"active": b"1\n", "probe_execution.state": b"x", "probe_search.state": b"y"}
+        for changed in ({"active": b"1\n"}, dict(files, active=b"0"),
+                        dict(files, **{"probe_execution.state": b""})):
+            with self.subTest(fields=changed), patch.object(batch, "invoke") as launch:
+                with self.assertRaisesRegex(ValueError, "invalid worker records"):
+                    batch.run_batch(CHECK, changed, [SMALL], 1)
+                launch.assert_not_called()
+                with SoftwellPool(CHECK, changed) as pool:
+                    with self.assertRaisesRegex(ValueError, "invalid worker records"):
+                        pool.run_batch([SMALL])
+                    self.assertFalse(pool._workers)
+
+        def replace(check, snapshot, problems, indices):
+            files["probe_search.state"] = b"new"
+            self.assertEqual(snapshot["probe_search.state"], b"y")
+            return [], 0
+
+        with patch.object(batch, "worker", side_effect=replace):
+            with self.assertRaisesRegex(ValueError, "policy changed during batch"):
+                batch.run_batch(CHECK, files, [SMALL] * 288, 2)
+
     def test_bad_worker_output_and_mutation_abort_batch(self):
-        files = {"active": b"1\n"}
+        files = {"active": b"1\n", "probe_execution.state": b"x", "probe_search.state": b"y"}
         for output in ("", "null", '{"work":-1,"tree":[]}', '{"work":0,"tree":[0,[]]}',
                        '{"work":1,"tree":[]}\n{"work":1,"tree":[]}'):
             with patch.object(batch, "invoke", return_value=(output, 1)), self.assertRaises(ValueError):

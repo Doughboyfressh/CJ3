@@ -7,6 +7,7 @@ import sys
 import subprocess
 import tempfile
 
+from profile_checkpoint import CheckpointError, profile_active
 from repair_memory import repair_history
 
 from trace_transfer import cost_aware_transfer, predict
@@ -40,7 +41,7 @@ def run(name, prefer_library_on_tie):
         return {"goal": predict(target, [indices[action] for action in trace])}
 
     binary = Path("out/heed.exe" if sys.platform == "win32" else "out/heed").resolve()
-    if not binary.is_file() and Path(".pi-profile/active").is_file():
+    if not binary.is_file() and profile_active():
         compiler = binary.with_name("pic" + binary.suffix)
         with tempfile.TemporaryDirectory(dir=binary.parent) as directory:
             built = Path(directory) / binary.name
@@ -73,5 +74,5 @@ def run(name, prefer_library_on_tie):
 if __name__ == "__main__":
     try:
         run(sys.argv[1], sys.argv[2:] == ["library"])
-    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.CalledProcessError) as exc:
+    except (CheckpointError, OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.CalledProcessError) as exc:
         sys.exit(str(exc))

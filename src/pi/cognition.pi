@@ -278,7 +278,7 @@ skill cog_turn(st,text) -> Any {
       return ["Restored the previous search procedure. Observations and verified programs are retained.",st,false]
     }
     let data = read_file(chat_data("demonstrations.txt"))
-    let lib = world_reusable(cog_library(state,data))
+    let lib = evidence_reusable(state,data,null)
     if text == "learned operations" { return [feature_report(lib),st,false] }
     let solver = solver_state(state)
     return ["Verified demonstration programs: " ++ str(len(keys(lib))) ++ ". Search procedure generation: " ++ str(state["generation"]) ++ ". Solver generation: " ++ str(solver["generation"]) ++ ", generated inverse routines: " ++ str(len(keys(solver["rules"]))) ++ ". Reusable distinctions: " ++ str(len(dim_retained(lib))) ++ ". Repeating coordinates: " ++ str(len(cycle_sources(lib)[0])) ++ ". Named operations: " ++ str(len(feature_names(lib))) ++ ". Pending observation: " ++ str(state["pending"] != null and not cog_pending_stale(state)) ++ ".",st,false]
@@ -336,8 +336,7 @@ skill cog_pending_open(state,data) -> Any {
   if len(rows) < 5 or len(rows) > 128 { return false }
   for row in rows { if row[0] == ask[1] { return false } }
   let lib = cog_library(state,data)
-  let models = if lib[frame[0]] != null { world_rival_models(lib,frame[0],rows,frame[1]) }
-               else { world_searched_models(cog_candidates(state,lib,frame[0],rows)) }
+  let models = world_options(state,lib,frame[0],rows,frame[1])[1]
   let forms = demo_inferred(data,frame[0],rows)
   let disputed = demo_disputed(forms,models[0],frame[1])
   if cog_arithmetic_pending(pending) { return ask == frame and disputed }
@@ -367,7 +366,7 @@ skill cog_resume(st,state,y) -> Any {
     let state = put(state,"library",cog_snapshot(state,lib,data))
   } else if frame != null and state["library"][frame[0]]["method"] == "transferred distinction" {
     let data = read_file(chat_data("demonstrations.txt"))
-    let kept = world_program(state,data,prelude(),frame[0])
+    let kept = cog_library(state,data)[frame[0]]
     if kept != null { let state = put(state,"library",put(state["library"],frame[0],kept)) }
   }
   if not cog_save(put(state,"pending",null)) { return ["Observation saved, but could not clear the question.",st,false] }
@@ -394,12 +393,21 @@ skill cog_resume(st,state,y) -> Any {
 
 # Chat and autonomous experiments share the same evidence, dependency
 # checks and solver promotion. Call only after resolving competing fits.
-skill cog_admit(state,lib,data,pattern,rows,search) -> Any {
+skill cog_admit(state,lib,data,pattern,rows,search,request) -> Any {
   let next = cog_prepare(state,lib,data,pattern,rows,search)
   if next[0] == null { return next }
+  # A fresh result must also survive a cold reader's decision before
+  # any discovery, solver update or success report becomes visible.
+  let trace = null
+  if request != null {
+    let trace = world_decision(next[2],request[0])
+    if trace == null or trace[len(trace)-1][2] != request[1] {
+      return [null,"I need another observation to verify the intermediate calculations."]
+    }
+  }
   if not cog_save(next[0]) { return [null,"Verified a program, but could not save it."] }
   do cog_admission_report(next[0],next[1],pattern,rows)
-  return [next[2],null]
+  return [next[2],null,trace]
 }
 
 # Stage the program and solver together. A physical experiment can check
@@ -459,21 +467,19 @@ skill cog_prepare(state,lib,data,pattern,rows,search) -> Any {
   let entry = demo_guard(entry,data,pattern,rows)
   let lib = put(lib,pattern,entry)
   let state = put(state,"library",cog_snapshot(state,lib,data))
-  # Retain a disputed recipe for comparison, but withdraw it immediately
-  # from the live programs passed to replay and solver promotion.
-  if method == "learned distinction" {
-    for name in keys(lib) {
-      let old = lib[name]
-      if old["method"] == "transferred distinction" and not dim_unique(old["tree"],old["examples"],lib) {
-        let lib = world_others(lib,name)
-      }
-    }
-  }
+  # A new source can dispute another rule or invalidate its descendants.
+  # Resolve the staged state exactly as the next independent reader will.
+  let lib = evidence_resolve(state,data,null)
+  if lib[pattern] == null { return [null,"I could not verify the proposed program against the current evidence."] }
   let state = cog_evolve(state,pattern,tree,rows,lib)
   let oldsolver = solver_state(state)["generation"]
   let state = solver_evolve(state,tree,rows,lib)
   if method == "generated inverse routines" and solver_state(state)["generation"] == oldsolver {
     let state = paired_evolve(state,lib)
+  }
+  if solver_state(state)["generation"] != oldsolver {
+    let lib = evidence_resolve(state,data,null)
+    if lib[pattern] == null { return [null,"The new solver could not confirm the proposed program."] }
   }
   return [state,oldsolver,lib]
 }
@@ -559,15 +565,11 @@ skill cog_answer_checked(st,prompt,frame,budget,mode) -> Any {
   if lib == null { let lib = cog_library(state,data) }
   let cached = lib[frame[0]]
   let forms = if cached == null { demo_inferred(data,frame[0],rows) } else { cached["inferred"] }
-  let models = null
-  let search = null
-  let method = "forward enumeration"
-  if cached != null {
-    let models = world_rival_models(lib,frame[0],rows,frame[1])
-    if cached["method"] != null { let method = cached["method"] }
-  }
-  else {
-    let search = cog_candidates(state,lib,frame[0],rows)
+  let options = world_options(state,lib,frame[0],rows,frame[1])
+  let search = options[0]
+  let models = options[1]
+  let method = options[2]
+  if cached == null {
     # No integer model to compare. The arithmetic reader can still
     # explain the calculation, including a nonintegral quotient.
     if mode != "program" and len(forms) > 0 and len(search[0]) == 0 {
@@ -662,11 +664,8 @@ skill cog_answer_checked(st,prompt,frame,budget,mode) -> Any {
   let call = models[1][0]
   if not world_ready(lib,call,frame[1]) { return unresolved }
   if not cog_verified(tree,rows) { return ["The independent Mind verifier rejected this proposed program.",st,false] }
-  let native = sev(cog_mind(tree),null,frame[1],null,[])
-  if native != cog_eval(tree,frame[1],0) { return ["The proposal and Mind execution disagree; I am withholding this prediction.",st,false] }
-  if native == null { return ["The learned program cannot evaluate these inputs within its limits.",st,false] }
-  let execution = swc_execute(tree,frame[1],native,64)
-  if execution == null { return ["Softwell could not confirm this calculation. I am withholding the prediction.",st,false] }
+  let execution = evidence_execution(tree,cog_mind(tree),swc_compile(tree,2),frame[1],64)
+  if execution == null { return ["The learned program cannot evaluate these inputs within its limits.",st,false] }
   let value = execution[0]
   # Agreement at this point permits an arithmetic answer even with no
   # free slot. Do not publish a program or a reusable prediction trace.
@@ -678,14 +677,17 @@ skill cog_answer_checked(st,prompt,frame,budget,mode) -> Any {
     let st = cog_clear_wait(st,pending)
   }
   if answer_only { return [str(value),st,false] }
+  let trace = null
   if cached == null {
-    let saved = cog_admit(state,lib,data,frame[0],rows,search)
+    let saved = cog_admit(state,lib,data,frame[0],rows,search,[frame,value])
     if saved[0] == null { return [saved[1],st,false] }
     let lib = saved[0]
     let call = lib[frame[0]]["call"]
+    let trace = saved[2]
+  } else {
+    let trace = world_decision(lib,frame)
+    if trace == null or trace[len(trace)-1][2] != value { return unresolved }
   }
-  let trace = world_decision(lib,frame)
-  if trace == null or trace[len(trace)-1][2] != value { return unresolved }
   let description = show(cog_mind(tree)) ++ ", where head(x) and last(x) are your first and second numbers"
   if method == "learned polynomial" or layer_method_fit(method) or call != null {
     let description = feature_formula(cog_mind(tree),call) ++ ", where @a and @b are your first and second numbers"

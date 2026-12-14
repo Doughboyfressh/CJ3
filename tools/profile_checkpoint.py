@@ -20,6 +20,39 @@ class CheckpointError(RuntimeError):
     pass
 
 
+# Match profile_mode in src/pi/chatprofile.pi, including Windows text
+# mode. Only an absent marker outside a live session selects out/.
+ACTIVE_MARKERS = (b"1", b"1\n", b"1\r\n")
+
+
+def _profile_marker(root):
+    profile = root / ".pi-profile"
+    marker = profile / "active"
+    if profile.is_symlink() or marker.is_symlink():
+        raise CheckpointError("The profile and its marker must be local files.")
+    if marker.is_file():
+        with marker.open("rb") as stream:
+            if stream.read(4) in ACTIVE_MARKERS:
+                return True
+    elif not marker.exists() and not (root / ".pi-checkpoints/SESSION").exists():
+        return False
+    raise CheckpointError("Invalid or missing Pi profile marker.")
+
+
+def require_session(session):
+    token = session.get("token") if isinstance(session, dict) else None
+    if not isinstance(token, str) or not token or os.environ.get("PI_SESSION_TOKEN") != token:
+        raise CheckpointError("Start Pi through ./pi to use coordinated checkpoints.")
+
+
+def profile_active(root=Path(".")):
+    active = _profile_marker(root)
+    lease = root / ".pi-checkpoints/SESSION"
+    if lease.exists():
+        require_session(json.loads(lease.read_bytes()))
+    return active
+
+
 @contextmanager
 def locked(path):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -202,9 +235,10 @@ class ProfileStore:
         self.root = Path(root).resolve()
         self.profile = self.root / ".pi-profile"
         self.control = self.root / ".pi-checkpoints"
-        self.control.mkdir(exist_ok=True)
-        (self.control / "generations").mkdir(exist_ok=True)
-        (self.control / "writers").mkdir(exist_ok=True)
+        for path in (self.control, self.control / "generations", self.control / "writers"):
+            if path.is_symlink():
+                raise CheckpointError("Checkpoint directories must belong to this checkout.")
+            path.mkdir(exist_ok=True)
         self._digests = {}
         self._cached_bytes = 0
 
@@ -244,9 +278,12 @@ class ProfileStore:
                     claim.unlink()
 
     def authorized(self):
-        session = self.read("SESSION")
-        if not session or os.environ.get("PI_SESSION_TOKEN") != session["token"]:
-            raise CheckpointError("Start Pi through ./pi to use coordinated checkpoints.")
+        require_session(self.read("SESSION"))
+        self.require_profile()
+
+    def require_profile(self):
+        if not _profile_marker(self.root):
+            raise CheckpointError("Invalid or missing Pi profile marker.")
 
     def inventory(self):
         if self.profile.is_symlink():
@@ -271,6 +308,8 @@ class ProfileStore:
             self.idle()
             if self.read("RESTORE"):
                 raise CheckpointError("An interrupted restore must finish before saving.")
+            if (self.control / "SESSION").exists():
+                self.authorized()
             files, dirs = self.inventory()
             previous = self.read("HEAD")
             previous_path, previous_meta = self.verify(previous) if previous else (None, None)
@@ -387,7 +426,12 @@ class ProfileStore:
         sync_dir(self.control)
 
     def restore(self, pointer):
+        self._begin_restore(pointer, recovering=False)
+
+    def _begin_restore(self, pointer, recovering):
         with locked(self.control / "gate.lock"):
+            if not recovering and (self.control / "SESSION").exists():
+                self.authorized()
             self.idle()
             self.verify(pointer)
             self.inventory()
@@ -415,18 +459,22 @@ class ProfileStore:
                     # acquire its first lease after we check for active writers.
                     self.write("SESSION", {"token": uuid.uuid4().hex, "pid": os.getpid(), "child_state": "none"})
                 (self.control / "CHAT_CHILD").unlink(missing_ok=True)
+            # Recovery owns the profile before any legacy importer. Losing
+            # the working directory must not turn a restart into a first run.
+            head = self.read("HEAD")
+            if pending:
+                self._begin_restore(pending, recovering=True)
+            elif head and (previous or not self.profile.exists()):
+                self._begin_restore(head, recovering=True)
             if initialize is not None:
                 initialize()
-            if pending:
-                self.restore(pending)
-            elif previous and self.read("HEAD"):
-                self.restore(self.read("HEAD"))
-            if not self.read("HEAD"):
+            self.require_profile()
+            if not head and not pending:
                 self.commit(anchor=True)
-            elif initialize is not None and not pending and not previous:
-                # A clean launcher can inherit standalone lessons added
-                # since HEAD. A crash before its first chat turn must
-                # recover those bytes too. Keep the user's bookmark.
+            elif not pending and not previous:
+                # A chat or a directly supervised worker can inherit
+                # standalone lessons since HEAD. A crash before the first
+                # turn must recover those bytes too. Keep the bookmark.
                 self.commit()
             token = uuid.uuid4().hex
             self.write("SESSION", {"token": token, "pid": os.getpid(), "child_state": "none"})
@@ -471,7 +519,7 @@ class ProfileStore:
                 record.update(child_state="starting", launch=uuid.uuid4().hex, commit_pipes=handles)
                 self.write("SESSION", record)
                 try:
-                    child = subprocess.Popen(args, **options)
+                    child = subprocess.Popen(args, cwd=self.root, **options)
                 except OSError:
                     del record["commit_pipes"], record["launch"]
                     record["child_state"] = "none"
@@ -508,7 +556,7 @@ class ProfileStore:
                 self.authorized()
                 atomic(claim, encoded({"pid": None}))
             try:
-                child = subprocess.Popen(args)
+                child = subprocess.Popen(args, cwd=self.root)
             except OSError:
                 claim.unlink()
                 raise

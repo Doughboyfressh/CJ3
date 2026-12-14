@@ -294,11 +294,11 @@ skill self_measure() -> Any {
 skill answer_to(q, c) -> Any {
   # Read the latest verified episode on every turn, before the broad
   # keyword rules can mistake a question about a crate for a self-check.
-  let text = lower(trim(q))
-  if ends_with(text, "?") or ends_with(text, ".") { let text = trim(slice(text, 0, len(text)-1)) }
-  let answer = situated_answer(text)
-  if answer != null { return answer }
-  if text == "what did you learn" { return situated_answer("what did you learn recently") }
+  let text = profile_prompt(q)
+  let answer = situated_answer(null,text)
+  if answer != null { return answer["text"] }
+  let meaning = chat_meaning(text)
+  if meaning != null { return meaning }
   if c == null { let c = self_measure() }
   let ws = words_low(q)
   if has_any(ws, ["need", "needs", "want", "help", "missing", "lack"]) { return say_needs(c) }
@@ -329,7 +329,7 @@ skill answer_to(q, c) -> Any {
     return "My strongest measured part right now is " ++ b[0] ++ " at " ++ str(b[1]) ++ "%."
   }
   if has_any(ws, ["better", "improving", "improv", "progress", "learning"]) { return say_progress(c) }
-  if has_any(ws, ["who", "yourself", "identity", "name"]) { return situated_answer("who are you") }
+  if has_any(ws, ["who", "yourself", "identity", "name"]) { return situated_answer(null,"who are you")["text"] }
   if has_any(ws, ["can", "able", "abilities", "skills", "do"]) { return "I can compile Pi programs, learn from examples and test predictions in a simulated world. " ++ say_status(c) }
   if has_any(ws, ["how", "doing", "status", "score", "scores", "measure"]) { return say_status(c) }
   return "I do not understand that yet -- I understand questions by key words, not grammar. I can tell you what I need, how I am doing, what I can do, my weakest and strongest parts, whether I am improving, and who I am."

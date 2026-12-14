@@ -77,6 +77,36 @@ class WalkEnergy(ManagedChat):
         self.inspect(RECORD)
         self.assertEqual(self.examples.read_bytes(), saved)
 
+    def test_explicit_export_adopts_matching_user_examples_without_counting_them_twice(self):
+        path = (4, 6, 3, 7, 1, 8, 2)
+        examples = [f"Example: walk from {min(a, b)} to {max(a, b)} => {2*abs(b-a)}"
+                    for a, b in zip(path, path[1:])]
+        self.chat(*examples, "Body episode 4 0 1", *(f"Body visit {n}" for n in path[1:]))
+        # The numerical lesson is directional until an explicit physical
+        # export corroborates every example. The evidence has six inputs.
+        self.assertEqual(self.inspect("walk from 9 to 2"), ["-14"])
+        prefix = self.examples.read_bytes()
+        self.chat("Checkpoint Pi")
+        export, forward, reverse, reason = self.inspect(RECORD, "walk from 2 to 9", "walk from 9 to 2", "Why?")
+        self.assertIn("Recorded 6", export)
+        self.assertEqual((forward, reverse), ("14", "14"))
+        self.assertIn("6 recorded examples", reason)
+        body_rows = [line for line in self.rows() if "|body-energy|" in line]
+        self.assertEqual(len(body_rows), 6)
+        saved = self.examples.read_bytes()
+        self.assertTrue(saved.startswith(prefix))
+        self.assertIn("already recorded", self.inspect(RECORD)[0])
+        utterance = "How much energy to walk from 7 to 2?"
+        task = "route 6 2 for walk from 7 to @station"
+        spoken, plan = self.inspect(utterance, "Body plan " + task)
+        self.assertIn("10 walking energy units", spoken)
+        self.assertIn("job 1 of 10", plan)
+        self.assertIn("1 of 10", self.chat("Body act " + task)[0])
+        self.assertEqual(self.examples.read_bytes(), saved)
+        self.chat("Rollback Pi")
+        self.assertEqual(self.examples.read_bytes(), prefix)
+        self.assertEqual(self.inspect("walk from 9 to 2"), ["-14"])
+
     def test_physical_questions_and_comparisons_share_the_walk_domain(self):
         self.chat("Body episode 4 0 1", "Body study 6", "Checkpoint Pi")
         files = self.state, self.examples, self.examples.with_name("cognition.txt")

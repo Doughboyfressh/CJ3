@@ -125,8 +125,8 @@ skill m4_test_mode() -> Any {
   if r[2] != 0 { do fail("swmind4: daemon status " ++ str(r[2])) }
   # Equal qualifying scores must lead to the same policy under both
   # schedules. Here the daemon just issued the second proposal first.
-  let base = {"score":[1,100,1],"tasks":{"a":true},"practice":{"x":true}}
-  let gain = {"score":[2,100,1],"tasks":{"a":true,"b":true},"practice":{"x":true}}
+  let base = {"suite":{"a":true,"b":true},"score":[1,100,1],"tasks":{"a":true},"practice":{"x":true}}
+  let gain = {"suite":{"a":true,"b":true},"score":[2,100,1],"tasks":{"a":true,"b":true},"practice":{"x":true}}
   let first = replay_choose(null,r[0],gain,base)
   let second = replay_choose(first,1,gain,base)
   let ordered = replay_choose(replay_choose(null,1,gain,base),r[0],gain,base)
@@ -167,8 +167,13 @@ skill m4_test_mode() -> Any {
   let loc = cache_lookup(keyabs)
   if loc != 0 { do fail("swmind4: cache lookup hit an absent key") }
   let out = out ++ "cache miss 0\n"
-  # the merged map round-trips the two entries (programs re-parsed).
+  # Even a failed search with no programs must name a complete library.
+  # A dangling address cannot be repaired by dropping the bad line.
+  let broken = put(json_parse(key1),"lib",["I I w99 p0"])
+  let line = json_text([broken,"",7,"",0]) ++ "\n"
+  if fs_append(cache_dbfile(),swmem_text_bytes(line)) < 0 { do fail("swmind4: cache fixture") }
   let merged = cache_merge()
+  if len(keys(merged)) != 2 { do fail("swmind4: merged a broken library") }
   if merged[key1] == null or merged[key2] == null { do fail("swmind4: cache merge missing") }
   if merged[key1][1] != 42 { do fail("swmind4: cache merge effort") }
   let out = out ++ "cache merge 2\n"
@@ -304,7 +309,7 @@ skill m4_dream_mode(tpath, gpath) -> Any {
   # Probe inputs come from the recorded nights. A changed baseline can
   # produce different practice outcomes even before the first night.
   let recorded = genome_of(join(trace["meta"]["genome"], "\n"))
-  let can_probe = replay_policy_key(recorded) == replay_policy_key(deployed) and rb[5] == null
+  let can_probe = trial_policy_key(recorded) == trial_policy_key(deployed) and rb[5] == null
   # Re-solving old episodes during retrieval also spends tries and can
   # change which jobs fit. Use the baseline walk's full practice cost.
   let work_est = rb[2]
@@ -313,7 +318,7 @@ skill m4_dream_mode(tpath, gpath) -> Any {
   let log = log ++ "dream: candidates " ++ str(len(ordered)) ++ " budget " ++ str(m4_budget()) ++ " work_est " ++ str(work_est) ++ "\n"
   do print("dream: baseline walk ok")
   let baseline = replay_evaluate(rb[1], deployed, {})
-  let base_sc = replay_selection_score(baseline)
+  let base_sc = baseline["score"]
   do print("dream: baseline score ok " ++ str(base_sc))
   let base_lib_lines = trace_text_lines(save_lib(rb[1]["lib"]))
   let valmemo = baseline["memo"]
@@ -385,7 +390,7 @@ skill m4_dream_mode(tpath, gpath) -> Any {
     }
     let candidate = replay_evaluate(w[1], c[0], valmemo)
     let valmemo = candidate["memo"]
-    let sc = replay_selection_score(candidate)
+    let sc = candidate["score"]
     let valcost = candidate["valcost"]
     let memo = "hit"
     if not candidate["hit"] {

@@ -59,7 +59,10 @@ skill history_programs() -> Any {
       let curriculum = practice_curriculum(curriculum,settings,lessons)[0]
     }
   }
-  let st = memory_restore(records,local[1],curriculum,pre,true)
+  # Rebuild the current chat set once, with the shared vocabulary below.
+  # Old episode spellings cannot select a different alias or bypass the
+  # capacity limit. Rewrites are additional forms of the same task.
+  let st = memory_restore(records,local[1],curriculum,pre,false)
   let view = profile_word_view(host,peer)
   let lib = if view == null { [] } else { view["lib"] }
   let st = discovery_ingest(put(put(st,"pre",pre),"lib",lib))
@@ -72,7 +75,7 @@ skill history_programs() -> Any {
   # Verify VM episodes against the image's own numbered words. Combine
   # task identities only. Never import counters or overwrite a host tree.
   if len(practice) > 0 {
-    let guest = memory_restore(practice,peer["lib"],curriculum,pre,true)
+    let guest = memory_restore(practice,peer["lib"],curriculum,pre,false)
     for name in keys(guest["episodes"]) {
       if slice(name,0,5) != "chat:" and not contains(tasks,name) { let tasks = append(tasks,name) }
     }

@@ -18,7 +18,7 @@
 #
 # Rules (binding, from the design): the locked test is never read here, never
 # in the trace, never in the pool. No reward: the comparison is the
-# judge_verdict gate (replay_compare, R2), never a scalar.
+# judge_selection evidence gate.
 import "mindcore.pi"
 import "judge.pi"
 import "deployment.pi"
@@ -169,7 +169,8 @@ skill replay_genome(meta) -> Any {
     if seen[k] == null { return null }
   }
   if seen["days"] < 1 or seen["days"] != meta["days"] or meta["seed"] != 12345 { return null }
-  let g = genome_of(join(meta["genome"],"\n"))
+  let g = mind_settings_text(join(meta["genome"],"\n"))
+  if g == null { return null }
   # live_state also records the optional retrieval schedule, which is
   # absent from default_genome and would otherwise be lost by genome_of.
   if seen["retrieval"] != null { let g = put(g,"retrieval",seen["retrieval"]) }
@@ -222,17 +223,14 @@ skill replay_episodes(rows,lib,proposals) -> Any {
   let mask = memory_word_mask(lib)
   let names = {}
   for row in rows {
-    if typeof(row) != "list" or len(row) != 7 or typeof(row[0]) != "text" or names[row[0]] != null { return null }
-    if not contains(mind_domains(),row[2]) or not memory_shape(row[1],lib,mask,0,0) { return null }
-    for i in range(3,7) { if typeof(row[i]) != "int" or row[i] < 0 { return null } }
-    if row[4] > row[3] { return null }
+    if not memory_record_valid(row,lib,mask) or names[row[0]] != null { return null }
     let names = put(names,row[0],row)
   }
   for row in rows {
     let base = memory_rewrite_base(row[0])
     if base == null { continue }
     if names[base] == null or names[base][2] != row[2] or proposals[base] == null { return null }
-    if not memory_executable(row[1],row[2],lib) or expand(row[1],lib) != proposals[base] { return null }
+    if not memory_program_valid(row[1],row[2],lib,mask) or expand(row[1],lib) != proposals[base] { return null }
   }
   return names
 }
@@ -298,11 +296,12 @@ skill replay_consistent(trace) -> Any {
   let curriculum = replay_curriculum(meta,g)
   let tasks = curriculum[0]
   let proposals = memory_rewrite_map(curriculum[2])
+  let pre = prelude()
   let known = replay_episodes(meta["epi0"],lib,proposals)
   if known == null { return false }
   let restored = {}
   if len(meta["epi0"]) > 0 {
-    let restored = memory_restore_lessons(meta["epi0"],lib,tasks,prelude(),false,curriculum[2])
+    let restored = memory_restore_lessons(meta["epi0"],lib,tasks,pre,false,curriculum[2])
     if restored["rejected"] != 0 { return false }
   }
   let tries = get(restored,"tried",{})
@@ -333,6 +332,7 @@ skill replay_consistent(trace) -> Any {
     if n["rot"] != d["rot_after"] or n["next_at"] != d["next_at_after"] or d["budget"] != g["attempts"] { return false }
     let rot = n["rot"]
     let before = replay_before(trace,day)
+    let mask = memory_word_mask(lib)
     let sols = replay_episodes(n["sols"],lib,proposals)
     if sols == null { return false }
     let attempts = get(trace["attempt"],str(day),[])
@@ -372,6 +372,11 @@ skill replay_consistent(trace) -> Any {
       let solved = sols[item[1]]
       if a["got"] == 1 {
         if solved == null or solved[2] != item[0] { return false }
+        # An attempt's serialized program may be absent and recomputed.
+        # Its claimed checkpoint win must still solve the scheduled task.
+        let m = mark()
+        let ok = memory_task_rows(queue[pos-1][1],dd,solved[1],lib,pre,mask) != null
+        if not release(m,ok) { return false }
         let known = put(known,item[1],solved)
       } else if solved != null and g["analogy"] != 1 { return false }
       let count = count+1
@@ -565,15 +570,9 @@ skill replay_cache_populate(trace, cand) -> Any {
 }
 
 # ---- validation scoring (R2) ---------------------------------------------------
-# replay_score(fin, g) -> [solved, effort, learned] for a finished life:
-# solved is the fresh validation score (score_tasks on the 28 even-position
-# tasks, split_unseen(false), with the life's library — the gold standard);
-# effort is the replayed life's work plus the validation effort; learned is
-# the episode count (learned_count). fin is live_finish's return (a valid
-# life dict for score_tasks).
+# Fresh scoring and memoized replay use the same verified practice count.
 skill replay_score(fin, g) -> Any {
-  let val = score_tasks(fin, g, split_unseen(false))
-  return [val[0], fin["work"] + val[1], learned_count(fin)]
+  return replay_evaluate(fin,g,{})["score"]
 }
 
 # The validation split, pools and prelude are fixed within a dream. Reuse the
@@ -585,21 +584,16 @@ skill replay_validation_key(fin, g) -> Any {
   return cache_key(g, "validation", ["even"], fin["lib"], fin["active"], fin["consts"], fin["counts"])
 }
 
-# Keep just the validation result, including the names of the tasks solved.
+# Keep only validation evidence. Individual task slots include their domain
+# and index, so a repeated name cannot hide a loss.
 skill replay_validation(fin, g) -> Any {
   let m = mark()
-  let val = score_tasks(fin, g, split_unseen(false))
-  let tasks = {}
-  for name in keys(val[3]) {
-    if val[3][name][0] != null { let tasks = put(tasks, name, true) }
-  }
-  return release(m, {"solved": val[0], "effort": val[1], "tasks": tasks})
+  return release(m,score_tasks(fin,g,split_unseen(false))[5])
 }
 
 # The score always includes this life's work plus the full validation effort.
 # Only a fresh search charges validation tries to the dream's budget.
 skill replay_evaluate(fin, g, memo) -> Any {
-  if fin["__lessons"] != null { let g = put(g,"__lessons",fin["__lessons"]) }
   let key = replay_validation_key(fin, g)
   let val = memo[key]
   let hit = val != null
@@ -609,29 +603,14 @@ skill replay_evaluate(fin, g, memo) -> Any {
     let memo = put(memo, key, val)
     let cost = val["effort"]
   }
-  let score = [val["solved"], fin["work"] + val["effort"], learned_count(fin)]
-  return {"score": score, "tasks": val["tasks"], "practice": judge_practice(fin,g), "memo": memo, "hit": hit, "valcost": cost}
-}
-
-# ---- policy key (R2) ------------------------------------------------------------
-# replay_policy_key(g) -> the canonical JSON of the genome restricted to the
-# keys that affect behaviour. The inert keys (surprise, hyperfocus, lp) are
-# ignored: a candidate differing only in them is a no-op and is skipped.
-# "__" runtime keys are ignored too (they are not policy).
-skill replay_policy_key(g) -> Any {
-  let pol = {}
-  for k in keys(g) {
-    if slice(k, 0, 2) == "__" { continue }
-    if k == "surprise" or k == "hyperfocus" or k == "lp" { continue }
-    let pol = put(pol, k, g[k])
-  }
-  return json_canon(pol)
+  let result = judge_assess(fin,g,val,0)
+  return put(put(put(result,"memo",memo),"hit",hit),"valcost",cost)
 }
 
 # ---- the replay walk (R1) -----------------------------------------------------
 # replay_life(trace, cand) re-runs one recorded life under the candidate
 # genome cand (a genome dict). The starting state is rebuilt from the trace's
-# meta record (genome + lib0 + epi0, via the same files live_state reads), so
+# meta record (genome + lib0 + epi0, validated by live_state), so
 # the walk starts exactly where the recorded life started. After each day and
 # night the replayed state is compared against the trace's checkpoints; the
 # first mismatch is the divergence point (null for the deployed policy).
@@ -644,12 +623,7 @@ skill replay_life(trace, cand) -> Any {
   if meta == null { return [null, null, 0, 0, 0, [0, "meta", "no meta record"], null] }
   let g = replay_genome(meta)
   if g == null { return [null,null,0,0,0,[0,"trace","invalid metadata"],null] }
-  # the candidate overrides the recorded genome: a candidate is the recorded
-  # genome with some keys changed (replay_candidates builds it that way). The
-  # recorded genome is the base; the candidate's keys win.
-  for k in keys(cand) {
-    if slice(k,0,2) != "__" { let g = put(g,k,cand[k]) }
-  }
+  let g = trial_policy(g,cand)
   if g["days"] != meta["days"] { return [null,null,0,0,0,[0,"trace","different trial length"],null] }
   # the replay itself writes no trace.
   let g = put(g, "__trace_out", null)
@@ -675,26 +649,17 @@ skill replay_life(trace, cand) -> Any {
     let g = put(g, "__cache", put(cache, "map", merged))
   }
   let tasks = all_tasks(meta["curriculum"] == "half")
-  # the starting library / episodes, through the same files live_state reads.
-  let mem = null
+  # A replay has no private profile or shared scratch files. Two workers
+  # can reconstruct different trials concurrently in the same checkout.
   let start = slice(meta["lib0"],0,get(meta,"before_words",len(meta["lib0"])))
-  if len(start) > 0 {
-    if write_file("out/replay-lib.txt", join(start, "\n")) == null { return [null, null, 0, 0, 0, [0, "meta", "lib0 write failed"], null] }
-    let mem = "out/replay-lib.txt"
-  }
-  if len(meta["epi0"]) > 0 {
-    let lines = []
-    for r in meta["epi0"] { let lines = append(lines, json_text(r)) }
-    if write_file("out/replay-epi.txt", join(lines, "\n")) == null { return [null, null, 0, 0, 0, [0, "meta", "epi0 write failed"], null] }
-    let g = put(g, "__epi_in", "out/replay-epi.txt")
-  }
-  let st = live_state(g, mem, tasks)
+  let initial = {"lib":replay_library(start),"episodes":meta["epi0"]}
+  let st = live_state(g,initial,tasks)
   # the starting state must match the trace's meta checkpoints exactly.
   let div = null
   let chk = trace_cmp("lib0", meta["lib0"], trace_text_lines(save_lib(st["lib"])))
   if chk != null { let div = [0, "meta", chk] }
   if div == null {
-    let chk = trace_cmp("epi0", meta["epi0"], trace_ep_lines(save_episodes(st["episodes"], st["taskdom"], st["task_tried"], st["task_won"], st["episode_age"], st["episode_retrieved"])))
+    let chk = trace_cmp("epi0", meta["epi0"], memory_records(st))
     if chk != null { let div = [0, "meta", chk] }
   }
   if div != null { return [null,null,0,0,0,div,null] }
@@ -730,7 +695,7 @@ skill replay_life(trace, cand) -> Any {
     # night-start checkpoint: the night's learn_g input (the episodes as the
     # day left them) must match the recorded sols.
     if div == null {
-      let chk = trace_cmp("sols", nrec["sols"], trace_ep_lines(save_episodes(st["episodes"], st["taskdom"], st["task_tried"], st["task_won"], st["episode_age"], st["episode_retrieved"])))
+      let chk = trace_cmp("sols", nrec["sols"], memory_records(st))
       if chk != null { let div = [day, "night-start", chk] }
     }
     let st = live_night(st, day)
@@ -740,7 +705,7 @@ skill replay_life(trace, cand) -> Any {
       if chk != null { let div = [day, "night-end", chk] }
     }
     if div == null {
-      let chk = trace_cmp("episodes", nrec["episodes"], trace_ep_lines(save_episodes(st["episodes"], st["taskdom"], st["task_tried"], st["task_won"], st["episode_age"], st["episode_retrieved"])))
+      let chk = trace_cmp("episodes", nrec["episodes"], memory_records(st))
       if chk != null { let div = [day, "night-end", chk] }
     }
     if div == null {
@@ -753,6 +718,7 @@ skill replay_life(trace, cand) -> Any {
   }
   let fin = live_finish(st)
   let fin = put(fin,"__lessons",get(g,"__lessons",[]))
+  let fin = put(fin,"__half",meta["curriculum"] == "half")
   let cache = st["g"]["__cache"]
   let hits = 0
   let misses = 0
@@ -763,28 +729,10 @@ skill replay_life(trace, cand) -> Any {
   return [fin["out"], fin, fin["work"], hits, misses, div, cache]
 }
 
-# ---- comparison (R2: judge_verdict on validation) ------------------------------
-# replay_compare(replayed, baseline) compares a replayed life against the
-# deployed baseline by judge_verdict on validation only.
-# replayed/baseline are [solved, effort, learned] triples. Returns
-# judge_verdict's string ("gain", "effort", "no").
-skill replay_compare(rep, base) -> Any {
-  return judge_verdict(rep, base)
-}
-
-# The replay diagnostic counts raw episodes so it can be checked against
-# the recorded diary. For deployment, count only verified practice solves.
-skill replay_selection_score(result) -> Any {
-  let raw = result["score"]
-  if result["practice"] == null { return raw }
-  return [raw[0],raw[1],len(keys(result["practice"]))]
-}
-
-# A higher total can hide a lost practice or validation task.
+# The same evidence gate applies to a fresh improvement, a paired trial
+# and a replay. Neither missing practice evidence nor a raw count suffices.
 skill replay_eligible(candidate, baseline) -> Any {
-  if baseline["practice"] != null and not judge_covers(candidate["practice"],baseline["practice"]) { return false }
-  if replay_compare(replay_selection_score(candidate), replay_selection_score(baseline)) == "no" { return false }
-  return judge_covers(candidate["tasks"],baseline["tasks"])
+  return judge_selection(candidate,baseline) != "no"
 }
 
 # Both drivers use the same canonical index in replay_ordered. Softwell may
@@ -792,7 +740,7 @@ skill replay_eligible(candidate, baseline) -> Any {
 # so neither a cache hit nor the timing of a probe decides the winner.
 skill replay_choose(best,index,candidate,baseline) -> Any {
   if not replay_eligible(candidate,baseline) { return best }
-  let score = replay_selection_score(candidate)
+  let score = candidate["score"]
   if best == null { return [index,score] }
   let old = best[1]
   if score[0] != old[0] { return if score[0] > old[0] { [index,score] } else { best } }
@@ -810,7 +758,7 @@ skill replay_choose(best,index,candidate,baseline) -> Any {
 # among floor / realw / probek / nightwords / dreams (4 direction combos per
 # unordered pair). Keys not in the default genome (retrieval, lp) are not
 # candidates: genome_of ignores them. Inert keys are never touched, so no
-# candidate is a no-op by construction; replay_policy_key is the check.
+# candidate is a no-op by construction; trial_policy_key is the check.
 skill replay_index_of(xs, v) -> Any {
   for i in range(0, len(xs)) {
     if xs[i] == v { return i }
@@ -918,8 +866,13 @@ skill replay_probe_lib(trace,cand) -> Any {
     let sols = []
     let real = []
     let doms = []
+    let mask = memory_word_mask(lib)
     for row in nrec["sols"] {
-      if not memory_executable(row[1],row[2],lib) { return [null,false,false,"invalid-input",false] }
+      let task = find_task(tasks[row[2]],row[0])
+      let m = mark()
+      let ok = if task == null { memory_program_valid(row[1],row[2],lib,mask) }
+        else { memory_task_rows(task,row[2],row[1],lib,pre,mask) != null }
+      if not release(m,ok) { return [null,false,false,"invalid-input",false] }
       let sols = append(sols,row[1])
       let real = append(real,slice(row[0],0,6) != "dream:")
       let doms = append(doms,row[2])
@@ -1020,7 +973,7 @@ skill replay_ordered(deployed) -> Any {
   let seen = {}
   let uniq = []
   for c in cands {
-    let pk = replay_policy_key(c[0])
+    let pk = trial_policy_key(c[0])
     if seen[pk] == null {
       let seen = put(seen, pk, true)
       let uniq = append(uniq, c)
@@ -1060,7 +1013,7 @@ skill replay_dream(pool, deployed) -> Any {
   let rb = replay_life(trace, trial)
   if rb[0] == null { return "replay: baseline walk failed at " ++ str(rb[5]) ++ "\nreplay: no winner; deployed policy stands\n" }
   let baseline = replay_evaluate(rb[1], trial, {})
-  let base_sc = replay_selection_score(baseline)
+  let base_sc = baseline["score"]
   let hits = rb[3]
   let misses = rb[4]
   let cost = base_sc[1]

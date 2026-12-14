@@ -66,8 +66,8 @@ skill walk_energy_batch(samples,data) -> Any {
 skill walk_energy_prepare(samples,data,study) -> Any {
   let known = []
   let sources = {}
+  let owned = walk_energy_owned(data)
   if data != null {
-    let owned = walk_energy_owned(data)
     for line in split(data,"\n") {
       let row = split(line,"|")
       if len(row) != 5 or row[4] != "end" or not contains(["answer","formula","instrument"],row[0]) { continue }
@@ -92,6 +92,12 @@ skill walk_energy_prepare(samples,data,study) -> Any {
       let known = append(known,item)
     }
   }
+  # If every measured pair already appeared as a human example, the
+  # first explicit export still needs to preserve its physical origin.
+  # Repeated numeric points are counted once by observation_support.
+  let adopted = not owned and len(samples) > 0
+  for sample in samples { if not contains(known,sample) { let adopted = false } }
+  if adopted { let known = [] }
   let batch = []
   for sample in samples {
     let pair = sample[0]

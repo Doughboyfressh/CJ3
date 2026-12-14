@@ -28,9 +28,20 @@ lessons. Each invocation starts a fresh conversation with the saved knowledge.
 
 The first launch copies existing facts, notes, language and curve lessons,
 research records, pending lesson questions, and neuron feedback from `out/`
-into `.pi-profile/`. Rebuilding or removing the compiled binaries preserves
-those files. Repair history is imported into the same profile on launch, including for an existing profile. Standalone experimental outputs still use
-`out/`. To refresh the launcher binary after editing the sources, run
+into `.pi-profile/`. The launcher snapshots legacy repair history before
+the first managed checkpoint, including for an existing profile that
+has no checkpoints yet. Later launches and rollbacks keep the saved
+profile separate from experiments in `out/`.
+
+Chat and its workers use the same checkout even when started elsewhere.
+During a managed session, native programs need the session's inherited
+lease to use its profile. Use `Run program` inside chat, or let the
+session finish before launching an independent process.
+At a clean start, Pi saves any standalone lessons added to the profile
+since the last session. If the working profile directory is missing,
+Pi restores its last committed generation before opening chat. A damaged
+profile marker stops startup. Rebuilding the binaries preserves the
+profile. To refresh the launcher binary after editing the sources, run
 `./build.sh examples/native/chat.pi out/pi-chat` (Windows:
 `build.cmd examples/native/chat.pi out/pi-chat.exe`).
 

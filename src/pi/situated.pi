@@ -1,11 +1,10 @@
 import "trustchat.pi"
-import "walkenergy.pi"
+import "walkdecision.pi"
 import "predictions.pi"
 import "numericsearch.pi"
 import "profilehistory.pi"
 import "profilelanguage.pi"
 import "bodymemory.pi"
-import "terrainmodel.pi"
 
 # The planner must forget a contradicted location. A report can still
 # cite the last touch in the replayed journal or its opening observations.
@@ -29,10 +28,6 @@ skill object_recall(o,noun) -> Any {
   if last != 0 { let text = "I last touched " ++ name ++ " at station " ++ str(last) ++ ". I don't know where it is now." }
   if hint != 0 { return text ++ " One clue suggests I check station " ++ str(hint) ++ "." }
   return text
-}
-
-skill terrain_active(scene) -> Any {
-  return scene != null and scene["world"]["terrain"] != null
 }
 
 skill terrain_description(scene,model) -> Any {
@@ -99,9 +94,8 @@ skill walking_stations(text) -> Any {
   return stations
 }
 
-skill terrain_reason(scene,a,b) -> Any {
+skill terrain_reason(scene,a,b,forecast) -> Any {
   let w = scene["world"]
-  let forecast = terrain_forecast(terrain_model(scene),w["terrain"],a,b)
   if forecast == null { return "Choose two different stations from 1 to 12." }
   if len(forecast["conflicts"]) > 0 { return "The measurements disagree for " ++ join(forecast["conflicts"],", ") ++ "." }
   if len(forecast["missing"]) > 0 {
@@ -119,49 +113,15 @@ skill spoken_energy(a,b,cost) -> Any {
   return "From station " ++ str(a) ++ " to " ++ str(b) ++ ", I predict " ++ str(cost) ++ " walking energy units."
 }
 
-# Check the current evidence once per question or planning request. A new
-# observation can require a fresh comparison for a named ingredient even
-# if the walk itself has not changed. This never saves a comparison.
-skill walking_model(scene) -> Any {
-  if terrain_active(scene) {
-    return {"terrain":scene["world"]["terrain"],"rates":terrain_model(scene)}
-  }
-  let state = discovery_load()
-  let name = "walk from @a to @b"
-  if typeof(state["library"][name]) != "map" { return null }
-  let data = read_file(chat_data("demonstrations.txt"))
-  let lib = cog_library(state,data)
-  if lib[name] == null { return null }
-  return {"name":name,"library":lib,"symmetric":walk_energy_owned(data)}
-}
-
-skill flat_energy(model,a,b) -> Any {
-  let name = model["name"]
-  let lib = model["library"]
-  let entry = lib[name]
-  let pair = walk_energy_pair([a,b],model["symmetric"])
-  if pair == null { return null }
-  let cost = world_value(lib,[name,pair])
-  if typeof(cost) != "int" or cost <= 0 or sev(entry["mind"],null,pair,null,[]) != cost { return null }
-  return cost
-}
-
-# The same rule serves spoken questions, budgets and deliveries. Never
-# substitute a flat rule for missing measurements on configured terrain.
-skill walking_estimate(model,a,b) -> Any {
-  if model == null { return null }
-  if model["terrain"] != null { return terrain_predict(model["rates"],model["terrain"],a,b) }
-  return flat_energy(model,a,b)
-}
-
 skill walking_forecast(scene,a,b,mode) -> Any {
   if not walk_endpoints(a,b) { return ["Choose two different stations from 1 to 12.",null] }
-  let cost = walking_estimate(walking_model(scene),a,b)
+  let decision = walking_decision(walking_model(scene),a,b)
+  let cost = decision["energy"]
   if cost == null or cost <= 0 {
-    let why = if terrain_active(scene) { terrain_reason(scene,a,b) } else { "I need a verified walking energy rule. Try 'Body study 6' in an active episode." }
+    let why = if terrain_active(scene) { terrain_reason(scene,a,b,decision) } else { "I need a verified walking energy rule. Try 'Body study 6' in an active episode." }
     return [why,null]
   }
-  let why = if terrain_active(scene) { terrain_reason(scene,a,b) } else {
+  let why = if terrain_active(scene) { terrain_reason(scene,a,b,decision) } else {
     "I rechecked the saved walking program against its examples and evaluated it from station " ++ str(a) ++ " to " ++ str(b) ++ "."
   }
   let answer = str(cost)
@@ -177,56 +137,29 @@ skill recalled_name(words) -> Any {
   return null
 }
 
-skill situated_history() -> Any {
+skill situated_history(book) -> Any {
   let lines = ["My saved lessons have no calendar dates."]
   let programs = history_programs()
   if programs != "" { let lines = append(lines,programs) }
-  let book = body_decode(body_read())
   if book == null { let lines = append(lines,"I could not verify the saved body.") }
   else if book["scene"] != null { let lines = append(lines,walking_summary(book["scene"])) }
   if len(lines) == 1 { let lines = append(lines,"I have no verified lessons to report yet.") }
   return join(lines," ")
 }
 
-# Shared by normal chat and the native self-check. Rebuild answers from
-# the saved scene. Neither interface can inspect an unseen crate's bay.
-skill situated_answer(text) -> Any {
-  let prediction = prediction_query(null,text)
-  if prediction != null { return prediction }
-  if contains(["softwell clock trace","softwell clock","what time is it in your world","what tick are you on"],text) {
-    let clock = sw_clock_current()
-    if text == "softwell clock trace" { return json_text(if clock == null { {"error":"invalid clock"} } else { clock }) }
-    if clock == null { return "I could not verify the simulation clock." }
-    return "The simulation is at tick " ++ str(clock["tick"]) ++ ". My current scene accounts for "
-      ++ str(clock["scene_tick"]) ++ " ticks."
-  }
-  # Explicit prediction and clock commands retain their reserved meanings.
-  # A spoken recall honors the same learned phrases as ordinary chat.
-  let meaning = chat_meaning(text)
-  if meaning != null { return meaning }
-  if profile_word_question(text) { return profile_word_report() }
-  if situated_history_query(text) { return situated_history() }
-  if search_history_query(text) { return search_history() }
-  let identity = contains(["who are you","what are you","hello, pi. who are you"],text)
-  let position = contains(["where are you","where are you now","what station are you at"],text)
-  let condition = contains(["how are you feeling","how much energy do you have","what does it feel like to lift a crate"],text)
-  let learning = contains(["what are you learning","what are you learning right now",
-    "what have you learned about walking","what did you learn about walking","what do you know about walking"],text)
-  let memory = contains(["what do you remember","what do you remember about your world"],text)
-  let words = split(text)
-  let pair = if len(words) > 0 and words[0] == "how" { walking_stations(join(words," ")) } else { null }
-  let noun = recalled_name(words)
-  if len(words) == 3 and words[0] == "where" and words[1] == "is" { let noun = words[2] }
-  if not identity and not position and not condition and not memory and not learning and pair == null and noun == null { return null }
-  let book = body_decode(body_read())
-  if book == null { return "I could not verify the saved body." }
-  let o = book["objects"]
-  if noun != null {
-    if o == null or o["names"][noun] == null { return null }
-    return object_recall(o,noun)
-  }
-  let scene = book["scene"]
-  if pair != null { return walking_forecast(scene,pair[0],pair[1],"spoken")[0] }
+skill object_recall_reason() -> Any {
+  return "I recognize the marks of crates I touched. A remembered location can be out of date."
+}
+
+skill situated_clock(text) -> Any {
+  let clock = sw_clock_current()
+  if text == "softwell clock trace" { return json_text(if clock == null { {"error":"invalid clock"} } else { clock }) }
+  if clock == null { return "I could not verify the simulation clock." }
+  return "The simulation is at tick " ++ str(clock["tick"]) ++ ". My current scene accounts for "
+    ++ str(clock["scene_tick"]) ++ " ticks."
+}
+
+skill situated_scene(scene,o,identity,position,condition,learning) -> Any {
   let intro = if identity { "I'm Pi. I learn programs from examples and test predictions in a simulated world. " } else { "" }
   if scene == null { return intro ++ "I have no active simulated body yet." }
   if learning { return walking_summary(scene) }
@@ -248,4 +181,72 @@ skill situated_answer(text) -> Any {
     if model != null { let lines = append(lines,terrain_description(scene,model)) }
   }
   return join(lines," ")
+}
+
+# Keep spacing in commands and taught examples intact. Only a read-only
+# question may collapse separators, including an argv or nested ask split.
+skill profile_prompt(line) -> Any {
+  let text = lower(trim(line))
+  if len(text) > 0 and contains(["?","."],slice(text,len(text)-1,len(text))) {
+    let text = trim(slice(text,0,len(text)-1))
+  }
+  return text
+}
+
+# The reader returns the answer and its proof together. It cannot publish a
+# measurement, execute a translation or alter a pending observation. Chat
+# consumes the proof for "Why?". Native self uses the very same answer.
+skill situated_answer(st,text) -> Any {
+  let words = split(text)
+  let text = join(words," ")
+  let prediction = prediction_query(st,text)
+  if prediction != null { return {"text":prediction,"kind":"inspect"} }
+  if contains(["softwell clock trace","softwell clock","what time is it in your world","what tick are you on"],text) {
+    return {"text":situated_clock(text),"reason":"Softwell checked my world clock against my sensor readings, actions and frames. Reading it never advances the simulation."}
+  }
+  if text == "what did you learn" {
+    let book = body_decode(body_read())
+    return {"text":situated_history(book),"book":book,"kind":"report",
+            "reason":"I rechecked the saved lessons and body. Earlier reports describe what I found at the time."}
+  }
+  if len(words) == 0 or not contains(["how","what","what's","who","where","when","why","do","hello,"],words[0]) { return null }
+  let vocabulary = profile_word_question(text)
+  let history = situated_history_query(text)
+  let search = search_history_query(text)
+  let identity = contains(["who are you","what are you","hello, pi. who are you"],text)
+  let position = contains(["where are you","where are you now","what station are you at"],text)
+  let condition = contains(["how are you feeling","how much energy do you have","what does it feel like to lift a crate"],text)
+  let learning = contains(["what are you learning","what are you learning right now",
+    "what have you learned about walking","what did you learn about walking","what do you know about walking"],text)
+  let memory = contains(["what do you remember","what do you remember about your world"],text)
+  let pair = if words[0] == "how" { walking_stations(text) } else { null }
+  let noun = recalled_name(words)
+  if len(words) == 3 and words[0] == "where" and words[1] == "is" { let noun = words[2] }
+  if not vocabulary and not history and not search and not identity and not position and not condition
+      and not memory and not learning and pair == null and noun == null { return null }
+  let meaning = chat_meaning(text)
+  if meaning != null { return {"text":meaning,"kind":"translation"} }
+  if vocabulary {
+    return {"text":profile_word_report(),"reason":"I checked the saved vocabulary and list activity against the current profile."}
+  }
+  if search {
+    return {"text":search_history(),"reason":"I checked the current episode for a search decision. Only observations before that choice can affect its scores."}
+  }
+  let book = body_decode(body_read())
+  if history {
+    return {"text":situated_history(book),"reason":"I checked my active lessons and saved body. These records do not tell me the date of a lesson."}
+  }
+  if book == null { return {"text":"I could not verify the saved body."} }
+  let o = book["objects"]
+  if noun != null {
+    if o == null or o["names"][noun] == null { return null }
+    return {"text":object_recall(o,noun),"reason":object_recall_reason()}
+  }
+  let scene = book["scene"]
+  if pair != null {
+    let forecast = walking_forecast(scene,pair[0],pair[1],"spoken")
+    return {"text":forecast[0],"kind":"number","reason":forecast[1]}
+  }
+  return {"text":situated_scene(scene,o,identity,position,condition,learning),
+          "reason":"I replayed the saved body and checked the last observed position, contacts and sensor readings."}
 }

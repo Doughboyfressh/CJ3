@@ -29,7 +29,7 @@ skill feature_formula(body,call) -> Any {
 # Intermediate values explain this prediction. They never enter the journal.
 skill feature_explain(lib,goal,xs) -> Any {
   let lines = []
-  let steps = world_trace(lib,goal,xs,{})
+  let steps = world_decision(lib,[goal,xs])
   if steps == null { return "I could not verify the intermediate results." }
   let seen = []
   for step in steps {

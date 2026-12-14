@@ -24,6 +24,19 @@ skill task_groundings(book,words) -> Any {
   return choices
 }
 
+# Body follow and Body do explicitly select a demonstrated vocabulary.
+# Neither may execute a translation. Keep any ambiguity within that
+# vocabulary, even when only one destination would be reachable.
+skill task_typed(book,words,kind) -> Any {
+  let selected = null
+  for action in task_groundings(book,words) {
+    if action["kind"] != kind { continue }
+    if selected != null { return null }
+    let selected = action
+  }
+  return selected
+}
+
 # Compare the action itself. Reversing a noun and verb can give the
 # same search, and two different expressions may name the same walk.
 skill task_same_action(a,b) -> Any {

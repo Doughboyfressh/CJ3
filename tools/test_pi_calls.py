@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from pi_calls import Reader, trace
-from check_integration import enforce_boundaries
+from check_integration import declarations, enforce_boundaries, sources
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +35,95 @@ skill main() -> Any {
 
 
 class CallbackPaths(unittest.TestCase):
+    def test_new_source_directory_is_audited_without_reading_profiles_or_builds(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in ("studies/new/trial.pi", "out/cache/trial.pi", ".pi-profile/trial.pi",
+                         ".pi-checkpoints/rollback/trial.pi", "studies/out/cache.pi"):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"skill main() -> Any { return 42 }" if name.startswith("studies/new/") else b"\xff")
+            try:
+                (root / "link").symlink_to(root / ".pi-profile", target_is_directory=True)
+            except OSError:
+                pass  # Windows may disallow link creation.
+            self.assertEqual(list(sources(root)), ["studies/new/trial.pi"])
+
+    def test_a_standalone_reader_cannot_substitute_its_own_authority(self):
+        errors = []
+        files = {}
+        files["studies/extra.pi"] = """
+            skill evidence_resolve(state,data,pre) -> Any { return state }
+            skill main() -> Any { return evidence_resolve({},null,null) }
+        """
+        declarations(files, errors)
+        self.assertEqual(errors, [
+            "studies/extra.pi: evidence_resolve must use the definition in src/pi/reasoning.pi"])
+
+    def test_valid_path_cannot_hide_a_returned_or_parallel_bypass(self):
+        template = """
+            skill world_trace(x) -> Any { return x + 1 }
+            skill evidence_decide(x) -> Any { return world_trace(x) }
+            skill world_decision(x) -> Any { return evidence_decide(x) }
+            skill dispatch() -> Any { return {"step": SELECT} }
+            skill main() -> Any {
+              let initial = world_decision(40)
+              let op = dispatch()["step"]
+              BODY
+            }
+        """
+        for action in ("world_trace", "world_decision"):
+            for body in ("return op(initial)",
+                         "par for f in [op] -> y { let y = f(initial) } return y[0]"):
+                with self.subTest(action=action, body=body):
+                    source = template.replace("SELECT", action).replace("BODY", body)
+                    if not body.startswith("par "):
+                        self.assert_native(source)
+                    calls, sites = trace(Reader(source).skills)
+                    self.assertIn([action], sites.values())
+                    errors = []
+                    enforce_boundaries("study", calls, errors)
+                    self.assertEqual(errors, ["study: main bypasses the shared entry to world_trace"]
+                                     if action == "world_trace" else [])
+
+    def test_read_only_authority_rejects_file_effect_hidden_in_callback(self):
+        program = """
+            skill invoke(op) -> Any { return op(42) }
+            skill evidence_resolve() -> Any {
+              let write = fn(x) { do write_file("memory", str(x)) return x }
+              let read = fn(x) { return x }
+              return invoke(CHOSEN)
+            }
+            skill main() -> Any { return evidence_resolve() }
+        """
+        for action in ("write", "read"):
+            source = program.replace("CHOSEN", action)
+            self.assert_native(source)
+            calls, _ = trace(Reader(source).skills, builtins={"write_file", "str"})
+            errors = []
+            enforce_boundaries("study", calls, errors)
+            if action == "write":
+                self.assertEqual(len(errors), 1)
+                self.assertIn("evidence_resolve -> invoke -> evidence_resolve@1 -> rt_write_file", errors[0])
+            else:
+                self.assertEqual(errors, [])
+
+    def test_explicit_do_rebinds_a_put_method_receiver(self):
+        program = """
+            skill wanted(x) -> Any { return x + 1 }
+            skill dormant(x) -> Any { return x - 1 }
+            skill main() -> Any {
+              let ops = {"read": dormant}
+              do ops.put("read", wanted)
+              let run = ops["read"]
+              return run(41)
+            }
+        """
+        self.assert_native(program)
+        calls, sites = trace(Reader(program).skills)
+        self.assertEqual(sites, {"main.run": ["wanted"]})
+        self.assertNotIn("dormant", calls)
+
     def test_new_driver_cannot_hide_an_indirect_write_behind_a_valid_reader(self):
         # The new executable has no entry in the named contract table.
         # Both variants contain the writer and a genuine verification call.

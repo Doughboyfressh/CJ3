@@ -1,4 +1,4 @@
-import "mindcore.pi"
+import "trialpolicy.pi"
 
 # Keep the original candidate addresses for standalone controls. A scheduled
 # comparison takes one snapshot, and each worker checks the same baseline
@@ -23,11 +23,7 @@ skill population_indices() -> Any {
   let seen = []
   let batch = []
   for idx in range(0,len(genomes)) {
-    # Surprise and hyperfocus are recorded diagnostics. Neither changes
-    # practice or the search budget. Other settings can already match the
-    # active profile, so compare the actual policies before using a slot.
-    let g = genomes[idx]
-    let key = genome_text(put(put(g,"surprise",0),"hyperfocus",0))
+    let key = trial_policy_key(genomes[idx])
     if contains(seen,key) { continue }
     let seen = append(seen,key)
     let batch = append(batch,["val",str(idx),baseline])

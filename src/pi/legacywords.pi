@@ -1,0 +1,69 @@
+# The scalar and list experiments use different prefix languages. Each
+# supplies its own signatures. They share all file, index and tree checks.
+skill legacy_number(token) -> Any {
+  if len(token) == 0 or len(token) > 19 { return null }
+  for c in chars(token) { if not contains("0123456789",c) { return null } }
+  let value = int(token)
+  return if value >= 0 and str(value) == token { value } else { null }
+}
+
+# A definition may only call an address that was already admitted.
+skill legacy_index(token,lib) -> Any {
+  if slice(token,0,1) != "w" { return null }
+  let n = legacy_number(slice(token,1,len(token)))
+  return if n != null and n < len(lib) { n } else { null }
+}
+
+skill legacy_parse(tokens,i,lib,param,want,depth) -> Any {
+  if i >= len(tokens) or depth > 64 { return null }
+  let form = legacy_symbol(tokens[i],lib,param,want)
+  if form == null { return null }
+  let head = form[0]
+  let children = []
+  let i = i+1
+  for kind in form[1] {
+    let child = legacy_parse(tokens,i,lib,param,kind,depth+1)
+    if child == null { return null }
+    let children = append(children,child[0])
+    let i = child[1]
+  }
+  if head[0] == "op" or head[0] == "w" { let head = append(head,children) }
+  return [head,i]
+}
+
+skill legacy_decode(text) -> Any {
+  let lib = []
+  for line in split(text,"\n") {
+    let tokens = split(trim(line))
+    if len(tokens) == 0 { continue }
+    let header = legacy_header(tokens)
+    if header == null { return null }
+    let parsed = legacy_parse(tokens,header[0],lib,header[1],header[2],0)
+    if parsed == null or parsed[1] != len(tokens) { return null }
+    let word = if header[0] == 0 { parsed[0] } else { [parsed[0],header[1],header[2]] }
+    let lib = append(lib,word)
+  }
+  return lib
+}
+
+# A new path starts empty. Never silently keep a partially decoded file.
+skill legacy_load(path) -> Any {
+  if path == null { return [[],null] }
+  let text = read_file(path)
+  if text == null and rt_file_size(path) == 0 { return [[],null] }
+  let lib = if text == null { null } else { legacy_decode(text) }
+  if lib == null { do fail("Invalid experiment vocabulary.") }
+  return [lib,text]
+}
+
+# Check newly invented words under the same grammar before publishing them.
+skill legacy_save(path,lib,previous) -> Any {
+  let text = save_lib(lib)
+  if legacy_decode(text) != lib { do fail("Invalid experiment vocabulary.") }
+  let staged = path ++ ".next-" ++ str(rt_chat_pid())
+  if write_file(staged,text) == null or read_file(staged) != text or read_file(path) != previous or not rt_move(staged,path) {
+    do rt_chat_unlink(staged)
+    do fail("Could not save experiment vocabulary.")
+  }
+  return text
+}

@@ -1,14 +1,62 @@
-# The launcher prepares a checkout-local profile. Standalone programs also
-# support existing working directories that keep their data in out/.
-skill chat_data(name) -> Any {
-  if read_file(".pi-profile/active") != null { return ".pi-profile/" ++ name }
-  return "out/" ++ name
+# A worker must carry this session's lease before it can read or publish
+# a lesson. Compare only the launcher's token, never expose the environment.
+skill rt_profile_lease(token) -> Any {
+  if ostarget() {
+    let sp = peek(gaddr(16))
+    let env = sp + 16 + 8 * peek(sp)
+    let expected = rt_concat("PI_SESSION_TOKEN=",token)
+    while peek(env) != 0 {
+      if rt_lx_is(peek(env),expected) { return rt_tag(1) }
+      let env = env + 8
+    }
+    return rt_tag(0)
+  }
+  let n = peek(token+8)
+  let buf = rt_alloc(n+1)
+  let got = wcallp(rt_proc("kernel32.dll","GetEnvironmentVariableA"),rt_cstr("PI_SESSION_TOKEN"),buf,n+1)
+  if got != n { return rt_tag(0) }
+  for i in range(0,n) {
+    if peekb(buf+i) != peekb(token+16+i) { return rt_tag(0) }
+  }
+  return rt_tag(1)
 }
 
-# True when a session profile is active (the ./pi launcher created it).
-# Organs use profile paths only then; standalone runs keep their old defaults.
+# Match the bounded, compact SESSION written by tools/profile_checkpoint.py.
+# A stopped or unrelated launcher must not let a second native process
+# mutate the working copies before its first commit is rejected.
+skill profile_mode() -> Any {
+  let marker = read_at(".pi-profile/active",0,4)
+  let lease = read_at(".pi-checkpoints/SESSION",0,1025)
+  if lease == null and contains(listdir(".pi-checkpoints"),"SESSION") {
+    do fail("Unreadable Pi session. Restart ./pi.")
+  }
+  if marker == null and lease == null and not contains(listdir(".pi-profile"),"active") { return "standalone" }
+  if marker != "1" and marker != "1\n" and marker != "1\r\n" {
+    do fail("Invalid or missing Pi profile marker.")
+  }
+  if lease == null { return "profile" }
+  let parts = split(lease,"\"token\":\"")
+  if len(lease) <= 1024 and len(parts) == 2 {
+    let rest = split(parts[1],"\"")
+    let token = rest[0]
+    if len(rest) >= 2 and len(token) > 0 and len(token) <= 128 and rt_profile_lease(token) == 1 {
+      return "managed"
+    }
+  }
+  do fail("Pi profile belongs to another session. Start Pi through ./pi.")
+}
+
 skill profile_active() -> Any {
-  return read_file(".pi-profile/active") != null
+  let m = mark()
+  return release(m,profile_mode() != "standalone")
+}
+
+# An empty name or . requests the directory itself. All journals are flat.
+skill chat_data(name) -> Any {
+  if name == ".." or contains(name,"/") or contains(name,"\\") or contains(name,":") {
+    do fail("Invalid Pi profile record name.")
+  }
+  return if profile_active() { ".pi-profile/" ++ name } else { "out/" ++ name }
 }
 
 # Native readers accept either one quoted question or individual words.

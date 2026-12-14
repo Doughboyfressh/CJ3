@@ -200,7 +200,10 @@ class Practice(ManagedChat):
         taught = "taught: parcel count"
         word = b"heed1 brim sum 2,3 7\nheed1 brim product 2,3 12\n"
         genome.write_bytes(settings + b"attempts 64\n")
-        lesson.write_bytes(word + b"task numbers parcel count := n\n")
+        # Identity fits every search and held input for both tasks.
+        # The second lesson disagrees at 12, a practice-only check.
+        lesson.write_bytes(word + b"task numbers parcel count := n\n"
+                            b"task numbers dozen bonus := ite == n 12 99 n\n")
 
         def run(*args):
             with self.store.session():
@@ -222,6 +225,8 @@ class Practice(ManagedChat):
 
         before = compare(1)
         self.assertIn(taught, before["episodes"])
+        self.assertEqual(before["task_tried"]["taught: dozen bonus"], 1)
+        self.assertNotIn("taught: dozen bonus", before["episodes"])
         self.assertIn("x^2", before["episodes"])
         self.assertEqual(before["comp_set"], {})
         anchor = self.store.commit(anchor=True)
@@ -230,6 +235,10 @@ class Practice(ManagedChat):
         # present. The standalone run cannot verify a profile-only task.
         # Its compacted disk must match the branch's logical checkpoint.
         source = image.read_bytes()
+        run(SERVICE, "load", image)
+        preview = (out / "mindsvc-load-episodes.txt").read_text().splitlines()
+        self.assertEqual({json.loads(row)[0] for row in preview}, set(before["episodes"]) - {taught})
+        self.assertEqual(image.read_bytes(), source)
         branch = out / "independent.swssd"
         run(SERVICE, "run", image, branch)
         rows = (out / "mindsvc-final-episodes.txt").read_text().splitlines()

@@ -3166,8 +3166,8 @@ skill effort_probe(lib, word, use_doms, probe) -> Any {
     if g["prior"] == 2 { let fc = ["bysig", sigcounts] }
     let pl_dd = [pl[0], pl[1], consts[dd], fc]
     let act_w = append(active[dd], true)
-    let aw = attempt_task_g(t, dd, lib_w, act_w, pl_dd, pre, g)
-    let a0 = attempt_task_g(t, dd, lib, active[dd], pl_dd, pre, g)
+    let aw = practice_attempt(t, dd, lib_w, act_w, pl_dd, pre, g)
+    let a0 = practice_attempt(t, dd, lib, active[dd], pl_dd, pre, g)
     if aw[0] != null { let sw = sw + 1 }
     if a0[0] != null { let s0 = s0 + 1 }
     let ew = ew + aw[1]
@@ -3461,7 +3461,7 @@ skill hdpi_night(nstate, lib, active, sols, real, doms, probe, g) -> Any {
     let fc = null
     if g["prior"] == 1 { let fc = probe["fcounts"][dd] }
     if g["prior"] == 2 { let fc = ["bysig", probe["sigcounts"]] }
-    let r = attempt_task_g(t, dd, lib, act, [pl[0], pl[1], probe["consts"][dd], fc], pre, g)
+    let r = practice_attempt(t, dd, lib, act, [pl[0], pl[1], probe["consts"][dd], fc], pre, g)
     if r[0] != null {
       let used = put(used, nm, true)
       let solved_n = solved_n + 1
@@ -3590,21 +3590,9 @@ skill parse_at(toks, i, lib) -> Any {
   return [[head[0], head[1], args], j]
 }
 
-skill load_lib(text) -> Any {
-  let lib = []
-  for line in split(text, "\n") {
-    let line = trim(line)
-    if line != "" {
-      if slice(line, 0, 1) == "[" {
-        let lib = append(lib, json_parse(line))
-      } else {
-        let toks = split(line, " ")
-        let lib = append(lib, [parse_at(toks, 2, lib)[0], toks[0], toks[1]])
-      }
-    }
-  }
-  return lib
-}
+# A missing vocabulary starts empty. A damaged slot invalidates the
+# complete table, since later references rely on exact word addresses.
+skill load_lib(text) -> Any { return word_decode_local(text) }
 
 skill save_lib(lib) -> Any {
   let lines = []
@@ -3617,36 +3605,12 @@ skill save_lib(lib) -> Any {
   return join(lines, "\n")
 }
 
-# ---- persistent episodes: a life's memories as JSON lines, one per memory ----
-#   [name, tree, domain, tried, won, age, retrieved]
-# Names and trees contain no quotes, so json_text's unescaped strings round-trip
-# (the same assumption save_lib already makes for structured words).
+# The live day keeps the six columns in locals. Project them through
+# the same row constructor as complete snapshots and the image database.
 skill save_episodes(episodes, taskdom, task_tried, task_won, age, retrieved) -> Any {
-  let lines = []
-  for nm in keys(episodes) {
-    let tt = task_tried[nm]
-    if tt == null { let tt = 0 }
-    let tw = task_won[nm]
-    if tw == null { let tw = 0 }
-    let ag = age[nm]
-    if ag == null { let ag = 0 }
-    let rt = retrieved[nm]
-    if rt == null { let rt = 0 }
-    let dd = taskdom[nm]
-    if dd == null { let dd = "" }
-    let lines = append(lines, json_text([nm, episodes[nm], dd, tt, tw, ag, rt]))
-  }
-  return join(lines, "\n")
-}
-
-skill load_episodes(text) -> Any {
-  let out = []
-  if text == null { return out }
-  for line in split(text, "\n") {
-    let line = trim(line)
-    if line != "" { let out = append(out, json_parse(line)) }
-  }
-  return out
+  let state = {"episodes":episodes,"taskdom":taskdom,"task_tried":task_tried,
+               "task_won":task_won,"episode_age":age,"episode_retrieved":retrieved}
+  return memory_text(memory_records(state))
 }
 
 # ---- the world: tasks in two domains (targets are ordinary Pi) ------------------------------------------------------
@@ -4604,22 +4568,10 @@ skill trace_text_lines(text) -> Any {
   return out
 }
 
-# episode records of a save_episodes text, parsed (one record per line).
-skill trace_ep_lines(text) -> Any {
-  let out = []
-  if text == null { return out }
-  for ln in split(text, "\n") {
-    if ln != "" {
-      let r = json_parse(ln)
-      if r != null { let out = append(out, r) }
-    }
-  }
-  return out
-}
 # ---- replay-dreaming outcome cache (R2): library-indexed ----------------------
 # An attempt's outcome is a pure function of its input tuple (solve() is
 # deterministic): (task, domain, search keys, lib, active, consts, counts,
-# __solved, __recall). The key is the canonical JSON of that tuple, versioned "cache-v7"
+# __solved, __recall). The key is the canonical JSON of that tuple, versioned "cache-v8"
 # (bumped on ANY change to solve() / attempt_task_g / the curriculum / pools /
 # prelude / verify — the CREP contract). The search keys are the genome keys
 # that reach a with-library search: maxsize, cap, diffconst, analogy,
@@ -4634,37 +4586,48 @@ skill trace_ep_lines(text) -> Any {
 skill cache_key(g, domain, task, lib, active, consts, counts) -> Any {
   let solved = g["__solved"]
   if solved == null { let solved = [] }
-  return json_canon({"v": "cache-v7", "recall": g["__recall"] == 1, "maxsize": g["maxsize"], "cap": g["cap"], "diffconst": g["diffconst"], "analogy": g["analogy"], "fallback": g["fallback"], "prior": g["prior"], "d": domain, "t": task[0], "lib": trace_text_lines(save_lib(lib)), "active": active, "consts": consts, "counts": counts, "solved": solved})
+  return json_canon({"v": "cache-v8", "recall": g["__recall"] == 1, "maxsize": g["maxsize"], "cap": g["cap"], "diffconst": g["diffconst"], "analogy": g["analogy"], "fallback": g["fallback"], "prior": g["prior"], "d": domain, "t": task[0], "lib": trace_text_lines(save_lib(lib)), "active": active, "consts": consts, "counts": counts, "solved": solved})
 }
 
-# Both recorded traces and Softwell's persistent cache can propose a
-# result. A matching key alone cannot turn its program into a solution.
-# Failed attempts may keep a near miss, but only an executable one.
-skill cache_verified(hit,task,domain,lib,pre) -> Any {
+# A fresh search, a trace and the image cache all propose the same
+# outcome record. Failed attempts can retain an executable near miss,
+# but only a verified program can earn practice credit.
+skill practice_result_valid(hit,task,domain,lib,pre) -> Any {
   if typeof(hit) != "list" or len(hit) != 4 or typeof(hit[1]) != "int" or hit[1] < 0 { return false }
   if not contains([0,1,2],hit[3]) { return false }
   let mask = memory_word_mask(lib)
   if hit[0] == null {
     if hit[3] == 2 { return false }
-    return hit[2] == null or (memory_shape(hit[2],lib,mask,0,0) and memory_executable(hit[2],domain,lib))
+    return hit[2] == null or memory_program_valid(hit[2],domain,lib,mask)
   }
-  if hit[2] != null or not memory_shape(hit[0],lib,mask,0,0) { return false }
-  return memory_task_rows(task,domain,hit[0],lib,pre) != null
+  return hit[2] == null and memory_task_rows(task,domain,hit[0],lib,pre,mask) != null
+}
+
+# A solver proposes a program on train and held inputs. Before an answer
+# becomes a habit or replaces one at retrieval, check the same extra
+# inputs as restoration. Rejection spends the effort but earns no win.
+skill practice_attempt(task,domain,lib,active,pl,pre,g) -> Any {
+  let result = attempt_task_g(task,domain,lib,active,pl,pre,g)
+  if result[0] == null and result[2] == null { return result }
+  let m = mark()
+  if release(m,practice_result_valid(result,task,domain,lib,pre)) { return result }
+  return [null,result[1],null,min(1,result[3])]
 }
 
 # attempt_cached(cache, task, domain, lib, active, pl, pre, g) ->
 # [outcome, cache]. outcome is [prog, total, best, transport]
 # (attempt_task_g's shape). pl is the probe list [pl0, pl1, consts_dd, fc].
 skill attempt_cached(cache, task, domain, lib, active, pl, pre, g) -> Any {
+  if cache == null { return [practice_attempt(task,domain,lib,active,pl,pre,g),null] }
   let key = cache_key(g, domain, task, lib, active, pl[2], pl[3])
   let hit = cache["map"][key]
   let m = mark()
-  let valid = hit != null and cache_verified(hit,task,domain,lib,pre)
+  let valid = hit != null and practice_result_valid(hit,task,domain,lib,pre)
   if release(m,valid) {
     let cache = put(cache, "hits", cache["hits"] + 1)
     return [hit, cache]
   }
-  let r = attempt_task_g(task, domain, lib, active, pl, pre, g)
+  let r = practice_attempt(task,domain,lib,active,pl,pre,g)
   let cache = put(cache, "map", put(cache["map"], key, r))
   let cache = put(cache, "misses", cache["misses"] + 1)
   return [r, cache]
@@ -4688,12 +4651,19 @@ skill live_state(g, mem, tasks) -> Any {
   let pre = prelude()
   if g["timing"] != null and g["timing"] > 0 { do write_file("out/mind-timing.txt", "timing v1\nphase|setup|" ++ str(ticks() - t_setup) ++ "\n") }
   let lib = []
-  if mem != null {
-    let text = read_file(mem)
-    if text != null {
-      let lib = if managed_dormant_words(g) { word_decode_local(text) } else { load_lib(text) }
-      if lib == null { do fail("mind: invalid vocabulary in the managed profile") }
+  let starting = null
+  if typeof(mem) == "map" {
+    # Independent replay owns its starting memory. Never mix supplied
+    # rows with a profile, a checkpoint or an episode file.
+    if memory_uses_chat(g) or g["__checkpoint"] != null or g["__epi_in"] != null or
+        g["__epi_out"] != null or typeof(mem["episodes"]) != "list" {
+      do fail("mind: conflicting trial memory")
     }
+    let lib = mem["lib"]
+    let starting = mem["episodes"]
+    let mem = null
+  } else if mem != null {
+    let lib = load_lib(read_file(mem))
   }
   do memory_check_library(lib)
   # which words are awake, per domain (a word stays wired to the context it fires in -- Hebb)
@@ -4872,7 +4842,8 @@ skill live_state(g, mem, tasks) -> Any {
     "comp_set": comp_set,
     "comp_tried": comp_tried}
   if trace_base != null { let st = put(st,"trace_base",trace_base) }
-  if g["__epi_in"] != null { let st = memory_apply(st,memory_load(read_file(g["__epi_in"]))) }
+  if g["__epi_in"] != null { let starting = memory_load(read_file(g["__epi_in"])) }
+  if starting != null { let st = memory_apply(st,starting) }
   if g["__checkpoint"] != null { let st = mind_checkpoint_restore(st,checkpoint_parse(read_file(g["__checkpoint"]))) }
   return memory_trace_start(st)
 }
@@ -5087,14 +5058,9 @@ skill live_day(st, day) -> Any {
         if g["prior"] == 1 { let fc = fcounts[dd] }
         if g["prior"] == 2 { let fc = ["bysig", sigcounts] }
         let ta0 = ticks()
-        let r = null
-        if g["__cache"] == null {
-          let r = attempt_task_g(t, dd, lib, active[dd], [pl[0], pl[1], consts[dd], fc], pre, day_g)
-        } else {
-          let cr = attempt_cached(g["__cache"], t, dd, lib, active[dd], [pl[0], pl[1], consts[dd], fc], pre, day_g)
-          let r = cr[0]
-          let g = put(g, "__cache", cr[1])
-        }
+        let cr = attempt_cached(g["__cache"],t,dd,lib,active[dd],[pl[0],pl[1],consts[dd],fc],pre,day_g)
+        let r = cr[0]
+        if cr[1] != null { let g = put(g,"__cache",cr[1]) }
         do tlog(g, "attempt|" ++ str(day) ++ "|" ++ dd ++ "|" ++ t[0] ++ "|" ++ str(r[1]) ++ "|" ++ str(ticks() - ta0))
         let work = work + r[1]
         if r[3] != null and r[3] >= 1 {
@@ -5240,12 +5206,8 @@ skill live_day(st, day) -> Any {
         let dd = taskdom[nm]
         let tk = find_task(tasks[dd], nm)
         if tk != null {
-          let f = tk[1]
-          let ok = true
-          for v in train_inputs(dd) ++ held_inputs(dd) ++ extra_inputs(dd) {
-            let y = sev(rwl[2], null, v, null, lib)
-            if y == null or y != f(v) { let ok = false }
-          }
+          let m = mark()
+          let ok = release(m,memory_task_rows(tk,dd,rwl[2],lib,pre,memory_word_mask(lib)) != null)
           let applied = put(applied, nm, true)
           if ok {
             # a new way of seeing it is ADDED beside the old one, not written over it (replacing the chain-shaped
@@ -5351,7 +5313,7 @@ skill live_night(st, day) -> Any {
   if memory_uses_chat(st["g"]) { let st = discovery_ingest(st) }
   let g = st["g"]
   let night_lib_before = save_lib(st["lib"])
-  let night_sols_text = save_episodes(st["episodes"], st["taskdom"], st["task_tried"], st["task_won"], st["episode_age"], st["episode_retrieved"])
+  let night_sols = if st["g"]["__trace_out"] == null { [] } else { memory_records(st) }
   let night_hdpi = ""
   let dream_pairs = []
   let awake_counts = {}
@@ -5576,14 +5538,9 @@ skill live_night(st, day) -> Any {
           let fc = null
           if g["prior"] == 1 { let fc = fcounts[dd] }
           if g["prior"] == 2 { let fc = ["bysig", sigcounts] }
-          let rr = null
-          if g["__cache"] == null {
-            let rr = attempt_task_g(tk, dd, lib, active[dd], [pl[0], pl[1], consts[dd], fc], pre, g)
-          } else {
-            let cr = attempt_cached(g["__cache"], tk, dd, lib, active[dd], [pl[0], pl[1], consts[dd], fc], pre, g)
-            let rr = cr[0]
-            let g = put(g, "__cache", cr[1])
-          }
+          let cr = attempt_cached(g["__cache"],tk,dd,lib,active[dd],[pl[0],pl[1],consts[dd],fc],pre,g)
+          let rr = cr[0]
+          if cr[1] != null { let g = put(g,"__cache",cr[1]) }
           let work = work + rr[1]
           do trace_write(g, {"k": "retrieval", "day": day, "task": best, "won": rr[0] != null, "effort": rr[1], "prog": trace_prog(rr[0])})
           let retrieval_tried = retrieval_tried + 1
@@ -5607,8 +5564,13 @@ skill live_night(st, day) -> Any {
       if ag == null { let episode_age = put(episode_age, nm, 0) } else { let episode_age = put(episode_age, nm, ag + 1) }
     }
     if mem != null { if not memory_save(mem, save_lib(lib)) { do fail("mind: vocabulary checkpoint failed") } }
-    if g["__epi_out"] != null { if not memory_save(g["__epi_out"], save_episodes(episodes, taskdom, task_tried, task_won, episode_age, episode_retrieved)) { do fail("mind: episode checkpoint failed") } }
-    do trace_write(g, {"k": "night", "day": day, "lib_before": trace_text_lines(night_lib_before), "lib_after": trace_text_lines(save_lib(lib)), "sols": trace_ep_lines(night_sols_text), "episodes": trace_ep_lines(save_episodes(episodes, taskdom, task_tried, task_won, episode_age, episode_retrieved)), "added": night_added, "rejected": night_rejected, "hdpi": trace_text_lines(night_hdpi), "dreams": dream_pairs, "awake": awake_counts, "consts": consts, "active": active, "fcounts": fcounts, "sigcounts": sigcounts, "next_at": next_at, "rot": rot, "seed": seed, "probes": night_probes})
+    let records = []
+    if g["__epi_out"] != null or g["__trace_out"] != null {
+      let records = memory_records({"episodes":episodes,"taskdom":taskdom,"task_tried":task_tried,
+                                    "task_won":task_won,"episode_age":episode_age,"episode_retrieved":episode_retrieved})
+    }
+    if g["__epi_out"] != null { if not memory_save(g["__epi_out"],memory_text(records)) { do fail("mind: episode checkpoint failed") } }
+    do trace_write(g, {"k": "night", "day": day, "lib_before": trace_text_lines(night_lib_before), "lib_after": trace_text_lines(save_lib(lib)), "sols": night_sols, "episodes": records, "added": night_added, "rejected": night_rejected, "hdpi": trace_text_lines(night_hdpi), "dreams": dream_pairs, "awake": awake_counts, "consts": consts, "active": active, "fcounts": fcounts, "sigcounts": sigcounts, "next_at": next_at, "rot": rot, "seed": seed, "probes": night_probes})
   let st = put(st, "g", g)
   let st = put(st, "mem", mem)
   let st = put(st, "tasks", tasks)

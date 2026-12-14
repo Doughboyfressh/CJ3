@@ -1,5 +1,6 @@
 import "bodymemory.pi"
 import "stationpredict.pi"
+import "tasklanguage.pi"
 
 skill station_usage(st) -> Any {
   return ["Try 'Body episode 4 0 1', 'Body visit 6', then 'Body teach right two'. Inspect 'Body stations' or use 'Body follow right two'.",st,false]
@@ -84,7 +85,7 @@ skill station_turn(st,original,book,fields) -> Any {
     if not body_token(words[0]) or not body_token(words[1]) or words[0] == words[1] { return station_usage(st) }
     if cmd == "teach" { return station_teach(st,original,book,words,trace) }
     let rows = station_rows(walks)
-    let motion = station_meaning(rows,words)
+    let motion = task_typed(book,words,"walk")["motion"]
     if motion == null { return [station_question(rows,words,at),st,false] }
     let label = (if motion[0] == 1 { "left " } else { "right " }) ++ str(motion[1])
     let why = "The examples agree on " ++ label ++ " for '" ++ join(words," ") ++ "'. I tested both possible word orders."
@@ -120,7 +121,7 @@ skill station_gloss(st,text) -> Any {
   if book == null { return null }
   if book["walks"] == null { return object_gloss(st,book,words) }
   let rows = station_rows(book["walks"])
-  let motion = station_meaning(rows,words)
+  let motion = task_typed(book,words,"walk")["motion"]
   if motion == null { return object_gloss(st,book,words) }
   return station_explain(st,words,rows,motion)
 }

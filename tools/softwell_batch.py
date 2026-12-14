@@ -25,6 +25,7 @@ import time
 
 from benchmark_costs import invoke
 from benchmark_probes import challenge, integer, replay, require, snapshot, unique_keys
+from profile_checkpoint import ACTIVE_MARKERS
 from softwell_schedule import cold_width, weights_for, worker_limit
 
 
@@ -113,11 +114,21 @@ def parse_plan(problem, line):
     return plan
 
 
+def worker_records(files):
+    """Take one complete snapshot for all workers, cold or persistent."""
+    require(type(files) is dict, "invalid worker records")
+    records = files.copy()
+    require(records.keys() == set(RECORDS)
+            and all(type(v) is bytes and 0 < len(v) <= 32768 for v in records.values())
+            and records["active"] in ACTIVE_MARKERS, "invalid worker records")
+    return records
+
+
 def private_profile(root, files):
+    files = worker_records(files)
     profile = root / ".pi-profile"
     profile.mkdir()
     for name, data in files.items():
-        require(name in RECORDS and type(data) is bytes and 0 < len(data) <= 32768, "invalid worker record")
         path = profile / name
         path.write_bytes(data)
         os.chmod(path, 0o400)
@@ -152,14 +163,16 @@ def run_batch(check, files, problems, workers=None):
     require(1 <= len(problems) <= 4096, "invalid batch size")
     for problem in problems:
         validate_problem(problem)
+    records = worker_records(files)
     groups = schedule(problems, workers)
     if len(groups) == 1:
-        batches = [worker(check, files, problems, groups[0])]
+        batches = [worker(check, records, problems, groups[0])]
     else:
         # Threads supervise independent native processes with disjoint profiles.
         with ThreadPoolExecutor(max_workers=len(groups)) as pool:
-            jobs = [pool.submit(worker, check, files, problems, group) for group in groups]
+            jobs = [pool.submit(worker, check, records, problems, group) for group in groups]
             batches = [job.result() for job in jobs]
+    require(files == records, "policy changed during batch")
     return finish_batch(start, problems, groups, batches)
 
 

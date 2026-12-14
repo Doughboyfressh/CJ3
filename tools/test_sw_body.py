@@ -93,6 +93,36 @@ class SoftwellBody(unittest.TestCase):
         cls.binary = cls.root / ("sensors" + COMPILER.suffix)
         subprocess.check_output([COMPILER, driver, cls.binary], cwd=ROOT, timeout=120)
 
+    def test_body_commit_replays_calibration_and_labels_before_publication(self):
+        # Each false claim serializes to the very same actions as the
+        # valid book. Rechecking the final pose alone accepts both.
+        source = self.root / "publication.pi"
+        source.write_bytes(b'''
+import "../../src/pi/bodymemory.pi"
+import "../../src/pi/json.pi"
+
+skill main() -> Any {
+  let scene = body_attempt(body_begin(4,6,6))
+  let book = body_name(body_record(body_empty(),scene),"easy",6,scene)
+  let path = chat_data("body.state")
+  let initial = body_commit(null,book)
+  let old = read_file(path)
+  let clean = body_decode(old)
+  let claims = put(clean,"bounds",[12,12])
+  let wrong = put(clean,"names",put(clean["names"],"easy",put(clean["names"]["easy"],"answer",0)))
+  let after = body_record(sw_clock_roll(clean),body_begin(3,4,6))
+  let answers = [initial,body_commit(old,claims),body_commit(old,wrong),old == read_file(path),
+    body_commit(old,after),body_commit(old,clean),body_decode(read_file(path))["scene"]["at"]]
+  return json_text(answers)
+}
+''')
+        target = self.root / ("publication" + COMPILER.suffix)
+        subprocess.check_output([COMPILER, source, target], cwd=ROOT, timeout=120)
+        (self.root / "out").mkdir(exist_ok=True)
+        checks = subprocess.check_output([target], cwd=self.root, timeout=30)
+        # A verified next scene is accepted. A stale writer cannot erase it.
+        self.assertEqual(json.loads(checks), [1, 0, 0, 1, 1, 0, 3])
+
     def run_cases(self, cases):
         data = "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in cases)
         output = subprocess.check_output([self.binary], input=data, text=True, timeout=90, cwd=self.root)

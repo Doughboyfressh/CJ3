@@ -127,12 +127,13 @@ skill mind_checkpoint_restore(st,value) -> Any {
   let data = mind_checkpoint_rewrites(data,st["rewrites"],complete)
   let real = []
   let mask = memory_word_mask(data["lib"])
-  for name in keys(data["episodes"]) {
-    let rec = md_episode_record(name,data)
+  for rec in memory_records(data) {
     if slice(rec[0],0,6) == "dream:" {
       # Dreams stay explicitly labelled simulations. They never become
       # verified real episodes merely because a checkpoint restores them.
-      if not contains(mind_domains(),rec[2]) or not memory_shape(rec[1],data["lib"],mask,0,0) { do fail("mind: malformed checkpoint dream") }
+      if not memory_record_valid(rec,data["lib"],mask) or not memory_program_valid(rec[1],rec[2],data["lib"],mask) {
+        do fail("mind: malformed checkpoint dream")
+      }
     } else { let real = append(real,rec) }
   }
   let checked = memory_restore_lessons(real,data["lib"],st["tasks"],st["pre"],memory_uses_chat(st["g"]),data["rewrites"])

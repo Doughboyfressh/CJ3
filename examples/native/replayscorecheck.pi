@@ -11,13 +11,13 @@ skill check_validation_key(fin, g, first) -> Any {
   if replay_validation_key(fin, ga) == replay_validation_key(put(fin, "solved", []), ga) {
     do fail("missing analogy sources")
   }
-  # These two changes affect the score even on a guaranteed validation hit.
+  # Only actual work changes the score. An unsupported journal entry cannot add credit.
   let sibling = put(fin, "work", fin["work"] + 7)
   let sibling = put(sibling, "episodes", put(fin["episodes"], "extra", true))
   let next = replay_evaluate(sibling, g, first["memo"])
   let sc = first["score"]
   if not next["hit"] or next["valcost"] != 0 { do fail("missed validation reuse") }
-  if json_canon(next["score"]) != json_canon([sc[0], sc[1] + 7, sc[2] + 1]) { do fail("copied sibling score") }
+  if json_canon(next["score"]) != json_canon([sc[0], sc[1] + 7, sc[2]]) { do fail("copied sibling score") }
   return true
 }
 
@@ -84,8 +84,9 @@ skill main() -> Any {
     if json_canon(fwd) != json_canon(rev) { do fail("order changed scores or validation tasks") }
     let out = out ++ "cap " ++ str(cap) ++ " fresh = forward = reverse, candidates " ++ str(len(ordered)) ++ ", hits " ++ str(fwd[0]) ++ "\n"
   }
-  let before = {"score": [1, 100, 2], "tasks": {"a": true}}
-  let after = {"score": [2, 100, 2], "tasks": {"b": true, "c": true}}
+  let suite = {"a":true,"b":true,"c":true}
+  let before = {"suite":suite,"practice":{"x":true,"y":true},"score": [1, 100, 2], "tasks": {"a": true}}
+  let after = {"suite":suite,"practice":{"x":true,"y":true},"score": [2, 100, 2], "tasks": {"b": true, "c": true}}
   if replay_eligible(after, before) { do fail("lost baseline validation task") }
   if not replay_eligible(put(after, "tasks", {"a": true, "b": true}), before) { do fail("rejected retained gain") }
   return out ++ "replayscorecheck PASS"

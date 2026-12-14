@@ -72,6 +72,32 @@ class Predictions(ManagedChat):
         self.assertEqual(self.state.read_bytes(), receipt)
         self.assertEqual(self.journal(), evidence)
 
+    def test_nested_self_uses_the_current_turn_without_a_checkpoint(self):
+        # A child reading the last committed conversation cannot see this
+        # process's live prediction. A self question must not launch a
+        # compiler, run an action, or recalculate unrelated diagnostics.
+        root = Path(__file__).resolve().parents[1]
+        for folder in ("src", "examples/native"):
+            shutil.copytree(root / folder, self.root / folder, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("measurements", "golden"))
+        compiler = "pic.exe" if sys.platform == "win32" else "pic"
+        shutil.copy2(root / "seed" / compiler, self.root / "out")
+        prefix = "Run program self | ask | "
+        inputs = [*seq.examples(seq.WEIGH, seq.SOURCES, seq.weight), seq.WEIGH.format(a=5, b=4),
+                  "Prediction history", prefix + "Prediction | history",
+                  "Run program ask | " + prefix + "Recheck prediction 1",
+                  "Recheck prediction", "What did you predict?", prefix + "What did you predict?"]
+        replies = subprocess.check_output([CHAT], input="\n".join(inputs)+"\n", cwd=self.root,
+                                          text=True, timeout=60).splitlines()
+        self.assertEqual(len(replies), len(inputs) + 1)
+        history, nested, checked, direct, recalled, again = replies[-7:-1]
+        self.assertEqual(json.loads(history)[0]["answer"], seq.weight(5, 4))
+        self.assertEqual(history, nested)
+        self.assertEqual(checked, direct)
+        self.assertEqual(recalled, again)
+        for name in ("pi_chat.state", "self.mem", "pi_compiles.txt"):
+            self.assertFalse((self.profile / name).exists())
+
     def test_self_reads_split_arguments_without_logging_a_measurement(self):
         self.chat("Body episode 4 0 1", *seq.lesson())
         def snapshot():
@@ -87,6 +113,33 @@ class Predictions(ManagedChat):
         before = snapshot().get("self.mem", b"")
         self.one(SELF)
         self.assertGreater(len((self.profile / "self.mem").read_bytes()), len(before))
+
+    def test_profile_questions_have_one_reading_across_readers_and_restarts(self):
+        self.chat("Body episode 4 0 1", "Body call nova", *seq.lesson(),
+                  "Teach language what tick are you on => never",
+                  "Teach language recheck prediction => bad answer",
+                  "Teach language where are you => in the lab",
+                  "Teach language where is nova => Body visit 12")
+        saved = self.state.read_bytes()
+        trace = self.readers(TRACE)
+        history = self.readers("Prediction history")
+        clock = self.readers("Softwell clock")
+        cases = (("What tick are you on?", clock),
+                 ("What time   is it in your world?", clock),
+                 ("Where are you?", "in the lab"),
+                 ("Where is nova?", "Body visit 12"),
+                 ("Trace\tprediction: " + INVOICE, trace),
+                 ("Prediction   history 1", history),
+                 ("Trace prediction:", REFUSE),
+                 ("Recheck    prediction", self.readers("Recheck prediction")))
+        for question, expected in cases:
+            with self.subTest(question=question):
+                self.assertEqual(self.readers(question), expected)
+                self.assertEqual(self.one(SELF, "ask", *question.split()), expected)
+                self.assertEqual(self.one(ASK, "Run program ask | " * 3 + question), expected)
+        self.assertEqual(self.state.read_bytes(), saved)
+        self.assertFalse((self.profile / "self.mem").exists())
+        self.assertEqual(self.chat("Prediction history"), [history])
 
     def test_compiled_word_forecast_accepts_corrections(self):
         self.check_word_forecast("< 1 e", lambda x: x > 1, 11)

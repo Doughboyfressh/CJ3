@@ -33,12 +33,6 @@ skill walking_reply(st,scene,a,b,mode) -> Any {
   return [result[0],st,false]
 }
 
-skill grounded_energy(st,a,b) -> Any {
-  let book = body_decode(body_read())
-  if book == null { return ["I could not verify the saved body.",st,false] }
-  return walking_reply(st,book["scene"],a,b,"spoken")
-}
-
 # Intercept only the walking pattern, before ordinary pair normalization
 # reverses endpoints. Keep demonstrations and other questions untouched.
 skill terrain_query(st,text) -> Any {

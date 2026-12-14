@@ -83,13 +83,8 @@ skill world_imagine(prompt) -> Any {
   let position = changes["@position"]
   if position != null {
     if position < 0 or position >= axis[0] { return "Choose a position from 0 through " ++ str(axis[0]-1) ++ "." }
-    let table = lib[goal]["levels"]
-    let body = cycle_branch(Q(position),table,0,len(table))
-    let y = swc_value(cog_unmind(body),revised)
-    if y == null or y != table[position] or sev(body,null,revised,null,[]) != y { return limit }
-    let changes = put(changes,goal,y)
   }
-  let changed = if fit == null { world_trace(lib,goal,revised,changes) } else { world_word_trace(fit,goal,revised) }
+  let changed = if fit == null { evidence_decide(lib,[goal,revised],changes) } else { world_word_trace(fit,goal,revised) }
   if changed == null { return limit }
   let lines = ["Simulation for " ++ demo_fill(goal,next) ++ ". This is not an observation."]
   if cycle_method(lib[goal]["method"]) {
@@ -120,7 +115,7 @@ skill world_imagine(prompt) -> Any {
 skill world_predictions(trees,xs) -> Any {
   let values = []
   for tree in trees {
-    let y = swc_value(tree,xs)
+    let y = evidence_value(tree,xs)
     if y == null { return null }
     let values = append(values,y)
   }
@@ -164,6 +159,22 @@ skill world_searched_models(search) -> Any {
   let calls = []
   for tree in trees { let calls = append(calls,null) }
   return [trees,calls]
+}
+
+# A point query may collapse alternatives that agree at its input. An
+# experiment has no fixed input yet and needs every eligible alternative.
+# Return the search (null for a replay), paired trees and calls, and method.
+skill world_options(state,lib,pattern,rows,xs) -> Any {
+  let entry = lib[pattern]
+  if entry != null {
+    let models = if xs == null { world_saved_models(lib,pattern,rows) }
+                 else { world_rival_models(lib,pattern,rows,xs) }
+    return [null,models,entry["method"]]
+  }
+  if len(rows) < 5 { return [null,[[],[]],null] }
+  let m = mark()
+  let search = release(m,cog_candidates(state,lib,pattern,rows))
+  return [search,world_searched_models(search),search[2]]
 }
 
 # Check the same models and predictions in the preview and in the trial.
@@ -247,7 +258,23 @@ skill world_search(state,data,pattern,rows) -> Any {
   # could otherwise "explain" the task by calling it through another name.
   let others = world_others(state["library"],pattern)
   let lib = cog_library(put(state,"library",others),data)
-  return [cog_candidates(state,lib,pattern,rows),lib]
+  let options = world_options(state,lib,pattern,rows,null)
+  let models = options[1]
+  # Retain a still-verified prior even when a new search tier wins. A
+  # one-step comparison and a many-step forecast need the same candidates.
+  if state["library"][pattern] != null {
+    let live = cog_library(state,data)
+    if live[pattern] != null {
+      let prior = world_saved_models(live,pattern,rows)
+      if len(prior[0]) == 0 { return [[[],0,"budget exhausted"],lib,[[],[]]] }
+      for i in range(0,len(prior[0])) {
+        if not contains(models[0],prior[0][i]) {
+          let models = [append(models[0],prior[0][i]),append(models[1],prior[1][i])]
+        }
+      }
+    }
+  }
+  return [options[0],lib,models]
 }
 
 # Run precisely the same bounded search as a new question, without asking,
@@ -261,8 +288,11 @@ skill world_compare(prompt) -> Any {
   if len(rows) < 5 or len(rows) > 128 { return "I need between 5 and 128 observations to compare models." }
   let candidates = world_search(state,data,frame[0],rows)
   let search = candidates[0]
-  let trees = search[0]
-  if len(trees) == 0 { return "No verified program fits these observations within my current search limits." }
+  let models = candidates[2]
+  let trees = models[0]
+  if len(trees) == 0 or contains(["budget exhausted","too many explanations"],search[2]) {
+    return "No verified program fits these observations within my current search limits."
+  }
   if demo_disputed(demo_inferred(data,frame[0],rows),trees,frame[1]) {
     return "My candidate programs disagree. Proposed test: " ++ prompt ++ "."
   }
@@ -270,7 +300,6 @@ skill world_compare(prompt) -> Any {
   let lines = ["Simulated models for " ++ prompt ++ ". No observation recorded."]
   if question != null { let lines = append(lines,"Proposed test: " ++ demo_fill(frame[0],question) ++ ".") }
   let point = if question == null { frame[1] } else { question }
-  let models = world_searched_models(search)
   let forecasts = world_forecasts(candidates[1],models,frame,point,rows)
   if forecasts == null { return "I cannot verify the comparison for those inputs." }
   for j in range(0,len(forecasts[0])) {
@@ -280,7 +309,7 @@ skill world_compare(prompt) -> Any {
     let line = "Prediction " ++ str(pair[1])
     if question != null { let line = line ++ ", test reading " ++ str(pair[0]) }
     let description = feature_formula(cog_mind(trees[i]),call)
-    if cycle_method(search[2]) {
+    if cycle_method(search[2]) and i < len(search[0]) {
       let fit = search[3][i]
       let description = cycle_formula(fit[0],fit[1],fit[2])
     }
@@ -300,8 +329,8 @@ skill world_revision(prior,rows) -> Any {
   for row in old { if not contains(rows,row) { return null } }
   if not cog_verified(prior["tree"],old) { return null }
   for row in rows {
-    let y = swc_value(prior["tree"],row[0])
-    if y != null and y != row[1] and sev(prior["mind"],null,row[0],null,[]) == y {
+    let y = evidence_value(prior["tree"],row[0])
+    if y != null and y != row[1] {
       return [row[0],y,row[1]]
     }
   }

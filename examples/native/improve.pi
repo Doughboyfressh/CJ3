@@ -24,11 +24,11 @@ skill improve_next(g, cursor, tried) -> Any {
   }
   # The cursor schedules the next proposal. Identity is the whole effective
   # policy, so moving to a new champion cannot lead straight back to an old one.
-  let current = replay_policy_key(g)
+  let current = trial_policy_key(g)
   for offset in range(0, len(choices)) {
     let i = (cursor + offset) % len(choices)
     let c = choices[i]
-    let key = replay_policy_key(c[0])
+    let key = trial_policy_key(c[0])
     if key != current and tried[key] == null { return [c[0], c[1], i + 1, key] }
   }
   return null
@@ -53,7 +53,7 @@ skill main() -> Any {
     return "Invalid improvement history. Genome unchanged."
   }
   let cursor = state["cursor"]
-  let tried = put(state["tried"], replay_policy_key(start), true)
+  let tried = put(state["tried"], trial_policy_key(start), true)
   let best = start
   let mu = improve_next(best, cursor, tried)
   if mu == null { return "All single-setting alternatives tested. Genome unchanged." }

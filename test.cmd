@@ -27,6 +27,7 @@ if errorlevel 1 (echo note the Linux seed is stale: run build.cmd reseed once th
 python tools\test_bootstrap.py || exit /b 1
 python tools\check_integration.py || exit /b 1
 python tools\test_pi_calls.py out\t_g2.exe || exit /b 1
+python tools\test_experiment_unity.py out\t_g2.exe || exit /b 1
 python tools\test_w3_score.py || exit /b 1
 for %%f in (examples\native\golden\*.out) do (
   set p=%%~nf
@@ -42,13 +43,14 @@ for %%f in (examples\native\golden\*.out) do (
     echo FAIL !p!: did not compile
     set fail=1
   ) else (
-    if exist examples\native\golden\!p!.in (
-      out\t_!p!.exe < examples\native\golden\!p!.in > out\t_!p!.txt
+    python tools\run_golden.py !p! > out\t_!p!.txt
+    if errorlevel 1 (
+      echo FAIL !p!: execution failed
+      set fail=1
     ) else (
-      out\t_!p!.exe < nul > out\t_!p!.txt
+      fc /b out\t_!p!.txt %%f >nul
+      if errorlevel 1 (echo FAIL !p!: output differs from golden & set fail=1) else (echo ok   !p!)
     )
-    fc /b out\t_!p!.txt %%f >nul
-    if errorlevel 1 (echo FAIL !p!: output differs from golden & set fail=1) else (echo ok   !p!)
   )
   )
 )

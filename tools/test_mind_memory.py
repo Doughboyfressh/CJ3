@@ -582,24 +582,103 @@ class MindMemory(unittest.TestCase):
         charge = "charge {a} beams with {b} struts"
         square = "square {a} beams with {b} struts"
         score = "score {a} beams with {b} struts"
+        join = "join {a} bins with {b} pins"
         diagonal = [(i, i) for i in range(1, 6)]
         teach(*seq.examples(seq.WEIGH, seq.SOURCES, seq.weight), seq.WEIGH.format(a=5, b=4),
               *seq.examples(charge, diagonal, lambda a,b: seq.weight(a,b)-7), charge.format(a=1, b=0),
-              *seq.examples(square, diagonal, lambda a,b: (seq.weight(a,b)-7)**2-4), square.format(a=1, b=0))
-        weigh, target, child, rival = ("chat:" + p.format(a="@a", b="@b")
-                                       for p in (seq.WEIGH, charge, square, score))
-        workers({weigh, target, child})
+              *seq.examples(square, diagonal, lambda a,b: (seq.weight(a,b)-7)**2-4), square.format(a=1, b=0),
+              *seq.examples(join, [(1,0),(1,1),(0,1),(3,2),(4,5)], lambda a,b: a+b), join.format(a=2, b=2),
+              "Use charge to estimate parcels", "Use square to estimate tickets", "Use join to estimate packs")
+        weigh, target, child, rival, standalone = ("chat:" + p.format(a="@a", b="@b")
+                                                  for p in (seq.WEIGH, charge, square, score, join))
+        workers({weigh, target, child, standalone})
+
+        def status(verified, count):
+            quantities = teach("Learned quantities")
+            self.assertIn("packs = join @a bins with @b pins (verified)", quantities)
+            label = "verified" if verified else "needs verification"
+            self.assertIn(f"parcels = charge @a beams with @b struts ({label})", quantities)
+            self.assertIn(f"tickets = square @a beams with @b struts ({label})", quantities)
+            summary, history, *operations = teach("Cognition status", "What have you learned recently?",
+                                                  "Learned operations")
+            self.assertIn(f"Verified demonstration programs: {count}.", summary)
+            self.assertIn(f"Named operations: {count-1}.", summary)
+            self.assertIn(f"{count} rules from examples", history)
+            for pattern in (charge, square):
+                prefix = pattern.format(a="@a", b="@b") + " = "
+                self.assertEqual(any(line.startswith(prefix) for line in operations), verified)
+
+        status(True, 4)
 
         # Weight and score both fit charge on the diagonal. Agreement on
         # one input permits a local answer, never a unique reusable skill.
         replies = teach(*seq.examples(score, seq.SOURCES, lambda a,b: seq.weight(a,b)+a-b),
-                        score.format(a=5, b=4), charge.format(a=1, b=1))
-        self.assertEqual(replies[-2], "6")
-        workers({weigh, rival}, rejected=2)
+                        score.format(a=5, b=4), charge.format(a=1, b=1),
+                        "How many parcels from 1 beams and 1 struts?")
+        self.assertEqual(replies[-3], "6")
+        self.assertIn("Estimated 6 parcels", replies[-2])
+        status(False, 3)
+        workers({weigh, rival, standalone}, rejected=2)
 
         # Only the intermediate rule gets a distinguishing observation.
         teach("Example: charge 0 beams with 1 struts => 1")
-        workers({weigh, rival, target, child})
+        status(True, 5)
+        workers({weigh, rival, target, child, standalone})
+
+    def competing_recipe(self, initial, score, goal, count, rival_count, observation, chosen, sources):
+        _, teach, workers = self.managed_workers()
+        price = "chat:price @a bins with @b pins"
+        route = "route 6 2 for " + goal
+        names = {"chat:" + p.format(a="@a", b="@b") for p in sources}
+        replies = teach("Body episode 1 0 1", *initial, goal, "Body plan " + route)
+        self.assertEqual(replies[-3], str(count))
+        self.assertIn(f"job 1 of {count}", replies[-2])
+        workers(names | {price})
+
+        rival = "score {a} beams with {b} struts"
+        teach(*seq.examples(rival, seq.SOURCES, score), rival.format(a=5, b=4))
+        names.add("chat:" + rival.format(a="@a", b="@b"))
+        body = self.root / ".pi-profile/body.state"
+        before = body.read_bytes()
+        # All readers see the rival, including those reusing the earlier
+        # price without an explicit request to search for a better rule.
+        preview = "\n".join(teach("Compare models: " + goal))
+        for value in (count, rival_count):
+            self.assertIn(f"Prediction {value},", preview)
+        imagined, trace, plan, action, direct, _ = teach(
+            "Imagine: " + goal, "Trace prediction: " + goal,
+            "Body plan " + route, "Body act " + route, goal)
+        self.assertNotIn("Simulated prediction:", imagined)
+        self.assertIn("cannot verify", trace)
+        for answer in (plan, action):
+            self.assertIn("No changes made.", answer)
+        self.assertIn("candidate programs disagree", direct)
+        self.assertEqual(body.read_bytes(), before)
+        workers(names, rejected=1)
+
+        # A different input settles the dispute. Either recipe can win.
+        self.assertEqual(teach("Example: " + observation)[0], str(chosen))
+        workers(names | {price})
+        self.assertIn(f"1 of {chosen} deliveries", teach("Body act " + route)[0])
+
+    def test_later_source_can_change_one_operand_of_a_saved_sum(self):
+        # Rate + weight and rate + score agree on the diagonal.
+        turns = [*seq.sources(), *seq.examples("price {a} bins with {b} pins",
+                 [(i, i) for i in range(1, 6)], lambda a,b: seq.weight(a,b) + seq.rate(a,b) - 18)]
+        self.competing_recipe(turns, lambda a,b: seq.weight(a,b) + a - b,
+                              "price 1 bins with 0 pins", 4, 5, "price 0 bins with 1 pins => 4", 4,
+                              [seq.WEIGH, seq.RATE])
+
+    def test_later_source_can_change_a_saved_threshold(self):
+        # Both weight < 55 and score < 83 fit every price. At (1,14)
+        # they choose opposite branches, requiring five or eight jobs.
+        points = [(2,7),(1,12),(3,1),(4,0),(1,15),(2,12),(1,1),(5,1)]
+        turns = [*seq.examples(seq.WEIGH, seq.SOURCES, seq.weight), seq.WEIGH.format(a=5, b=4),
+                 *seq.examples("price {a} bins with {b} pins", points,
+                               lambda a,b: 3*a+2 if seq.weight(a,b) < 55 else 2*a+6)]
+        self.competing_recipe(turns, lambda a,b: seq.weight(a,b) + 7*a + 2*b,
+                              "price 1 bins with 14 pins", 5, 8, "price 3 bins with 3 pins => 11", 8,
+                              [seq.WEIGH])
 
     def test_deciding_observation_is_required_on_both_backends(self):
         profile=self.root/".pi-profile"

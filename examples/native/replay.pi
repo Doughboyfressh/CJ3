@@ -21,12 +21,17 @@ skill main() -> Any {
     let blocked = deployment_ready(chat_data("pi.genome"))
     if blocked != null { return "replay: " ++ blocked }
   }
+  # Validate explicit files even if ignoring one malformed line would
+  # make the requested settings coincide with the active profile.
+  let cand = null
+  if arg(2) != null {
+    let cand = mind_settings_text(replay_settings_file(arg(2),mode == "dream"))
+    if cand == null { return "replay: invalid profile genome" }
+  }
   # dream mode (R3): the pool is the profile's banked traces when arg(1) is
   # "pool" (the chat phrase's form); the genome is arg(2) (the profile
   # genome). Handled before the single-trace load, which would reject "pool".
   if mode == "dream" and arg(1) == "pool" {
-    let cand = null
-    if arg(2) != null { let cand = genome_of(read_file(arg(2))) }
     if cand == null { return "replay: dream needs a genome file (arg 2)" }
     return replay_dream(replay_pool_load(), cand)
   }
@@ -36,9 +41,7 @@ skill main() -> Any {
   if trace["meta"] == null { return "replay: cannot read trace " ++ tpath }
   # the candidate: a genome file, or the trace's own recorded genome (the
   # deployed policy — the R1 proof replays the deployed policy on its own trace).
-  let cand = null
-  if arg(2) != null { let cand = genome_of(read_file(arg(2))) }
-  if cand == null { let cand = genome_of(join(trace["meta"]["genome"], "\n")) }
+  if cand == null { let cand = replay_genome(trace["meta"]) }
   if mode == "dream" {
     # the dream phase (R3) on a single named trace: the pool is that trace.
     # The dream deploys the winner (or reports no winner) and returns its log.

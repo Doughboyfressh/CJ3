@@ -9,10 +9,10 @@
 #                              out/mindsvc-run-report.txt
 #   mindsvc load IMG           reload re-proof: library/episodes/genome
 #                              facts to out/mindsvc-load-report.txt, one
-#                              more day (day 19) to stdout
-#   mindsvc hostday VOCAB GENOME DAY
+#                              day from the saved schedule to stdout
+#   mindsvc hostday VOCAB GENOME [DAY]
 #                              one day from host files, to stdout (the
-#                              comparison arm for load; no machine boot)
+#                              default follows one full genome run)
 import "mindcore.pi"
 import "judge.pi"
 import "../../src/pi/swsys.pi"
@@ -164,10 +164,7 @@ skill md_load_mode(img) -> Any {
   let facts = append(facts, "files " ++ str(len(fs_list())))
   let facts = append(facts, "mm used " ++ str(mm0[0]) ++ " allocs " ++ str(mm0[2]) ++ " frees " ++ str(mm0[3]))
   do write_file("out/mindsvc-load-report.txt", join(facts, "\n") ++ "\n")
-  do sys_set_phase(sys_phase_day())
-  let st = live_day(st, 19)
-  do sys_set_phase(sys_phase_night())
-  let st = live_night(st, 19)
+  let st = md_step(st, md_next_day(st, 1))
   return st["out"]
 }
 
@@ -219,9 +216,13 @@ skill md_hostday_mode(vocab, gfile, day_s) -> Any {
   if vocab == null or gfile == null { do fail("mindsvc: hostday needs VOCAB GENOME [DAY]") }
   let gtext = read_file(gfile)
   if gtext == null { do fail("mindsvc: genome file missing") }
-  let g = genome_of(gtext)
-  let day = 19
-  if day_s != null { let day = num(day_s) }
+  let g = mind_settings_text(gtext)
+  if g == null { do fail("mindsvc: invalid trial genome") }
+  let day = g["days"] + 1
+  if day_s != null {
+    let day = num(day_s)
+    if typeof(day) != "int" or day < 1 { do fail("mindsvc: hostday needs a positive integer day") }
+  }
   let tasks = all_tasks(false)
   let st = live_state(g, vocab, tasks)
   let st = live_day(st, day)

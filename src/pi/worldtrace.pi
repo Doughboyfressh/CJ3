@@ -13,10 +13,10 @@ skill world_program(state,data,pre,name) -> Any {
   return demo_guard(put(entry,"examples",rows),data,name,rows)
 }
 
-# Live readers can recheck a stale comparison without saving it.
-# Offline replay requires a current stamp.
-skill world_library(state,data,compare) -> Any {
-  let lib = discovery_resolve(state,data,null,compare)
+# Recheck named rules just as practice does, then add standalone
+# programs. The caller decides whether to save the checked graph.
+skill cog_library(state,data) -> Any {
+  let lib = discovery_resolve(state,data,null)
   let pre = null
   for name in keys(state["library"]) {
     if discovery_named(state["library"][name]) { continue }
@@ -151,23 +151,32 @@ skill world_others(lib,goal) -> Any {
   return others
 }
 
-# A later lesson can supply a second explanation for an earlier scaled
-# operation. Recheck that tier using at most one proposal per named source.
-# Remove the goal before graph resolution so no descendant can explain it.
+# A later lesson can offer a second recipe even for a product or a
+# threshold. Remove the goal first so no descendant can explain it.
+# Sequences have their own exhaustive check in discovery_resolve.
 # Keep each flattened tree paired with its original named call. A trial
 # must check its intermediate values at the setting it actually selects.
 skill world_saved_models(lib,goal,rows) -> Any {
   let saved = lib[goal]["tree"]
   let call = lib[goal]["call"]
   let original = [[saved],[call]]
-  if call == null or call[0] != "use" or len(keys(lib)) < 3 { return original }
+  if call == null or call[0] == "then" or len(keys(lib)) < 3 { return original }
   let others = discovery_graph(world_others(lib,goal))
   if len(keys(others)) < 2 { return original }
   let train = slice(rows,0,len(rows)-2)
   let valid = slice(rows,len(rows)-2,len(rows))
-  let columns = feature_columns(train,others)
-  let n = len(columns[0])
-  let search = feature_compositions(train,valid,others,columns,1,0,n,n)
+  let search = null
+  if call[0] == "use" {
+    # At most one affine recipe per source, even at full capacity.
+    let columns = feature_columns(train,others)
+    let n = len(columns[0])
+    let search = feature_compositions(train,valid,others,columns,1,0,n,n)
+  } else {
+    # Apply the same tier order, work limit and candidate limit as a new
+    # question. A partial comparison cannot authorize the saved program.
+    let search = feature_reuse(train,valid,others,0,8192)
+    if contains(["budget exhausted","too many explanations"],search[2]) { return [[],[]] }
+  }
   let trees = search[0]
   if len(trees) == 0 { return original }
   if contains(trees,saved) { return [trees,search[3]] }
@@ -178,8 +187,34 @@ skill world_alternatives(lib,goal,rows) -> Any {
   return world_saved_models(lib,goal,rows)[0]
 }
 
+# A point prediction can stand wherever several recipes agree. Practice
+# and status reports need one program for every input. Compare against
+# the entire graph before withdrawing any competing explanation.
+skill world_reusable(live) -> Any {
+  let kept = {}
+  for name in keys(live) {
+    let entry = live[name]
+    if entry["inferred"] != null { continue }
+    if entry["call"] != null {
+      let m = mark()
+      let unique = release(m,len(world_alternatives(live,name,entry["examples"])) == 1)
+      if not unique { continue }
+    }
+    let kept = put(kept,name,entry)
+  }
+  if len(keys(kept)) == len(keys(live)) { return live }
+  # Rebuild from names so an inlined descendant cannot keep a disputed
+  # call alive. Independent standalone programs have no named calls.
+  let graph = discovery_graph(kept)
+  for name in keys(kept) {
+    if not discovery_named(kept[name]) { let graph = put(graph,name,kept[name]) }
+  }
+  return graph
+}
+
 skill world_rival_models(lib,goal,rows,xs) -> Any {
   let models = world_saved_models(lib,goal,rows)
+  if len(models[0]) == 0 { return models }
   if len(models[0]) > 1 and not world_agree(models[0],xs) { return models }
   return [[lib[goal]["tree"]],[lib[goal]["call"]]]
 }

@@ -3011,7 +3011,11 @@ skill genome_of(text) -> Any {
 # A missing genome selects the initial policy. Never silently turn an
 # unreadable file or a malformed setting into a fresh training schedule.
 skill mind_profile_settings() -> Any {
-  let raw = read_file(chat_data("pi.genome"))
+  return mind_profile_base(read_file(chat_data("pi.genome")))
+}
+
+# Writers validate the same bytes they captured under the deployment lock.
+skill mind_profile_base(raw) -> Any {
   if raw == null {
     if contains(listdir(chat_data("")),"pi.genome") { return null }
     return default_genome()

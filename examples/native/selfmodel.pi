@@ -19,7 +19,9 @@ skill main() -> Any {
   if arg(2) != null {
     let gtext = read_file(arg(2))
     if gtext == null { fail("selfmodel: cannot read genome file " ++ arg(2)) }
-    let description = genome_text(genome_of(gtext))
+    let g = mind_settings_text(gtext)
+    if g == null { do fail("selfmodel: invalid trial genome") }
+    let description = genome_text(g)
     let genome_source = arg(2)
   }
   let hist = sm_hist(text)

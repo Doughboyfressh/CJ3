@@ -44,6 +44,50 @@ class Predictions(ManagedChat):
     def journal(self):
         return [(self.profile / f).read_bytes() for f in ("cognition.txt", "demonstrations.txt")]
 
+    def test_nested_ask_keeps_command_boundaries_and_applies_an_action_once(self):
+        self.chat("Body episode 4 0 1", "Body study 6", "Teach language entrega => continue",
+                  "Checkpoint Pi")
+        prefix = "Run program ask | "
+        route = "route 6 2 for walk from 1 to 3 | entrega"
+        initial = self.state.read_bytes()
+        evidence = self.journal()
+        for request, expected in (
+            ("Imagine: walk from 9 to 2 | set @a = 7", "10. Change: -4."),
+            ("Decision matrix | time=2, cost=1 | A=4,3 | B=7,1", "Highest weighted score: B"),
+            ("Body plan " + route, "job 1 of 4"),
+            ("Body act " + route + " | missing", "No changes made."),
+        ):
+            with self.subTest(request=request):
+                direct = self.one(ASK, request)
+                self.assertIn(expected, direct)
+                self.assertEqual(self.one(ASK, prefix + request), direct)
+                self.assertEqual(self.one(CHAT, "ask", prefix * 3 + request), direct)
+                self.assertEqual(self.state.read_bytes(), initial)
+        direct = self.one(ASK, "Body act " + route)
+        self.assertIn("Finished 2 of 4", direct)
+        receipt = self.state.read_bytes()
+        self.assertNotEqual(receipt, initial)
+        self.chat("Rollback Pi")
+        self.assertEqual(self.one(ASK, prefix * 2 + "Body act " + route), direct)
+        self.assertEqual(self.state.read_bytes(), receipt)
+        self.assertEqual(self.journal(), evidence)
+
+    def test_self_reads_split_arguments_without_logging_a_measurement(self):
+        self.chat("Body episode 4 0 1", *seq.lesson())
+        def snapshot():
+            return {p.name: p.read_bytes() for p in self.profile.iterdir() if p.is_file()}
+
+        for request in ("Where are you?", TRACE, "Prediction history", "Recheck prediction 1"):
+            expected = self.one(ASK, request)
+            before = snapshot()
+            self.assertEqual(self.one(SELF, "ask", *request.split()), expected)
+            self.assertEqual(self.one(SELF, "ask", request), expected)
+            self.assertEqual(snapshot(), before)
+        # An explicit self-check still measures and records progress.
+        before = snapshot().get("self.mem", b"")
+        self.one(SELF)
+        self.assertGreater(len((self.profile / "self.mem").read_bytes()), len(before))
+
     def test_compiled_word_forecast_accepts_corrections(self):
         self.check_word_forecast("< 1 e", lambda x: x > 1, 11)
 

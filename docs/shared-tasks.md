@@ -409,6 +409,14 @@ places the only dissenting prediction seventeenth, beyond the 16 results
 kept during ordinary discovery. The body stays put on the disputed input
 and can still plan where all sources agree.
 
+For saved combinations and thresholds, Pi repeats the bounded search
+over independent sources. A later lesson can replace one term of a sum
+or supply a different threshold that fits every earlier example. A
+disagreement blocks the affected delivery and withdraws the rule from
+both workers until another measurement distinguishes the alternatives.
+An incomplete search also withholds the result. The [practice tests](../tools/test_mind_memory.py)
+show how fresh evidence can confirm the original rule or select its rival.
+
 ### Follow one calculation
 
 After teaching the [invoice example](../tools/sequence_lessons.py), try
@@ -530,6 +538,15 @@ and checkpoint recovery.
 ## Profile practice and independent trials
 
 `Run program ask | QUESTION` uses the current conversation and its checkpoint.
+An inner task or simulation keeps its clauses. For example,
+`Run program ask | Imagine: walk from 9 to 2 | set @a = 7` compares the
+same trips as the direct simulation. Nesting another `Run program ask`
+still executes just one turn. The native `self ask` reader accepts
+quoted questions or individual words. It can read the saved scene and
+prediction history without starting a new measurement run. The same
+language lessons and corrections apply to spoken questions in both readers.
+Explicit prediction and clock commands keep their diagnostic meanings.
+
 A second request to run host Mind waits for the first job in that chat to
 finish. The host and managed Softwell profile can consult the demonstration
 journal. Replaying a saved instrument reading checks the prompt, setting,
@@ -540,6 +557,23 @@ trials share Mind's evaluator. They use their supplied examples and
 lessons. An open chat cannot add practice wins to a control run. In a
 standalone launch with a different vocabulary, Mind leaves the profile's
 episode file alone. An explicit lesson file is still a valid input.
+
+`Run a population` selects up to four distinct policies. Each worker
+checks that the active settings still match the ones used to choose
+the group. The standalone population command keeps its original indices
+so earlier control runs can be repeated. A missing profile starts with
+the default settings. A malformed policy or a missing explicitly named
+trial file stops the trial before training.
+
+When inspecting a saved Mind image, `mindsvc load` previews the same day
+as `mindsvc run`, including a pending night. An image without a saved
+schedule starts on day one. The preview leaves the source image intact.
+
+Native replay and Softwell rank eligible policies by validation solves,
+then practice solves, then lower effort. An exact tie goes to the earlier
+candidate in the shared list. Softwell can therefore schedule a cheaper
+candidate first without changing the tie break. Both drivers include
+retrieval work and release each trial's temporary data before the next.
 
 Practice scores require a current task, a valid program and agreement on
 training, held and extra inputs. A replay diary can still show the original

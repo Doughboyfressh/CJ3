@@ -198,6 +198,52 @@ class ProfileUnity(ManagedChat):
             self.assertEqual(self.state.read_bytes(), body)
 
     @unittest.skipUnless(ASK, "supply --ask with the one-shot native reader")
+    def test_rate_recheck_preserves_the_source_and_its_callers_before_chat_revisits(self):
+        import sequence_lessons as seq
+
+        self.chat("Body episode 4 0 1")
+        for commands in seq.competing_rate_lessons():
+            self.chat(*commands)
+        cache = self.profile / "cognition.txt"
+        journal = self.profile / "demonstrations.txt"
+        snapshot = cache.read_bytes()
+        saved = json.loads(snapshot.strip().splitlines()[-1][:-4])
+        source = seq.WEIGH.format(a="@a", b="@b")
+        caller = seq.INVOICE.format(a="@a", b="@b")
+        self.assertTrue(saved["solver"]["rates"])
+        self.assertTrue(saved["library"][source]["rate_check"])
+        self.assertIn(source, saved["library"][caller]["call"][1])
+        all_rules = {"chat:" + k: v["mind"] for k, v in saved["library"].items()}
+        independent = {k: v for k, v in all_rules.items() if k not in ("chat:" + source, "chat:" + caller)}
+        question = seq.INVOICE.format(a=5, b=4)
+
+        def check(rules, service_first):
+            evidence = journal.read_bytes()
+            self.workers(rules, service_first)
+            history, imagined = self.inspect(RECENT, "Imagine: " + question)
+            self.assertIn(f"{len(rules)} rules from examples", history)
+            if "chat:" + caller in rules:
+                self.assertIn(f"Simulated prediction: {seq.invoice(5, 4)}.", imagined)
+            else:
+                self.assertIn("need a verified program", imagined)
+            with self.store.session():
+                for cmd in ([ASK, RECENT], [SELF, "ask", RECENT]):
+                    reply = subprocess.check_output(cmd, cwd=self.root, text=True, timeout=90)
+                    self.assertEqual(reply.strip(), history)
+            self.assertEqual(journal.read_bytes(), evidence)
+            self.assertEqual(cache.read_bytes(), snapshot)
+
+        # Keep two independent practice checkpoints. Change the source's
+        # evidence without asking chat to save a fresh comparison.
+        check(all_rules, False)
+        self.inspect("Example: weigh 3 beams with 0 struts => 34", "Checkpoint Pi")
+        check(all_rules, True)
+        self.inspect("Example: weigh 3 beams with 0 struts => 999")
+        check(independent, False)
+        self.chat("Rollback Pi")
+        check(all_rules, True)
+
+    @unittest.skipUnless(ASK, "supply --ask with the one-shot native reader")
     def test_prediction_survives_worker_restarts_correction_and_rollback(self):
         import sequence_lessons as seq
 

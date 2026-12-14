@@ -169,12 +169,30 @@ class Deployment(unittest.TestCase):
         self.assertEqual(self.active.read_bytes(), BASE)
         self.assertEqual(self.worker("recover"), "aborted")
         self.backup.rmdir()
+        marker = self.marker.read_bytes()
         self.active.unlink()
         self.active.mkdir()
-        self.assertIn("Could not publish", self.worker("publish", 6))
+        self.assertIn("invalid profile genome", self.worker("publish", 6))
         self.assertTrue(self.active.is_dir())
-        self.assertEqual(self.worker("recover"), "aborted")
+        self.assertIn("invalid profile genome", self.worker("recover"))
+        self.assertEqual(self.marker.read_bytes(), marker)
+        self.assertFalse(self.backup.exists())
         self.assertEqual(list(self.out.glob("*.next-*")), [])
+
+    def test_invalid_policy_does_not_resolve_a_pending_deployment(self):
+        self.publish()
+        marker = self.marker.read_bytes()
+        backup = self.backup.read_bytes()
+        winner = self.active.read_bytes()
+        for damaged in (b"days 0\n", b"days\t1\n", b"attempts 2\ndays 1 incomplete\n"):
+            self.active.write_bytes(damaged)
+            self.assertIn("invalid profile genome", self.score(8))
+            self.assertEqual(self.marker.read_bytes(), marker)
+            self.assertEqual(self.backup.read_bytes(), backup)
+            self.assertEqual(self.active.read_bytes(), damaged)
+            self.assertFalse(self.ledger.exists())
+        self.active.write_bytes(winner)
+        self.assertEqual(self.worker("recover"), "pending")
 
     def test_ledger_write_failure_preserves_pending(self):
         self.publish()

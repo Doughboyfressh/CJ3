@@ -44,7 +44,7 @@ class Situated(ManagedChat):
 
     def evidence(self):
         files, dirs = self.store.inventory()
-        # Self logs each invocation. Chat persists its conversation.
+        # Self logs diagnostic runs. Chat persists its conversation.
         return dirs, {name: p.read_bytes() for name, p in files.items()
                       if name not in ("pi_chat.state", "self.mem")}
 
@@ -207,6 +207,30 @@ class Situated(ManagedChat):
         for reply in results[1:]:
             self.assertIn("No changes made.", reply)
         self.assertEqual(self.evidence(), before)
+
+    def test_saved_language_applies_to_recall_without_changing_the_scene(self):
+        self.chat("Body episode 4 0 1", "Body call Nova", "Body study 6")
+        where = "Where is Nova?"
+        energy = "How much energy to walk from 9 to 2?"
+        spaced = "How\tmuch energy to walk from 9 to 2?"
+        scene = self.state.read_bytes()
+        def ask(question):
+            with self.store.session():
+                return subprocess.check_output([SELF, "ask", question], cwd=self.root,
+                                               encoding="utf-8", timeout=60).strip()
+        self.assertEqual(ask(spaced), self.chat(energy)[0])
+        self.assertIn("14 walking energy units", ask(spaced))
+        self.chat("Teach language where is nova => outside",
+                  "Teach language how much energy to walk from 9 to 2 => a long way",
+                  "Teach language softwell clock => outside")
+        self.assertEqual(self.chat(where, energy), ["outside", "a long way"])
+        self.assertEqual([ask(where), ask(energy), ask(spaced)], ["outside", "a long way", "a long way"])
+        self.assertEqual(ask("Softwell clock"), self.chat("Softwell clock")[0])
+        self.assertIn("simulation is at tick", ask("Softwell clock"))
+        self.chat("Teach language where is nova => on the hill")
+        self.assertEqual(ask(where), "on the hill")
+        self.assertEqual(self.state.read_bytes(), scene)
+        self.assertFalse(self.state.with_name("self.mem").exists())
 
     def test_flat_estimate_rechecks_current_evidence_without_learning(self):
         forward = "How much energy would it take to walk from station 2 to station 9?"

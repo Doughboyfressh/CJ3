@@ -10,3 +10,14 @@ skill chat_data(name) -> Any {
 skill profile_active() -> Any {
   return read_file(".pi-profile/active") != null
 }
+
+# Native readers accept either one quoted question or individual words.
+skill profile_question(first) -> Any {
+  let words = []
+  let i = first
+  while arg(i) != null {
+    let words = append(words,arg(i))
+    let i = i+1
+  }
+  return if len(words) == 0 { null } else { join(words," ") }
+}

@@ -179,6 +179,9 @@ class SharedTasks(ManagedChat):
         query = "charge @station beams with 0 struts"
         task = "busca luna | route 6 2 for " + query
         preview, refused, why = self.unchanged("Body plan " + task, "Body act " + task, "Why?")
+        # No positive station agrees with both rules at zero struts.
+        self.assertTrue(preview.startswith("Task stopped."), preview)
+        self.assertEqual(preview, refused)
         self.assertIn("after contact", preview)
         self.assertIn("No changes made.", refused)
         for message in (refused, why):
@@ -189,6 +192,20 @@ class SharedTasks(ManagedChat):
         self.assertIn("1 of 3", done)
         self.assertIn("'charge 1 beams with 0 struts' gave 3 jobs", proof)
         self.assertEqual(json.loads(trust)["samples"], [MISLED])
+
+    def test_contact_slot_cannot_bypass_a_disputed_last_stop(self):
+        self.teach_charge(*(("Body visit 11", "Body visit 12") * 5), "Body visit 11")
+        self.teach_rival()
+        prefix = "busca luna | route 6 2 for charge "
+        # A successful search must end on visit 12 at station 2. The
+        # equivalent literal and placeholder requests must both stop.
+        for a in ("2", "@station", "12", "@visits"):
+            self.reject_both(prefix + a + " beams with 0 struts")
+        self.assertEqual(json.loads(self.inspect(STATIONS)[0])["at"], 11)
+        self.chat("Example: charge 0 beams with 1 struts => 1")
+        task = prefix + "@station beams with 0 struts"
+        self.assertIn("Plan only.", self.unchanged("Body plan " + task)[0])
+        self.assertIn("Search incomplete.", self.chat("Body act " + task)[0])
 
     def test_measured_walking_energy_becomes_a_rule_for_future_deliveries(self):
         visits = [f"Body visit {s}" for s in (4, 10, 12, 9, 8, 5, 1, 7)]
@@ -292,6 +309,44 @@ class SharedTasks(ManagedChat):
         self.assertIn("Plan only.", self.unchanged("Body plan " + task + " | tres | sava nera")[0])
         self.assertIn("Plan only.", self.unchanged("Body plan " + task)[0])
         self.assertIn("1 of 4", self.chat("Body act " + task)[0])
+
+    def test_last_search_visit_cannot_supply_a_rate_it_never_crosses(self):
+        # Luna was last seen at 10. Even if the search succeeds, the
+        # final leg from 11 to 10 cannot measure a rough step.
+        self.chat("Body episode 10 0 1", "Body call luna", "Body visit 6", "Body find luna",
+                  "Body verb busca luna", "Body episode 1 0 1", "Checkpoint Pi")
+        prefix = "busca luna | route 6 2 for walk from "
+        for change in ((), ("Body swap 10 6",)):
+            self.chat("Rollback Pi", *change, "Body episode 12 0 1", "Body terrain rough 1",
+                      *(("Body visit 11", "Body visit 12") * 5), "Body visit 11")
+            self.reject_both(prefix + "5 to 6")
+            self.reject_both(prefix + "@station to 8")
+            self.assertIn("Plan only.", self.unchanged("Body plan " + prefix + "@station to 11")[0])
+        # A feasible request can still spend the visit and learn the
+        # remembered location is stale. It must keep that observation.
+        reply, trace = self.chat("Body act " + prefix + "@station to 11", STATIONS)
+        self.assertIn("Search incomplete.", reply)
+        self.assertEqual(json.loads(trace)["at"], 10)
+
+    def test_all_deferred_contracts_share_the_same_step_rates(self):
+        self.chat("Body episode 4 0 1", *WALKS, "Body episode 5 0 1", "Body terrain ridge 0",
+                  "Teach language uno => continue", "Teach language dos => continue continue",
+                  "Teach language tres => continue continue continue",
+                  "Teach language cinco => continue continue continue continue continue")
+        # The first walk would measure uphill and downhill together.
+        # Requiring six jobs in total and four uphill leaves exactly two
+        # downhill. Each of the three orders would fit in isolation.
+        prefix = ("sava nera | route 6 2 for walk from 5 to 7 | cinco | "
+                  "route 6 2 for walk from 5 to 6 | tres | route 6 2 for walk from 6 to 7 | ")
+        self.reject_both(prefix + "dos | sava nera")
+        task = prefix + "uno | sava nera"
+        plan, rates = self.unchanged("Body plan " + task, "Body terrain trace")
+        self.assertEqual(plan.count("after measuring"), 3)
+        self.assertEqual(json.loads(rates)["costs"], {})
+        done, rates = self.chat("Body act " + task, "Body terrain trace")
+        for count in (6, 4, 2):
+            self.assertIn(f"Finished {count} of {count}", done)
+        self.assertEqual(json.loads(rates)["costs"], {"uphill": 4, "downhill": 2})
 
     def test_user_calculations_can_repeat_a_walk_input(self):
         # Without a body measurement this phrase is an ordinary calculation.

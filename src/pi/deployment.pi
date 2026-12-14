@@ -101,6 +101,12 @@ skill deployment_snapshot_locked() -> Any {
   let marker = chat_data("pi_deploy.txt")
   let text = read_file(marker)
   let raw = read_file(path)
+  # A malformed active policy cannot settle a pending comparison. Check
+  # the exact bytes before recovery, using the same parser as practice.
+  let base = mind_profile_base(raw)
+  if base == null {
+    return {"error":"invalid profile genome. Genome unchanged."}
+  }
   let record = {"version":2,"id":0,"phase":"none"}
   if text != null {
     # Earlier versions nested unescaped JSON in strings. Never treat
@@ -118,10 +124,10 @@ skill deployment_snapshot_locked() -> Any {
         let record = deployment_read(text)
         if not deployment_valid_record(record) { return {"error":"Cannot verify the recovered deployment."} }
         let raw = read_file(path)
+        let base = mind_profile_base(raw)
       }
     }
   }
-  let base = genome_of(raw)
   if not deployment_valid(base) { return {"error":"Cannot verify the active genome. Genome unchanged."} }
   return {"raw":raw,"base":base,"record":record,"marker":text}
 }
@@ -135,7 +141,8 @@ skill deployment_snapshot() -> Any {
 }
 
 skill deployment_current(ticket) -> Any {
-  return ticket["error"] == null and read_file(chat_data("pi.genome")) == ticket["raw"] and read_file(chat_data("pi_deploy.txt")) == ticket["marker"]
+  let raw = read_file(chat_data("pi.genome"))
+  return ticket["error"] == null and raw == ticket["raw"] and mind_profile_base(raw) != null and read_file(chat_data("pi_deploy.txt")) == ticket["marker"]
 }
 
 skill deployment_blocked(ticket) -> Any {

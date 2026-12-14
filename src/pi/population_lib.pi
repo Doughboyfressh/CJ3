@@ -16,25 +16,12 @@
 #     execution differs (serial vs parallel, max 4 at a time).
 import "mindcore.pi"
 import "judge.pi"
+import "populationgenomes.pi"
 
 # the population: index 0 is the starting (default) genome; the rest vary existing genes within improve.pi's
 # gene_values() ranges -- the three brain genes singly and combined, plus nightwords, dreams and maxsize
 skill population_names() -> Any {
   return ["starting", "surprise2", "hyperfocus4", "monotropic0", "brain-combo", "nightwords5", "dreams8", "maxsize7"]
-}
-
-skill population_genomes(fast) -> Any {
-  # the population varies the profile genome (the current champion); a missing profile genome is the default.
-  # The hyperspeed arm varies the default genome instead, with days capped at 4.
-  let g = if fast { put(default_genome(), "days", 4) } else { genome_of(read_file(chat_data("pi.genome"))) }
-  return [g,
-    put(g, "surprise", 2),
-    put(g, "hyperfocus", 4),
-    put(g, "monotropic", 0),
-    put(put(put(g, "surprise", 2), "hyperfocus", 4), "monotropic", 0),
-    put(g, "nightwords", 5),
-    put(g, "dreams", 8),
-    put(g, "maxsize", 7)]
 }
 
 # one life's validation/locked score for one population index.
@@ -43,6 +30,7 @@ skill population_genomes(fast) -> Any {
 skill population_run(fast, mode, idx) -> Any {
   let names = population_names()
   let genomes = population_genomes(fast)
+  if genomes == null { return "Population cancelled. Invalid profile genome." }
   let tag = "population"
   let kind = "population"
   let exam_n = 5
@@ -62,8 +50,11 @@ skill population_run(fast, mode, idx) -> Any {
     }
     return out ++ "usage: " ++ tag ++ " val <index> | " ++ tag ++ " locked <index>"
   }
+  if typeof(idx) != "int" or idx < 0 or idx >= len(genomes) { return "Invalid population index." }
   let g = genomes[idx]
-  if fast { let g = put(g, "days", 4) }
+  if not fast and arg(3) != null and arg(3) != rt_sw_sha256_hex(genome_text(genomes[0])) {
+    return "Population cancelled. The baseline changed before this trial."
+  }
   if mode == "val" {
     # validation only: the locked set is not constructed in this mode
     let val = split_unseen(false) ++ own_exam(exam_n)

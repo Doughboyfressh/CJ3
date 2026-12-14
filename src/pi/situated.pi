@@ -3,6 +3,7 @@ import "walkenergy.pi"
 import "predictions.pi"
 import "numericsearch.pi"
 import "profilehistory.pi"
+import "profilelanguage.pi"
 import "bodymemory.pi"
 import "terrainmodel.pi"
 
@@ -199,6 +200,10 @@ skill situated_answer(text) -> Any {
     return "The simulation is at tick " ++ str(clock["tick"]) ++ ". My current scene accounts for "
       ++ str(clock["scene_tick"]) ++ " ticks."
   }
+  # Explicit prediction and clock commands retain their reserved meanings.
+  # A spoken recall honors the same learned phrases as ordinary chat.
+  let meaning = chat_meaning(text)
+  if meaning != null { return meaning }
   if profile_word_question(text) { return profile_word_report() }
   if situated_history_query(text) { return situated_history() }
   if search_history_query(text) { return search_history() }
@@ -209,7 +214,7 @@ skill situated_answer(text) -> Any {
     "what have you learned about walking","what did you learn about walking","what do you know about walking"],text)
   let memory = contains(["what do you remember","what do you remember about your world"],text)
   let words = split(text)
-  let pair = if slice(text,0,4) == "how " { walking_stations(join(words," ")) } else { null }
+  let pair = if len(words) > 0 and words[0] == "how" { walking_stations(join(words," ")) } else { null }
   let noun = recalled_name(words)
   if len(words) == 3 and words[0] == "where" and words[1] == "is" { let noun = words[2] }
   if not identity and not position and not condition and not memory and not learning and pair == null and noun == null { return null }

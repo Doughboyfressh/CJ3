@@ -38,8 +38,8 @@ skill cog_snapshot(state,lib,data) -> Any {
 }
 
 # A real answer or reading can recheck a polynomial several calls below
-# the requested result. Read-only replay and the night worker cannot run
-# those comparisons. Publish only the checks used by this verified rule.
+# the requested result. Other readers can repeat the comparison without
+# saving it. Publish only the checks used by this verified rule.
 skill cog_save_comparisons(lib,goal) -> Any {
   if not discovery_named(lib[goal]) { return true }
   let state = null
@@ -278,10 +278,10 @@ skill cog_turn(st,text) -> Any {
       return ["Restored the previous search procedure. Observations and verified programs are retained.",st,false]
     }
     let data = read_file(chat_data("demonstrations.txt"))
-    let lib = cog_library(state,data)
+    let lib = world_reusable(cog_library(state,data))
     if text == "learned operations" { return [feature_report(lib),st,false] }
     let solver = solver_state(state)
-    return ["Verified demonstration programs: " ++ str(len(keys(lib))) ++ ". Search procedure generation: " ++ str(state["generation"]) ++ ". Solver generation: " ++ str(solver["generation"]) ++ ", generated inverse routines: " ++ str(len(keys(solver["rules"]))) ++ ". Reusable distinctions: " ++ str(len(dim_retained(lib))) ++ ". Repeating coordinates: " ++ str(len(cycle_sources(lib)[0])) ++ ". Named operations: " ++ str(len(feature_names(lib))) ++ ". Pending observation: " ++ str(state["pending"] != null) ++ ".",st,false]
+    return ["Verified demonstration programs: " ++ str(len(keys(lib))) ++ ". Search procedure generation: " ++ str(state["generation"]) ++ ". Solver generation: " ++ str(solver["generation"]) ++ ", generated inverse routines: " ++ str(len(keys(solver["rules"]))) ++ ". Reusable distinctions: " ++ str(len(dim_retained(lib))) ++ ". Repeating coordinates: " ++ str(len(cycle_sources(lib)[0])) ++ ". Named operations: " ++ str(len(feature_names(lib))) ++ ". Pending observation: " ++ str(state["pending"] != null and not cog_pending_stale(state)) ++ ".",st,false]
   }
   let explicit = slice(text,0,18) == "discovery answer: "
   if not explicit and text != "cancel" and text != "what do you need" and hm_number(text) == null { return null }
@@ -294,7 +294,7 @@ skill cog_turn(st,text) -> Any {
   if another and not explicit { return null }
   # Pair tables can change without a chat turn. Never turn a reply to an
   # obsolete comparison into evidence for the new instrument.
-  if text != "cancel" and cog_arithmetic_stale(state) {
+  if text != "cancel" and cog_pending_stale(state) {
     if not cog_save(put(state,"pending",null)) { return ["Could not clear the question.",st,false] }
     return ["The evidence changed. That question is no longer pending.",cog_clear_wait(st,pending),false]
   }
@@ -318,25 +318,40 @@ skill cog_clear_wait(st,pending) -> Any {
   return put(put(put(st,"qty_wait",null),"qty_objective",null),"qty_target",null)
 }
 
-skill cog_arithmetic_stale(state) -> Any {
-  if not cog_arithmetic_pending(state["pending"]) { return false }
+skill cog_pending_stale(state) -> Any {
+  if state["pending"] == null { return false }
   let m = mark()
-  return release(m,not cog_arithmetic_open(state,read_file(chat_data("demonstrations.txt"))))
+  return release(m,not cog_pending_open(state,read_file(chat_data("demonstrations.txt"))))
 }
 
-# A different measurement can settle a pending question. Recheck both
-# sides before asking for that exact pair again or resuming an estimate.
-skill cog_arithmetic_open(state,data) -> Any {
-  let frame = demo_frame(state["pending"][0])
-  if frame == null or len(frame[1]) != 2 { return false }
+# Rebuild the alternatives using the current observations and the actual
+# intermediate calls. Checking an outstanding question never measures or
+# teaches. The requested inputs and the proposed test can be different.
+skill cog_pending_open(state,data) -> Any {
+  let pending = state["pending"]
+  let ask = demo_frame(pending[0])
+  let frame = demo_frame(pending[1])
+  if frame == null or len(frame[1]) != 2 or ask == null or ask[0] != frame[0] { return false }
   let rows = cog_rows(data,frame[0])
-  let forms = demo_inferred(data,frame[0],rows)
-  if len(forms) == 0 { return false }
+  if len(rows) < 5 or len(rows) > 128 { return false }
+  for row in rows { if row[0] == ask[1] { return false } }
   let lib = cog_library(state,data)
-  if lib[frame[0]] != null {
-    return demo_disputed(forms,world_rival_models(lib,frame[0],rows,frame[1])[0],frame[1])
-  }
-  return demo_disputed(forms,cog_candidates(state,lib,frame[0],rows)[0],frame[1])
+  let models = if lib[frame[0]] != null { world_rival_models(lib,frame[0],rows,frame[1]) }
+               else { world_searched_models(cog_candidates(state,lib,frame[0],rows)) }
+  let forms = demo_inferred(data,frame[0],rows)
+  let disputed = demo_disputed(forms,models[0],frame[1])
+  if cog_arithmetic_pending(pending) { return ask == frame and disputed }
+  if disputed { return false }
+  let trial = world_trial(lib,models,frame,ask[1],rows)
+  if trial == null { return false }
+  # Legacy questions had no forecasts. They can still accept a reading
+  # for a valid test, but never contribute a completed trial to history.
+  let old = pending[2]
+  if not world_valid(old) { return true }
+  if old["pattern"] != frame[0] or old["point"] != ask[1] or old["target"] != frame[1] { return false }
+  if len(old["pairs"]) != len(trial["pairs"]) { return false }
+  for pair in trial["pairs"] { if not contains(old["pairs"],pair) { return false } }
+  return true
 }
 
 skill cog_resume(st,state,y) -> Any {
@@ -477,16 +492,22 @@ skill cog_answer(st,prompt,frame) -> Any {
 }
 
 skill cog_answer_budget(st,prompt,frame,budget) -> Any {
-  return cog_answer_checked(st,prompt,frame,budget,false)
+  return cog_answer_checked(st,prompt,frame,budget,"program")
+}
+
+skill cog_chat_answer(st,prompt,frame) -> Any {
+  return cog_answer_checked(st,prompt,frame,8,"chat")
 }
 
 # Only this caller has an independent arithmetic answer to fall back on.
 # A probe or quantity request can also reach zero remaining measurements.
 skill cog_compare_arithmetic(st,prompt,frame) -> Any {
-  return cog_answer_checked(st,prompt,frame,0,true)
+  return cog_answer_checked(st,prompt,frame,0,"compare")
 }
 
-skill cog_answer_checked(st,prompt,frame,budget,arithmetic) -> Any {
+# Chat can read a formula after its own measurements. Program consumers
+# need an admitted rule. A comparison already has arithmetic to fall back on.
+skill cog_answer_checked(st,prompt,frame,budget,mode) -> Any {
   if frame == null or len(frame[1]) != 2 { return null }
   let data = read_file(chat_data("demonstrations.txt"))
   let rows = cog_rows(data,frame[0])
@@ -498,6 +519,11 @@ skill cog_answer_checked(st,prompt,frame,budget,arithmetic) -> Any {
     let inputs = append(inputs,row[0])
   }
   let state = cog_load()
+  if cog_pending_stale(state) {
+    let st = cog_clear_wait(st,state["pending"])
+    let state = put(state,"pending",null)
+    if not cog_save(state) { return ["Could not clear the question.",st,false] }
+  }
   let lib = null
   let prior = state["library"][frame[0]]
   if budget == 8 and prior != null and discovery_named(prior) and data != null and contains(data,"instrument|") {
@@ -506,21 +532,28 @@ skill cog_answer_checked(st,prompt,frame,budget,arithmetic) -> Any {
       let recovery = pair_recover(state,data,frame[0],budget)
       if recovery != null {
         if recovery[2] { return [recovery[0],st,false] }
-        let r = cog_answer_budget(st,prompt,frame,recovery[1])
+        let r = cog_answer_checked(st,prompt,frame,recovery[1],mode)
         if r == null { return [recovery[0] ++ "\nMore observations are needed.",st,false] }
         return [recovery[0] ++ "\n" ++ r[0],r[1],false]
       }
     }
   }
   if len(rows) < 5 {
-    if budget > 0 {
+    # A matching worked formula can withdraw the numeric observations
+    # from discovery. Do not spend the budget measuring those pairs again.
+    let candidates = null
+    if len(rows) == 0 and data != null and contains(data,"formula|") {
+      let candidates = demo_current(data,frame)
+    }
+    if budget > 0 and (candidates == null or len(candidates) == 0) {
       let measured = pair_probe(lib,[[],[]],frame,rows)
       if measured != null {
-        let r = cog_answer_budget(st,prompt,frame,budget-1)
+        let r = cog_answer_checked(st,prompt,frame,budget-1,mode)
         if r == null { return [measured ++ "\nMore observations are needed.",st,false] }
         return [measured ++ "\n" ++ r[0],r[1],false]
       }
     }
+    if mode == "chat" { return demo_after_read(st,prompt,frame,data,candidates) }
     return null
   }
   if lib == null { let lib = cog_library(state,data) }
@@ -537,7 +570,9 @@ skill cog_answer_checked(st,prompt,frame,budget,arithmetic) -> Any {
     let search = cog_candidates(state,lib,frame[0],rows)
     # No integer model to compare. The arithmetic reader can still
     # explain the calculation, including a nonintegral quotient.
-    if arithmetic and len(forms) > 0 and len(search[0]) == 0 { return null }
+    if mode != "program" and len(forms) > 0 and len(search[0]) == 0 {
+      return if mode == "compare" { null } else { demo_after_read(st,prompt,frame,data,null) }
+    }
     # Existing profiles may already have both source lessons. Upgrade on
     # a real search gap and spend only the original task's remaining budget.
     if search[2] == "no operation" and solver_state(state)["paired"] == null {
@@ -596,7 +631,7 @@ skill cog_answer_checked(st,prompt,frame,budget,arithmetic) -> Any {
     if budget > 0 {
       let measured = pair_probe(lib,models,frame,rows)
       if measured != null {
-        let r = cog_answer_budget(st,prompt,frame,budget-1)
+        let r = cog_answer_checked(st,prompt,frame,budget-1,mode)
         return [measured ++ "\n" ++ r[0],r[1],false]
       }
     }
@@ -609,7 +644,7 @@ skill cog_answer_checked(st,prompt,frame,budget,arithmetic) -> Any {
     if budget > 0 {
       let measured = pair_probe(lib,models,frame,rows)
       if measured != null {
-        let r = cog_answer_budget(st,prompt,frame,budget-1)
+        let r = cog_answer_checked(st,prompt,frame,budget-1,mode)
         return [measured ++ "\n" ++ r[0],r[1],false]
       }
     }
@@ -635,7 +670,7 @@ skill cog_answer_checked(st,prompt,frame,budget,arithmetic) -> Any {
   let value = execution[0]
   # Agreement at this point permits an arithmetic answer even with no
   # free slot. Do not publish a program or a reusable prediction trace.
-  let answer_only = arithmetic and cached == null and len(forms) > 0 and cog_full(lib)
+  let answer_only = mode != "program" and cached == null and len(forms) > 0 and cog_full(lib)
   let pending = state["pending"]
   if cog_arithmetic_pending(pending) and demo_frame(pending[0]) == frame {
     let state = put(state,"pending",null)

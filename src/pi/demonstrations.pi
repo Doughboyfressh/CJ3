@@ -38,8 +38,42 @@ skill demo_outputs(candidates,args) -> Any {
   return outputs
 }
 
+skill demo_current(data,frame) -> Any {
+  if data == null { return null }
+  let rows = []
+  for line in split(data,"\n") { let rows = append(rows,split(line,"|")) }
+  return demo_candidates(rows,frame)
+}
+
+# Rebuild a transferred arithmetic question from the same journal used by
+# live chat. A saved prompt may outlive a measurement table or a formula.
+skill demo_probe_question(candidates,frame) -> Any {
+  for values in [[11,2,3],[7,4,2],[17,5,3]] {
+    let args = slice(values,0,len(frame[1]))
+    let alternatives = demo_outputs(candidates,args)
+    if len(alternatives) < 2 or contains(alternatives,null) { continue }
+    let usable = true
+    for value in alternatives { if hm_number(value) == null { let usable = false } }
+    if not usable { continue }
+    return demo_fill(frame[0],args)
+  }
+  return null
+}
+
+skill demo_probe_open(probe) -> Any {
+  let frame = demo_frame(probe[1])
+  if frame == null { return false }
+  let m = mark()
+  let candidates = demo_current(read_file(chat_data("demonstrations.txt")),frame)
+  return release(m,candidates != null and len(demo_outputs(candidates,frame[1])) > 1 and
+                   demo_probe_question(candidates,frame) == probe[0])
+}
+
 skill chat_demonstration(st,text) -> Any {
   let probe = st["demo_probe"]
+  if probe != null and (text == "what do you need" or hm_number(text) != null) and not demo_probe_open(probe) {
+    return ["The evidence changed. That question is no longer pending.",put(st,"demo_probe",null),false]
+  }
   if probe != null and hm_number(text) != null {
     let path = chat_data("demonstrations.txt")
     if not rt_append_file(path,"\nanswer|" ++ probe[0] ++ "||" ++ text ++ "|end\n") { return ["Could not save the demonstration.",st,false] }
@@ -84,10 +118,12 @@ skill chat_demonstration(st,text) -> Any {
     }
     let state = cog_load()
     let pending = state["pending"]
-    if kind == "answer" and pending != null and demo_frame(pending[0]) == frame {
+    # A labelled example is always a lesson. It can complete a comparison
+    # only when that comparison was still supported before this append.
+    if kind == "answer" and pending != null and demo_frame(pending[0]) == frame and cog_pending_open(state,before) {
       return future_observed(cog_resume(st,state,hm_number(answer)),frame,hm_number(answer))
     }
-    if cog_arithmetic_stale(state) {
+    if cog_pending_stale(state) {
       if not cog_save(put(state,"pending",null)) { return ["Observation saved, but could not clear the question.",st,false] }
       if kind != "answer" or demo_frame(pending[0])[0] != frame[0] { let st = cog_clear_wait(st,pending) }
       let pending = null
@@ -111,7 +147,7 @@ skill chat_demonstration(st,text) -> Any {
     return ["Recorded the example with result " ++ answer ++ ".",st,false]
   }
   let data = read_file(path)
-  if data == null { return cog_answer(st,prompt,frame) }
+  if data == null { return cog_chat_answer(st,prompt,frame) }
   let cache = st["demo_cache"]
   # The table can change without a journal append. Recheck source stamps
   # before reusing a flat calculation, just as discovery rechecks its rules.
@@ -119,10 +155,8 @@ skill chat_demonstration(st,text) -> Any {
   if cache == null or cache[0] != data { let cache = [data,{}] }
   let candidates = cache[1][frame[0]]
   if candidates == null {
-    let rows = []
-    for line in split(data,"\n") { let rows = append(rows,split(line,"|")) }
-    let candidates = demo_candidates(rows,frame)
-    if candidates == null { return cog_answer(st,prompt,frame) }
+    let candidates = demo_current(data,frame)
+    if candidates == null { return cog_chat_answer(st,prompt,frame) }
     let st = put(st,"demo_cache",[data,put(cache[1],frame[0],candidates)])
   }
   let outputs = demo_outputs(candidates,frame[1])
@@ -148,21 +182,27 @@ skill chat_demonstration(st,text) -> Any {
       }
       do release(m,0)
     }
-    let discovered = cog_answer(st,prompt,frame)
+    let discovered = cog_chat_answer(st,prompt,frame)
     if discovered != null { return discovered }
     return ["My learned calculations do not fit all the examples.",st,false]
   }
+  return demo_reply(st,prompt,frame,candidates,outputs)
+}
+
+skill demo_after_read(st,prompt,frame,data,candidates) -> Any {
+  if candidates == null { let candidates = demo_current(data,frame) }
+  if candidates == null or len(candidates) == 0 { return null }
+  return demo_reply(st,prompt,frame,candidates,demo_outputs(candidates,frame[1]))
+}
+
+# A live question and an on-demand measurement use the same arithmetic
+# answers and choose the same test if several interpretations still fit.
+skill demo_reply(st,prompt,frame,candidates,outputs) -> Any {
   if len(outputs) == 1 {
     return [if outputs[0] == null { "The learned calculation is undefined for these inputs." } else { outputs[0] },st,false]
   }
-  for values in [[11,2,3],[7,4,2],[17,5,3]] {
-    let args = slice(values,0,len(frame[1]))
-    let alternatives = demo_outputs(candidates,args)
-    if len(alternatives) < 2 or contains(alternatives,null) { continue }
-    let usable = true
-    for value in alternatives { if hm_number(value) == null { let usable = false } }
-    if not usable { continue }
-    let question = demo_fill(frame[0],args)
+  let question = demo_probe_question(candidates,frame)
+  if question != null {
     return ["Two or more calculations fit. What is the answer to: " ++ question ++ "?",put(st,"demo_probe",[question,prompt]),false]
   }
   return ["I need another worked example to distinguish the possible calculations.",st,false]

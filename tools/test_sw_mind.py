@@ -84,6 +84,64 @@ class Schedule(unittest.TestCase):
 
 @unittest.skipUnless(MIND and SERVICE, "supply native Mind and machine service")
 class Practice(ManagedChat):
+    def test_image_preview_and_execution_use_saved_day(self):
+        out = self.root / "out"
+        trial = out / "alternate.genome"
+        trial.write_bytes(b"days 1\nattempts 1\nmonotropic 0\nmaxsize 4\ncap 40\n"
+                          b"shards 1\ndreams 0\nnightwords 0\n")
+
+        def service(*args):
+            return subprocess.check_output([SERVICE, *args], cwd=self.root, text=True, timeout=60)
+
+        # Interleaved practice selects a different first task each day.
+        # A seed has no checkpoint. Repeated runs advance beyond days + 1.
+        source = out / "seed.swssd"
+        service("seed", trial, source)
+        for day in (1, 2, 3):
+            with self.subTest(day=day):
+                target = out / f"after-{day}.swssd"
+                before = source.read_bytes()
+                preview = service("load", source)
+                self.assertEqual(source.read_bytes(), before)
+                actual = service("run", source, target)
+                self.assertEqual(source.read_bytes(), before)
+                source = target
+                self.assertIn(f"day {day} (interleaved)", preview)
+                self.assertIn(f"night {day}: learning from ", preview)
+                self.assertEqual(preview.rstrip("\n"), actual.split("surprises (", 1)[0].rstrip("\n"))
+
+        # The vocabulary-only comparison has no checkpoint. Its default
+        # follows one configured life and a caller can override that day.
+        words = out / "words"
+        words.write_bytes(b"")
+        self.assertEqual(service("hostday", words, trial), service("hostday", words, trial, "2"))
+        self.assertIn("day 3 (interleaved)", service("hostday", words, trial, "3"))
+        for bad in ("0", "-1", "bad"):
+            result = subprocess.run([SERVICE, "hostday", words, trial, bad], cwd=self.root,
+                                    text=True, capture_output=True, timeout=30)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("positive integer day", result.stdout + result.stderr)
+
+    def test_malformed_explicit_policy_cannot_seed_a_different_life(self):
+        out = self.root / "out"
+        trial = out / "alternate.genome"
+        image = out / "trial.swssd"
+        words = out / "words"
+        words.write_bytes(b"L I head p0")
+        settings = b"days 1\nattempts 0\ncap 40\nshards 1\ndreams 0\nnightwords 0\n"
+        trial.write_bytes(settings + b"realw\t3\n")
+        for command in ([SERVICE, "seed", trial, image], [SERVICE, "hostday", words, trial, "1"],
+                        [MIND, words, "full", "nodream", trial, "-"]):
+            with self.subTest(command=command):
+                result = subprocess.run(command, cwd=self.root, text=True, capture_output=True, timeout=30)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("genome", result.stdout + result.stderr)
+                self.assertFalse(image.exists())
+                self.assertEqual(words.read_bytes(), b"L I head p0")
+        trial.write_bytes(settings + b"realw 3\n")
+        subprocess.check_output([SERVICE, "seed", trial, image], cwd=self.root, timeout=30)
+        self.assertGreater(image.stat().st_size, 0)
+
     def test_managed_words_use_the_same_file_as_their_checkpoint(self):
         from test_profile_checkpoint import native_value
 

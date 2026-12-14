@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from pi_calls import Reader, trace
+from check_integration import enforce_boundaries
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +35,47 @@ skill main() -> Any {
 
 
 class CallbackPaths(unittest.TestCase):
+    def test_new_driver_cannot_hide_an_indirect_write_behind_a_valid_reader(self):
+        # The new executable has no entry in the named contract table.
+        # Both variants contain the writer and a genuine verification call.
+        template = """
+            skill verify(x) -> Any { return x }
+            skill body_commit(x) -> Any { return x }
+            skill dispatch(read) -> Any { return read(42) }
+            skill task_preview() -> Any { return dispatch(CHOSEN) }
+            skill main() -> Any {
+              do verify(1)
+              do body_commit(1)
+              return task_preview()
+            }
+        """
+        for target in ("verify", "body_commit"):
+            program = template.replace("CHOSEN", target)
+            calls, _ = trace(Reader(program).skills)
+            errors = []
+            enforce_boundaries("experiment", calls, errors)
+            if target == "verify":
+                self.assertFalse(errors)
+            else:
+                self.assertEqual(len(errors), 1)
+                self.assertIn("task_preview -> dispatch -> body_commit", errors[0])
+
+    def test_prediction_history_cannot_bypass_admission_via_a_callback(self):
+        program = """
+            skill prediction_remember(x) -> Any { return x }
+            skill prediction_accept(x) -> Any { return prediction_remember(x) }
+            skill main() -> Any {
+              do prediction_accept(1)
+              let record = prediction_remember
+              return record(42)
+            }
+        """
+        calls, _ = trace(Reader(program).skills)
+        errors = []
+        enforce_boundaries("experiment", calls, errors)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("main bypasses the shared entry to prediction_remember", errors[0])
+
     def assert_native(self, program, expected=b"42"):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "callback.pi"
@@ -243,6 +285,118 @@ class CallbackPaths(unittest.TestCase):
         """).skills)
         self.assertEqual(sites, {"main.build": ["maker"], "main.execute": ["value"]})
 
+    def test_walk_collection_positions_back_to_the_original_callback(self):
+        program = """
+            skill wanted(x) -> Any { return x + 1 }
+            skill decoy(x) -> Any { return x - 100 }
+            skill load() -> Any { return [decoy, wanted] }
+            skill main() -> Any {
+              let jobs = [decoy, wanted]
+              let frozen = jobs
+              jobs.reverse()
+              let a = jobs[0]
+              let b = reverse(load())[0]
+              let c = slice(load(), 1)[0]
+              let d = frozen.get(-1)
+              let e = ([wanted] * 3)[2]
+              jobs[-1] = wanted
+              let f = jobs[1]
+              let g = slice([decoy, wanted, decoy], -2, -1)[0]
+              return a(b(c(d(e(f(g(35)))))))
+            }
+        """
+        self.assert_native(program)
+        calls, sites = trace(Reader(program).skills)
+        self.assertEqual(sites, {"main." + letter: ["wanted"] for letter in "abcdefg"})
+        self.assertNotIn("decoy", calls)
+
+    def test_values_and_exact_map_keys_preserve_slots_across_updates(self):
+        program = """
+            skill wanted(x) -> Any { return x + 1 }
+            skill decoy(x) -> Any { return x - 100 }
+            skill main() -> Any {
+              let ops = {"read": decoy, "*": decoy, "1": wanted}
+              ops["read"] = wanted
+              let ops = put(ops, 1, decoy)
+              let a = values(ops)[0]
+              let b = ops["1"]
+              let c = ops["read"]
+              return a(b(c(39)))
+            }
+        """
+        self.assert_native(program)
+        calls, sites = trace(Reader(program).skills)
+        self.assertEqual(sites, {"main." + letter: ["wanted"] for letter in "abc"})
+        self.assertNotIn("decoy", calls)
+
+    def test_loop_exits_retain_bindings_before_later_overwrites(self):
+        program = """
+            skill first(x) -> Any { return x + 1 }
+            skill second(x) -> Any { return x + 2 }
+            skill fallback(x) -> Any { return x - 100 }
+            skill main() -> Any {
+              let a = fallback
+              let b = fallback
+              for (read in [first]) {
+                for k in [1] {
+                  let a = read
+                  if k == 1 { break }
+                  let a = fallback
+                }
+                let b = second
+                if 1.5 > 1 && true { continue }
+                let b = fallback
+              }
+              return a(b(39))
+            }
+        """
+        self.assert_native(program)
+        _, sites = trace(Reader(program).skills)
+        # The analysis also includes a possible zero-iteration path.
+        self.assertEqual(sites["main.a"], ["fallback", "first"])
+        self.assertEqual(sites["main.b"], ["fallback", "second"])
+
+    def test_comprehensions_invoke_callbacks_in_the_generated_closures(self):
+        program = """
+            skill wanted(x) -> Any { return x + 1 }
+            skill decoy(x) -> Any { return x - 100 }
+            skill main() -> Any {
+              let read = decoy
+              let a = [read(20) for read in [wanted] if read(0) > 0]
+              return a[0] + sum(f(20) for row in [[wanted]] for f in row)
+            }
+        """
+        self.assert_native(program)
+        # pic lowers these forms to ordinary calls into the injected runtime.
+        runtime = Reader((ROOT / "examples/native/rt.pi").read_text(encoding="utf-8")).skills
+        calls, sites = trace({**runtime, **Reader(program).skills})
+        self.assertEqual(calls["main"], ["filter", "map", "reduce"])
+        self.assertNotIn("decoy", calls)
+        self.assertEqual(sites["main@1.read"], ["wanted"])
+        self.assertEqual(sites["main@2.read"], ["wanted"])
+        self.assertEqual(sites["main@3@1.f"], ["wanted"])
+
+    def test_comprehension_returns_a_flat_list_of_captured_callbacks(self):
+        program = """
+            skill wanted(x) -> Any { return x + 1 }
+            skill decoy(x) -> Any { return x - 100 }
+            skill main() -> Any {
+              let shift = 2
+              let items = [fn(x) => f(x) + shift for f in [wanted]]
+              let shift = 0
+              let call = items[0]
+              if (shift as int) mod 2 == 0 { return call(39) }
+              let call = decoy
+              return 0
+            }
+        """
+        self.assert_native(program)
+        runtime = Reader((ROOT / "examples/native/rt.pi").read_text(encoding="utf-8")).skills
+        calls, sites = trace({**runtime, **Reader(program).skills})
+        self.assertNotIn("decoy", calls)
+        self.assertEqual(sites["main.call"], ["main@1@1"])
+        self.assertEqual(sites["main@1@1.f"], ["wanted"])
+
     def test_iteration_join_and_guarded_null_slot(self):
         calls, sites = trace(Reader("""
             skill first(x) -> Any { return x }
@@ -270,6 +424,22 @@ class CallbackPaths(unittest.TestCase):
             }
         """).skills)
         self.assertEqual(calls, {"main": []})
+        self.assertFalse(sites)
+
+    def test_native_builtin_precedes_named_skill_except_in_raw_code(self):
+        # self imports ocr.pi's ASCII chr, but object_word calls the
+        # compiler's Unicode primitive. Raw runtime code skips that table.
+        program = """
+            skill chr(x) -> Any { return "2" }
+            skill rt_probe(x) -> Any { return chr(x) }
+            skill main() -> Any {
+              let chr = fn(x) => "invalid"
+              return chr(52) ++ rt_probe(99)
+            }
+        """
+        self.assert_native(program)
+        calls, sites = trace(Reader(program).skills, builtins={"chr"})
+        self.assertEqual(calls, {"main": ["rt_probe"], "rt_probe": ["chr"], "chr": []})
         self.assertFalse(sites)
 
 

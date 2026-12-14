@@ -424,6 +424,69 @@ class Cognition(unittest.TestCase):
         self.assertEqual(self.chat("mix 17 beams with 6 struts"),"138\n")
         self.assertNotIn(goal,journal.read_text())
 
+    def test_settled_comparison_refuses_a_late_reply_after_restart(self):
+        for mode in ("example", "formula", "estimate"):
+            with self.subTest(mode=mode):
+                self.fresh_profile(mode)
+                goal = self.ambiguous_mix()
+                request = goal
+                if mode == "estimate":
+                    self.chat("Use mix to estimate parcels")
+                    request = "How many parcels from 9 beams and 4 struts?"
+                self.assertIn("disagree", self.chat(request))
+                pending = self.state()["pending"]
+                # A new diagonal point still allows every forecast.
+                self.chat("Example: mix 7 beams with 7 struts => 98")
+                self.assertEqual(self.state()["pending"], pending)
+                # A different point settles it without answering the probe.
+                answer = "( 7 + 3 ) * 3" if mode == "formula" else "30"
+                self.chat("Example: mix 7 beams with 3 struts => "+answer)
+                self.assertIsNone(self.state()["pending"])
+                self.assertNotIn(pending[0], self.chat("What do you need?"))
+                if mode == "estimate":
+                    self.assertIn("Estimated 52 parcels", self.chat(request))
+                self.assertEqual(self.chat(goal), "52\n")
+                journal = self.profile/"demonstrations.txt"
+                before = journal.read_bytes()
+                self.chat("99")
+                self.assertEqual(journal.read_bytes(), before)
+                self.assertIn("No completed", self.chat("Last experiment"))
+                self.assertEqual(self.chat(goal), "52\n")
+
+    def test_a_changed_table_cannot_supply_an_obsolete_model_trial(self):
+        goal = "mix 9 beams with 4 struts"
+        diagonal = [(i,i) for i in range(1,7)]
+        for mode in ("bare", "explicit", "direct", "estimate", "new example"):
+            with self.subTest(mode=mode):
+                self.fresh_profile(mode)
+                self.chain_table("mix", diagonal, lambda a,b:(a+b)*b)
+                request = goal
+                if mode == "estimate":
+                    self.chat("Use mix to estimate parcels")
+                    request = "How many parcels from 9 beams and 4 struts?"
+                self.assertIn("disagree", self.chat(request))
+                ask = self.state()["pending"][0]
+                self.chain_table("mix", diagonal[:4]+[(7,3)], lambda a,b:(a+b)*b)
+                journal = self.profile/"demonstrations.txt"
+                before = journal.read_bytes()
+                self.assertIn("Pending observation: 0", self.chat("Cognition status"))
+                self.assertEqual(journal.read_bytes(), before)
+                if mode in ("bare", "explicit"):
+                    self.chat("99" if mode == "bare" else "Discovery answer: 99")
+                    self.assertEqual(journal.read_bytes(), before)
+                elif mode == "new example":
+                    # A fresh, explicitly labelled lesson still belongs in
+                    # the journal, but cannot complete the withdrawn trial.
+                    self.chat("Example: "+ask+" => 6")
+                    self.assertIn("answer|"+ask+"||6|end", journal.read_text())
+                else:
+                    reply = self.chat(request)
+                    self.assertIn("Measured pair/mix at 7 3: 30.", reply)
+                    self.assertIn("Estimated 52 parcels" if mode == "estimate" else "52\n", reply)
+                self.assertIsNone(self.state()["pending"])
+                self.assertIn("No completed", self.chat("Last experiment"))
+                self.assertTrue(self.chat(goal).endswith("52\n"))
+
     def test_old_pending_questions_and_damaged_forecasts_cannot_supply_answers(self):
         goal = self.ambiguous_mix()
         path = self.profile/"cognition.txt"
@@ -2021,6 +2084,45 @@ class Cognition(unittest.TestCase):
         self.assertNotIn("pack 13 crates with 8 extras",history)
         self.assertIn("instrument|",history)
         self.assertIn("pair/packing",self.chat("What did you learn?"))
+
+    def test_on_demand_measurements_are_available_to_worked_formulas_immediately(self):
+        goal = "pack 9 beams with 3 struts"
+        for name, points, answer in [
+            ("several", [(2,2),(10,3),(7,5),(6,5),(8,9),(1,7),(11,13)], "12"),
+            ("one", [(3,5)], "12"),
+            ("dispute", [(2,2)], "Two or more calculations fit"),
+        ]:
+            with self.subTest(name=name):
+                self.fresh_profile(name)
+                self.chain_table("pack", points, lambda a,b:a+b)
+                self.chat("Example: lift 2 bags with 3 boxes => 2 * 3",
+                          "Example: join 2 crates with 3 boxes => 2 + 3")
+                reply = self.chat(goal)
+                readings = [line for line in reply.splitlines() if line.startswith("Measured pair/")]
+                self.assertTrue(readings)
+                self.assertEqual(len(readings), len(set(readings)))
+                self.assertIn(answer, reply.splitlines()[-1])
+                self.assertEqual(self.chat(goal).strip(), reply.splitlines()[-1])
+                if name == "several":
+                    # A worked formula authorizes speech only. A request for a
+                    # program cannot spend the budget repeating old readings.
+                    journal = self.profile/"demonstrations.txt"
+                    before = journal.read_bytes()
+                    result = self.chat("Use pack to estimate parcels",
+                                       "How many parcels from 9 beams and 3 struts?")
+                    self.assertNotIn("Estimated ", result)
+                    self.assertEqual(journal.read_bytes(), before)
+                    self.assertNotIn("Simulated prediction:", self.chat("Imagine: "+goal))
+
+    def test_exact_division_after_automatic_measurements_needs_no_second_question(self):
+        points = [(a*b,b) for a,b in [(1,7),(10,3),(11,6),(2,2),(6,5),(7,5),(8,9),(4,13)]]
+        self.chain_table("pack", points, lambda a,b:a//b)
+        prompt = "pack 9 beams with 3 struts"
+        first = self.chat(prompt)
+        self.assertIn("Measured pair/pack", first)
+        self.assertTrue(first.endswith("3\n"), first)
+        self.assertEqual(self.chat(prompt), "3\n")
+        self.assertNotIn("Simulated prediction:", self.chat("Imagine: "+prompt))
 
     def test_changed_instrument_invalidates_old_evidence(self):
         self.instrument(lambda a,b:(a+b)*b)

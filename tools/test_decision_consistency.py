@@ -42,6 +42,34 @@ class DecisionConsistency(ManagedChat):
             self.assertEqual(self.ask(*args, TRACE), trace, args)
         return trace
 
+    def test_nested_body_shifts_keep_history_jobs_and_practice_evidence(self):
+        self.chat("Body learn", "Checkpoint Pi")
+        jobs = " ".join(["48"] * 8)
+        batch = "4 9 48 48 48 | " + jobs
+        report, outlook = self.chat("Body practice " + batch, "Body outlook trace")
+        self.assertEqual(len(json.loads(outlook)["records"]), 1)
+        self.assertEqual(json.loads(report)["updated"], 9)
+        self.assertIn("restored", self.chat("Rollback Pi")[0])
+        prefix = "Run program ask | " * 2
+        self.assertEqual(self.ask(ASK, prefix + "Body  practice  " + batch), report)
+        self.assertEqual(self.chat("Run program ask | Body | outlook | trace"), [outlook])
+        for verb in ("watch", "shift", "economy", "return"):
+            with self.subTest(verb=verb):
+                request = "Body " + verb + " " + batch
+                if verb == "return":
+                    request += " | " + jobs
+                direct, nested = self.chat(request, prefix + request)
+                self.assertEqual(len(json.loads(direct)["jobs"]), 16 if verb == "return" else 8)
+                self.assertEqual(nested, direct)
+
+        # Dropping a separator here would record a default shift or clear
+        # the practice history, even though the original command is invalid.
+        for request in ("Body practice | 4 9", "Body practice 4 9 | trace", "Body practice | reset"):
+            direct, nested, saved = self.chat(request, prefix + request, "Body outlook trace")
+            self.assertIn("Try 'Body practice", direct)
+            self.assertEqual(nested, direct)
+            self.assertEqual(saved, outlook)
+
     def test_order_cannot_turn_uncertainty_into_permission_to_act(self):
         # Each pair (i², i) fits both a/b and b. The test point separates them.
         # Start each order with the same world, lessons and inventory. Asking a
@@ -90,6 +118,39 @@ class DecisionConsistency(ManagedChat):
         self.assertEqual(self.state.read_bytes(), original)
         self.assertEqual(evidence.read_bytes(), initial)
         self.assertIn("No changes made.", self.inspect("Body act " + ROUTE)[0])
+
+    def test_transferred_arithmetic_rechecks_the_prompt_before_a_bare_reply(self):
+        tables = self.root / "examples/native/measurements"
+        tables.mkdir()
+        table = tables / "pack.pair"
+        original = "pack @a crates with @b extras\n2 2 4\n"
+        table.write_text(original)
+        question = "pack 9 crates with 3 extras"
+        # Both calculations fit the only measured pair. The extra question
+        # must survive a restart while the supporting instrument is unchanged.
+        self.chat("Example: lift 2 bags with 3 boxes => 2 * 3",
+                  "Example: join 2 crates with 3 boxes => 2 + 3")
+        self.assertIn("source:", self.ask(ASK, "Read instrument pair/pack | 2 2"))
+        self.assertIn("Two or more calculations fit", self.chat(question)[0])
+        self.assertIn("pack 11 crates with 2 extras", self.ask(ASK, "What do you need?"))
+        self.chat("Checkpoint Pi")
+        evidence = self.state.with_name("demonstrations.txt")
+        before = evidence.read_bytes()
+
+        # An old reply would select multiplication and predict 27, even
+        # though the changed instrument can now settle this question.
+        table.write_text("pack @a crates with @b extras\n9 3 12\n")
+        self.assertIn("no longer pending", self.chat("Run program ask | 22")[0])
+        self.assertEqual(evidence.read_bytes(), before)
+        self.assertNotIn("pack 11 crates", self.ask(ASK, "What do you need?"))
+        self.assertIn("source:", self.ask(ASK, "Read instrument pair/pack | 9 3"))
+        self.assertEqual(self.chat(question), ["12"])
+
+        table.write_text(original)
+        self.assertIn("restored", self.chat("Rollback Pi")[0])
+        self.assertEqual(evidence.read_bytes(), before)
+        self.assertEqual(self.ask(ASK, "22"), "27")
+        self.assertIn("answer|pack 11 crates with 2 extras||22|end", evidence.read_text())
 
     def test_agreement_at_a_point_is_distinct_from_agreement_on_the_rule(self):
         pattern = "pack @a crates with @b extras"

@@ -173,6 +173,8 @@ if errorlevel 1 (set fail=1) else (
     if errorlevel 1 set fail=1
     python tools\test_predictions.py out\checkpoint-chat.exe out\profile-ask.exe out\profile-self.exe
     if errorlevel 1 set fail=1
+    python tools\test_decision_consistency.py out\checkpoint-chat.exe out\profile-ask.exe out\profile-self.exe
+    if errorlevel 1 set fail=1
     python tools\test_profile_unity.py out\checkpoint-chat.exe out\profile-self.exe out\t_mind.exe out\t_mindsvc.exe --ask out\profile-ask.exe
     if errorlevel 1 set fail=1
     python tools\test_sw_lifetime.py out\checkpoint-chat.exe out\profile-self.exe out\t_mind.exe out\t_mindsvc.exe

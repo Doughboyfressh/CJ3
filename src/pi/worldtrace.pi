@@ -10,11 +10,11 @@ skill world_program(state,data,pre,name) -> Any {
   let rows = discovery_rows(data,name)
   if len(rows) < 5 or len(rows) > 128 or not discovery_supported(entry,rows,state,data,pre) { return null }
   if not cog_fit(entry["tree"],rows) or not verify(entry["mind"],rows,[],pre) { return null }
-  return put(entry,"examples",rows)
+  return demo_guard(put(entry,"examples",rows),data,name,rows)
 }
 
-# Only the learning session can run an outstanding rate comparison. All
-# read-only clients require the existing comparison to be up to date.
+# Live readers can recheck a stale comparison without saving it.
+# Offline replay requires a current stamp.
 skill world_library(state,data,compare) -> Any {
   let lib = discovery_resolve(state,data,null,compare)
   let pre = null
@@ -220,7 +220,12 @@ skill world_sources(lib,call,xs,forced,rivals) -> Any {
 # ingredient has two answers. Check the actual intermediate inputs
 # before publishing a result or ranking a hypothetical branch.
 skill world_ready(lib,call,xs) -> Any {
-  if call == null or (call[0] != "then" and discovery_depth(call,lib) < 2) { return true }
+  if call == null { return true }
+  if call[0] != "then" and discovery_depth(call,lib) < 2 {
+    let guarded = false
+    for source in call[1] { if lib[source]["inferred"] != null { let guarded = true } }
+    if not guarded { return true }
+  }
   let m = mark()
   return release(m,world_sources(lib,call,xs,{},null) != null)
 }
@@ -265,6 +270,7 @@ skill world_trace_with(lib,name,xs,forced,rivals) -> Any {
       let y = swc_value(cog_unmind(body),xs)
       if y == null or sev(body,null,xs,null,[]) != y { return null }
     }
+    if not demo_agrees(entry["inferred"],xs,y) { return null }
     if len(keys(forced)) == 0 and cog_eval(entry["tree"],xs,0) != y { return null }
   }
   return append(steps,[name,xs,y])

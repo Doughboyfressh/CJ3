@@ -51,6 +51,12 @@ skill trace_value(cs,offset,depth) -> Any {
       let i = js_ws(cs,field[1])
       if i >= len(cs) or cs[i] != ":" { return null }
       let i = i+1
+      # Native true compares equal to 1. Check the token before decoding:
+      # a boolean cannot specify a trial length or a checkpoint day.
+      if depth == 0 and (key == "day" or key == "days") {
+        let i = js_ws(cs,i)
+        if i >= len(cs) or not contains("-0123456789",cs[i]) { return null }
+      }
     }
     let part = trace_value(cs,i,depth+1)
     if part == null { return null }
@@ -972,6 +978,15 @@ skill replay_tier(cand, deployed) -> Any {
   return tier
 }
 
+# Frontier's trial duration can differ from the profile's practice schedule.
+# Both dream drivers compare policies over the full recorded trial. Explicit
+# replay and cache checks still require the requested duration to match.
+skill replay_trial_policy(trace, raw) -> Any {
+  let deployed = mind_settings_text(raw)
+  if deployed == null { return null }
+  return put(deployed,"days",trace["meta"]["days"])
+}
+
 # Both dream drivers evaluate the same policies, with late divergence first.
 skill replay_ordered(deployed) -> Any {
   let cands = replay_candidates(deployed)
@@ -1011,11 +1026,14 @@ skill replay_dream(pool, deployed) -> Any {
   let t0 = ticks()
   if pool == null or len(pool) == 0 { return "replay: no traces in the pool; nothing to dream on\nreplay: no winner; deployed policy stands\n" }
   let trace = pool[0]
-  let ordered = replay_ordered(deployed)
-  # the baseline: the deployed policy on its own trace, scored on validation.
-  let rb = replay_life(trace, deployed)
+  let raw = ticket["raw"]
+  if raw == null and not contains(listdir(chat_data("")),"pi.genome") { let raw = genome_text(deployed) }
+  let trial = replay_trial_policy(trace,raw)
+  if trial == null { return "replay: invalid profile genome. Search cancelled." }
+  let ordered = replay_ordered(trial)
+  let rb = replay_life(trace, trial)
   if rb[0] == null { return "replay: baseline walk failed at " ++ str(rb[5]) ++ "\nreplay: no winner; deployed policy stands\n" }
-  let baseline = replay_evaluate(rb[1], deployed, {})
+  let baseline = replay_evaluate(rb[1], trial, {})
   let base_sc = replay_selection_score(baseline)
   let hits = rb[3]
   let misses = rb[4]
@@ -1053,7 +1071,8 @@ skill replay_dream(pool, deployed) -> Any {
       else if sc[0] == best_sc[0] and sc[2] > best_sc[2] { let better = true }
       else if sc[0] == best_sc[0] and sc[2] == best_sc[2] and sc[1] < best_sc[1] { let better = true }
       if better {
-        let best = c[0]
+        # Keep the deployed practice schedule, even for a shorter trial.
+        let best = put(c[0],"days",deployed["days"])
         let best_sc = sc
         let best_desc = c[1]
       }

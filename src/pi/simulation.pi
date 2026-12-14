@@ -1,4 +1,6 @@
 import "worldtrace.pi"
+import "profilewords.pi"
+import "walkenergy.pi"
 
 # An exact pattern or an unambiguous leading word identifies an upstream
 # operation. Never silently choose between two operations with the same verb.
@@ -15,17 +17,40 @@ skill world_source(label,order) -> Any {
   return match
 }
 
+# Reuse the same verified chains for the baseline and intervention, but
+# require their outputs to agree independently at each set of inputs.
+skill world_word_trace(fit,goal,xs) -> Any {
+  let y = transfer_value(fit,xs)
+  return if y == null { null } else { [[goal,xs,y]] }
+}
+
 skill world_imagine(prompt) -> Any {
   let parts = split(prompt,"|")
   let frame = demo_frame(trim(parts[0]))
-  if frame == null or len(frame[1]) != 2 { return "Give a previously learned two-input question after Imagine:." }
+  if frame == null { return "Give a learned question with two or three inputs after Imagine:." }
   let goal = frame[0]
   let xs = frame[1]
-  let lib = cog_library(cog_load(),read_file(chat_data("demonstrations.txt")))
-  if lib[goal] == null { return "I need a verified program for that question before simulating it." }
-  let order = if lib[goal]["call"] == null { [goal] } else { discovery_ancestry(lib,goal) }
+  let data = read_file(chat_data("demonstrations.txt"))
+  let symmetric = goal == "walk from @a to @b" and walk_energy_owned(data)
+  let stations = "Choose two different stations from 1 to 12."
+  let inputs = walk_energy_pair(xs,symmetric)
+  if inputs == null { return stations }
+  let missing = "I need a verified program for that question before simulating it."
   let limit = "I cannot simulate these inputs within the program's limits."
-  let base = world_decision(lib,frame)
+  let lib = {}
+  let fit = null
+  let order = []
+  let base = null
+  if len(xs) == 3 {
+    let fit = transfer_fit(data,frame)
+    if fit == null { return missing }
+    let base = world_word_trace(fit,goal,xs)
+  } else {
+    let lib = cog_library(cog_load(),data)
+    if lib[goal] == null { return missing }
+    let order = if lib[goal]["call"] == null { [goal] } else { discovery_ancestry(lib,goal) }
+    let base = world_decision(lib,[goal,inputs])
+  }
   if base == null { return limit }
   let original = base[len(base)-1][2]
   if len(parts) == 1 { return "Simulated prediction: " ++ str(original) ++ ". This is not an observation." }
@@ -38,32 +63,39 @@ skill world_imagine(prompt) -> Any {
     }
     let label = trim(slice(terms[0],4,len(terms[0])))
     let key = world_source(label,order)
+    if fit != null and label == "@c" { let key = label }
+    if fit != null and key == null { return "Choose @a, @b or @c for a three-input calculation." }
     if label == "@position" and cycle_method(lib[goal]["method"]) { let key = label }
     if key == null or key == goal { return "Choose @a, @b or a unique upstream operation from Learned operations." }
     if changes[key] != null { return "Set each input or operation only once." }
     let value = hm_number(trim(terms[1]))
     if value == null or value < -1000000 or value > 1000000 { return limit }
-    if contains(["@a","@b"],key) and value < 0 { return "Inputs must be nonnegative." }
+    if contains(["@a","@b","@c"],key) and value < 0 { return "Inputs must be nonnegative." }
     let changes = put(changes,key,value)
   }
   let next = [get(changes,"@a",xs[0]),get(changes,"@b",xs[1])]
+  if fit != null { let next = append(next,get(changes,"@c",xs[2])) }
+  # Change endpoints in the user's order, then bind the measured inputs
+  # again. Moving the origin past the destination must not invert the cost.
+  let revised = walk_energy_pair(next,symmetric)
+  if revised == null { return stations }
   let axis = lib[goal]["axis"]
   let position = changes["@position"]
   if position != null {
     if position < 0 or position >= axis[0] { return "Choose a position from 0 through " ++ str(axis[0]-1) ++ "." }
     let table = lib[goal]["levels"]
     let body = cycle_branch(Q(position),table,0,len(table))
-    let y = swc_value(cog_unmind(body),next)
-    if y == null or y != table[position] or sev(body,null,next,null,[]) != y { return limit }
+    let y = swc_value(cog_unmind(body),revised)
+    if y == null or y != table[position] or sev(body,null,revised,null,[]) != y { return limit }
     let changes = put(changes,goal,y)
   }
-  let changed = world_trace(lib,goal,next,changes)
+  let changed = if fit == null { world_trace(lib,goal,revised,changes) } else { world_word_trace(fit,goal,revised) }
   if changed == null { return limit }
   let lines = ["Simulation for " ++ demo_fill(goal,next) ++ ". This is not an observation."]
   if cycle_method(lib[goal]["method"]) {
-    let simulated = if position == null { cycle_position(axis,next) } else { position }
+    let simulated = if position == null { cycle_position(axis,revised) } else { position }
     let note = if position == null { "" } else { " (set)" }
-    let lines = append(lines,"Position: " ++ str(cycle_position(axis,xs)) ++ " -> " ++ str(simulated) ++ note)
+    let lines = append(lines,"Position: " ++ str(cycle_position(axis,inputs)) ++ " -> " ++ str(simulated) ++ note)
   }
   let seen = []
   for i in range(0,len(base)) {
@@ -73,7 +105,7 @@ skill world_imagine(prompt) -> Any {
     let seen = append(seen,key)
     let note = if changes[name] != null and name != goal { " (set)" } else { "" }
     let label = name
-    if base[i][1] != xs or changed[i][1] != next {
+    if base[i][1] != inputs or changed[i][1] != revised {
       let label = demo_fill(name,base[i][1])
       if base[i][1] != changed[i][1] { let label = label ++ " -> " ++ demo_fill(name,changed[i][1]) }
     }
@@ -231,6 +263,9 @@ skill world_compare(prompt) -> Any {
   let search = candidates[0]
   let trees = search[0]
   if len(trees) == 0 { return "No verified program fits these observations within my current search limits." }
+  if demo_disputed(demo_inferred(data,frame[0],rows),trees,frame[1]) {
+    return "My candidate programs disagree. Proposed test: " ++ prompt ++ "."
+  }
   let question = cog_question(trees,rows,frame[1],cog_fitting(search[2]))
   let lines = ["Simulated models for " ++ prompt ++ ". No observation recorded."]
   if question != null { let lines = append(lines,"Proposed test: " ++ demo_fill(frame[0],question) ++ ".") }

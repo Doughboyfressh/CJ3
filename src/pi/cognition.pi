@@ -3,29 +3,13 @@
 # imagined outputs as examples. Programs and pending questions share its profile.
 import "json.pi"
 import "chatprofile.pi"
-import "mindcore.pi"
+import "numericsearch.pi"
 import "profilewords.pi"
 import "pairinstruments.pi"
 import "curiosity.pi"
-import "learningprocedures.pi"
-import "dimensions.pi"
-import "learnedfeatures.pi"
 import "simulation.pi"
 import "predictions.pi"
 import "futures.pi"
-import "pairedsolver.pi"
-import "solverlayers.pi"
-import "competingrates.pi"
-import "recursiverates.pi"
-
-skill cog_verified(t,rows) -> Any {
-  return cog_verified_with(t,rows,prelude())
-}
-
-skill cog_verified_with(t,rows,pre) -> Any {
-  if not cog_fit(t,rows) { return false }
-  return verify(cog_mind(t),rows,[],pre)
-}
 
 skill cog_rows(data,pattern) -> Any { return discovery_rows(data,pattern) }
 
@@ -35,6 +19,8 @@ skill cog_save(state) -> Any {
   return rt_append_file(chat_data("cognition.txt"),"\n" ++ json_text(state) ++ "|end\n")
 }
 
+skill cog_full(lib) -> Any { return len(keys(lib)) >= 32 }
+
 # An unrelated discovery should not erase a chain awaiting fresh readings
 # from an instrument or a decision between a polynomial and new rates.
 # Keep old recipes in the snapshot only. Only current programs are passed
@@ -43,20 +29,12 @@ skill cog_snapshot(state,lib,data) -> Any {
   if data == null or (not contains(data,"instrument|") and solver_state(state)["rates"] == null) { return lib }
   let old = state["library"]
   for name in sort(keys(old)) {
-    if len(keys(lib)) >= 32 { break }
+    if cog_full(lib) { break }
     if lib[name] == null and discovery_named(old[name]) {
       let lib = put(lib,name,old[name])
     }
   }
   return lib
-}
-
-# Never load a cached rule without checking all current observations. The
-# observation journal remains authoritative after correction or rollback.
-skill cog_library(state,data) -> Any {
-  let s = solver_state(state)
-  let compare = fn(tree,rows) => rates_compare(s,rows,[[tree],0,"learned polynomial",[]],8192)[2] == "learned polynomial"
-  return world_library(state,data,compare)
 }
 
 # A real answer or reading can recheck a polynomial several calls below
@@ -78,12 +56,6 @@ skill cog_save_comparisons(lib,goal) -> Any {
     let changed = true
   }
   return not changed or cog_save(state)
-}
-
-skill cog_add(found,t,train,valid) -> Any {
-  if len(found) >= 16 or contains(found,t) { return found }
-  if cog_fit(t,train) and cog_fit(t,valid) { return append(found,t) }
-  return found
 }
 
 # Inline only acyclic, bounded nightly bodies. Imported words are proposals:
@@ -134,7 +106,7 @@ skill cog_pool(lib) -> Any {
   for name in sort(keys(lib)) {
     # Keep named operations in the dependency-aware search below. Inlining
     # them here would drop the link to their original observations.
-    if discovery_named(lib[name]) { continue }
+    if discovery_named(lib[name]) or lib[name]["inferred"] != null { continue }
     let tree = lib[name]["tree"]
     # Inline immutable verified bodies: dependencies cannot dangle on rollback.
     if len(json_text(tree)) <= 160 and not contains(pool,tree) { let pool = append(pool,tree) }
@@ -150,73 +122,6 @@ skill cog_pool(lib) -> Any {
 # [predicate, program]; the fallback enumerator is always retained.
 skill cog_search(rows,lib,policy) -> Any {
   return cog_search_pool(rows,cog_pool(lib),policy,1000000)
-}
-
-skill cog_search_pool(rows,pool,policy,cap) -> Any {
-  if len(rows) < 5 or len(rows) > 128 { return [[],0] }
-  let train = slice(rows,0,len(rows)-2)
-  let valid = slice(rows,len(rows)-2,len(rows))
-  let found = []
-  let tries = 0
-  for guard in policy {
-    if cog_eval(guard[0],train[0][0],0) == 1 {
-      if tries >= cap { return [[],tries] }
-      let found = cog_add(found,guard[1],train,valid)
-      tries += 1
-      if len(found) > 0 { return [found,tries] }
-    }
-  }
-  # Keep all fits in the smallest grammar tier, so disagreement can drive a
-  # real question. Validation is for selection, never final evaluation.
-  for t in pool {
-    if tries >= cap { return [[],tries] }
-    let found = cog_add(found,t,train,valid) tries += 1
-  }
-  if len(found) > 0 { return [found,tries] }
-  let atoms = [["v",0],["v",1],["k",1],["k",2]]
-  for op in ["+","-","*"] {
-    for a in pool { for b in atoms {
-      if tries+2 > cap { return [[],tries] }
-      let found = cog_add(found,[op,a,b],train,valid)
-      let found = cog_add(found,[op,b,a],train,valid)
-      tries += 2
-    } }
-  }
-  if len(found) > 0 { return [found,tries] }
-  # Synthesize distinctions from input expressions, rather than require a
-  # supplied binary feature column. Both specialists need two training cases
-  # and an independently observed validation case.
-  for op in ["<","="] {
-    for a in [["v",0],["v",1]] {
-      for b in [["v",0],["v",1],["k",0],["k",1],["k",2]] {
-        let pred = [op,a,b]
-        let yes = []
-        let no = []
-        for r in train {
-          if cog_eval(pred,r[0],0) == 1 { let yes = append(yes,r) }
-          else { let no = append(no,r) }
-        }
-        if len(yes) < 2 or len(no) < 2 { continue }
-        let seen = []
-        for r in valid { let seen = append(seen,cog_eval(pred,r[0],0)) }
-        if not contains(seen,0) or not contains(seen,1) { continue }
-        let left = []
-        let right = []
-        for t in pool {
-          if tries+2 > cap { return [[],tries] }
-          if len(left) < 4 and cog_fit(t,yes) { let left = append(left,t) }
-          if len(right) < 4 and cog_fit(t,no) { let right = append(right,t) }
-          tries += 2
-        }
-        for l in left { for r in right {
-          if tries >= cap { return [[],tries] }
-          let found = cog_add(found,["if",pred,l,r],train,valid)
-          tries += 1
-        } }
-      }
-    }
-  }
-  return [found,tries]
 }
 
 # Reopen a disputed polynomial before looking for a shortcut. A later
@@ -237,33 +142,6 @@ skill cog_candidates(state,lib,pattern,rows) -> Any {
     if fit[2] == "learned polynomial" { return rates_compare(s,rows,fit,8192) }
   }
   return cog_pipeline(rows,cog_pool(lib),lib,s)
-}
-
-skill cog_pipeline(rows,pool,lib,s) -> Any {
-  let search = solver_run(rows,pool,s["rules"],8192)
-  if len(search[0]) == 0 and search[1] < 8192 {
-    let search = dim_search(rows,lib,search[1],8192)
-    if search[2] == "no distinction" and search[1] < 8192 {
-      let search = feature_search(rows,lib,search[1],8192)
-      if search[2] == "learned polynomial" and s["rates"] != null {
-        return rates_compare(s,rows,search,8192)
-      }
-      if search[2] == "no operation" and search[1] < 8192 and s["paired"] != null {
-        let base = paired_active(s)
-        let search = paired_search(rows,lib,base,search[1],8192)
-        if search[2] == "no operation" and len(rows) >= 8 and s["rates"] != null and rates_check(s["rates"]) {
-          let search = tier_run(s,base,rows,search[1],8192)
-        }
-        if search[2] == "no operation" and s["layers"] != null {
-          let search = layer_run(s,rows,search[1],8192)
-        }
-      }
-    }
-  }
-  if search[2] == "no operation" and search[1] < 8192 {
-    return sequence_search(rows,lib,search[1],8192,discovery_levels())
-  }
-  return search
 }
 
 skill cog_fitting(method) -> Any {
@@ -322,6 +200,57 @@ skill cog_evolve(state,pattern,tree,rows,lib) -> Any {
   return put(put(state,"policy",candidate),"generation",state["generation"]+1)
 }
 
+skill solver_turn(st,text) -> Any {
+  if text != "search procedures" and text != "rollback search" { return null }
+  let state = cog_load()
+  let s = solver_state(state)
+  if text == "search procedures" {
+    let lines = ["Solver generation " ++ str(s["generation"]) ++ "; candidate budget 8192."]
+    for name in sort(keys(s["rules"])) { let lines = append(lines,name ++ " = " ++ show(cog_mind(s["rules"][name]))) }
+    if s["paired"] != null {
+      let body = paired_active(s)
+      if body == null { let lines = append(lines,"Saved two-row procedure failed verification and is disabled.") }
+      else {
+        let lines = append(lines,"Two-row procedure for y = p*u + q*v. Rows 0 and 1 give p = " ++ paired_show(body) ++ ". Swap u and v to learn q.")
+      }
+    }
+    if s["layers"] != null {
+      let ctx = layer_context(s)
+      if ctx == null { let lines = append(lines,"Saved solver connections failed verification and are disabled.") }
+      else {
+        for i in range(0,len(s["layers"])) { let lines = append(lines,layer_report(s["layers"][i],i+3)) }
+      }
+    }
+    if s["rates"] != null {
+      if not rates_check(s["rates"]) or paired_active(s) == null {
+        let lines = append(lines,"Saved competing rates procedure failed verification and is disabled.")
+      } else {
+        let lines = append(lines,"Competing rates use the two-row procedure twice. Decision program " ++ show(cog_mind(s["rates"])) ++ ".")
+      }
+    }
+    if s["orders"] != null {
+      if tier_context(s) == null { let lines = append(lines,"A saved rate solver failed verification. I can still use its verified predecessors.") }
+      else {
+        for i in range(0,len(s["orders"])) { let lines = append(lines,tier_report(i+3,s["orders"][i])) }
+      }
+    }
+    return [join(lines,"\n"),st,false]
+  }
+  let history = s["history"]
+  if len(history) == 0 { return ["No earlier solver generation is saved.",st,false] }
+  let prev = history[len(history)-1]
+  let s = put(put(put(s,"rules",prev["rules"]),"generation",prev["generation"]),"history",slice(history,0,len(history)-1))
+  let s = put(put(s,"paired",prev["paired"]),"layers",prev["layers"])
+  let s = put(put(s,"rates",prev["rates"]),"orders",prev["orders"])
+  let state = put(put(state,"solver",s),"library",prev["library"])
+  let state = put(put(put(state,"policy",prev["policy"]),"policies",prev["policies"]),"generation",prev["replay_generation"])
+  let state = put(state,"pending",null)
+  if not cog_save(state) { return ["Could not save solver rollback.",st,false] }
+  do pi_report_append("cognition: restored solver generation " ++ str(s["generation"]) ++ ", discovery library and replay procedure. Observations retained.\n")
+  let st = put(put(put(st,"cog_prediction",null),"number_reason",null),"demo_cache",null)
+  return ["Restored solver generation " ++ str(s["generation"]) ++ " with its discovery library and replay procedure. Observations retained.",st,false]
+}
+
 skill cog_turn(st,text) -> Any {
   let prefix = "compare futures: "
   if slice(text,0,len(prefix)) == prefix { return future_turn(st,trim(slice(text,len(prefix),len(text)))) }
@@ -363,6 +292,12 @@ skill cog_turn(st,text) -> Any {
   let another = st["demo_probe"] != null or st["lesson_probe"] != null or st["goal_request"] != null or st["prob_pending"] != null or st["qty_pending_unit"] != null or st["stock_await_number"]
   # Do not steal a bare numeric reply owned by another existing chat organ.
   if another and not explicit { return null }
+  # Pair tables can change without a chat turn. Never turn a reply to an
+  # obsolete comparison into evidence for the new instrument.
+  if text != "cancel" and cog_arithmetic_stale(state) {
+    if not cog_save(put(state,"pending",null)) { return ["Could not clear the question.",st,false] }
+    return ["The evidence changed. That question is no longer pending.",cog_clear_wait(st,pending),false]
+  }
   if text == "what do you need" { return ["What is the answer to: " ++ pending[0] ++ "?",st,false] }
   if text == "cancel" {
     if not cog_save(put(state,"pending",null)) { return ["Could not save cancellation.",st,false] }
@@ -374,9 +309,39 @@ skill cog_turn(st,text) -> Any {
   return cog_resume(st,state,hm_number(text))
 }
 
+skill cog_arithmetic_pending(pending) -> Any {
+  return typeof(pending) == "list" and len(pending) == 3 and pending[2] == "inferred"
+}
+
+skill cog_clear_wait(st,pending) -> Any {
+  if qty_wait_prompt(st) != pending[1] { return st }
+  return put(put(put(st,"qty_wait",null),"qty_objective",null),"qty_target",null)
+}
+
+skill cog_arithmetic_stale(state) -> Any {
+  if not cog_arithmetic_pending(state["pending"]) { return false }
+  let m = mark()
+  return release(m,not cog_arithmetic_open(state,read_file(chat_data("demonstrations.txt"))))
+}
+
+# A different measurement can settle a pending question. Recheck both
+# sides before asking for that exact pair again or resuming an estimate.
+skill cog_arithmetic_open(state,data) -> Any {
+  let frame = demo_frame(state["pending"][0])
+  if frame == null or len(frame[1]) != 2 { return false }
+  let rows = cog_rows(data,frame[0])
+  let forms = demo_inferred(data,frame[0],rows)
+  if len(forms) == 0 { return false }
+  let lib = cog_library(state,data)
+  if lib[frame[0]] != null {
+    return demo_disputed(forms,world_rival_models(lib,frame[0],rows,frame[1])[0],frame[1])
+  }
+  return demo_disputed(forms,cog_candidates(state,lib,frame[0],rows)[0],frame[1])
+}
+
 skill cog_resume(st,state,y) -> Any {
   let pending = state["pending"]
-  if len(pending) > 2 { let state = world_observed(state,pending[2],y) }
+  if len(pending) > 2 and not cog_arithmetic_pending(pending) { let state = world_observed(state,pending[2],y) }
   # A deciding observation can confirm the old polynomial or transfer.
   # The resumed request will hit the cache, so retain the new evidence and
   # comparison now for the next night and for memory restoration.
@@ -397,7 +362,17 @@ skill cog_resume(st,state,y) -> Any {
     let resumed = qty_resume(st)
     if resumed != null { return resumed }
   }
-  let reply = cog_answer(st,pending[1],demo_frame(pending[1]))
+  # An observed answer may leave only the exact arithmetic interpretation.
+  # Accept the reading without inventing a reusable integer program.
+  if cog_arithmetic_pending(pending) and frame != null {
+    let data = read_file(chat_data("demonstrations.txt"))
+    let rows = cog_rows(data,frame[0])
+    let forms = demo_inferred(data,frame[0],rows)
+    if len(forms) > 0 and contains(rows,[frame[1],y]) and demo_agrees(forms,frame[1],y) {
+      return [str(y),st,false]
+    }
+  }
+  let reply = cog_answer(st,pending[1],frame)
   if reply == null { return ["Observation saved. More examples are needed.",st,false] }
   return reply
 }
@@ -428,7 +403,7 @@ skill cog_prepare(state,lib,data,pattern,rows,search) -> Any {
     else if layer_method_fit(method) { let fit = search[3][0] }
     else { let call = search[3][0] }
   }
-  if len(keys(lib)) >= 32 { return [null,"The current discovery library has reached its 32-program limit."] }
+  if cog_full(lib) { return [null,"The current discovery library has reached its 32-program limit."] }
   let entry = {"tree":tree,"mind":cog_mind(tree),"examples":rows,"effort":effort,"source":"demonstrations.txt","validation":2,"method":method,"solver_generation":solver_state(state)["generation"]}
   if fit != null { let entry = put(entry,"fit",fit) }
   if cycle != null {
@@ -466,6 +441,7 @@ skill cog_prepare(state,lib,data,pattern,rows,search) -> Any {
   }
   let revision = world_revision(state["library"][pattern],rows)
   if revision != null { let entry = put(entry,"revision",revision) }
+  let entry = demo_guard(entry,data,pattern,rows)
   let lib = put(lib,pattern,entry)
   let state = put(state,"library",cog_snapshot(state,lib,data))
   # Retain a disputed recipe for comparison, but withdraw it immediately
@@ -501,6 +477,16 @@ skill cog_answer(st,prompt,frame) -> Any {
 }
 
 skill cog_answer_budget(st,prompt,frame,budget) -> Any {
+  return cog_answer_checked(st,prompt,frame,budget,false)
+}
+
+# Only this caller has an independent arithmetic answer to fall back on.
+# A probe or quantity request can also reach zero remaining measurements.
+skill cog_compare_arithmetic(st,prompt,frame) -> Any {
+  return cog_answer_checked(st,prompt,frame,0,true)
+}
+
+skill cog_answer_checked(st,prompt,frame,budget,arithmetic) -> Any {
   if frame == null or len(frame[1]) != 2 { return null }
   let data = read_file(chat_data("demonstrations.txt"))
   let rows = cog_rows(data,frame[0])
@@ -539,6 +525,7 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   }
   if lib == null { let lib = cog_library(state,data) }
   let cached = lib[frame[0]]
+  let forms = if cached == null { demo_inferred(data,frame[0],rows) } else { cached["inferred"] }
   let models = null
   let search = null
   let method = "forward enumeration"
@@ -548,6 +535,9 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   }
   else {
     let search = cog_candidates(state,lib,frame[0],rows)
+    # No integer model to compare. The arithmetic reader can still
+    # explain the calculation, including a nonintegral quotient.
+    if arithmetic and len(forms) > 0 and len(search[0]) == 0 { return null }
     # Existing profiles may already have both source lessons. Upgrade on
     # a real search gap and spend only the original task's remaining budget.
     if search[2] == "no operation" and solver_state(state)["paired"] == null {
@@ -590,6 +580,18 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
     let method = search[2]
   }
   let trees = models[0]
+  if demo_disputed(forms,trees,frame[1]) {
+    let ask = demo_fill(frame[0],frame[1])
+    let pending = state["pending"]
+    if pending != null and not cog_arithmetic_pending(pending) {
+      return ["My candidate programs disagree. Give another example for " ++ ask ++ ".",st,false]
+    }
+    let next = [ask,ask,"inferred"]
+    if pending != next and not cog_save(put(state,"pending",next)) {
+      return ["Could not save the pending observation.",st,false]
+    }
+    return ["My candidate programs disagree. What is the answer to: " ++ ask ++ "?",st,false]
+  }
   if len(trees) == 0 {
     if budget > 0 {
       let measured = pair_probe(lib,models,frame,rows)
@@ -631,6 +633,16 @@ skill cog_answer_budget(st,prompt,frame,budget) -> Any {
   let execution = swc_execute(tree,frame[1],native,64)
   if execution == null { return ["Softwell could not confirm this calculation. I am withholding the prediction.",st,false] }
   let value = execution[0]
+  # Agreement at this point permits an arithmetic answer even with no
+  # free slot. Do not publish a program or a reusable prediction trace.
+  let answer_only = arithmetic and cached == null and len(forms) > 0 and cog_full(lib)
+  let pending = state["pending"]
+  if cog_arithmetic_pending(pending) and demo_frame(pending[0]) == frame {
+    let state = put(state,"pending",null)
+    if (cached != null or answer_only) and not cog_save(state) { return ["Could not clear the question.",st,false] }
+    let st = cog_clear_wait(st,pending)
+  }
+  if answer_only { return [str(value),st,false] }
   if cached == null {
     let saved = cog_admit(state,lib,data,frame[0],rows,search)
     if saved[0] == null { return [saved[1],st,false] }
@@ -683,8 +695,14 @@ skill cog_prediction_reply(st,prompt,frame,rows,value,reply,lib,trace,data) -> A
   if not cog_save_comparisons(lib,frame[0]) {
     return ["Could not save the updated rate comparison.",chat_clear_output(st),false]
   }
+  return prediction_accept(st,prompt,frame,rows,value,reply,prediction_record(lib,trace,data))
+}
+
+# Verified numeric rules and word compositions share the same correction
+# target. A preview or a planned action never enters this path.
+skill prediction_accept(st,prompt,frame,rows,value,reply,record) -> Any {
   if contains(rows,[frame[1],value]) { return [reply,put(st,"cog_prediction",null),false] }
-  let st = prediction_remember(st,prediction_record(lib,trace,data))
+  let st = prediction_remember(st,record)
   let st = put(st,"cog_prediction",[frame[0],frame[1],value,st["neuron_stats"]["events"]])
   if neuron_domain_gate(st,"math") {
     let reply = reply ++ "\nCan you check the result? Reply Example: " ++ prompt ++ " => observed number."

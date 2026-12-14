@@ -55,6 +55,13 @@ skill profile_word_report() -> Any {
 }
 
 skill transfer_fit(data,frame) -> Any {
+  # A worked formula can claim a question under another wording. Apply
+  # the same precedence to traces, simulations and delivery counts.
+  if data == null or len(frame[1]) != 3 { return null }
+  if contains(data,"formula|") {
+    let direct = demo_matches(demo_worked(data,3,frame[0]),frame[0])
+    if direct == null or len(direct) != 0 { return null }
+  }
   let rows = transfer_examples(data)[frame[0]]
   if rows == null { return null }
   let view = profile_words()

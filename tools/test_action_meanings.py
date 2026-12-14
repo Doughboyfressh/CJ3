@@ -27,6 +27,20 @@ class ActionMeanings(ManagedChat):
             self.assertIn("unambiguous", reply)
             self.assertIn("No changes made.", reply)
 
+    def test_route_shortcut_cannot_bypass_a_second_meaning(self):
+        # A translated action that can itself be translated is unsafe on
+        # both surfaces. Check the same live route before and after rollback.
+        self.chat(*START, "Teach language entrega => continue", "Checkpoint Pi")
+        before, = self.inspect(TRACE)
+        self.chat("Teach language continue => wait")
+        self.reject("entrega")
+        reply, after = self.inspect("Body say entrega", TRACE)
+        self.assertIn("No moves made", reply)
+        self.assertEqual(after, before)
+        self.chat("Rollback Pi")
+        self.assertIn("continue 1", self.inspect("Body plan entrega")[0])
+        self.assertEqual(json.loads(self.chat("Body say entrega", TRACE)[1])["remaining"], 4)
+
     def test_two_rules_predict_three_or_four_deliveries(self):
         self.chat(*START, *DELIVERY, "Checkpoint Pi")
         # (two go) more adds one to two. two (go more) doubles two.

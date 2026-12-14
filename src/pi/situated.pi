@@ -1,6 +1,7 @@
 import "trustchat.pi"
 import "walkenergy.pi"
 import "predictions.pi"
+import "numericsearch.pi"
 import "profilehistory.pi"
 import "bodymemory.pi"
 import "terrainmodel.pi"
@@ -117,29 +118,28 @@ skill spoken_energy(a,b,cost) -> Any {
   return "From station " ++ str(a) ++ " to " ++ str(b) ++ ", I predict " ++ str(cost) ++ " walking energy units."
 }
 
-# Read the same journal in both interfaces without running the learner.
-# A cached study result is not evidence. Recheck its support, dependencies,
-# two representations and current examples before evaluating a new pair.
-skill flat_energy(a,b) -> Any {
-  let data = read_file(chat_data("demonstrations.txt"))
+# Check the current evidence once per question or planning request. A new
+# observation can require a fresh comparison for a named ingredient even
+# if the walk itself has not changed. This never saves a comparison.
+skill walking_model(scene) -> Any {
+  if terrain_active(scene) {
+    return {"terrain":scene["world"]["terrain"],"rates":terrain_model(scene)}
+  }
   let state = discovery_load()
   let name = "walk from @a to @b"
-  let entry = state["library"][name]
-  if typeof(entry) != "map" { return null }
-  let pair = if walk_energy_owned(data) { sort([a,b]) } else { [a,b] }
-  let lib = {}
-  let pre = prelude()
-  if discovery_named(entry) {
-    # A later lesson can introduce a rival, even for an unchanged walk.
-    # Recheck the live examples and each named input before quoting a cost.
-    let lib = discovery_operations(state,data,pre)
-    let entry = lib[name]
-    if entry == null { return null }
-  } else {
-    let entry = world_program(state,data,pre,name)
-    if entry == null { return null }
-    let lib = put(lib,name,entry)
-  }
+  if typeof(state["library"][name]) != "map" { return null }
+  let data = read_file(chat_data("demonstrations.txt"))
+  let lib = cog_library(state,data)
+  if lib[name] == null { return null }
+  return {"name":name,"library":lib,"symmetric":walk_energy_owned(data)}
+}
+
+skill flat_energy(model,a,b) -> Any {
+  let name = model["name"]
+  let lib = model["library"]
+  let entry = lib[name]
+  let pair = walk_energy_pair([a,b],model["symmetric"])
+  if pair == null { return null }
   let cost = world_value(lib,[name,pair])
   if typeof(cost) != "int" or cost <= 0 or sev(entry["mind"],null,pair,null,[]) != cost { return null }
   return cost
@@ -147,14 +147,15 @@ skill flat_energy(a,b) -> Any {
 
 # The same rule serves spoken questions, budgets and deliveries. Never
 # substitute a flat rule for missing measurements on configured terrain.
-skill walking_estimate(scene,a,b) -> Any {
-  if terrain_active(scene) { return terrain_predict(terrain_model(scene),scene["world"]["terrain"],a,b) }
-  return flat_energy(a,b)
+skill walking_estimate(model,a,b) -> Any {
+  if model == null { return null }
+  if model["terrain"] != null { return terrain_predict(model["rates"],model["terrain"],a,b) }
+  return flat_energy(model,a,b)
 }
 
 skill walking_forecast(scene,a,b,mode) -> Any {
   if not walk_endpoints(a,b) { return ["Choose two different stations from 1 to 12.",null] }
-  let cost = walking_estimate(scene,a,b)
+  let cost = walking_estimate(walking_model(scene),a,b)
   if cost == null or cost <= 0 {
     let why = if terrain_active(scene) { terrain_reason(scene,a,b) } else { "I need a verified walking energy rule. Try 'Body study 6' in an active episode." }
     return [why,null]

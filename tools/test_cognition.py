@@ -649,6 +649,148 @@ class Cognition(unittest.TestCase):
             self.assertIn("Verified demonstration programs: 1",self.chat("Cognition status"))
             self.assertIn("need a verified",self.chat("Imagine: budget 11 crates with 7 shifts"))
 
+    def test_inferred_division_competes_in_model_comparison_and_future_steps(self):
+        pattern = "pack {a} crates with {b} extras"
+        self.teach(pattern,[(i*i,i) for i in range(1,7)],lambda a,b:b)
+        prompt = pattern.format(a=8,b=2)
+        compare = "Compare models: "+prompt
+        future = "Compare futures: pack 8 to 8 crates with 2 extras | 1 step | budget 8 | maximize"
+        journal = self.profile/"demonstrations.txt"
+        before = journal.read_bytes()
+        self.assertIn("Proposed test: "+prompt,self.chat(compare))
+        self.assertIn("No recommendation",self.chat(future))
+        self.assertEqual(before,journal.read_bytes())
+        # The exact quotient and last-input interpretation agree here.
+        self.assertEqual(self.chat("pack 49 crates with 7 extras"),"7\n")
+        self.assertIn("Simulated prediction: 7.",self.chat("Imagine: pack 49 crates with 7 extras"))
+        self.assertIn("disagree",self.chat(prompt))
+        self.assertEqual(self.chat("Discovery answer: 4"),"4\n")
+        self.assertEqual(self.chat("pack 18 crates with 2 extras"),"9\n")
+        self.assertNotIn("Prediction 2 from",self.chat(compare))
+        self.assertNotIn("Simulated prediction:",self.chat("Imagine: "+prompt))
+
+    def test_different_observation_or_worked_formula_can_settle_an_arithmetic_probe(self):
+        prompt = "pack 8 crates with 2 extras"
+        estimate = "How many parcels from 8 crates and 2 extras?"
+        for profile in ("observed","worked"):
+            with self.subTest(profile=profile):
+                self.fresh_profile(profile)
+                self.teach("pack {a} crates with {b} extras",
+                           [(i*i,i) for i in range(1,7)],lambda a,b:b)
+                self.chat("Use pack to estimate parcels")
+                self.assertIn("disagree",self.chat(estimate if profile == "observed" else prompt))
+                self.assertEqual(self.state()["pending"][0],prompt)
+                # An agreeing point provides no new information.
+                self.chat("Example: pack 49 crates with 7 extras => 7")
+                self.assertEqual(self.state()["pending"][0],prompt)
+                if profile == "observed":
+                    self.chat("Example: pack 10 crates with 2 extras => 2")
+                    self.assertIn("Estimated 2 parcels",self.chat(estimate))
+                else:
+                    self.chat("Example: "+prompt+" => 8 / 2")
+                    self.assertEqual(self.chat(prompt),"4\n")
+                self.assertIsNone(self.state()["pending"])
+                journal = self.profile/"demonstrations.txt"
+                before = journal.read_bytes()
+                self.chat("3")
+                self.assertEqual(before,journal.read_bytes())
+
+    def test_changed_instrument_retires_an_arithmetic_question_across_restarts(self):
+        prompt = "pack 8 beams with 2 struts"
+        estimate = "How many parcels from 8 beams and 2 struts?"
+        points = [(i*i,i) for i in range(1,7)]
+        for mode in ("bare","direct","estimate"):
+            with self.subTest(mode=mode):
+                self.fresh_profile(mode)
+                self.chain_table("pack",points,lambda a,b:b)
+                request = prompt
+                if mode == "estimate":
+                    self.chat("Use pack to estimate parcels")
+                    request = estimate
+                self.assertIn("disagree",self.chat(request))
+                self.assertEqual(self.state()["pending"][0],prompt)
+
+                # Changing the table invalidates the old readings. A fresh
+                # measurement at (10,2) distinguishes b from a/b.
+                self.chain_table("pack",points[:4]+[(10,2)],lambda a,b:b)
+                if mode != "bare":
+                    reply = self.chat(request)
+                    self.assertIn("Measured pair/pack at 10 2: 2.",reply)
+                    self.assertEqual(reply.splitlines()[-1],
+                                     "Estimated 2 parcels from the assumptions." if mode == "estimate" else "2")
+                    self.assertIsNone(self.state()["pending"])
+
+                # A late number must never teach an answer to the old
+                # question, even before the new table has been measured.
+                journal = self.profile/"demonstrations.txt"
+                before = journal.read_bytes()
+                self.chat("3")
+                self.assertEqual(journal.read_bytes(),before)
+                self.assertIsNone(self.state()["pending"])
+                self.assertTrue(self.chat(prompt).endswith("2\n"))
+
+    def test_arithmetic_comparison_respects_model_limits(self):
+        pattern = "pack {a} crates with {b} extras"
+        # A large training operand cannot erase an exact quotient rival.
+        self.teach(pattern,[(i*i,i) for i in (1,2,3,4,5,1001)],lambda a,b:b)
+        self.assertIn("disagree",self.chat("pack 8 crates with 2 extras"))
+        self.fresh_profile("sums")
+        points = [(i,i%7+2) for i in range(1,130)]
+        self.teach(pattern,points[:8],lambda a,b:a+b)
+        self.assertEqual(self.chat("pack 1000001 crates with 2 extras"),"1000003\n")
+        self.teach(pattern,points[8:],lambda a,b:a+b)
+        self.assertEqual(self.chat("pack 200 crates with 2 extras"),"202\n")
+        self.fresh_profile("large")
+        self.teach(pattern,[(i,i+2) for i in range(1000001,1000009)],lambda a,b:a+b)
+        self.assertEqual(self.chat("pack 200 crates with 2 extras"),"202\n")
+
+    def test_arithmetic_still_checks_conflicts_at_full_capacity(self):
+        names = ["craft"+a+b for a,b in product("abcd","abcdefgh")]
+        points = [(i,i%3+2) for i in range(1,7)]
+        lessons = []
+        for name in names:
+            lessons.extend(f"Example: {name} {a} crates with {b} extras => {a+b}" for a,b in points)
+            lessons.append(name+" 8 crates with 2 extras")
+        self.chat(*lessons,timeout=120)
+        self.assertIn("Verified demonstration programs: 32",self.chat("Cognition status"))
+        library = self.state()["library"]
+
+        self.teach("join {a} crates with {b} extras",points,lambda a,b:a+b)
+        self.teach("pack {a} crates with {b} extras",
+                   [(i*i,i) for i in range(1,7)],lambda a,b:b)
+        prompt = "join 8 crates with 2 extras"
+        self.assertEqual(self.chat(prompt),"10\n")
+        self.assertNotIn("Simulated prediction:",self.chat("Imagine: "+prompt))
+        self.assertIn("32-program limit",self.chat("Use join to estimate parcels",
+                                                  "How many parcels from 8 crates and 2 extras?"))
+        self.assertIn("disagree",self.chat("pack 8 crates with 2 extras"))
+        self.assertEqual(self.state()["pending"][0],"pack 8 crates with 2 extras")
+        self.assertEqual(self.state()["library"],library)
+
+    def test_inferred_arithmetic_is_checked_inside_a_named_call(self):
+        # On these five points a-b*b-11 is also a/b. The next two
+        # settings distinguish pointwise agreement from a general law.
+        def charge(a,b): return a-b*b-11
+        examples = [(30,2),(30,3),(36,4),(70,7),(195,13)]
+        self.teach("pack {a} crates with {b} extras",seq.SOURCES,lambda a,b:charge(a,b)+22)
+        self.assertEqual(self.chat("pack 7 crates with 3 extras"),"9\n")
+        self.teach("charge {a} bins with {b} tags",examples,charge)
+        self.assertEqual(self.chat("charge 45 bins with 5 tags"),"9\n")
+        self.teach("bill {a} bins with {b} tags",examples,lambda a,b:charge(a,b)**2)
+        self.assertEqual(self.chat("bill 45 bins with 5 tags"),"81\n")
+        rule = self.state()["library"]["bill @a bins with @b tags"]
+        self.assertIn("charge @a bins with @b tags",rule["call"][1])
+        prompt = "bill 21 bins with 3 tags"
+        route = "Body plan route 6 2 for "+prompt
+        self.chat("Body episode 1 0 1")
+        self.assertIn("intermediate",self.chat(prompt))
+        self.assertIn("cannot verify",self.chat("Trace prediction: "+prompt))
+        self.assertNotIn("Simulated prediction:",self.chat("Imagine: "+prompt))
+        self.assertIn("No changes made",self.chat(route))
+        self.chat("Example: charge 21 bins with 3 tags => 1")
+        self.assertEqual(self.chat(prompt),"1\n")
+        self.assertIn("job 1 of 1",self.chat(route))
+
     def test_polynomial_replays_distinct_training_evidence_before_reuse(self):
         self.chat(*seq.lesson())
         original = self.state()
@@ -1555,16 +1697,8 @@ class Cognition(unittest.TestCase):
     def teach_invoice_with_competing_rates(self):
         # Generate the rival solver through real lessons. Its comparison
         # against each polynomial depends on the exact journal inputs.
-        self.chat(*seq.lesson())
-        rows = [(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)]
-        quotes = [(1,5),(6,1),(2,7),(5,2),(3,8),(7,3),(1,6),(8,1)]
-        for pattern, points, fn in [
-            ("price {a} parts with {b} fees", rows, lambda a,b: 19*a+b),
-            ("fill {a} bins with {b} layers", rows, lambda a,b: (a+23)*b),
-            ("tally {a} beams with {b} struts", rows, lambda a,b: 17*a-11*b),
-            ("quote {a} boxes with {b} extras", quotes, lambda a,b: min(17*a+4*b,5*a+13*b)),
-        ]:
-            self.chat(*seq.examples(pattern,points,fn), pattern.format(a=9,b=4))
+        for commands in seq.competing_rate_lessons():
+            self.chat(*commands)
         self.assertIsNotNone(self.state()["solver"]["rates"])
 
     def test_curiosity_and_live_answers_refresh_only_verified_sources(self):
@@ -1579,11 +1713,12 @@ class Cognition(unittest.TestCase):
         ]:
             self.chat("Example: " + example)
             before = self.state()
-            self.assertIn("cannot verify", self.chat(trace))
+            current = json.loads(self.chat(trace))
+            self.assertEqual(current["answer"], 16907)
             self.assertIn("Simulated prediction: 16907.", self.chat("Imagine: " + invoice))
             self.assertEqual(self.state(), before)
             self.assertIn("16907", self.chat(*request))
-            self.assertEqual(json.loads(self.chat(trace))["answer"], 16907)
+            self.assertEqual(json.loads(self.chat(trace)), current)
         self.chat("Example: weigh 3 beams with 0 struts => 999")
         self.assertNotIn("16907", self.chat(invoice))
         self.assertIn("cannot verify", self.chat(trace))
@@ -1733,6 +1868,29 @@ class Cognition(unittest.TestCase):
                 self.assertEqual(set(predictions),{2,3,4,6,8})
                 self.assertEqual(self.chat("mix 9 beams with 4 struts"),f"{expected}\n")
                 self.assertIsNone(self.state()["pending"])
+
+    def test_curiosity_counts_inferred_arithmetic_before_reading(self):
+        # On squares the second input and exact division agree. The new
+        # setting can confirm either, refute both or make division unsafe.
+        for a,b,y,expected in [(8,2,4,[2,4]),(8,2,3,[2,4]),(49,7,7,[7]),(8,0,0,None)]:
+            with self.subTest(a=a,b=b,y=y):
+                self.fresh_profile(f"pack-{a}-{b}-{y}")
+                self.teach("pack {a} beams with {b} struts",[(i*i,i) for i in range(1,6)],lambda a,b:b)
+                if (a,b) == (8,2):
+                    self.assertIn("disagree",self.chat("Compare models: pack 8 beams with 2 struts"))
+                self.chain_table("pack",[(a,b)],lambda a,b:y)
+                reply = self.chat("Example: pack 36 beams with 6 struts => 6")
+                records = (self.profile/"demonstrations.txt").read_text()
+                if expected is None:
+                    self.assertIn("could not verify the predictions",reply)
+                    self.assertNotIn("instrument|",records)
+                    continue
+                self.assertEqual(records.count("instrument|"),1)
+                self.assertIn(f"Measured pair/pack at {a} {b}: {y}.",reply)
+                log = self.chat("What did you learn?")
+                predictions = json.loads(log.split("Predicted ")[1].split(". Source")[0])
+                self.assertCountEqual(predictions,expected)
+                self.assertEqual("ruled out every prediction" in reply,y not in expected)
 
     def test_curiosity_skips_an_instrument_that_cannot_separate_the_models(self):
         self.ambiguous_mix()

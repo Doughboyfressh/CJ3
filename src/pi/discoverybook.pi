@@ -314,7 +314,9 @@ skill discovery_resolve(state,data,pre,compare) -> Any {
         if not release(m,unique) { continue }
       }
       if pre == null { let pre = prelude() }
-      if verify(e["mind"],rows,[],pre) { let live = put(live,name,put(e,"examples",rows)) }
+      if verify(e["mind"],rows,[],pre) {
+        let live = put(live,name,demo_guard(put(e,"examples",rows),data,name,rows))
+      }
     }
   }
   return live
@@ -381,7 +383,9 @@ skill observation_support(data,pattern,origins) -> Any {
     let r = split(line,"|")
     if len(r) != 5 or r[4] != "end" or not contains(["answer","formula","instrument"],r[0]) { continue }
     let f = demo_frame(r[1])
-    if f == null or f[0] != pattern or len(f[1]) != 2 { continue }
+    # History can check a three-input word against direct corrections.
+    # Numeric fitting and pair instruments still require two inputs.
+    if f == null or f[0] != pattern or (not origins and len(f[1]) != 2) { continue }
     if r[0] == "instrument" {
       let replay = pair_replay(current,r,f)
       let current = replay[0]
@@ -391,7 +395,7 @@ skill observation_support(data,pattern,origins) -> Any {
     # A worked fraction disqualifies an integer program. Keep the exact
     # reading for historical checks, including earlier points in the lesson.
     if r[0] == "formula" {
-      if demo_value(r[2],f[1],[0,1]) != r[3] {
+      if demo_value(r[2],f[1],range(0,len(f[1]))) != r[3] {
         if origins { continue }
         return []
       }

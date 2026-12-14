@@ -221,6 +221,7 @@ fi
   python3 tools/test_word_exchange.py "$root/out/t_mind" "$root/out/t_mindsvc" "$profile/chat"
   python3 tools/test_transfer_roles.py "$profile/chat" "$profile/ask" "$profile/self"
   python3 tools/test_predictions.py "$profile/chat" "$profile/ask" "$profile/self"
+  python3 tools/test_decision_consistency.py "$profile/chat" "$profile/ask" "$profile/self"
   python3 tools/test_profile_unity.py "$profile/chat" "$profile/self" "$root/out/t_mind" "$root/out/t_mindsvc" --ask "$profile/ask"
   python3 tools/test_sw_lifetime.py "$profile/chat" "$profile/self" "$root/out/t_mind" "$root/out/t_mindsvc"
   python3 tools/test_sw_cognition.py out/t_g2 "$profile/chat"
@@ -243,7 +244,7 @@ fi
   python3 tools/test_study_night.py "$profile/chat" "$profile/discoverynight" out/t_g2
   out/t_g2 examples/native/memorycheck.pi "$profile/memorycheck" >/dev/null
   python3 tools/test_model_word.py out/t_g2 "$profile/chat" "$root/out/t_mind"
-  python3 tools/test_mind_memory.py "$profile/memorycheck" "$profile/chat" "$root/out/t_mind"
+  python3 tools/test_mind_memory.py "$profile/memorycheck" "$profile/chat" "$root/out/t_mind" "$root/out/t_mindsvc"
   out/t_g2 examples/native/checkpointcheck.pi "$profile/checkpointcheck" >/dev/null
   python3 tools/test_profile_checkpoint.py "$profile/checkpointcheck" "$profile/chat"
   cd "$profile"

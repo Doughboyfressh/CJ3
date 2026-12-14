@@ -224,57 +224,6 @@ skill solver_evolve(state,tree,rows,lib) -> Any {
   return put(state,"solver",s)
 }
 
-skill solver_turn(st,text) -> Any {
-  if text != "search procedures" and text != "rollback search" { return null }
-  let state = cog_load()
-  let s = solver_state(state)
-  if text == "search procedures" {
-    let lines = ["Solver generation " ++ str(s["generation"]) ++ "; candidate budget 8192."]
-    for name in sort(keys(s["rules"])) { let lines = append(lines,name ++ " = " ++ show(cog_mind(s["rules"][name]))) }
-    if s["paired"] != null {
-      let body = paired_active(s)
-      if body == null { let lines = append(lines,"Saved two-row procedure failed verification and is disabled.") }
-      else {
-        let lines = append(lines,"Two-row procedure for y = p*u + q*v. Rows 0 and 1 give p = " ++ paired_show(body) ++ ". Swap u and v to learn q.")
-      }
-    }
-    if s["layers"] != null {
-      let ctx = layer_context(s)
-      if ctx == null { let lines = append(lines,"Saved solver connections failed verification and are disabled.") }
-      else {
-        for i in range(0,len(s["layers"])) { let lines = append(lines,layer_report(s["layers"][i],i+3)) }
-      }
-    }
-    if s["rates"] != null {
-      if not rates_check(s["rates"]) or paired_active(s) == null {
-        let lines = append(lines,"Saved competing rates procedure failed verification and is disabled.")
-      } else {
-        let lines = append(lines,"Competing rates use the two-row procedure twice. Decision program " ++ show(cog_mind(s["rates"])) ++ ".")
-      }
-    }
-    if s["orders"] != null {
-      if tier_context(s) == null { let lines = append(lines,"A saved rate solver failed verification. I can still use its verified predecessors.") }
-      else {
-        for i in range(0,len(s["orders"])) { let lines = append(lines,tier_report(i+3,s["orders"][i])) }
-      }
-    }
-    return [join(lines,"\n"),st,false]
-  }
-  let history = s["history"]
-  if len(history) == 0 { return ["No earlier solver generation is saved.",st,false] }
-  let prev = history[len(history)-1]
-  let s = put(put(put(s,"rules",prev["rules"]),"generation",prev["generation"]),"history",slice(history,0,len(history)-1))
-  let s = put(put(s,"paired",prev["paired"]),"layers",prev["layers"])
-  let s = put(put(s,"rates",prev["rates"]),"orders",prev["orders"])
-  let state = put(put(state,"solver",s),"library",prev["library"])
-  let state = put(put(put(state,"policy",prev["policy"]),"policies",prev["policies"]),"generation",prev["replay_generation"])
-  let state = put(state,"pending",null)
-  if not cog_save(state) { return ["Could not save solver rollback.",st,false] }
-  do pi_report_append("cognition: restored solver generation " ++ str(s["generation"]) ++ ", discovery library and replay procedure. Observations retained.\n")
-  let st = put(put(put(st,"cog_prediction",null),"number_reason",null),"demo_cache",null)
-  return ["Restored solver generation " ++ str(s["generation"]) ++ " with its discovery library and replay procedure. Observations retained.",st,false]
-}
-
 skill solver_report(state) -> Any {
   let s = solver_state(state)
   let h = s["history"][len(s["history"])-1]

@@ -3016,13 +3016,22 @@ skill mind_profile_settings() -> Any {
     if contains(listdir(chat_data("")),"pi.genome") { return null }
     return default_genome()
   }
+  return mind_settings_text(raw)
+}
+
+# Check the recorded settings before a trial can override the duration.
+# genome_of alone skips malformed lines and fills in the default value.
+skill mind_settings_text(raw) -> Any {
+  if raw == null { return null }
   let g = genome_of(raw)
   let known = default_genome()
   let seen = false
   for line in split(raw,"\n") {
-    let fields = split(trim(line)," ")
+    # Detect known keys even if a tab would hide them from genome_of.
+    # Require the exact separator used by that parser before accepting.
+    let fields = split(line)
     if len(fields) > 0 and known[fields[0]] != null {
-      if len(fields) != 2 or typeof(num(fields[1])) != "int" { return null }
+      if len(fields) != 2 or join(fields," ") != trim(line) or typeof(num(fields[1])) != "int" { return null }
       let seen = true
     }
   }
@@ -5595,7 +5604,7 @@ skill live_night(st, day) -> Any {
     }
     if mem != null { if not memory_save(mem, save_lib(lib)) { do fail("mind: vocabulary checkpoint failed") } }
     if g["__epi_out"] != null { if not memory_save(g["__epi_out"], save_episodes(episodes, taskdom, task_tried, task_won, episode_age, episode_retrieved)) { do fail("mind: episode checkpoint failed") } }
-    do trace_write(g, {"k": "night", "day": day, "lib_before": trace_text_lines(night_lib_before), "lib_after": trace_text_lines(save_lib(lib)), "sols": trace_ep_lines(night_sols_text), "episodes": trace_ep_lines(save_episodes(episodes, taskdom, task_tried, task_won, episode_age, episode_retrieved)), "added": night_added, "rejected": night_rejected, "hdpi": night_hdpi, "dreams": dream_pairs, "awake": awake_counts, "consts": consts, "active": active, "fcounts": fcounts, "sigcounts": sigcounts, "next_at": next_at, "rot": rot, "seed": seed, "probes": night_probes})
+    do trace_write(g, {"k": "night", "day": day, "lib_before": trace_text_lines(night_lib_before), "lib_after": trace_text_lines(save_lib(lib)), "sols": trace_ep_lines(night_sols_text), "episodes": trace_ep_lines(save_episodes(episodes, taskdom, task_tried, task_won, episode_age, episode_retrieved)), "added": night_added, "rejected": night_rejected, "hdpi": trace_text_lines(night_hdpi), "dreams": dream_pairs, "awake": awake_counts, "consts": consts, "active": active, "fcounts": fcounts, "sigcounts": sigcounts, "next_at": next_at, "rot": rot, "seed": seed, "probes": night_probes})
   let st = put(st, "g", g)
   let st = put(st, "mem", mem)
   let st = put(st, "tasks", tasks)

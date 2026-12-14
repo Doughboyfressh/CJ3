@@ -805,8 +805,11 @@ Body route trace
 ```
 
 `Interpret` returns `continue continue` without movement. The three
-`Body say` commands finish the five remaining deliveries. The [adapter](../src/pi/routetongue.pi)
-accepts only a sequence of 1–12 `continue` tokens that fits the order.
+`Body say` commands finish the five remaining deliveries. `Body say`,
+`Body plan` and `Body act` use the [same interpretation](../src/pi/tasklanguage.pi).
+If a phrase also names a walk, or its translation can itself be translated,
+the route stays put. The [delivery check](../src/pi/routetongue.pi) accepts
+only a sequence of 1–12 `continue` tokens that fits the order.
 Unsupported actions and excess work leave the whole route untouched.
 Teaching a correction changes future requests. Replay preserves past
 movements independently of later interpretations.

@@ -2,9 +2,11 @@
 # or coordinate. A source that taught a concept need not run at prediction
 # time. Repeated calls to the same operation may take different arguments.
 import "worldtrace.pi"
+import "numericsearch.pi"
 import "checkpoint.pi"
 import "walkenergy.pi"
 import "bodymemory.pi"
+import "profilewords.pi"
 
 skill prediction_record(lib,trace,data) -> Any {
   if trace == null { return null }
@@ -23,6 +25,17 @@ skill prediction_record(lib,trace,data) -> Any {
       let info = {"method":e["method"],"basis":e["basis"],"count":len(e["examples"]),
                   "program":rt_sw_sha256_hex(json_text(program)),
                   "evidence":rt_sw_sha256_hex(json_text(observed))}
+      # An answer can be unique at this input while its explanation is
+      # still disputed elsewhere. Preserve what was checked at the time.
+      if e["inferred"] != null {
+        let checks = []
+        for t in e["inferred"] {
+          let op = if t[0] == "//" { "/" } else { t[0] }
+          let names = ["@a","@b"]
+          let checks = append(checks,join([names[t[1][1]],op,names[t[2][1]]]," "))
+        }
+        let info = put(info,"inferred_checks",sort(checks))
+      }
       if e["basis_order"] != null { let info = put(info,"basis_order",e["basis_order"]) }
       let sources = put(sources,source,info)
     }
@@ -30,26 +43,66 @@ skill prediction_record(lib,trace,data) -> Any {
   return {"question":demo_fill(result[0],result[1]),"answer":result[2],"steps":trace,"sources":sources}
 }
 
+# Numeric word addresses are local to each vocabulary. Substitute the
+# fingerprint of each called definition, including its type signature.
+skill prediction_word_shape(t,ids) -> Any {
+  if t[0] != "w" and t[0] != "op" { return t }
+  let args = []
+  for x in t[2] { let args = append(args,prediction_word_shape(x,ids)) }
+  let name = if t[0] == "w" { ids[t[1]] } else { t[1] }
+  return [t[0],name,args]
+}
+
+# transfer_value checked every matching chain at this point. Bind the
+# complete set of explanations, independent of unrelated words and order.
+skill prediction_word_record(fit,frame,y,data) -> Any {
+  let lib = fit["lib"]
+  let used = awake_words(lib,fit["terms"])
+  let ids = {}
+  for i in range(0,len(lib)) {
+    if not used[i] { continue }
+    let word = lib[i]
+    let key = [prediction_word_shape(word[0],ids),word[1],word[2]]
+    let ids = put(ids,i,rt_sw_sha256_hex(json_text(key)))
+  }
+  let chains = []
+  for t in fit["terms"] { let chains = append(chains,json_text(prediction_word_shape(t,ids))) }
+  let name = frame[0]
+  let observed = observation_support(data,name,true)
+  let info = {"method":"word composition","basis":null,"count":len(fit["rows"]),"chains":len(chains),
+              "program":rt_sw_sha256_hex(json_text(sort(chains))),
+              "evidence":rt_sw_sha256_hex(json_text(observed))}
+  return {"question":demo_fill(name,frame[1]),"answer":y,"steps":[[name,frame[1],y]],"sources":put({},name,info)}
+}
+
 # Consult the saved body only through its normal decoder.
 # A historical flat cost cannot answer a terrain question. A numerical
 # operation with the same words remains directional until a physical study.
 skill prediction_frame(question,data) -> Any {
   let frame = demo_frame(question)
-  if frame == null or len(frame[1]) != 2 { return null }
+  if frame == null { return null }
   if frame[0] != "walk from @a to @b" { return frame }
   let book = body_decode(body_read())
   if book == null or terrain_active(book["scene"]) { return null }
-  if not walk_energy_owned(data) { return frame }
-  if not walk_endpoints(frame[1][0],frame[1][1]) { return null }
-  return [frame[0],sort(frame[1])]
+  let pair = walk_energy_pair(frame[1],walk_energy_owned(data))
+  return if pair == null { null } else { [frame[0],pair] }
 }
 
-# This path may never search for a replacement or take a new measurement.
+# Rebind a word against today's verified vocabulary and demonstrations.
+# A worked formula takes priority, just as in chat and delivery planning.
+# This path never learns a replacement or takes a measurement.
 skill prediction_current(question) -> Any {
   let data = read_file(chat_data("demonstrations.txt"))
   let frame = prediction_frame(question,data)
   if frame == null { return null }
-  let lib = world_library(discovery_load(),data,null)
+  if len(frame[1]) == 3 {
+    let fit = transfer_fit(data,frame)
+    let value = transfer_value(fit,frame[1])
+    return if value == null { null } else { prediction_word_record(fit,frame,value,data) }
+  }
+  # Recheck the same current dependencies as Imagine without modifying
+  # the saved comparison or any earlier prediction record.
+  let lib = cog_library(discovery_load(),data)
   return prediction_record(lib,world_decision(lib,frame),data)
 }
 
@@ -199,6 +252,9 @@ skill prediction_query(st,text) -> Any {
     return reply
   }
   if result["status"] == "revised" { return answer ++ "I would now predict " ++ str(result["current"]["answer"]) ++ "." }
-  if result["status"] == "refreshed" { return answer ++ "The evidence changed, and the current rule still gives that answer." }
+  if result["status"] == "refreshed" {
+    if len(result["changed_sources"]) == 0 { return answer ++ "The verified program changed, and it still gives that answer." }
+    return answer ++ "The evidence changed, and the current rule still gives that answer."
+  }
   return answer ++ "The same evidence still supports it. I have no recorded answer for that input."
 }

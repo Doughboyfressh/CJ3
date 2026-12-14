@@ -8,6 +8,7 @@ import unittest
 
 import sequence_lessons as seq
 from test_object_chat import ManagedChat
+from test_station_chat import LESSONS as WALKS
 from test_trust_chat import MISSES, ROTATE, SETUP
 
 
@@ -40,6 +41,12 @@ class Situated(ManagedChat):
         self.assertEqual(output.splitlines()[1:-1], ["Pi: " + r for r in replies])
         self.assertEqual(self.state.read_bytes() if self.state.exists() else None, saved)
         return replies
+
+    def evidence(self):
+        files, dirs = self.store.inventory()
+        # Self logs each invocation. Chat persists its conversation.
+        return dirs, {name: p.read_bytes() for name, p in files.items()
+                      if name not in ("pi_chat.state", "self.mem")}
 
     def test_self_counts_research_in_the_active_profile(self):
         def report():
@@ -125,19 +132,13 @@ class Situated(ManagedChat):
                                 lambda a, b: seq.weight(a, b) - a + b - 1),
                   "score 5 beams with 4 struts")
 
-        def evidence():
-            files, dirs = self.store.inventory()
-            # Self logs each invocation. Chat persists its conversation.
-            return dirs, {name: p.read_bytes() for name, p in files.items()
-                          if name not in ("pi_chat.state", "self.mem")}
-
-        before = evidence()
+        before = self.evidence()
         spoken, = self.shared(forecast)
         refused, location = self.chat(visit, "Where are you?")
         self.assertIn("need a verified", spoken)
         self.assertIn("Task stopped.", refused)
         self.assertIn("station 1.", location)
-        self.assertEqual(evidence(), before)
+        self.assertEqual(self.evidence(), before)
 
         # A different walk distinguishes the sources without revealing
         # the answer for the requested trip. Only an actual visit moves Pi.
@@ -147,6 +148,65 @@ class Situated(ManagedChat):
         self.assertEqual(spoken, first[-1])
         self.assertIn("Predicted 12 walking energy units. Spent 4 of 12.", moved)
         self.assertIn("station 3.", location)
+
+    def test_walk_rechecks_an_updated_source_without_a_warmup_question(self):
+        self.chat("Body episode 4 0 1", *WALKS, "Body episode 1 0 1")
+        for commands in seq.competing_rate_lessons():
+            self.chat(*commands)
+        pair = "walk from 1 to 3"
+        speech = "How much energy to walk from station 1 to station 3?"
+        path = "to 3 within 12 using sava nera"
+        route = "route 6 2 for " + pair
+        visit = "Body visit 3 within 12"
+        initial = self.chat(*seq.examples("walk from {a} to {b}", [(i, i+1) for i in range(1, 6)],
+                                         lambda a, b: seq.weight(a, b) - 7), pair)
+        self.assertEqual(initial[-1], "12")
+        cache = self.state.with_name("cognition.txt")
+        saved = json.loads(cache.read_bytes().strip().splitlines()[-1][:-4])
+        self.assertIsNotNone(saved["solver"]["rates"])
+        self.assertTrue(saved["library"][seq.WEIGH.format(a="@a", b="@b")]["rate_check"])
+        history = self.shared("Prediction history")[0]
+        original = json.loads(history)[0]
+        self.assertEqual(original["question"], pair)
+
+        # This matching observation changes the evidence hash for the
+        # source of the walk. A preview must not persist a new stamp.
+        self.chat("Example: weigh 3 beams with 0 struts => 34", "Checkpoint Pi")
+        before = self.evidence()
+        self.assertIn("12 walking energy units", self.shared(speech)[0])
+        trace = "Trace prediction: " + pair
+        current, check, unchanged = self.shared(trace, "Recheck prediction", "Prediction history")
+        self.assertEqual(unchanged, history)
+        check = json.loads(check)
+        self.assertEqual(check["status"], "refreshed")
+        self.assertEqual(check["original"], original)
+        self.assertEqual(check["current"], json.loads(current))
+        self.assertEqual(check["current"]["answer"], 12)
+        preview = ("Imagine: " + pair, "Body plan " + path, "Body plan " + route)
+        imagined, walk, delivery = self.inspect(*preview)
+        self.assertIn("prediction: 12.", imagined)
+        self.assertIn("Predicted 12 walking energy units", walk)
+        self.assertIn("job 1 of 12", delivery)
+        self.assertEqual(self.evidence(), before)
+
+        for command, expected in [(visit, "Spent 4 of 12"), ("Body act " + path, "Spent 4 of 12"),
+                                  ("Body act " + route, "1 of 12 deliveries")]:
+            with self.subTest(command=command):
+                self.assertIn(expected, self.chat(command)[0])
+                self.chat("Rollback Pi")
+                self.assertEqual(self.evidence(), before)
+
+        self.chat("Example: weigh 3 beams with 0 struts => 999")
+        before = self.evidence()
+        refused, blocked, rechecked = self.shared(speech, trace, "Recheck prediction")
+        self.assertIn("need a verified", refused)
+        self.assertIn("cannot verify", blocked)
+        self.assertEqual(json.loads(rechecked)["status"], "withdrawn")
+        results = self.inspect(*preview, visit, "Body act " + path, "Body act " + route)
+        self.assertNotIn("Simulated prediction", results[0])
+        for reply in results[1:]:
+            self.assertIn("No changes made.", reply)
+        self.assertEqual(self.evidence(), before)
 
     def test_flat_estimate_rechecks_current_evidence_without_learning(self):
         forward = "How much energy would it take to walk from station 2 to station 9?"

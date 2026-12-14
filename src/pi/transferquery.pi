@@ -18,6 +18,8 @@ skill demo_value(code,args,order) -> Any {
   return if parsed == null { null } else { poly_show(parsed[0]) }
 }
 
+skill demo_primitives() -> Any { return ["a + b","a - b","b - a","a * b","a / b","b / a"] }
+
 # A worked formula may transfer to a different wording. Rebuild its
 # eligibility from all current examples of the same arity. Workers check
 # many patterns at once, while chat can skip an unknown target early.
@@ -51,7 +53,7 @@ skill demo_arithmetic(rows,arity,target,infer) -> Any {
     let codes = formulas[name]
     if codes == null {
       if not infer or arity != 2 or len(observations[name]) < 2 { continue }
-      let codes = ["a + b","a - b","b - a","a * b","a / b","b / a"]
+      let codes = demo_primitives()
     }
     let valid = []
     for code in codes {
@@ -93,9 +95,82 @@ skill demo_candidates(rows,frame) -> Any {
   return demo_matches(demo_arithmetic(rows,len(frame[1]),frame[0],true),frame[0])
 }
 
+# The six inferred operations also compete with programs learned from
+# observations. Use exact division, so a fractional result cannot agree
+# with a rounded integer. Normalize the order of commutative operands.
+skill demo_primitive(code,order) -> Any {
+  let parts = split(code)
+  let op = parts[1]
+  let first = order[if parts[0] == "a" { 0 } else { 1 }]
+  if op == "+" or op == "*" { let first = 0 }
+  return [if op == "/" { "//" } else { op },["v",first],["v",1-first]]
+}
+
+# Called after discovery_rows has given explicit formulas priority.
+# A unique fit is exported by this pattern itself. Ambiguous fits need
+# the other lessons to tell us which operations were exported.
+skill demo_inferred(data,pattern,rows) -> Any {
+  if len(rows) < 5 or len(rows) > 128 { return [] }
+  let fits = []
+  for code in demo_primitives() {
+    let t = demo_primitive(code,[0,1])
+    if cog_fit(t,rows) { let fits = append(fits,t) }
+  }
+  if len(fits) == 1 and not contains(data,"formula|") { return fits }
+  if len(fits) == 0 {
+    # A large observation can still support exact arithmetic even though
+    # cog_eval bounds binary operands. Let the arithmetic reader decide.
+    let large = false
+    for row in rows {
+      if max(row[0][0],row[0][1]) > 1000000 { let large = true break }
+    }
+    if not large { return [] }
+  }
+  let records = []
+  for line in split(data,"\n") { let records = append(records,split(line,"|")) }
+  let matches = demo_matches(demo_arithmetic(records,2,pattern,true),pattern)
+  let allowed = []
+  for pair in matches {
+    if not contains(demo_primitives(),pair[0]) { continue }
+    let t = demo_primitive(pair[0],pair[1])
+    if not contains(allowed,t) { let allowed = append(allowed,t) }
+  }
+  return allowed
+}
+
+# Compare only at the requested point. A single shared episode, by
+# contrast, has to be safe for every future input.
+skill demo_agrees(forms,xs,value) -> Any {
+  if forms == null { return true }
+  for t in forms { if cog_eval(t,xs,0) != value { return false } }
+  return true
+}
+
+skill demo_disputed(forms,trees,xs) -> Any {
+  if forms == null or len(forms) == 0 { return false }
+  for tree in trees {
+    let y = cog_eval(tree,xs,0)
+    if y == null or not demo_agrees(forms,xs,y) { return true }
+  }
+  return false
+}
+
+# Derive the comparison from live evidence, never from cached metadata.
+skill demo_guard(entry,data,pattern,rows) -> Any {
+  let tree = entry["tree"]
+  let forms = []
+  for t in demo_inferred(data,pattern,rows) {
+    if tree == t { continue }
+    if contains(["+","*"],t[0]) and tree == [t[0],t[2],t[1]] { continue }
+    let forms = append(forms,t)
+  }
+  if len(forms) == 0 and entry["inferred"] == null { return entry }
+  return put(entry,"inferred",if len(forms) == 0 { null } else { forms })
+}
+
 # A formula taught under another name can still own this pattern.
-# Check worked examples only. An unrelated calculation must not cause
-# a newly inferred operation to displace a saved program.
+# Only explicit formulas displace a saved program. Inferred arithmetic
+# competes at each requested point through demo_agrees.
 skill demo_worked(data,arity,target) -> Any {
   let rows = []
   for line in split(data,"\n") { let rows = append(rows,split(line,"|")) }
@@ -180,7 +255,7 @@ skill transfer_bind(rows,lib,flags,pre) -> Any {
   let recalled = recalled_words(lib,flags,tree)
   let why = "I checked " ++ show(tree) ++ " on " ++ str(split_at) ++ " examples and "
     ++ str(len(held)) ++ " separate checks. I recalled " ++ str(len(recalled)) ++ " dormant words for this calculation."
-  return {"tree":tree,"lib":lib,"why":why,"terms":terms}
+  return {"tree":tree,"lib":lib,"why":why,"terms":terms,"rows":rows}
 }
 
 skill transfer_value(fit,xs) -> Any {

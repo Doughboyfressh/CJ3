@@ -1,6 +1,6 @@
 # One verified episode-restoration path for host profiles and Softwell.
 # Stored programs are proposals: current tasks/observations remain the judge.
-import "worldtrace.pi"
+import "numericsearch.pi"
 
 skill memory_shape(t,lib,valid,params,depth) -> Any {
   if depth > 32 or typeof(t) != "list" or len(t) < 2 { return false }
@@ -87,26 +87,10 @@ skill memory_load(text) -> Any {
   return records
 }
 
-# Chat may answer at a point where several recipes agree. Practice
-# stores one program for every input, so it needs a unique recipe.
-# Compare with the full graph before removing anything. Otherwise the
-# order of withdrawal could hide another competing explanation.
+# Practice only needs the named graph. Standalone proposals are
+# checked individually in memory_program.
 skill memory_operations(state,data,pre) -> Any {
-  let live = discovery_operations(state,data,pre)
-  let kept = {}
-  for name in keys(live) {
-    let entry = live[name]
-    if entry["inferred"] != null { continue }
-    if entry["call"] != null and entry["call"][0] == "use" {
-      let m = mark()
-      let unique = release(m,len(world_alternatives(live,name,entry["examples"])) == 1)
-      if not unique { continue }
-    }
-    let kept = put(kept,name,entry)
-  }
-  # Rebuild from names so descendants cannot keep a disputed program
-  # alive as an inlined expression, even when their own examples fit.
-  return if len(keys(kept)) == len(keys(live)) { live } else { discovery_graph(kept) }
+  return world_reusable(discovery_resolve(state,data,pre))
 }
 
 # The current program, verified independently of any cached episode.

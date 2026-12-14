@@ -1,5 +1,5 @@
 # Shared verification and bounded numeric search. Keep profile changes in chat.
-import "mindcore.pi"
+import "worldtrace.pi"
 import "learningprocedures.pi"
 import "dimensions.pi"
 import "learnedfeatures.pi"
@@ -15,14 +15,6 @@ skill cog_verified(t,rows) -> Any {
 skill cog_verified_with(t,rows,pre) -> Any {
   if not cog_fit(t,rows) { return false }
   return verify(cog_mind(t),rows,[],pre)
-}
-
-# Never load a cached rule without checking all current observations. The
-# observation journal remains authoritative after correction or rollback.
-skill cog_library(state,data) -> Any {
-  let s = solver_state(state)
-  let compare = fn(tree,rows) => rates_compare(s,rows,[[tree],0,"learned polynomial",[]],8192)[2] == "learned polynomial"
-  return world_library(state,data,compare)
 }
 
 skill cog_add(found,t,train,valid) -> Any {

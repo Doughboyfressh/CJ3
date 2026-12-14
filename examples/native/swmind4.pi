@@ -123,6 +123,14 @@ skill m4_test_mode() -> Any {
   let r = m4_daemon_next(1000)
   if r[0] != 2 { do fail("swmind4: daemon picked " ++ str(r[0]) ++ ", want 2") }
   if r[2] != 0 { do fail("swmind4: daemon status " ++ str(r[2])) }
+  # Equal qualifying scores must lead to the same policy under both
+  # schedules. Here the daemon just issued the second proposal first.
+  let base = {"score":[1,100,1],"tasks":{"a":true},"practice":{"x":true}}
+  let gain = {"score":[2,100,1],"tasks":{"a":true,"b":true},"practice":{"x":true}}
+  let first = replay_choose(null,r[0],gain,base)
+  let second = replay_choose(first,1,gain,base)
+  let ordered = replay_choose(replay_choose(null,1,gain,base),r[0],gain,base)
+  if first[0] != 2 or second[0] != 1 or second != ordered { do fail("swmind4: scheduler broke a policy tie") }
   let lg = m4_daemon_log()
   if len(lg) != 1 or lg[0][0] != 2 or lg[0][1] != 900 { do fail("swmind4: daemon log " ++ str(lg)) }
   let out = out ++ "pick 2 log 900 steps " ++ str(r[1]) ++ "\n"
@@ -202,13 +210,6 @@ skill m4_test_mode() -> Any {
 # complete validation inputs after the candidate's walk.
 skill m4_probe_key(lib_lines, g) -> Any {
   return json_canon({"lib": lib_lines, "maxsize": g["maxsize"], "cap": g["cap"], "diffconst": g["diffconst"], "analogy": g["analogy"], "fallback": g["fallback"], "prior": g["prior"]})
-}
-skill m4_work_est(trace) -> Any {
-  let w = 0
-  for day in keys(trace["attempt"]) {
-    for rec in trace["attempt"][day] { let w = w + rec["effort"] }
-  }
-  return w
 }
 skill m4_pending_remove(pending, id) -> Any {
   let out = []
@@ -295,7 +296,7 @@ skill m4_dream_mode(tpath, gpath) -> Any {
   do m4_boot()
   let trace = trace_read(tpath)
   if trace["meta"] == null { do fail("swmind4: cannot read trace") }
-  let deployed = replay_trial_policy(trace,read_file(gpath))
+  let deployed = replay_trial_policy(trace,replay_settings_file(gpath,true))
   if deployed == null { do fail("swmind4: invalid profile genome") }
   let ordered = replay_ordered(deployed)
   let rb = replay_life(trace, deployed)
@@ -304,8 +305,9 @@ skill m4_dream_mode(tpath, gpath) -> Any {
   # produce different practice outcomes even before the first night.
   let recorded = genome_of(join(trace["meta"]["genome"], "\n"))
   let can_probe = replay_policy_key(recorded) == replay_policy_key(deployed) and rb[5] == null
-  let work_est = m4_work_est(trace)
-  if not can_probe { let work_est = rb[2] }
+  # Re-solving old episodes during retrieval also spends tries and can
+  # change which jobs fit. Use the baseline walk's full practice cost.
+  let work_est = rb[2]
   let log = ""
   let log = log ++ "dream: trace " ++ tpath ++ "\n"
   let log = log ++ "dream: candidates " ++ str(len(ordered)) ++ " budget " ++ str(m4_budget()) ++ " work_est " ++ str(work_est) ++ "\n"
@@ -327,7 +329,8 @@ skill m4_dream_mode(tpath, gpath) -> Any {
   while ci < len(ordered) {
     let c = ordered[ci]
     if can_probe and replay_tier(c[0], deployed) == 1 {
-      let p = replay_probe_lib(trace, c[0])
+      let m = mark()
+      let p = release(m,replay_probe_lib(trace, c[0]))
       let probe_lib = put(probe_lib, ci + 1, [p[0], p[4]])
     }
     let ci = ci + 1
@@ -346,8 +349,6 @@ skill m4_dream_mode(tpath, gpath) -> Any {
   let extra = m4_bank_walk(rb,{})
   let evaluated = 1
   let best = null
-  let best_sc = null
-  let best_desc = ""
   let probe_ok = 0
   let probe_bad = 0
   let heur_ok = 0
@@ -371,9 +372,11 @@ skill m4_dream_mode(tpath, gpath) -> Any {
     let logrem = -1
     if len(lg) > 0 { let logrem = lg[len(lg) - 1][1] }
     let log = log ++ "daemon: spawn " ++ str(spawn_n) ++ " remaining " ++ str(rem_before) ++ " id " ++ str(id) ++ " est " ++ str(est) ++ " steps " ++ str(r[1]) ++ " logrem " ++ str(logrem) ++ "\n"
+    let m = mark()
     let cg = put(c[0], "__cache_extra", extra)
     let w = replay_life(trace, cg)
     if w[0] == null {
+      do release(m,null)
       let log = log ++ "dream: cand " ++ str(id) ++ " tier " ++ str(tier) ++ " " ++ c[1] ++ " WALK FAILED\n"
       let pending = m4_pending_remove(pending, id)
       let ests = m4_recompute_ests(pending, ordered, probe_lib, scored, work_est)
@@ -405,18 +408,14 @@ skill m4_dream_mode(tpath, gpath) -> Any {
     if w[5] != null { let divday = w[5][0] }
     let log = log ++ "dream: cand " ++ str(id) ++ " tier " ++ str(tier) ++ " " ++ c[1] ++ " div " ++ str(divday) ++ " work " ++ str(w[2]) ++ " valcost " ++ str(valcost) ++ " valmemo " ++ memo ++ " total " ++ str(actual) ++ " hits " ++ str(w[3]) ++ " misses " ++ str(w[4]) ++ " solved " ++ str(sc[0]) ++ " learned " ++ str(sc[2]) ++ " liblen " ++ str(len(w[1]["lib"])) ++ " " ++ pnote ++ "\n"
     let log = log ++ "dream: cand " ++ str(id) ++ " lib " ++ save_lib(w[1]["lib"]) ++ "\n"
-    if replay_eligible(candidate, baseline) {
-      let better = false
-      if best_sc == null { let better = true }
-      else if sc[0] > best_sc[0] { let better = true }
-      else if sc[0] == best_sc[0] and sc[2] > best_sc[2] { let better = true }
-      else if sc[0] == best_sc[0] and sc[2] == best_sc[2] and sc[1] < best_sc[1] { let better = true }
-      if better {
-        let best = c[0]
-        let best_sc = sc
-        let best_desc = c[1]
-      }
-    }
+    # The daemon still needs the trace, cache and queue after a walk.
+    # Discard transient practice state before scheduling the next one.
+    let kept = release(m,[replay_choose(best,id-1,candidate,baseline),valmemo,scored,extra,log])
+    let best = kept[0]
+    let valmemo = kept[1]
+    let scored = kept[2]
+    let extra = kept[3]
+    let log = kept[4]
     let remaining = remaining - actual
     let spent = spent + actual
     let evaluated = evaluated + 1
@@ -428,6 +427,8 @@ skill m4_dream_mode(tpath, gpath) -> Any {
   }
   let mm = mm_stat()
   let lg = m4_daemon_log()
+  let best_desc = if best == null { "none" } else { ordered[best[0]][1] }
+  let best_sc = best[1]
   let log = log ++ "dream: done evaluated " ++ str(evaluated) ++ " spent " ++ str(spent) ++ " remaining " ++ str(remaining) ++ " spawns " ++ str(spawn_n) ++ " spawn_steps " ++ str(spawn_steps) ++ " ms " ++ str(ticks() - t0) ++ "\n"
   let log = log ++ "dream: probe exact " ++ str(probe_ok) ++ "/" ++ str(probe_ok + probe_bad) ++ " heur " ++ str(heur_ok) ++ "/" ++ str(heur_ok + heur_bad) ++ "\n"
   if best == null { let log = log ++ "dream: no winner; deployed policy stands\n" }
@@ -439,8 +440,7 @@ skill m4_dream_mode(tpath, gpath) -> Any {
   do write_file("out/m4-dream.log", log)
   let out = "swmind4 dream\n"
   let out = out ++ "evaluated " ++ str(evaluated) ++ " spent " ++ str(spent) ++ " remaining " ++ str(remaining) ++ "\n"
-  if best == null { let out = out ++ "winner none\n" }
-  else { let out = out ++ "winner " ++ best_desc ++ "\n" }
+  let out = out ++ "winner " ++ best_desc ++ "\n"
   return out
 }
 
@@ -449,8 +449,8 @@ skill m4_cachetest_mode(tpath, gpath) -> Any {
   do m4_boot()
   let trace = trace_read(tpath)
   if trace["meta"] == null { do fail("swmind4: cannot read trace") }
-  let deployed = genome_of(read_file(gpath))
-  if deployed == null { do fail("swmind4: cannot read genome") }
+  let deployed = mind_settings_text(replay_settings_file(gpath,false))
+  if deployed == null { do fail("swmind4: invalid profile genome") }
   let ordered = replay_ordered(deployed)
   let c4 = null
   let c7 = null

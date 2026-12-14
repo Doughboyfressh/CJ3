@@ -37,17 +37,15 @@ NONCODE = re.compile(r"""^[ \t]*//[^\n]*|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\
 
 
 def sources():
-    files = [path for folder in ("src/pi", "examples/native", "research/eating", "softwell/pi")
+    files = [path for folder in ("src", "examples", "research", "softwell", "tools")
              for path in (ROOT / folder).rglob("*.pi")]
-    files.extend((ROOT / "examples").glob("*.pi"))
+    files.extend(ROOT.glob("*.pi"))
     return {p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8") for p in sorted(files)}
 
 
 def imports(files, errors):
-    # Resolve against the importing directory, as in pic.expand. Only pull
-    # top-level examples into the audit when required (pic imports grown).
-    pending = deque(p for p in files if p.startswith(("src/pi/", "examples/native/")) or p == COMPILER
-                    or p.startswith(("research/eating/", "softwell/pi/")))
+    # Independent examples and libraries can introduce new entry points.
+    pending = deque(files)
     graph = {}
     while pending:
         path = pending.popleft()
@@ -134,8 +132,6 @@ def guest_clients(code, graph, errors):
 # offline solvers pass examples to search directly. The three policy tests
 # supply assembled words. All three live readers can compare rates.
 def optional(entry, site, status):
-    if site == "discovery_resolve.compare":
-        return status == "null" and entry not in ("chat", "ask", "self")
     if site == "examples_of.f":
         return status == "null" and entry in ("arcmind", "oeis")
     return status == "data" and site == "sw_assemble.sw_guest_builder_fn" and entry in (
@@ -148,8 +144,8 @@ def executable_paths(files, graph, native, guests, errors):
     primitives = set(re.findall(r'"(\w+)":\s*\[', builtins))
     programs = {}
     indirect = {}
-    extra = [p for p in graph if p.startswith(("research/eating/", "softwell/pi/"))
-             and "main" in modules[p]]
+    registered = set(native) | set(guests) | {COMPILER}
+    extra = [p for p in graph if p not in registered and "main" in modules[p]]
     for path in (REUSE, FORCED):
         if path not in extra:
             errors.append(f"{path}: missing research main")
@@ -174,6 +170,33 @@ def executable_paths(files, graph, native, guests, errors):
     return programs, indirect
 
 
+def enforce_boundaries(name, calls, errors):
+    """Guard every entry, even if the same program has another valid route."""
+    # Trace resolves closures and recorded function values into call edges.
+    # A new direct or indirect caller of an internal operation needs review.
+    owners = {
+        "discovery_resolve": {"cog_library", "memory_operations"},
+        "world_trace_with": {"world_trace", "world_sources"},
+        "prediction_remember": {"prediction_accept"},
+        "memory_program": {"memory_restore_lessons", "discovery_ingest"},
+        "cache_verified": {"attempt_cached"},
+        "attempt_cached": {"live_day", "live_night"},
+    }
+    for caller, targets in calls.items():
+        for target in targets:
+            if target in owners and caller not in owners[target]:
+                errors.append(f"{name}: {caller} bypasses the shared entry to {target}")
+    # A preview or report must not acquire a writer through a helper.
+    writers = {"cog_save", "prediction_accept", "body_commit", "body_save",
+               "pair_probe", "memory_save", "checkpoint_write", "rt_append_file"}
+    for reader in ("prediction_query", "situated_answer", "world_imagine", "task_preview"):
+        if reader not in calls:
+            continue
+        reached = paths(calls, reader, host=False)
+        for target in sorted(writers.intersection(reached)):
+            errors.append(f"{name}: read-only path reaches a writer: {' -> '.join(reached[target])}")
+
+
 def shared_paths(programs, indirect, errors):
     readers = {
         "chat": ["chat_converse", "chat_ask"],
@@ -190,18 +213,19 @@ def shared_paths(programs, indirect, errors):
         "discovery_ingest": ["memory_program", "memory_operations", "transfer_programs", "memory_same_program"],
         "memory_program": ["world_program"],
         "world_program": ["discovery_supported", "cog_fit", "verify", "demo_guard"],
-        "discovery_resolve": ["demo_guard"],
+        "discovery_resolve": ["demo_guard", "rates_compare"],
         "demo_guard": ["demo_inferred"],
         "discovery_supported": ["dim_unique", "dim_project"],
         "dim_unique": ["dim_transfer"],
-        "memory_operations": ["discovery_operations", "world_alternatives"],
+        "memory_operations": ["discovery_resolve", "world_reusable"],
+        "world_reusable": ["world_alternatives"],
         "transfer_programs": ["transfer_bind"],
         "pair_replay": ["instrument_matches"],
         "instrument_matches": ["instrument_call"],
         "memory_task_rows": ["examples_of", "held_inputs", "extra_inputs", "memory_executable", "check_candidate", "verify"],
     }
     questions = {
-        "prediction_query": ["world_library", "world_decision", "prediction_record"],
+        "prediction_query": ["cog_library", "world_decision", "prediction_record"],
         "prediction_record": ["observation_support"],
         "prediction_current": ["transfer_fit", "prediction_word_record", "cog_library"],
         "transfer_fit": ["demo_worked", "transfer_bind"],
@@ -209,7 +233,9 @@ def shared_paths(programs, indirect, errors):
         "prediction_recheck": ["prediction_current", "observation_support"],
         "prediction_page": ["checkpoint_parse"],
         "discovery_rows": ["observation_support"],
-        "situated_answer": ["prediction_query", "history_programs", "flat_energy", "profile_word_report", "sw_clock_current"],
+        "chat_meaning": ["chat_readings"],
+        "chat_readings": ["tg_learn", "tg_understand"],
+        "situated_answer": ["prediction_query", "chat_meaning", "history_programs", "flat_energy", "profile_word_report", "sw_clock_current"],
         "history_programs": ["history_practice", "load_lessons", "memory_restore", "discovery_ingest",
                              "practice_curriculum", "profile_word_view"],
         "history_practice": ["practice_records"],
@@ -217,27 +243,32 @@ def shared_paths(programs, indirect, errors):
         "walking_model": ["cog_library", "world_program", "terrain_model"],
         "flat_energy": ["world_value", "walk_energy_pair"],
         "prediction_frame": ["walk_energy_pair"],
-        "discovery_resolve": ["demo_guard", "rates_compare"],
         "world_value": ["world_decision"],
         "world_decision": ["world_trace"],
         "world_trace": ["swc_value", "world_saved_models"],
         "world_trace_with": ["demo_agrees"],
     }
     dialogue = {
-        "chat_session_turn": ["prediction_archive", "situated_answer", "task_budget_visit", "task_turn", "transfer_fit",
+        "demo_probe_open": ["demo_current", "demo_probe_question"],
+        "chat_session_turn": ["chat_nested_question", "prediction_archive", "situated_answer", "task_budget_visit", "task_turn", "transfer_fit",
                               "chat_open_probe", "world_trial", "walk_study_agree"],
         "prediction_archive": ["checkpoint_write"],
         "chat_mind_turn": ["chat_poll_wait", "chat_run", "chat_spawn"],
-        "chat_demonstration": ["cog_compare_arithmetic", "prediction_word_record", "prediction_accept",
-                               "cog_arithmetic_stale"],
+        "chat_program_turn": ["population_indices"],
+        "population_indices": ["population_genomes"],
+        "chat_ask": ["profile_question"],
+        "chat_demonstration": ["demo_probe_open", "cog_chat_answer", "cog_compare_arithmetic", "prediction_word_record", "prediction_accept",
+                               "cog_pending_stale"],
+        "cog_chat_answer": ["cog_answer_checked"],
+        "demo_after_read": ["demo_reply"],
         "cog_compare_arithmetic": ["cog_answer_checked"],
-        "cog_turn": ["cog_arithmetic_stale"],
-        "qty_investigate": ["cog_arithmetic_stale", "cog_answer_budget"],
-        "cog_arithmetic_stale": ["demo_disputed", "demo_inferred"],
-        "cog_library": ["world_library"],
-        "world_library": ["discovery_resolve", "world_program"],
+        "chat_qty_binding": ["world_reusable"],
+        "cog_turn": ["cog_pending_stale", "world_reusable"],
+        "qty_investigate": ["cog_pending_stale", "cog_answer_budget"],
+        "cog_pending_stale": ["demo_disputed", "demo_inferred", "world_trial"],
+        "cog_library": ["discovery_resolve", "world_program"],
         "cog_answer_budget": ["cog_answer_checked"],
-        "cog_answer_checked": ["world_decision", "swc_execute", "demo_disputed"],
+        "cog_answer_checked": ["world_decision", "swc_execute", "demo_disputed", "demo_after_read"],
         "world_compare": ["demo_disputed"],
         "world_imagine": ["world_decision", "transfer_fit", "world_word_trace", "walk_energy_pair"],
         "walk_energy_query": ["walk_energy_pair"],
@@ -259,7 +290,11 @@ def shared_paths(programs, indirect, errors):
         "walking_estimate": ["flat_energy", "terrain_predict"],
         "future_action": ["world_ready", "swc_run", "demo_agrees"],
         "task_execute": ["task_route_count", "task_walk", "walk_energy_reading", "body_commit"],
-        "task_preview": ["task_route_count", "task_search_stops", "task_walk_stops", "task_route_stops"],
+        "task_search_stops": ["task_crossings"],
+        "task_walk_stops": ["task_crossings"],
+        "task_route_stops": ["task_deferred_rates"],
+        "task_crossings": ["terrain_forecast"],
+        "task_preview": ["task_deferred_rates", "task_route_count", "task_search_stops", "task_walk_stops", "task_route_stops"],
         "world_trial": ["world_forecasts"],
         "world_forecasts": ["world_ready", "swc_readings"],
         "task_budget_visit": ["flat_energy", "walking_model"],
@@ -292,13 +327,20 @@ def shared_paths(programs, indirect, errors):
             needs["crep_verify"] = ["word_decode_program", "memory_shape", "memory_executable", "check_candidate"]
             if name == "mind":
                 needs["shard_main"] = ["read_mind_state", "score_unit"]
-                needs["read_mind_state"] = ["word_decode_local", "memory_shape"]
+                needs["read_mind_state"] = ["word_decode_local", "memory_shape", "mind_settings_text"]
+            else:
+                needs["md_hostday_mode"] = ["mind_settings_text"]
+                needs["md_load_genome"] = ["mind_settings_text"]
+                needs["md_run_days"] = ["md_next_day", "md_step"]
+                needs["md_load_mode"] = ["md_next_day", "md_step"]
+                needs["md_step"] = ["live_day", "live_night"]
             needs[entries[0]] = ["live_state", "live_day", "live_night", "mind_checkpoint_restore",
                                  "memory_trace_start", "word_export"]
         else:
             needs.update(questions)
             if name == "self":
                 needs["answer_to"] = ["situated_answer"]
+                needs["main"].append("profile_question")
             else:
                 needs.update(dialogue)
                 for entry in entries:
@@ -315,12 +357,17 @@ def shared_paths(programs, indirect, errors):
         entry = "judge_evidence" if name == "improve" else "evaluate"
         contracts[name] = {"main": [entry], entry: ["judge_run"],
                            "judge_run": ["judge_practice", "live", "judge_with_genome", "attempt_task_g"], **selection}
-    contracts["frontier"] = {"main": ["run_arm"], "run_arm": ["live", "judge_practice"], **selection}
+    contracts["improve"]["main"].extend(["mind_settings_text", "mind_profile_base"])
+    for name in ("population", "hyperspeed"):
+        contracts[name]["population_run"] = ["population_genomes"]
+    contracts["frontier"] = {"main": ["run_arm", "mind_profile_settings", "frontier_suite_error"],
+                             "single_arm": ["frontier_suite_error"],
+                             "run_arm": ["live", "judge_practice"], **selection}
     for name in ("replay", "swmind4"):
         dream = "replay_dream" if name == "replay" else "m4_dream_mode"
         contracts[name] = {
             "main": ["replay_life", "replay_evaluate", dream],
-            dream: ["replay_trial_policy", "replay_ordered", "replay_life", "replay_evaluate"],
+            dream: ["replay_choose", "replay_trial_policy", "replay_ordered", "replay_life", "replay_evaluate"],
             "replay_trial_policy": ["mind_settings_text"],
             "replay_life": ["replay_needs_chat", "replay_complete", "live_day", "live_night", "live_finish"],
             "replay_cache_populate": ["replay_needs_chat", "replay_complete"],
@@ -335,7 +382,8 @@ def shared_paths(programs, indirect, errors):
             **selection,
         }
     contracts["generations"] = {"main": ["live", "attempt_task_g", "load_lessons"]}
-    contracts["mind-reuse"] = {"main": ["solve_recall", "memory_check_library", "sev", "examples_of"]}
+    contracts["mind-reuse"] = {"main": ["solve_recall", "memory_check_library", "sev", "examples_of",
+                                        "word_decode_local", "memory_executable", "recall_examples", "recall_verified"]}
     contracts["force-hidden"] = {"main": ["forced"]}
     contracts["agent"] = {"converse_with": ["handle"], "handle": ["answer", "add_fact"]}
     for name in ("heed", "heedsvc"):
@@ -354,8 +402,8 @@ def shared_paths(programs, indirect, errors):
     require("mind", "mind_report.evaluate_life", "eval_scores")
     require("mindsvc", "mind_report.evaluate_life", "score_sequential")
     require("agent", "converse_with.respond", "handle")
-    for name in ("chat", "ask", "self"):
-        require(name, "discovery_resolve.compare", "cog_library")
+    require("habits", "filter.fn_given", "main")
+    require("habits", "map.fn_given", "edit_distance")
     # Sharing the pure comparator must never give the self-check a path
     # to publish discoveries, answers, measurements or physical actions.
     for writer in ("cog_save", "prediction_accept", "body_commit", "pair_probe"):
@@ -377,7 +425,28 @@ def shared_paths(programs, indirect, errors):
     for site in ("ex1.f", "ex2.f"):
         require("induce", site, "main")
 
+    # The named contracts require the entry points to stay connected.
+    # Additionally, inherit obligations at each shared skill reached by
+    # any executable, including a new standalone experiment or test driver.
+    inherited = {
+        **common, **questions, **dialogue, **practice, **selection,
+        "world_saved_models": ["feature_reuse", "feature_compositions"],
+        "population_genomes": ["mind_profile_settings"],
+        "mind_profile_base": ["mind_settings_text"],
+        "deployment_snapshot_locked": ["mind_profile_base"],
+        "solve_recall": ["recall_flags", "recall_verified"],
+        "recall_verified": ["check_candidate"],
+        "attempt_cached": ["cache_verified", "attempt_task_g"],
+        "cache_verified": ["memory_shape", "memory_task_rows"],
+        "replay_life": ["replay_complete", "live_day", "live_night", "live_finish"],
+        "replay_evaluate": ["judge_practice", "judge_with_genome"],
+    }
     result = {}
+    for name, calls in programs.items():
+        enforce_boundaries(name, calls, errors)
+        for origin, targets in inherited.items():
+            if origin in calls:
+                result.setdefault(name, {})[origin] = list(targets)
     for name, needs in contracts.items():
         calls = programs.get(name, {})
         path = {"mind-reuse": REUSE, "force-hidden": FORCED}.get(name, f"examples/native/{name}.pi")
@@ -391,13 +460,17 @@ def shared_paths(programs, indirect, errors):
                 needs["recall_verified"] = ["check_candidate"]
         if name == "mind-reuse" and "sev" not in calls.get("main", ()):
             errors.append(f"{path}: the evaluation driver must call sev directly")
-        result[name] = {}
+        for origin, targets in needs.items():
+            required = result.setdefault(name, {}).setdefault(origin, [])
+            required.extend(target for target in targets if target not in required)
+    for name, needs in result.items():
+        calls = programs.get(name, {})
         for origin, targets in needs.items():
             chains = paths(calls, origin, host=False)
             result[name][origin] = {}
             for target in targets:
                 if target not in chains or target not in calls:
-                    errors.append(f"{path}: no call path from {origin} to {target}")
+                    errors.append(f"{name}: no call path from {origin} to {target}")
                 else:
                     result[name][origin][target] = chains[target]
     return result

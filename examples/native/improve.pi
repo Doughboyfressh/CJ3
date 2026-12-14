@@ -43,7 +43,8 @@ skill main() -> Any {
   let blocked = deployment_ready(path)
   if blocked != null { return blocked }
   let original = read_file(path)
-  let start = genome_of(original)
+  let start = if deployment_profile(path) { mind_profile_base(original) } else { mind_settings_text(original) }
+  if start == null { return "Invalid trial genome. Genome unchanged." }
   let history = path ++ ".improve"
   let prior = read_file(history)
   let state = checkpoint_parse(prior)

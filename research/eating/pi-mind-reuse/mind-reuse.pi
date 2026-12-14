@@ -1,38 +1,70 @@
 import "mindcore.pi"
 
+# The transfer files contain nested lists, integers and word tokens. Decode
+# them with the same bounded reader as an imported word, including the end.
+skill reuse_read(path) -> Any {
+  let text = read_file(path)
+  if text == null { return null }
+  let cs = chars(text)
+  let item = word_json_at(cs,0,0)
+  if item == null or js_ws(cs,item[1]) != len(cs) or typeof(item[0]) != "list" { return null }
+  return item[0]
+}
+
+# The two flags are experimental controls. Do not wake either disabled
+# word, even if it could solve the examples. Require the same independent
+# validation inputs and both of Mind's evaluators as ordinary recall.
+skill reuse_search(lesson,lib,active,pl,pre,size) -> Any {
+  if len(lesson) != 2 or not recall_examples(lesson[0],lesson[1]) { return [null,0,null] }
+  let result = solve(lesson[0],lesson[1],lib,active,pl,pre,size,20000)
+  let tree = result[0]
+  if not recall_verified(tree,lesson[0],lesson[1],lib,pre) { return [null,result[1],null] }
+  if len(recalled_words(lib,active,tree)) != 0 { return [null,result[1],null] }
+  return [tree,result[1],show(tree)]
+}
+
 skill main() -> Any {
   let mode = arg(1)
   if mode == "prepare" {
     let learned = awake_lessons([], {"lists": []}, load_lessons(read_file(arg(2))))
     let old = learned[0]
-    let imported = load_lib(read_file(arg(3)))
+    # Resolve addresses in the donor's own library before combining it
+    # with Heed. An invalid w0 must not silently become a call to Heed.
+    let imported = word_decode_local(read_file(arg(3)))
+    if imported == null { return "invalid imported word" }
     if len(old) != 1 or len(imported) != 1 { return "unexpected word count" }
     let lib = old ++ imported
     let text = save_lib(lib)
-    if load_lib(text) != lib { return "library round trip failed" }
-    do write_file(arg(4), text)
+    if word_decode_local(text) != lib { return "library round trip failed" }
+    if not memory_save(arg(4),text) { return "could not save library" }
     return json_text([show(old[0][0]), show(imported[0][0])])
   }
   # Reopen both words and activation state from the same Mind checkpoint.
   # No flags, target program, domain law or audit examples enter this search.
   if mode == "recall" {
-    let state = checkpoint_parse(read_file(arg(2)))["state"]
+    let checkpoint = checkpoint_parse(read_file(arg(2)))
+    let state = checkpoint["state"]
     let lib = state["lib"]
+    if checkpoint["version"] != 1 or not word_library_valid(lib,false) or not word_active_valid(lib,state["active"]) {
+      return "invalid Mind checkpoint"
+    }
     do memory_check_library(lib)
-    let lesson = json_parse(read_file(arg(3)))
+    let lesson = reuse_read(arg(3))
+    if lesson == null or len(lesson) != 2 { return json_text([null,0,[]]) }
     let result = solve_recall(lesson[0], lesson[1], lib, state["active"]["lists"],
       pools(), prelude(), 4, 20000)
     return json_text([result[0], result[1], result[3]])
   }
-  let lib = load_lib(read_file(arg(2)))
+  let source = read_file(arg(2))
+  let lib = word_decode_local(source)
+  if source == null or lib == null { return "invalid vocabulary" }
+  if contains(["search","curriculum"],mode) and len(lib) != 2 { return "invalid paired vocabulary" }
   if mode == "search" {
-    let lesson = json_parse(read_file(arg(3)))
+    let lesson = reuse_read(arg(3))
     let active = [arg(4) == "on", arg(5) == "on"]
     let size = if arg(6) == null { 4 } else { num(arg(6)) }
-    let result = solve(lesson[0], lesson[1], lib, active, pools(), prelude(), size, 20000)
-    let tree = result[0]
-    if tree == null { return json_text([null, result[1], null]) }
-    return json_text([tree, result[1], show(tree)])
+    if lesson == null or typeof(size) != "int" or size < 1 { return json_text([null,0,null]) }
+    return json_text(reuse_search(lesson,lib,active,pools(),prelude(),size))
   }
   if mode == "curriculum" {
     let active = [true, arg(3) == "on"]
@@ -42,19 +74,26 @@ skill main() -> Any {
       let m = mark()
       let train = examples_of(task[1], train_inputs("lists"))
       let held = examples_of(task[1], held_inputs("lists"))
-      let result = solve(train, held, lib, active, pl, pre, 4, 20000)
-      let formula = null
-      if result[0] != null { let formula = show(result[0]) }
-      print(json_text([task[0], formula, result[1]]))
+      let result = reuse_search([train,held],lib,active,pl,pre,4)
+      print(json_text([task[0], result[2], result[1]]))
       do release(m, 0)
     }
     return "done"
   }
   # Evaluate a supplied list of inputs with the same Mind evaluator as
   # the exhaustive triple audit. The inputs carry no answer labels.
+  if not contains(["evaluate","evaluate-inputs"],mode) { return "unknown mode" }
+  let tree = reuse_read(arg(3))
+  if not memory_shape(tree,lib,memory_word_mask(lib),0,0) or not memory_executable(tree,"lists",lib) {
+    return "invalid evaluation program"
+  }
   if mode == "evaluate-inputs" {
-    let tree = json_parse(read_file(arg(3)))
-    let inputs = json_parse(read_file(arg(4)))
+    let inputs = reuse_read(arg(4))
+    if inputs == null { return "invalid audit inputs" }
+    for xs in inputs {
+      if typeof(xs) != "list" { return "invalid audit inputs" }
+      for x in xs { if typeof(x) != "int" { return "invalid audit inputs" } }
+    }
     for xs in inputs {
       let m = mark()
       print(json_text(sev(tree, null, xs, null, lib)))
@@ -63,7 +102,6 @@ skill main() -> Any {
     return "done"
   }
   if mode == "evaluate" {
-    let tree = json_parse(read_file(arg(3)))
     let limit = num(arg(4))
     for a in range(0, limit) {
       for b in range(0, limit) {

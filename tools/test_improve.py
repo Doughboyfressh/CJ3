@@ -110,6 +110,9 @@ class Improve(unittest.TestCase):
             "trailing junk": rows[:-1] + [rows[-1] + "x"],
             "reordered attempts": rows[:1] + [rows[2], rows[1]] + rows[3:],
             "boolean day": replace(1, day=True),
+            "boolean prediction": replace(1, p=False),
+            "boolean library index": replace(1, lib_night=False),
+            "boolean prefix": replace(1, solved_prefix=False),
             "wrong domain": replace(1, domain="lists"),
             "wrong library": replace(1, lib_night=1),
             "missing prediction": replace(1, p=None),
@@ -179,6 +182,34 @@ class Improve(unittest.TestCase):
         (self.root / golden).mkdir(parents=True)
         for guest in ("swmind-dreamd.sw", "swmind-dbidx.sw"):
             shutil.copyfile(ROOT / golden / guest, self.root / golden / guest)
+        # A named candidate must be checked independently. Ignoring the
+        # malformed realw setting would make it look exactly like the active
+        # profile, allowing a dream to start and a cache to bank wrong keys.
+        named = self.root / "named.genome"
+        for malformed in (None, settings + b"realw\t3\n"):
+            if malformed is not None:
+                named.write_bytes(malformed)
+            for args in ((trace, named), (trace, named, "check", diary),
+                         (trace, named, "dream"), ("pool", named, "dream")):
+                self.assertIn("invalid profile genome", run(replay, *args), args)
+            for command in ("cachetest", "dream"):
+                failed = subprocess.run([daemon, command, trace, named], cwd=self.root,
+                                        capture_output=True, text=True, timeout=10)
+                self.assertIn("invalid profile genome", failed.stdout + failed.stderr)
+            self.assertEqual(self.genome.read_bytes(), settings)
+            self.assertFalse((self.profile / "pi_deploy.txt").exists())
+        # The fixture has different search settings, so the first walk
+        # must perform fresh searches and the sibling can reuse them.
+        named.write_bytes(settings + b"days 2\n")
+        cache = run(daemon, "cachetest", ROOT / golden / "replay-trace.txt", named)
+        self.assertIn("cand7 nomerge hits 0 misses 4", cache)
+        self.assertIn("cand7 merged hits 4 misses 0", cache)
+        # Even when the recorded policy allows scheduling probes, their
+        # practice estimate includes the nights' retrieval searches.
+        self.assertGreater(sum(row["effort"] for row in rows if row["k"] == "retrieval"), 0)
+        run(daemon, "dream", trace, trial)
+        schedule = (self.root / "out" / "m4-dream.log").read_text()
+        self.assertIn(f"work_est {rows[-1]['work']}\n", schedule)
         for malformed in (b"days 0\n", b"days 3 incomplete\n", b"days\t0\n", b"days\t3\n"):
             self.genome.write_bytes(settings + malformed)
             self.assertIn("invalid profile genome", run(replay, "pool", self.genome, "dream"))
@@ -288,6 +319,16 @@ class Improve(unittest.TestCase):
         self.assertFalse(self.history.exists())
         self.assertEqual(self.genome.read_bytes(), SHORT.encode())
         self.assertFalse(list(custom.parent.glob("*.next-*")))
+
+    def test_invalid_explicit_policy_never_enters_improvement_history(self):
+        custom = self.root / "out" / "custom.genome"
+        original = (SHORT + "realw\t3\n").encode()
+        custom.write_bytes(original)
+        report = self.worker(custom).stdout
+        self.assertIn("Invalid trial genome", report)
+        self.assertNotIn("validation:", report)
+        self.assertEqual(custom.read_bytes(), original)
+        self.assertFalse(custom.with_suffix(".genome.improve").exists())
 
     def test_torn_history_never_overwrites_a_champion(self):
         self.genome.write_text(WINNER)

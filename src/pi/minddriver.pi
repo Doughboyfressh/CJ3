@@ -52,7 +52,7 @@ skill md_seed(gtext) -> Any {
 skill md_load_genome() -> Any {
   let bytes = fs_read("pi.genome")
   if bytes == null { return null }
-  return genome_of(swmem_bytes_text(bytes))
+  return mind_settings_text(swmem_bytes_text(bytes))
 }
 
 # The package registry contains only locally certified words. A managed
@@ -396,6 +396,23 @@ skill md_induction_night(st, g) -> Any {
 
 # ---- the day loop ----
 
+# A seed or legacy image without a checkpoint carries no scheduling
+# cursor. Start at the requested first day, just as a fresh life does.
+skill md_next_day(st, first) -> Any {
+  return if st["checkpoint_day"] == null { first } else { st["checkpoint_day"] }
+}
+
+# Image inspection and execution must practice the same next day.
+# A pending night already has the day's practice in the checkpoint.
+skill md_step(st, day) -> Any {
+  if day != st["checkpoint_day"] or st["checkpoint_phase"] != "night" {
+    do sys_set_phase(sys_phase_day())
+    let st = live_day(st, day)
+  }
+  do sys_set_phase(sys_phase_night())
+  return live_night(st, day)
+}
+
 # Run days first..last (inclusive) from st, with the night close after
 # each night: phase flips, night admission, episode save, compaction,
 # diary append. Returns [st, diary_len, saved, facts] where facts is a
@@ -403,17 +420,14 @@ skill md_induction_night(st, g) -> Any {
 # on any night-service failure.
 skill md_run_days(st, g, first, last, diary_len, saved) -> Any {
   let facts = []
-  if g["__driver_checkpoint"] == 1 and st["checkpoint_day"] != null {
-    let first = st["checkpoint_day"]
+  let first = md_next_day(st, first)
+  if st["checkpoint_day"] != null {
     let last = st["checkpoint_end"]
     if first > last { let last = first + g["days"] - 1 }
     let diary_len = st["checkpoint_diary_len"]
   }
   for day in range(first, last + 1) {
-    do sys_set_phase(sys_phase_day())
-    let st = live_day(st, day)
-    do sys_set_phase(sys_phase_night())
-    let st = live_night(st, day)
+    let st = md_step(st, day)
     let st = md_admit_night(st)
     if st == 0 - 1 { do fail("minddriver: night admission failed") }
     let ind = md_induction_night(st, g)

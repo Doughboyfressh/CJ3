@@ -3,7 +3,7 @@
 #                                sequences read from the files those programs write: they take minutes to run)
 #   out\self.exe ask "question"  answer one question about myself
 #   out\self.exe talk            talk (one question per line; "bye" ends)
-# Every check is appended to self.mem in the profile, so Pi can tell whether it is getting better.
+# Every measurement run is appended to self.mem. Reading a saved lesson or body needs no new measurement.
 # Honest limits, said in the code as in its answers: questions are understood by key words, not by grammar; every
 # number it says is measured, and every "need" is ranked by the points it is losing there.
 import "vision.pi"
@@ -285,6 +285,12 @@ skill say_progress(c) -> Any {
   return out
 }
 
+skill self_measure() -> Any {
+  let c = check()
+  do remember(runs_so_far() + 1, c[0])
+  return c
+}
+
 skill answer_to(q, c) -> Any {
   # Read the latest verified episode on every turn, before the broad
   # keyword rules can mistake a question about a crate for a self-check.
@@ -292,6 +298,8 @@ skill answer_to(q, c) -> Any {
   if ends_with(text, "?") or ends_with(text, ".") { let text = trim(slice(text, 0, len(text)-1)) }
   let answer = situated_answer(text)
   if answer != null { return answer }
+  if text == "what did you learn" { return situated_answer("what did you learn recently") }
+  if c == null { let c = self_measure() }
   let ws = words_low(q)
   if has_any(ws, ["need", "needs", "want", "help", "missing", "lack"]) { return say_needs(c) }
   # a proposed action, checked against my rules ("can you click...", "would you delete...")
@@ -302,9 +310,6 @@ skill answer_to(q, c) -> Any {
   if has_any(ws, ["rules", "rule", "values", "believe", "principles", "allowed", "ethics"]) {
     return "The rules I live by: " ++ join(my_rules(), " ")
   }
-  # The longer temporal forms are shared with chat above. The bare
-  # question in ordinary chat also requests its background job report.
-  if text == "what did you learn" { return situated_answer("what did you learn recently") }
   # my body
   if has_any(ws, ["made", "body", "modules", "module", "code", "built", "memory", "memories", "consist"]) { return body_report() }
   if len(ws) > 2 and ws[0] == "how" and has_any(ws, ["you"]) and has_any(ws, ["do", "does"]) {
@@ -331,10 +336,8 @@ skill answer_to(q, c) -> Any {
 }
 
 skill main() -> Any {
-  let c = check()
-  let run = runs_so_far() + 1
-  do remember(run, c[0])
-  if arg(1) == "ask" and arg(2) != null { return answer_to(arg(2), c) }
+  if arg(1) == "ask" and arg(2) != null { return answer_to(profile_question(2), null) }
+  let c = self_measure()
   if arg(1) == "talk" {
     do print("Pi: I have checked myself. Ask me anything about myself; \"bye\" ends.")
     let going = true

@@ -1,0 +1,37 @@
+import "mindcore.pi"
+
+# Keep the original candidate addresses for standalone controls. A scheduled
+# comparison takes one snapshot, and each worker checks the same baseline
+# before starting a life in case the active policy changed between launches.
+skill population_genomes(fast) -> Any {
+  let g = if fast { put(default_genome(),"days",4) } else { mind_profile_settings() }
+  if g == null { return null }
+  return [g,
+    put(g,"surprise",2),
+    put(g,"hyperfocus",4),
+    put(g,"monotropic",0),
+    put(put(put(g,"surprise",2),"hyperfocus",4),"monotropic",0),
+    put(g,"nightwords",5),
+    put(g,"dreams",8),
+    put(g,"maxsize",7)]
+}
+
+skill population_indices() -> Any {
+  let genomes = population_genomes(false)
+  if genomes == null { return null }
+  let baseline = rt_sw_sha256_hex(genome_text(genomes[0]))
+  let seen = []
+  let batch = []
+  for idx in range(0,len(genomes)) {
+    # Surprise and hyperfocus are recorded diagnostics. Neither changes
+    # practice or the search budget. Other settings can already match the
+    # active profile, so compare the actual policies before using a slot.
+    let g = genomes[idx]
+    let key = genome_text(put(put(g,"surprise",0),"hyperfocus",0))
+    if contains(seen,key) { continue }
+    let seen = append(seen,key)
+    let batch = append(batch,["val",str(idx),baseline])
+    if len(batch) == 4 { break }
+  }
+  return batch
+}

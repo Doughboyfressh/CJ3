@@ -52,7 +52,10 @@ skill main() -> Any {
   let g = default_genome()
   if checkpoint_managed() and (arg(4) == null or deployment_profile(arg(4))) {
     let g = mind_profile_genome()
-  } else if arg(4) != null { let g = genome_of(read_file(arg(4))) }
+  } else if arg(4) != null {
+    let g = mind_settings_text(read_file(arg(4)))
+    if g == null { do fail("mind: invalid trial genome") }
+  }
   if arg(3) == "nodream" { let g = put(g, "dreams", 0) }
   if arg(6) != null { let g = put(g, "__trace_out", arg(6)) }
   # the shared lesson book: a lesson file (out\mind.exe vocab full x genome lessons.txt; "-" for none).
@@ -128,7 +131,8 @@ skill read_mind_state(path) -> Any {
     else if section == "s" { let slines = append(slines, ln) }
   }
   if jline == "" or len(glines) == 0 { return null }
-  let g = genome_of(join(glines, "\n"))
+  let g = mind_settings_text(join(glines, "\n"))
+  if g == null { return null }
   let lib = word_decode_local(join(llines, "\n"))
   if lib == null { return null }
   let st = json_parse(jline)

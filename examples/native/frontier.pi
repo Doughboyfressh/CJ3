@@ -81,12 +81,24 @@ skill arm_genome(g, days, epi_in, epi_out) -> Any {
 # on disk but are not loaded. NEVER a locked record in the pool: frontier
 # scores locked only after selection, and the trace never carries it.
 skill trace_next() -> Any {
+  # Reserve one unique slot before the life opens it for writing. A stale
+  # sequence file must never make a new arm truncate an old experiment.
+  let h = rt_deploy_lock(chat_data("pi_deploy.lock"))
+  if h == null { do fail("Cannot reserve a frontier trace while the profile is busy.") }
   let text = read_file(chat_data("pi_trace_seq.txt"))
   let seq = 0
-  if text != null { let seq = num(text) }
-  if seq == null { let seq = 0 }
+  if text != null { let seq = num(trim(text)) }
+  if typeof(seq) != "int" or seq < 0 { let seq = 0 }
+  let files = listdir(chat_data(""))
+  for name in files {
+    if slice(name,0,9) != "pi_trace_" or slice(name,len(name)-6,len(name)) != ".trace" { continue }
+    let id = num(slice(name,9,len(name)-6))
+    if typeof(id) == "int" and id > seq { let seq = id }
+  }
   let seq = seq + 1
-  do write_file(chat_data("pi_trace_seq.txt"), str(seq))
+  let saved = files != null and seq > 0 and memory_save(chat_data("pi_trace_seq.txt"),str(seq))
+  do rt_deploy_unlock(h)
+  if not saved { do fail("Cannot reserve a frontier trace.") }
   return chat_data("pi_trace_" ++ str(seq) ++ ".trace")
 }
 
@@ -122,6 +134,13 @@ skill locked_tasks(path) -> Any {
 
 skill frontier_tasks_from_text(text) -> Any {
   if text == null { return null }
+  # Ordinary teaching can suspend a conflicting name. A fixed evaluation
+  # cannot silently change its denominator or accept a partial file.
+  let expected = 0
+  for line in split(text,"\n") {
+    let line = trim(line)
+    if line != "" and slice(line,0,1) != "#" { let expected = expected+1 }
+  }
   let lessons = load_lessons(text)
   let out = []
   for ls in lessons {
@@ -130,7 +149,17 @@ skill frontier_tasks_from_text(text) -> Any {
       let out = append(out, [ls[1], [ls[2], fn(v) => sev(tree, null, v, null, [])]])
     }
   }
-  return out
+  return if len(out) == expected { out } else { [] }
+}
+
+# Both the single and paired trials must pass every task before scoring.
+skill frontier_suite_error(tasks) -> Any {
+  if tasks == null { return "LOCKED: cannot read the locked file -- no locked verdict" }
+  if len(tasks) == 0 { return "LOCKED: empty or incomplete evaluation. No deployment verdict." }
+  for task in tasks {
+    if not frontier_task_valid(task) { return "LOCKED: invalid evaluation. No deployment verdict." }
+  }
+  return null
 }
 
 # validity of a locked file: every tree must compute on every train+held input
@@ -147,6 +176,7 @@ skill frontier_task_valid(dt) -> Any {
 skill check_locked(path) -> Any {
   let set = locked_tasks(path)
   if set == null { return "LOCKED CHECK: cannot read the locked file" }
+  if len(set) == 0 { return "LOCKED CHECK: invalid evaluation. Expected a complete set of distinct tasks." }
   let out = "LOCKED CHECK: " ++ str(len(set)) ++ " tasks\n"
   let bad = 0
   for dt in set {
@@ -208,11 +238,8 @@ skill single_arm(locked_path, days_arg, hdpi_arg, analogy_arg, diffconst_arg, co
   let lockedset = frontier_tasks_from_text(source)
   let out = "FRONTIER SINGLE (no-reward): " ++ str(days) ++ " days x 2 lives, full curriculum\n"
   let out = out ++ arm_report("single", arm, g, val, valset, front, null, null)
-  if lockedset == null { return out ++ "LOCKED: cannot read the locked file -- no locked verdict" }
-  if len(lockedset) == 0 { return out ++ "LOCKED: empty evaluation. No deployment verdict." }
-  for task in lockedset {
-    if not frontier_task_valid(task) { return out ++ "LOCKED: invalid evaluation. No deployment verdict." }
-  }
+  let issue = frontier_suite_error(lockedset)
+  if issue != null { return out ++ issue }
   let lock = score_tasks(arm[1], g, lockedset)
   let out = out ++ arm_report("single", arm, g, val, valset, front, lock, lockedset)
   # the locked solution trees: which words each locked solve actually used (the HDPI transfer check is
@@ -267,9 +294,11 @@ skill main() -> Any {
   if locked_path == null { let locked_path = "../pi-frontier-locked/locked.txt" }
   let days = 10
   if arg(2) != null { let days = num(arg(2)) }
+  if typeof(days) != "int" or days < 1 { return "Invalid frontier duration. No deployment verdict." }
   # the arms run on the profile genome (the current champion); a missing profile genome is the default.
-  let base = genome_of(read_file(chat_data("pi.genome")))
-  let control_g = put(put(put(put(base, "surprise", 2), "hyperfocus", 4), "monotropic", 1), "retrieval", 1)
+  let base = mind_profile_settings()
+  if base == null { return "Frontier cancelled. Invalid profile genome." }
+  let control_g = frontier_settings(put(put(put(base, "surprise", 2), "hyperfocus", 4), "monotropic", 1),days)
   let lp_g = put(control_g, "lp", 1)
   do print("frontier: control arm (lp 0), " ++ str(days) ++ " days x 2 lives")
   let control = run_arm(control_g, days, "out/frontier/control")
@@ -298,13 +327,15 @@ skill main() -> Any {
   let out = out ++ arm_report("lp", lp, lp_g, val_l, valset, front_l, null, null)
   # the locked test, once, after selection, for both arms
   let lockedset = locked_tasks(locked_path)
-  if lockedset == null { return out ++ "LOCKED: cannot read the locked file -- no locked verdict" }
+  let issue = frontier_suite_error(lockedset)
+  if issue != null { return out ++ issue }
   let lock_c = score_tasks(control[1], control_g, lockedset)
   let lock_l = score_tasks(lp[1], lp_g, lockedset)
   let out = out ++ arm_report("control", control, control_g, val_c, valset, front_c, lock_c, lockedset)
   let out = out ++ arm_report("lp", lp, lp_g, val_l, valset, front_l, lock_l, lockedset)
   let lock_time_c = lock_c[2]["time"]
   let lock_time_l = lock_l[2]["time"]
+  if lock_time_c == null or lock_time_l == null { return out ++ "No time tasks. No locked time comparison." }
   let out = out ++ "LOCKED VERDICT:\n"
   let out = out ++ "  time: control " ++ str(lock_time_c[0]) ++ "/" ++ str(lock_time_c[1]) ++ ", lp " ++ str(lock_time_l[0]) ++ "/" ++ str(lock_time_l[1]) ++ "\n"
   let out = out ++ "  total: control " ++ str(lock_c[0]) ++ "/" ++ str(len(lockedset)) ++ ", lp " ++ str(lock_l[0]) ++ "/" ++ str(len(lockedset)) ++ "\n"

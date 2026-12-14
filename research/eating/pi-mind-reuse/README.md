@@ -1,6 +1,6 @@
 # Reusing a word recovered from weights in Pi's Mind
 
-This package tests whether Mind can use a word recovered from a trained modular-arithmetic donor to solve new tasks. It uses the ordinary Mind library loader, serializer, search, evaluator, and verifier from CJ3 commit 282f5e8fd9251b6f10795746dc0360cb02c5e8b3. The experiment runs in an isolated vocabulary. The runnable driver imports Mind directly. This does not install an extractor or a chat command.
+This package tests whether Mind can use a word recovered from a trained modular-arithmetic donor to solve new tasks. The original study used CJ3 commit 282f5e8fd9251b6f10795746dc0360cb02c5e8b3. The runnable driver imports the current Mind implementation directly and keeps its vocabulary isolated.
 
 ## What was supplied
 
@@ -9,6 +9,8 @@ The earlier weights-only experiment produced a pair of arithmetic steps. The fro
 Heed receives the same two numeric examples of the word “brim” used by the repository's native reuse example. It resolves them to adding one to each list element. Both words are saved in Mind's standard vocabulary format and each subsequent search is run in a new process. The measured library-true.txt contains the two words. The import-true.txt file contains just the one recovered word, with its input guards. Either is a standalone vocabulary file for code using Mind's load_lib.
 
 ## Paired experiment
+
+The driver validates the donor in its own vocabulary before adding it to the pair. It rejects incomplete expressions and missing word references. The paired search and a search from a Mind checkpoint use the same checks for separate practice and validation inputs. Both run each proposed solution through the native evaluator and the interpreter. The paired search fixes the two activation flags for each control. Checkpoint recall can temporarily offer dormant words and report the ones that helped, leaving the checkpoint unchanged.
 
 The four transfer tasks deliberately use the donor skill. They require reversing the list before applying it, sorting before applying it, incrementing each item before applying it, or adding the sum of the unmodified list to its result. Input triples contain digits 0 through 9, so incremented triples are still legal donor inputs. A fifth, unrelated task asks for the difference between the largest and smallest value.
 

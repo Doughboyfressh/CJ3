@@ -1,4 +1,4 @@
-import "chatprofile.pi"
+import "profilelanguage.pi"
 import "chip.pi"
 import "chatbench.pi"
 import "instruments.pi"
@@ -7,6 +7,7 @@ import "decision.pi"
 import "goalrequest.pi"
 import "tracestates.pi"
 import "checkpoint.pi"
+import "populationgenomes.pi"
 
 # Run native entry points from this checkout. Libraries have no main of their own.
 skill chat_program_name(name) -> Any {
@@ -336,11 +337,12 @@ skill chat_program_turn(st, line) -> Any {
   if bare == "dream the policy" { return chat_spawn(st, "replay", ["pool", chat_data("pi.genome"), "dream"]) }
   if bare == "grow the language" { return chat_spawn(st, "langgrow", ["--dry"]) }
   if bare == "run a population" {
-    # the population's parallel form: one job per genome, four at a time (the host's core count).
+    let batch = population_indices()
+    if batch == null { return ["Population cancelled. Invalid profile genome.",st] }
     let st2 = st
     let replies = []
-    for idx in range(0, 4) {
-      let r = chat_spawn(st2, "population", ["val", str(idx)])
+    for args in batch {
+      let r = chat_spawn(st2, "population", args)
       let st2 = r[1]
       let replies = append(replies, r[0])
     }
@@ -698,50 +700,6 @@ skill chat_language(line) -> Any {
   let result = chat_meaning(slice(text,10,len(text)))
   if result == null { return "I need another language example to interpret that phrase." }
   return result
-}
-
-skill chat_meaning(text) -> Any {
-  let readings = chat_readings(text,false)
-  if readings == null { return null }
-  return readings[0]
-}
-
-# null means no translation, so a direct demonstration may apply. An
-# empty list means there was a translation but no safe choice for action.
-skill chat_readings(text,acting) -> Any {
-  let history = read_file(chat_data("chat_language.txt"))
-  if history == null or text == "" { return null }
-  let vocabulary = {}
-  let known = {}
-  let phrases = []
-  for record in split(history,"\n") {
-    let pair = split(record," => ")
-    if len(pair) == 2 {
-      let phrase = join(split(lower(pair[0]))," ")
-      for word in split(phrase) { let vocabulary = put(vocabulary,word,true) }
-      if known[phrase] == null { let phrases = append(phrases,phrase) }
-      let known = put(known,phrase,split(trim(pair[1])))
-    }
-  }
-  let words = split(text)
-  for word in words { if vocabulary[word] == null { return null } }
-  let examples = []
-  for phrase in phrases { let examples = append(examples,[split(phrase),known[phrase]]) }
-  let rules = tg_learn(examples)
-  let fam = tg_familiar(rules,examples)
-  let result = tg_understand(rules,fam,words)
-  if result == null { return null }
-  let meanings = [join(result," ")]
-  if not acting { return meanings }
-  # An explicit lesson, including a correction, settles its own phrase.
-  let taught = known[join(words," ")]
-  if taught != null { return if taught == result { meanings } else { [] } }
-  let best = tg_action_readings(rules,fam,words)
-  if best == null or not contains(best,result) { return [] }
-  for other in best {
-    if other != result { let meanings = append(meanings,join(other," ")) }
-  }
-  return meanings
 }
 
 skill goal_chat_answer(st,line) -> Any {

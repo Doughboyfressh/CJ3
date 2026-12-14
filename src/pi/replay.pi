@@ -51,9 +51,10 @@ skill trace_value(cs,offset,depth) -> Any {
       let i = js_ws(cs,field[1])
       if i >= len(cs) or cs[i] != ":" { return null }
       let i = i+1
-      # Native true compares equal to 1. Check the token before decoding:
-      # a boolean cannot specify a trial length or a checkpoint day.
-      if depth == 0 and (key == "day" or key == "days") {
+      # Native true compares equal to 1. Numeric checkpoints cannot
+      # accept booleans in place of a prediction, index or work count.
+      if depth == 0 and contains(["day","days","p","solved_prefix","lib_night","effort","work",
+                                 "budget","attempts","habits","gained","rot","rot_before","rot_after"],key) {
         let i = js_ws(cs,i)
         if i >= len(cs) or not contains("-0123456789",cs[i]) { return null }
       }
@@ -786,6 +787,20 @@ skill replay_eligible(candidate, baseline) -> Any {
   return judge_covers(candidate["tasks"],baseline["tasks"])
 }
 
+# Both drivers use the same canonical index in replay_ordered. Softwell may
+# run a cheaper candidate first. Resolve exact ties by the original order
+# so neither a cache hit nor the timing of a probe decides the winner.
+skill replay_choose(best,index,candidate,baseline) -> Any {
+  if not replay_eligible(candidate,baseline) { return best }
+  let score = replay_selection_score(candidate)
+  if best == null { return [index,score] }
+  let old = best[1]
+  if score[0] != old[0] { return if score[0] > old[0] { [index,score] } else { best } }
+  if score[2] != old[2] { return if score[2] > old[2] { [index,score] } else { best } }
+  if score[1] != old[1] { return if score[1] < old[1] { [index,score] } else { best } }
+  return if index < best[0] { [index,score] } else { best }
+}
+
 # ---- candidate generation (R2) -------------------------------------------------
 # replay_candidates(deployed) -> [[genome, description], ...]: the deployed
 # policy itself (the "never worse" guarantee: it is always a candidate) plus
@@ -978,6 +993,17 @@ skill replay_tier(cand, deployed) -> Any {
   return tier
 }
 
+# Only a fresh managed dream may use the default policy without a file.
+# In particular a missing named candidate must never become the baseline.
+skill replay_settings_file(path,dream) -> Any {
+  if path == null { return null }
+  let raw = read_file(path)
+  if raw == null and dream and deployment_profile(path) and not contains(listdir(chat_data("")),"pi.genome") {
+    return genome_text(default_genome())
+  }
+  return raw
+}
+
 # Frontier's trial duration can differ from the profile's practice schedule.
 # Both dream drivers compare policies over the full recorded trial. Explicit
 # replay and cache checks still require the requested duration to match.
@@ -1041,8 +1067,6 @@ skill replay_dream(pool, deployed) -> Any {
   let evaluated = 1
   let skipped = 0
   let best = null
-  let best_sc = null
-  let best_desc = ""
   # the deployed policy is itself a candidate (it is ordered[0]); its replay
   # above IS its evaluation, so it is not re-run. The rest are evaluated in
   # cheapness order until the budget is exceeded.
@@ -1053,37 +1077,31 @@ skill replay_dream(pool, deployed) -> Any {
       break
     }
     let c = ordered[ci]
+    # A replay materializes a complete lifetime. Keep only the memo and
+    # winning coordinates between candidates, including after a failed walk.
+    let m = mark()
     let r = replay_life(trace, c[0])
-    if r[0] == null { continue }
+    if r[0] == null { do release(m,null) continue }
     let hits = hits + r[3]
     let misses = misses + r[4]
     let evaluated = evaluated + 1
     let candidate = replay_evaluate(r[1], c[0], valmemo)
     let valmemo = candidate["memo"]
-    let sc = replay_selection_score(candidate)
     let cost = cost + r[1]["work"] + candidate["valcost"]
-    if replay_eligible(candidate, baseline) {
-      # a winner: keep the best by (solved, learned, -effort); ties keep the
-      # earlier candidate (the champion is not churned without gain).
-      let better = false
-      if best_sc == null { let better = true }
-      else if sc[0] > best_sc[0] { let better = true }
-      else if sc[0] == best_sc[0] and sc[2] > best_sc[2] { let better = true }
-      else if sc[0] == best_sc[0] and sc[2] == best_sc[2] and sc[1] < best_sc[1] { let better = true }
-      if better {
-        # Keep the deployed practice schedule, even for a shorter trial.
-        let best = put(c[0],"days",deployed["days"])
-        let best_sc = sc
-        let best_desc = c[1]
-      }
-    }
+    let kept = release(m,[valmemo,replay_choose(best,ci,candidate,baseline)])
+    let valmemo = kept[0]
+    let best = kept[1]
   }
   let log = "replay: " ++ str(len(ordered)) ++ " candidates, " ++ str(evaluated) ++ " evaluated, " ++ str(skipped) ++ " skipped (budget), " ++ str(hits) ++ " cache hits, " ++ str(misses) ++ " re-runs, cost " ++ str(cost) ++ " tries\n"
   if best == null {
     let log = log ++ "replay: no winner; deployed policy stands (validation " ++ str(base_sc[0]) ++ "/28, learned " ++ str(base_sc[2]) ++ ")\n"
     return log
   }
-  let issue = deployment_publish(ticket,best)
+  # Keep the deployed practice schedule, even for a shorter trial.
+  let winner = ordered[best[0]]
+  let best_sc = best[1]
+  let best_desc = winner[1]
+  let issue = deployment_publish(ticket,put(winner[0],"days",deployed["days"]))
   if issue != null { return log ++ "replay: " ++ issue ++ "\n" }
   let eff = 0
   if base_sc[1] > 0 { let eff = (base_sc[1] - best_sc[1]) * 100 // base_sc[1] }

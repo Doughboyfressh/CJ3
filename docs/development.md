@@ -13,20 +13,30 @@ Add `--json` to inspect individual paths. The `call_edges` table lists
 possible calls per executable. The `indirect_calls` table groups the
 targets by caller and variable. For example, `instrument_call.read` can
 reach a table reader or the simulated bench in chat. A name like
-`cog_library@1` identifies the first closure created in that skill.
-`shared_paths` gives one path for each required check.
+`prepare_eval@1` identifies the first closure created in that skill.
+`shared_paths` gives one path for each required check. A new executable
+that calls a shared verifier inherits that verifier's checks, even if its
+name is absent from the list of deployed readers. The audit also checks
+who can enter the internal memory and cache functions. A valid path in
+one branch cannot excuse another caller that skips admission.
 
 The audit follows named values, parameters, captures, returned callbacks
-and up to six nested field selections. It joins repeated assignments and
+and the closures the compiler creates for comprehensions. It tracks
+reordered and sliced lists, keeps explicit nested selections, and bounds
+expansion through repeated selectors. It joins repeated assignments and
 branches, and allows all fields for a computed index. An empty target
-list needs an explicit explanation. For example, practice workers rely on
-saved rate comparisons, and a register loader may receive assembled words.
-Chat, ask and self can check rates against current evidence. The audit
-also checks that self cannot publish a discovery, log a prediction, take
-a measurement or move the body. A possible path does not establish which
-branch ran. Run
-`python3 tools/test_pi_calls.py` to check the analysis against a compiled
-callback and cases where a stored function must remain unused.
+list needs an explicit explanation. For example, a register loader may
+receive assembled words. Chat, ask, self and both practice workers check
+competing rates against the same evidence. When a new reading changes a
+saved comparison, each reader rechecks it in memory. Practice, cognition
+status and the lists of learned operations and quantities share the same
+check for a reusable program. A question with concrete inputs can still
+have an answer where competing programs agree. The audit
+also checks for paths from a prediction query, saved-world report,
+simulation or plan preview to a journal writer or body update.
+The graph shows possible calls. Run `python3 tools/test_pi_calls.py` to
+compare the analysis with a compiled callback and check cases where a
+stored function must remain unused.
 
 To check actual decisions on Linux, build `chat`, `ask` and `self` from
 `examples/native` and run
@@ -62,7 +72,13 @@ out\heed.exe memory out\lessons.txt use "product of ravels" 3,5,7
 
 The last command prints **840**. Heed applies the learned rule to the new inputs and multiplies 6 × 10 × 14. Each command starts a fresh process and reads the same lesson file.
 
-Run `./test.sh` on Linux or `test.cmd` on Windows for the compiler self-build and golden-output checks. The build scripts also accept other Pi source files. The compiler supports cross-compilation with `pic SOURCE OUTPUT linux` and `pic SOURCE OUTPUT windows`.
+Run `./test.sh` on Linux or `test.cmd` on Windows for the compiler self-build and golden-output checks. Both runners use [a fresh working directory](../tools/run_golden.py) for each
+golden program. This keeps a personal profile and earlier trial files out of
+the run. When adding a program that reads fixtures, declare its inputs in
+`stage_inputs`. The runner compares the output outside that directory.
+Only the self-model receives the historical Mind transcript it analyzes.
+
+The build scripts also accept other Pi source files. The compiler supports cross-compilation with `pic SOURCE OUTPUT linux` and `pic SOURCE OUTPUT windows`.
 
 ## Refresh the bootstrap compilers
 

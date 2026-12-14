@@ -1,0 +1,47 @@
+import "chatprofile.pi"
+import "tonguelib.pi"
+
+# Reading a learned phrase never records a lesson or requests an action.
+skill chat_meaning(text) -> Any {
+  let readings = chat_readings(text,false)
+  if readings == null { return null }
+  return readings[0]
+}
+
+# null means no translation, so a direct demonstration may apply. An
+# empty list means there was a translation but no safe choice for action.
+skill chat_readings(text,acting) -> Any {
+  let history = read_file(chat_data("chat_language.txt"))
+  if history == null or text == "" { return null }
+  let vocabulary = {}
+  let known = {}
+  let phrases = []
+  for record in split(history,"\n") {
+    let pair = split(record," => ")
+    if len(pair) == 2 {
+      let phrase = join(split(lower(pair[0]))," ")
+      for word in split(phrase) { let vocabulary = put(vocabulary,word,true) }
+      if known[phrase] == null { let phrases = append(phrases,phrase) }
+      let known = put(known,phrase,split(trim(pair[1])))
+    }
+  }
+  let words = split(text)
+  for word in words { if vocabulary[word] == null { return null } }
+  let examples = []
+  for phrase in phrases { let examples = append(examples,[split(phrase),known[phrase]]) }
+  let rules = tg_learn(examples)
+  let fam = tg_familiar(rules,examples)
+  let result = tg_understand(rules,fam,words)
+  if result == null { return null }
+  let meanings = [join(result," ")]
+  if not acting { return meanings }
+  # An explicit lesson, including a correction, settles its own phrase.
+  let taught = known[join(words," ")]
+  if taught != null { return if taught == result { meanings } else { [] } }
+  let best = tg_action_readings(rules,fam,words)
+  if best == null or not contains(best,result) { return [] }
+  for other in best {
+    if other != result { let meanings = append(meanings,join(other," ")) }
+  }
+  return meanings
+}

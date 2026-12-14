@@ -307,7 +307,7 @@ skill qty_investigate(st,target,net) -> Any {
       if contains(tried,prompt) or len(tried) >= 32 { break }
       let state = cog_load()
       let pending = state["pending"]
-      if cog_arithmetic_stale(state) {
+      if cog_pending_stale(state) {
         if not cog_save(put(state,"pending",null)) { return [["Could not clear the question.",null],log,net,null,null] }
         let pending = null
       }

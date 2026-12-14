@@ -104,6 +104,27 @@ skill chat_checkpoint_commit(pipes) -> Any {
   return [error == "",error]
 }
 
+# In plain prose the arguments of ask are words. In a structured request
+# the same separator belongs to the inner command. Never try both parses:
+# a rejected action must not be retried as a different instruction.
+skill chat_nested_question(args) -> Any {
+  if len(args) == 1 { return args[0] }
+  # Body commands read whitespace-separated fields. Match the same words
+  # even when the first clause is incomplete, e.g. 'Body practice | 4 9'.
+  # Keep the original clauses for the command's own validation.
+  let head = join(split(lower(args[0]))," ") ++ " "
+  if slice(lower(args[1]),0,9) == "minimize " { return join(args," | ") }
+  for prefix in ["run program ","body plan ","body act ","body watch ","body shift ",
+                 "body practice ","body economy ","body return ","imagine: ","compare futures: ",
+                 "plan goal ","decision matrix ","read instrument ","research methods from ",
+                 "schedule jobs ","schedule rota ","solve rota ","learn grid search from ",
+                 "study grid ","predict grid ","predict cost for ",
+                 "study transitions for ","study costs for ","cohort ","case "] {
+    if slice(head,0,len(prefix)) == prefix { return join(args," | ") }
+  }
+  return join(args," ")
+}
+
 skill chat_session_turn(st,line) -> Any {
   # The native ask entry is a single chat turn. A second chat process
   # would checkpoint under its own worker lease and lose the live state.
@@ -112,7 +133,7 @@ skill chat_session_turn(st,line) -> Any {
     let entry = chat_source("ask")
     if entry == null or entry[1] { break }
     if len(request[1]) == 0 { return ["Usage: pi ask QUESTION",st,false] }
-    let line = join(request[1]," ")
+    let line = chat_nested_question(request[1])
     let request = chat_program_request(line)
   }
   # A synchronous program can teach Heed between two turns of this chat.

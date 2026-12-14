@@ -127,9 +127,7 @@ skill md_run_loaded(img_out, profile_genome) -> Any {
   do write_file("out/mindsvc-run-report.txt", join(facts, "\n") ++ "\n")
   do write_file("out/mindsvc-diary.txt", diary)
   do write_file("out/mindsvc-final-lib.txt", save_lib(st["lib"]))
-  let ep_lines = []
-  for nm in keys(st["episodes"]) { let ep_lines = append(ep_lines, json_text(md_episode_record(nm, st))) }
-  do write_file("out/mindsvc-final-episodes.txt", join(ep_lines, "\n"))
+  do write_file("out/mindsvc-final-episodes.txt",memory_text(memory_records(st)))
   return diary
 }
 
@@ -150,11 +148,9 @@ skill md_load_mode(img) -> Any {
   let lib = st["lib"]
   do write_file("out/mindsvc-load-lib.txt", save_lib(lib))
   let st0 = db_stat()
-  let ep_lines = []
-  for dd in mind_domains() {
-    for rec in db_load(dd) { let ep_lines = append(ep_lines, json_text(rec)) }
-  }
-  do write_file("out/mindsvc-load-episodes.txt", join(ep_lines, "\n"))
+  # The database may contain lessons from a different profile or an
+  # interrupted write. Report only what the next day can actually use.
+  do write_file("out/mindsvc-load-episodes.txt",memory_text(memory_records(st)))
   let mm0 = mm_stat()
   let facts = []
   let facts = append(facts, "library words " ++ str(len(lib)))

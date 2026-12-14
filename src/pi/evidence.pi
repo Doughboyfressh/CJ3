@@ -34,7 +34,11 @@ skill chat_evidence(st,line) -> Any {
     }
     return [reply,st,false]
   }
-  let words = split(text)
+  return chat_read_turn(st,["evidence",line])
+}
+
+skill evidence_query(st,line) -> Any {
+  let words = split(lower(trim(line)))
   if len(words) == 0 or not contains(["is","are","can","do","does"],words[0]) { return null }
   let sources = evidence_book(st)
   if sources == null { return null }

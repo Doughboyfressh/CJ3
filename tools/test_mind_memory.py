@@ -20,7 +20,90 @@ SQUARE=["op","*",[V,V]]
 RESUME_DRIVER = r'''
 import "../../src/pi/mindcore.pi"
 
+# Insert a proposal under the exact key the live attempt will request.
+# A miss must repair it. A second lookup must agree with the live attempt.
+skill check_offer(t,d,lib,active,pl,pre,g,offer,expected) -> Any {
+  let cold = attempt_cached(null,t,d,lib,active,pl,pre,g)[0]
+  let key = cache_key(g,d,t,lib,active,[],null)
+  let cache = {"hits":0,"misses":0,"map":put({},key,offer)}
+  let first = attempt_cached(cache,t,d,lib,active,pl,pre,g)
+  let next = attempt_cached(first[1],t,d,lib,active,pl,pre,g)
+  if first[0] != cold or next[0] != cold or first[1]["hits"] != expected or next[1]["hits"] != expected+1 {
+    do fail("cache disagrees with practice " ++ json_text([offer,cold,first[0],first[1]["hits"]]))
+  }
+  return cold
+}
+
 skill main() -> Any {
+  if arg(1) == "offers" {
+    # A gain cannot conceal a lost solution, even with repeated labels.
+    let lost = ["numbers","same","candidate",0,9,1,10]
+    let gain = ["numbers","same","candidate",1,9,0,10]
+    let kept = ["numbers","same","candidate",1,9,1,10]
+    if probe_retains([lost,gain]) or not probe_retains([kept,gain]) {
+      do fail("a new word must preserve individual successes")
+    }
+    let g = genome_of("days 1\nattempts 1\ncap 500\nmaxsize 2\nfallback 0\ndreams 0\nnightwords 0")
+    let task = ["x^2",fn(n) => n*n]
+    let st = live_state(g,null,put(all_tasks(false),"numbers",[task]))
+    let pre = st["pre"]
+    let pl = [st["pl"][0],st["pl"][1],[],null]
+    let lib = word_decode_local("I I * p0 p0")
+    let square = ["w",0,[V("n")]]
+    let forged = [square,1,null,0]
+    let cold = check_offer(task,"numbers",lib,[false],pl,pre,g,forged,0)
+    do check_offer(task,"numbers",lib,[false],pl,pre,g,[null,1,square,0],0)
+    do check_offer(task,"numbers",lib,[false],pl,pre,g,[square,1,null,2],0)
+    let prior = memory_restore([["x^2",square,"numbers",1,1,0,0]],lib,all_tasks(false),pre,false)
+    # An enabled alias cannot authorize another address. An enabled
+    # caller may depend on a dormant word inside its own definition.
+    let alias = check_offer(task,"numbers",lib ++ lib,[false,true],pl,pre,g,forged,0)
+    let nested = word_decode_local("I I * p0 p0\nI I w0 p0")
+    let caller = practice_attempt(task,"numbers",nested,[false,true],pl,pre,g)
+    do check_offer(task,"numbers",nested,[false,true],pl,pre,g,caller,1)
+    # Temporary recall applies to a verified win, never a failed proposal.
+    let inc = find_task(list_tasks(),"add one to each")
+    let words = word_decode_local("L L map + e 1 p0")
+    let recall = put(g,"__recall",1)
+    let win = practice_attempt(inc,"lists",words,[false],pl,pre,recall)
+    do check_offer(inc,"lists",words,[false],pl,pre,recall,win,1)
+    do check_offer(inc,"lists",words,[false],pl,pre,g,win,0)
+    do check_offer(inc,"lists",words,[false],pl,pre,recall,[null,1,win[0],0],0)
+    # Transport can use a sibling's slot, but cannot substitute its alias.
+    let src = ["text","letters",win[0],task_sig(examples_of(inc[1],train_inputs("text")))]
+    let transport = put(put(g,"analogy",1),"__solved",[src])
+    let direct = [win[0],1,null,2]
+    let wrong = [["w",1,[V("x")]],1,null,2]
+    do check_offer(inc,"lists",words ++ words,[false,false],pl,pre,transport,direct,1)
+    do check_offer(inc,"lists",words ++ words,[false,false],pl,pre,transport,wrong,0)
+    # The second proposal of a night must be tried at its new address.
+    let probe = effort_probe(word_decode_local("I I + p0 1"),lib[0],{"numbers":true},put(st,"tried",{}))
+    return json_text([cold[0],prior["restored"],alias[0],caller[0],win[0],probe[1],probe[2]])
+  }
+  if arg(1) == "practice" {
+    # The ordinary search only sees the identity. A real practice
+    # solution also has to give the bonus at the extra input 12.
+    let task = ["bonus",fn(n) => if n == 12 { 99 } else { n }]
+    let tasks = put(all_tasks(false),"numbers",[task])
+    let g = genome_of("days 1\nattempts 1\ncap 40\ndreams 0\nnightwords 0\n")
+    let st = live_state(g,null,tasks)
+    let pl = [st["pl"][0],st["pl"][1],[],null]
+    let key = cache_key(g,"numbers",task,[],[],[],null)
+    let offer = attempt_task_g(task,"numbers",[],[],pl,st["pre"],g)
+    let cache = {"hits":0,"misses":0,"map":put({},key,offer)}
+    let cold = attempt_cached(cache,task,"numbers",[],[],pl,st["pre"],g)
+    let warm = attempt_cached(cold[1],task,"numbers",[],[],pl,st["pre"],g)
+    let probe = effort_probe([],word_decode_local("I I + p0 1")[0],{"numbers":true},put(st,"tried",{}))
+    let day = live_day(st,1)
+    let answer = O("ite",[O("==",[V("n"),Q(12)]),Q(99),V("n")])
+    let old = [["bonus",answer,"numbers",1,1,4,0]]
+    let g = put(put(g,"attempts",0),"retrieval",1)
+    let resumed = live_state(g,{"lib":[],"episodes":old},tasks)
+    let night = live_night(live_day(resumed,1),1)
+    return json_text([offer,cold[0],cold[1]["misses"],warm[0],warm[1]["hits"],
+      day["episodes"],day["won"]["numbers"],resumed["memory_restored"],night["retrieval_failed"],
+      night["episodes"]["bonus"] == answer,[probe[1],probe[2],probe[5]]])
+  }
   let g = genome_of("days 3\nattempts 0\ncap 40\ndreams 0\nnightwords 0\n")
   let g = put(g,"__lessons",load_lessons(read_file("lessons")))
   let g = put(g,"__defer_trace",1)
@@ -159,6 +242,41 @@ class MindMemory(unittest.TestCase):
         vocab.write_text("")
         self.assertEqual(self.run_check("host",self.records,vocab)["memory_restored"],0)
 
+    def test_standalone_vocabulary_cannot_truncate_or_mistype_a_word(self):
+        vocab = self.root / "vocabulary"
+        # A first run can restore a self-contained program without a
+        # vocabulary file. An invalid existing vocabulary is different.
+        self.store([self.sample()[0]])
+        self.assertEqual(self.run_check("host", self.records, vocab)["memory_restored"], 1)
+        self.store([["x^2", ["w", 0, [V]], "numbers", 1, 1, 0, 0]])
+        for source in ("I I * p0 p0 ignored", "I L * p0 p0"):
+            with self.subTest(source=source):
+                vocab.write_text(source)
+                bad = subprocess.run([CHECK, "host", self.records, vocab], cwd=self.root,
+                                     text=True, capture_output=True, timeout=45)
+                self.assertNotEqual(bad.returncode, 0)
+                self.assertIn("invalid vocabulary", bad.stdout + bad.stderr)
+
+    def test_cache_preserves_word_offers_recall_and_transport(self):
+        cold, restored, alias, caller, recalled, with_word, without = self.resume("offers")
+        self.assertIsNone(cold)
+        self.assertEqual(restored, 1)
+        self.assertEqual(alias, ["w", 1, [["v", "n"]]])
+        self.assertEqual(caller, alias)
+        self.assertEqual(recalled, ["w", 0, [["v", "x"]]])
+        self.assertEqual((with_word, without), (1, 0))
+
+    def test_practice_cache_and_retrieval_reject_the_same_partial_solution(self):
+        offer, cold, misses, warm, hits, episodes, wins, restored, failed, kept, gate = self.resume("practice")
+        self.assertEqual(offer[0], ["v", "n"])
+        self.assertEqual((misses, hits), (1, 1))
+        self.assertEqual(warm, cold)
+        self.assertIsNone(cold[0])
+        self.assertEqual(cold[1], offer[1])
+        self.assertEqual((episodes, wins), ({}, 0))
+        self.assertEqual((restored, failed, kept), (1, 1, True))
+        self.assertEqual(gate, [0, 0, 1])  # neither arm solved the single probe
+
     def test_latest_record_wins_and_partial_tail_is_ignored(self):
         rec=self.sample()[0]
         stale=[*rec];stale[3]=2;stale[4]=1
@@ -168,6 +286,12 @@ class MindMemory(unittest.TestCase):
         self.assertEqual(report["memory_restored"],1)
         self.assertEqual(report["tried"]["numbers"],7)
         self.assertEqual(report["task_won"]["x^2"],3)
+
+    def test_a_valid_json_prefix_is_not_an_episode(self):
+        first, second, last = map(json.dumps, self.sample())
+        self.records.write_text(first + "," + second + "\n" + last + "\n")
+        report = self.run_check("host", self.records)
+        self.assertEqual(list(report["episodes"]), ["reverse"])
 
     def test_valid_memory_outside_selected_curriculum_is_retained(self):
         # The driver selects only x^2 for its next numeric day. This other
@@ -208,6 +332,65 @@ class MindMemory(unittest.TestCase):
             self.assertEqual((report["tried"]["lists"],report["won"]["lists"]),(0,0))
         self.append_record(profile/"demonstrations.txt","answer|pack 2 crates with 3 extras||999")
         self.assertEqual(self.run_check("host",self.records)["memory_restored"],0)
+
+    def test_a_partial_cache_cannot_choose_an_alias_over_the_current_journal(self):
+        profile = self.root / ".pi-profile"
+        profile.mkdir()
+        (profile / "active").write_bytes(b"1\n")
+        points = [(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)]
+        turns = []
+        for verb in ("zinc", "argon"):
+            pattern = verb + " {a} crates with {b} extras"
+            turns.extend(seq.examples(pattern, points, lambda a,b: (a+b)*b))
+            turns.append(pattern.format(a=11, b=7))
+        turns.append("What did you learn recently?")
+        reply = subprocess.check_output([CHAT], cwd=self.root, text=True, timeout=45,
+                                        input="\n".join(turns)+"\n")
+        snapshot = (profile/"cognition.txt").read_bytes().strip().splitlines()[-1]
+        library = json.loads(snapshot[:-4])["library"]
+        first, alias = [verb + " @a crates with @b extras" for verb in ("argon", "zinc")]
+        tree = library[first]["mind"]
+        self.assertEqual(tree, library[alias]["mind"])
+        self.assertIn("1 rule from examples including " + first, reply)
+        # Neither an older local journal nor the image index is complete.
+        # Which entry survived must have no effect on the winning name.
+        for name, count in ((alias, 0), (first, 1)):
+            self.store([["chat:" + name, tree, "lists", 1, 1, 7, 3]])
+            image = self.root / "memory.swssd"
+            self.run_check("seed", self.records, image)
+            for mode, path in (("host", self.records), ("softwell", image)):
+                with self.subTest(name=name, mode=mode):
+                    state = self.run_check(mode, path)
+                    self.assertEqual(state["memory_restored"], count)
+                    self.assertEqual(state["memory_rejected"], 1-count)
+
+    def test_saved_transfer_respects_the_same_journal_limit_and_name_collisions(self):
+        store, _, _ = self.managed_workers()
+        profile = self.root / ".pi-profile"
+        vocab = profile / "pi_vocab.txt"
+        vocab.write_text("L I head p0")
+        pattern = "batch @a with @b plus @c"
+        self.store([["chat:" + pattern, ["w", 0, [V]], "lists", 1, 1, 7, 3]])
+        lines = [f"answer|batch {a} with 2 plus 5||{a}|end" for a in range(1, 9)]
+        library = {}
+        # Fill each pair slot with a different verified program. The
+        # transfer is the sole record in the partial local cache.
+        for n, suffix in enumerate((a+b for a in "abcd" for b in "abcdefgh"), 20):
+            name = "cost" + suffix
+            rows = [[[a, a%3+2], a+n] for a in range(1, 7)]
+            lines.extend(f"answer|{name} {a} bins with {b} pins||{y}|end" for (a,b),y in rows)
+            library[name + " @a bins with @b pins"] = {
+                "method": "forward enumeration", "examples": rows,
+                "mind": ["op", "+", [["op", "head", [V]], ["q", n]]],
+                "tree": ["+", ["v", 0], ["k", n]]}
+        with store.session():
+            (profile / "demonstrations.txt").write_bytes(("\n".join(lines) + "\n").encode())
+            available = dict(list(library.items())[:31])
+            for snapshot, expected in ((available, 1), (library, 0), ({pattern: {}}, 0), (available, 1)):
+                self.append_record(profile / "cognition.txt", json.dumps({"version": 1, "library": snapshot}))
+                state = self.run_check("host", self.records, vocab)
+                self.assertEqual(state["memory_restored"], expected)
+                self.assertEqual(state["memory_rejected"], 1-expected)
 
     def test_teacher_history_requires_complete_unambiguous_tasks(self):
         profile = self.root / ".pi-profile"

@@ -12,7 +12,7 @@
 #   further.
 #
 #   out\generations.exe [generations]
-import "mindcore.pi"
+import "judge.pi"
 
 skill t_rotr2(g) -> Any { return t_fliph(transpose(g)) }
 
@@ -39,9 +39,10 @@ skill measure(lib, active, consts, pl, pre, g) -> Any {
   let solved = 0
   let work = 0
   let names = []
+  let life = {"lib":lib,"active":active,"consts":consts,"counts":{},"pl":pl,"pre":pre}
   for dt in hard_tasks() {
     let d = dt[0]
-    let r = attempt_task_g(dt[1], d, lib, active[d], [pl[0], pl[1], consts[d], null], pre, g)
+    let r = judge_attempt(life,g,d,dt[1],true)
     let work = work + r[1]
     if r[0] != null {
       let solved = solved + 1
@@ -144,7 +145,7 @@ skill main() -> Any {
         let known = c[2]
         for t in c[0] {
           let made = made + 1
-          let r = attempt_task_g(t, d, lib, active[d], [pl[0], pl[1], consts[d], null], pre, gp)
+          let r = practice_attempt(t,d,lib,active[d],[pl[0],pl[1],consts[d],null],pre,gp)
           if r[0] != null {
             let got = got + 1
             let episodes = put(episodes, t[0], r[0])

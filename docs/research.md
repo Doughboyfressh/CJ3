@@ -23,7 +23,7 @@ phase has a separate test of what the experience changed.
 
 | Phase | What Pi should be able to do | Test of the current implementation |
 | --- | --- | --- |
-| 1. Unification | Reach the same decision from the same evidence across entry points. | A missing intermediate answer stops chat, planning and execution. [Callback tests](../tools/test_pi_calls.py) check indirect calls. Independent trials reconstruct their own lessons. |
+| 1. [Unification](development.md#phase-1-decision-rules) | Reach the same decision from the same evidence across entry points. | A missing intermediate answer stops chat, planning and execution. [Callback tests](../tools/test_pi_calls.py) check indirect calls. Independent trials reconstruct their own lessons. |
 | 2. Continuity | Recall what it predicted before the evidence changed. | A [restart, correction and rollback](../tools/test_profile_unity.py) leave the historical answer distinct from what the current rule supports. |
 | 3. Autonomy | Choose what to check next with a limited measurement budget. | Before sleep, [curiosity](../src/pi/curiosity.pi) can check a forecast or one of its actual intermediate calls. A measurement can disprove the prediction. |
 | 4. Complexity | Combine learned language, movement, terrain and cost in a plan. | [Route tests](../tools/test_shared_tasks.py) change the price of a path between preview and action and check that the whole trip stays within budget. |

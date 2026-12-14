@@ -7,8 +7,8 @@ import subprocess
 import sys
 import tempfile
 
-from tools.repair_memory import repair_history
-from tools.profile_checkpoint import ProfileStore, CheckpointError
+from tools.repair_memory import import_repair_history
+from tools.profile_checkpoint import ProfileStore, CheckpointError, profile_active
 
 root = Path(__file__).resolve().parent
 os.chdir(root)
@@ -22,9 +22,17 @@ if not binary.is_file() or any(source.stat().st_mtime_ns > binary.stat().st_mtim
     build = ["cmd", "/c", "build.cmd"] if windows else ["sh", "build.sh"]
     subprocess.run([*build, "examples/native/chat.pi", str(binary.relative_to(root))], check=True)
 
-profile = root / ".pi-profile"
 def prepare_profile():
-    if not (profile / "active").is_file():
+    profile = store.profile
+    if store.read("HEAD"):
+        # No record, including a rolled-back repair database, may be
+        # hydrated from standalone experiments after the initial snapshot.
+        return
+    if profile_active(root):
+        import_repair_history(root / "out", profile)
+    else:
+        if profile.exists():
+            raise CheckpointError("Existing Pi profile lacks an active marker.")
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             staged = Path(tmp) / "profile"
             staged.mkdir()
@@ -50,16 +58,12 @@ def prepare_profile():
                     if source.is_file() and not source.is_symlink():
                         shutil.copy2(source, staged / source.name)
             (staged / "active").write_text("1\n")
-            try:
-                staged.rename(profile)
-            except OSError:
-                if not (profile / "active").is_file():
-                    raise
+            import_repair_history(legacy, staged)
+            staged.rename(profile)
 
 try:
     store = ProfileStore(root)
     with store.session(prepare_profile):
-        repair_history()
         result = store.run_chat([str(binary), *sys.argv[1:]])
         if result:
             # Leave SESSION present. The next launch restores the last

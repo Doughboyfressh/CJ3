@@ -16,8 +16,8 @@ from threading import Event, Lock, TIMEOUT_MAX, Timer
 import time
 
 from benchmark_probes import require, snapshot
-from softwell_batch import (RECORDS, finish_batch, parse_plan, private_profile,
-                            schedule, validate_problem, worker_request)
+from softwell_batch import (finish_batch, parse_plan, private_profile,
+                            schedule, validate_problem, worker_records, worker_request)
 from softwell_schedule import AdaptiveScheduler
 
 
@@ -120,11 +120,10 @@ class SoftwellPool:
         require(type(problems) is list and 1 <= len(problems) <= 4096, "invalid batch size")
         for problem in problems:
             validate_problem(problem)
-        require(type(self.files) is dict and self.files.keys() == set(RECORDS)
-                and all(type(v) is bytes for v in self.files.values()), "invalid worker records")
-        if self.files != self._verified:
+        records = worker_records(self.files)
+        if records != self._verified:
             self._reset()
-            self._verified = self.files.copy()
+            self._verified = records
         warm = len(self._workers)
         groups = schedule(problems, self.scheduler.choose(problems, warm))
         while len(self._workers) < len(groups):

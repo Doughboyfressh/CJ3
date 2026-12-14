@@ -103,7 +103,7 @@ skill chat_saved_probe() -> Any {
 # Handlers publish these fields during one turn. Consume them together so a
 # new answer can never inherit the previous calculation or correction target.
 skill chat_clear_output(st) -> Any {
-  for key in ["program_result","number_reason","argument_reason","evidence_reason","last_prediction"] {
+  for key in ["program_result","number_reason","argument_reason","evidence_reason","last_prediction","prediction_proof","answer_query"] {
     if st[key] != null { let st = put(st,key,null) }
   }
   return st
@@ -121,28 +121,89 @@ skill chat_record_answer(turn) -> Any {
   if result == null and reason != null { let result = turn[0] }
   let answer = null
   if result != null {
-    let answer = {"result":result,"reason":reason,"numeric":numeric,"lesson":st["last_prediction"]}
+    let query = st["answer_query"]
+    let answer = {"result":result,"reason":reason,"numeric":numeric,"lesson":st["last_prediction"],
+                  "profile_request":if query == null { [] } else { query },"prediction":st["prediction_proof"]}
   }
   return [turn[0],put(chat_clear_output(st),"current_answer",answer),turn[2]]
 }
 
-skill chat_handle(st,line) -> Any {
-  let text = lower(trim(line))
-  if ends(text,".") or ends(text,"?") { let text = trim(slice(text,0,len(text)-1)) }
-  let prediction = prediction_query(st,text)
-  if prediction != null { return [prediction,st,false] }
+# Profile queries run before the ordinary dispatcher can consume a pending
+# answer. Only chat includes the separately labelled background job log.
+skill chat_profile_answer(st,answer,nested_self) -> Any {
+  let reply = answer["text"]
+  if answer["kind"] == "report" and not nested_self {
+    let summary = chat_body_lessons(answer["book"])
+    if summary != null { let reply = reply ++ " " ++ summary }
+    let reply = chat_learning_report(reply)
+  }
+  if answer["kind"] == "translation" { let st = put(st,"program_result",reply) }
+  if answer["reason"] != null {
+    let key = if answer["kind"] == "number" { "number_reason" } else { "evidence_reason" }
+    let st = put(st,key,answer["reason"])
+  }
+  return [reply,st,false]
+}
+
+# Both first use and replay enter the same readers. Only pure queries
+# belong here. A reply to a lesson may already have selected its query,
+# so do not reinterpret the original command or run another action.
+skill chat_read_turn(st,query) -> Any {
+  let kind = query[0]
+  let turn = null
+  if kind == "profile" {
+    let answer = situated_answer(st,query[1])
+    if answer == null { return null }
+    # History inspection does not replace the active answer.
+    if answer["kind"] == "inspect" { return [answer["text"],st,false] }
+    let turn = chat_profile_answer(st,answer,query[2])
+  }
+  if kind == "terrain" { let turn = terrain_query(st,query[1]) }
+  if kind == "interpret" { let turn = station_gloss(st,query[1]) }
+  if kind == "grounded" { let turn = chat_grounded(st,query[1],query[2]) }
+  if kind == "apply" { let turn = chat_apply_steps(st,query[1],query[2],query[3]) }
+  if kind == "evidence" { let turn = evidence_query(st,query[1]) }
+  if kind == "probability" { let turn = probability_query(st,query[1]) }
+  if turn == null { return null }
+  return [turn[0],put(turn[1],"answer_query",query),turn[2]]
+}
+
+skill chat_handle(st,line,request) -> Any {
+  let text = profile_prompt(line)
+  let nested = chat_self_question(request)
+  let prompt = if nested == null { text } else { nested }
+  let read = chat_read_turn(st,["profile",prompt,nested != null])
+  if read != null {
+    if read[1]["answer_query"] == null { return read }
+    return chat_record_answer(read)
+  }
   let st = neuron_start(st)
-  let local = terrain_query(st,text)
+  let local = chat_read_turn(st,["terrain",text])
   if local != null { return chat_record_answer(local) }
   let text = walk_energy_query(text)
   if text == "" { return ["",st,false] }
   let current = st["current_answer"]
+  let why_number = text == "how did you get that number"
+  let why = why_number or contains(["why","why will that work","why does that work","how did you get that"],text)
+  # The profile may have changed since the answer, including inside
+  # a live conversation. Replay only read-only queries, never commands.
+  # A changed proof cannot explain or publish the previous result.
+  if current != null and (why or text == "remember that result") {
+    let query = current["profile_request"]
+    if query != null and len(query) > 0 {
+      let fresh = chat_read_turn(st,query)
+      if fresh == null or chat_record_answer(fresh)[1]["current_answer"] != current { let current = null }
+    }
+    if current["prediction"] != null and prediction_recheck(current["prediction"])["status"] != "unchanged" {
+      let current = null
+    }
+    if current == null { let st = put(st,"current_answer",null) }
+  }
   if text == "remember that result" {
     if current == null { return ["Run a program or ask for a result first.",st,false] }
     return [note_command(true,current["result"]),st,false]
   }
-  let why_number = text == "how did you get that number"
-  if why_number or contains(["why","why will that work","why does that work","how did you get that"],text) {
+  if why {
     if current != null and current["reason"] != null and (not why_number or current["numeric"]) {
       return [current["reason"],st,false]
     }
@@ -161,10 +222,6 @@ skill chat_handle(st,line) -> Any {
 }
 
 skill chat_dispatch(st,line,text) -> Any {
-  if contains(["softwell clock trace","softwell clock"],text) {
-    let why = "Softwell checked my world clock against my sensor readings, actions and frames. Reading it never advances the simulation."
-    return [situated_answer(text),put(st,"evidence_reason",why),false]
-  }
   # A new request can fall through to another handler, e.g. "Investigate
   # on your own". Never attach its next reading to an older plan.
   if st["probe_game"] != null and (text == "investigate" or slice(text,0,12) == "investigate "
@@ -172,7 +229,7 @@ skill chat_dispatch(st,line,text) -> Any {
     let st = put(st,"probe_game",null)
   }
   if slice(text,0,10) == "interpret " {
-    let grounded = station_gloss(st,slice(text,10,len(text)))
+    let grounded = chat_read_turn(st,["interpret",slice(text,10,len(text))])
     if grounded != null { return grounded }
   }
   if contains(["body curiosity","body curiosity status","body curiosity on","body curiosity off"],text) {
@@ -286,13 +343,6 @@ skill chat_dispatch(st,line,text) -> Any {
   }
   let finding = chat_research(st,trim(line))
   if finding != null { return finding }
-  if text == "what did you learn" {
-    let current = situated_history()
-    let summary = chat_body_lessons()
-    if summary != null { let current = current ++ " " ++ summary }
-    let why = "I rechecked the saved lessons and body. Earlier reports describe what I found at the time."
-    return [chat_learning_report(current),put(st,"evidence_reason",why),false]
-  }
   let program = chat_program_turn(st,trim(line))
   if program != null { return [program[0],put(program[1],"program_result",program[0]),false] }
   let transform = chat_transform(st,text)
@@ -313,7 +363,7 @@ skill chat_dispatch(st,line,text) -> Any {
     let fact = handle(st,line)
     let reply = fact[0]
     if reply != "I don't understand that yet." and reply != "Not as far as I know." and slice(reply,0,12) != "I don't know" { return fact }
-    let grounded = chat_grounded(st,text,line)
+    let grounded = chat_read_turn(st,["grounded",text,line])
     return if grounded == null { fact } else { grounded }
   }
   return chat_word_turn(st,request,target)
@@ -367,10 +417,10 @@ skill chat_word_turn(st,request,target) -> Any {
 
 # One chat turn: collect finished background jobs first, then handle the line.
 # The job notices come first so the user sees what finished before the answer.
-skill chat_respond(st, line) -> Any {
+skill chat_respond(st,line,request) -> Any {
   let polled = chat_poll(st)
   let st = polled[1]
-  let r = chat_handle(st, line)
+  let r = chat_handle(st,line,request)
   let reply = r[0]
   if polled[0] != "" {
     if reply == "" { let reply = polled[0] } else { let reply = polled[0] ++ "\n" ++ reply }
@@ -396,7 +446,6 @@ skill chat_transform(st,text) -> Any {
 }
 
 skill chat_apply(st,text) -> Any {
-  let path = chat_data("chat_lessons.txt")
   let domain = "order"
   let steps = []
   let raw = null
@@ -424,14 +473,21 @@ skill chat_apply(st,text) -> Any {
     let phrase = join(split(names,", then ")," then ")
     let steps = split(phrase," then ")
   }
+  # Resolve "reverse the order" exactly once, even across restarts.
+  return chat_read_turn(st,["apply",domain,steps,raw])
+}
+
+skill chat_apply_steps(st,domain,steps,raw) -> Any {
+  let path = chat_data("chat_lessons.txt")
   for step in steps {
     if ht_name(step) == null { return ["Give a name for each operation.",st,false] }
   }
-  if ht_value(domain,raw) == null {
+  let input = ht_value(domain,raw)
+  if input == null {
     if domain == "grid" { return ["Give a rectangular grid, for example 1,2/3,4.",st,false] }
     return ["Give a list of integers, for example 4,9,1.",st,false]
   }
-  let result = ht_command(domain,path,"use",join(steps,", then "),raw,null)
+  let result = ht_use(domain,join(steps,", then "),input,hm_load(path))
   if slice(result,0,1) == "[" {
     let st = put(st,"transform_request",[domain,steps,raw])
     let st = put(st,"program_result",result)
@@ -462,8 +518,7 @@ skill chat_learned_math(st,text,meaning) -> Any {
   return null
 }
 
-skill chat_body_lessons() -> Any {
-  let book = body_decode(body_read())
+skill chat_body_lessons(book) -> Any {
   if book == null or book["scene"] == null { return null }
   let lines = []
   if len(book["proofs"]) > 0 {
@@ -491,16 +546,11 @@ skill chat_body_lessons() -> Any {
 # A bare phrase may recall a demonstrated meaning, never request a move.
 # Ordinary facts, calculations and language lessons have already had priority.
 skill chat_body_recall(st,words) -> Any {
-  let where = len(words) == 3 and words[0] == "where" and words[1] == "is"
-  if len(words) != 2 and not where { return null }
+  if len(words) != 2 { return null }
   let original = body_read()
   if original == null { return null }
   let book = body_decode(original)
   if book == null { return null }
-  if where {
-    if book["objects"] == null or book["objects"]["names"][words[2]] == null { return null }
-    return object_turn(st,original,book,["body","where",words[2]])
-  }
   let choices = task_groundings(book,words)
   if len(choices) != 1 { return null }
   if choices[0]["kind"] == "find" { return object_gloss(st,book,words) }
@@ -541,18 +591,6 @@ skill chat_grounded(st,text,line) -> Any {
   }
   let recalled = chat_body_recall(st,words)
   if recalled != null { return recalled }
-  let answer = situated_answer(text)
-  if answer != null {
-    let why = "I replayed the saved body and checked the last observed position, contacts and sensor readings."
-    if profile_word_question(text) {
-      let why = "I checked the saved vocabulary and list activity against the current profile."
-    } else if situated_history_query(text) {
-      let why = "I checked my active lessons and saved body. These records do not tell me the date of a lesson."
-    } else if search_history_query(text) {
-      let why = "I checked the current episode for a search decision. Only observations before that choice can affect its scores."
-    }
-    return [answer,put(st,"evidence_reason",why),false]
-  }
   let notes = mem_find(text,3)
   if len(notes) == 0 { return null }
   let reply = "Related notebook entries:\n" ++ join(notes,"\n")

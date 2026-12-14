@@ -155,7 +155,7 @@ skill read_mind_state(path) -> Any {
       let row = value[0]
     }
     if typeof(row) != "list" or len(row) != 4 or typeof(row[0]) != "text" or
-      typeof(row[1]) != "text" or typeof(row[3]) != "text" or not memory_shape(row[2],lib,mask,0,0) { return null }
+      typeof(row[1]) != "text" or typeof(row[3]) != "text" or not memory_program_valid(row[2],row[0],lib,mask) { return null }
     let solved = append(solved,row)
   }
   return {"g": g, "lib": lib, "active": st["active"], "consts": st["consts"], "counts": st["counts"], "solved": solved}

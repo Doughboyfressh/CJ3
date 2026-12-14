@@ -28,14 +28,40 @@ lessons. Each invocation starts a fresh conversation with the saved knowledge.
 
 The first launch copies existing facts, notes, language and curve lessons,
 research records, pending lesson questions, and neuron feedback from `out/`
-into `.pi-profile/`. Rebuilding or removing the compiled binaries preserves
-those files. Repair history is imported into the same profile on launch, including for an existing profile. Standalone experimental outputs still use
-`out/`. To refresh the launcher binary after editing the sources, run
+into `.pi-profile/`. The launcher snapshots legacy repair history before
+the first managed checkpoint, including for an existing profile that
+has no checkpoints yet. Later launches and rollbacks keep the saved
+profile separate from experiments in `out/`.
+
+Chat and its workers use the same checkout even when started elsewhere.
+During a managed session, native programs need the session's inherited
+lease to use its profile. Use `Run program` inside chat, or let the
+session finish before launching an independent process.
+If a restore was interrupted, run `./pi` to finish it. A worker left
+over from a closed session must restart before it can use memory again.
+At a clean start, Pi saves any standalone lessons added to the profile
+since the last session. If the working profile directory is missing,
+Pi restores its last committed generation before opening chat. A damaged
+profile marker stops startup. Rebuilding the binaries preserves the
+profile. To refresh the launcher binary after editing the sources, run
 `./build.sh examples/native/chat.pi out/pi-chat` (Windows:
 `build.cmd examples/native/chat.pi out/pi-chat.exe`).
 
 Ask `List programs` to see native jobs or `List guests` to see [programs
 for the virtual CPU](shared-tasks.md#host-programs-and-softwell-guests).
+
+## Following up on an answer
+
+Before answering `Why?` or `Remember that result`, Pi rechecks a
+prediction or a saved profile query against the evidence it can read
+now. For example, a new observation may contradict the energy estimate
+for a walk. In that case Pi asks which result you mean. Ask the original
+question again to get a current answer. Reviewing a prediction leaves
+the historical record intact and does not repeat the walk.
+
+On the first launch after upgrading, Pi may clear the immediate follow-up
+if an older answer lacks the information needed to recheck it. Saved
+notes and prediction history remain available.
 
 ## Choosing what to measure
 

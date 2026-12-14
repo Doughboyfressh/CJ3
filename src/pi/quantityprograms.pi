@@ -56,7 +56,7 @@ skill chat_qty_binding(st,text) -> Any {
   let state = cog_load()
   let rules = qty_bindings(state)
   if list {
-    let lib = world_reusable(cog_library(state,read_file(chat_data("demonstrations.txt"))))
+    let lib = evidence_reusable(state,read_file(chat_data("demonstrations.txt")),null)
     let lines = []
     for unit in sort(keys(rules)) {
       let pattern = rules[unit][0]

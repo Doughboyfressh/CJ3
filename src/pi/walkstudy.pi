@@ -59,14 +59,9 @@ skill walk_study_stage(book,state,lib,data,pattern,rows,limit) -> Any {
   let generation = null
   for i in range(0,limit) {
     if not station_ready(book["scene"]) { break }
-    let models = [[],[]]
-    let search = null
-    if lib[pattern] != null { let models = world_saved_models(lib,pattern,rows) }
-    else if len(rows) >= 5 {
-      let m = mark()
-      let search = release(m,cog_candidates(state,lib,pattern,rows))
-      let models = world_searched_models(search)
-    }
+    let options = world_options(state,lib,pattern,rows,null)
+    let search = options[0]
+    let models = options[1]
     let trees = models[0]
     let m = mark()
     let result = release(m,walk_study_trial(book,rows,lib,models))

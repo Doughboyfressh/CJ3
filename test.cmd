@@ -27,8 +27,10 @@ if errorlevel 1 (echo note the Linux seed is stale: run build.cmd reseed once th
 python tools\test_bootstrap.py || exit /b 1
 python tools\check_integration.py || exit /b 1
 python tools\test_pi_calls.py out\t_g2.exe || exit /b 1
+python tools\test_reasoning.py out\t_g2.exe || exit /b 1
 python tools\test_experiment_unity.py out\t_g2.exe || exit /b 1
 python tools\test_w3_score.py || exit /b 1
+python tools\test_trace_transfer.py || exit /b 1
 for %%f in (examples\native\golden\*.out) do (
   set p=%%~nf
   set skip=0
@@ -84,6 +86,7 @@ if exist out\t_heed.exe (
   fc /b out\t_heed_memory.txt examples\native\golden\heed_memory.expect >nul
   if errorlevel 1 (echo FAIL Heed lesson memory & set fail=1) else (echo ok   Heed transfers corrections across runs)
 )
+python tools\test_legacy_words.py out\t_learn.exe out\t_listlearn.exe || exit /b 1
 rem Simulated body, motor controller and transfer to new loads.
 for %%b in (bodyworldcheck bodymotorcheck bodycheck bodyadaptcheck bodyworkcheck bodytimingcheck bodyfatiguecheck sensecheck episodecheck workcheck stationcheck objectcheck trustcheck guestcheck) do (
   out\t_g2.exe examples\native\%%b.pi out\%%b.exe >nul

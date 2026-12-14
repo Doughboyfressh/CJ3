@@ -110,11 +110,11 @@ skill swc_value(tree,xs) -> Any {
 skill swc_readings(tree,body,point,target,budget) -> Any {
   let m = mark()
   let program = swc_compile(tree,2)
-  let test = swc_run(program,point,cog_eval(tree,point,0),budget)
-  if test == null or sev(body,null,point,null,[]) != test[0] { return release(m,null) }
+  let test = evidence_execution(tree,body,program,point,budget)
+  if test == null { return release(m,null) }
   if target == null { return release(m,[test[0],null]) }
-  let prediction = swc_run(program,target,cog_eval(tree,target,0),budget)
-  if prediction == null or sev(body,null,target,null,[]) != prediction[0] { return release(m,null) }
+  let prediction = evidence_execution(tree,body,program,target,budget)
+  if prediction == null { return release(m,null) }
   return release(m,[test[0],prediction[0]])
 }
 

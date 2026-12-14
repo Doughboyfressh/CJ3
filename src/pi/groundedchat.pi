@@ -34,14 +34,9 @@ skill grounded_turn(st,text) -> Any {
   let words = split(text)
   let n = len(words)
   if n < 2 { return null }
-  if words[0] == "how" {
-    let pair = walking_stations(join(words," "))
-    if pair == null or chat_meaning(text) != null { return null }
-    return grounded_energy(st,pair[0],pair[1])
-  }
-  let noun = recalled_name(words)
-  let recall = noun != null
-  let terms = if recall { ["where",noun] } else { grounded_request(words) }
+  # Read-only energy and object questions have already gone through
+  # situated_answer. Only explicit requests may reach object_turn here.
+  let terms = grounded_request(words)
   if terms == null or chat_meaning(text) != null { return null }
   let original = body_read()
   if original == null { return null }
@@ -51,14 +46,12 @@ skill grounded_turn(st,text) -> Any {
   if o == null { return null }
   if n == 2 and len(terms) == 1 and len(task_groundings(book,words)) != 0 { return null }
   let conflict = ["That phrase has another meaning. I did not move.",st,false]
-  if recall or terms[0] == "find" {
+  if terms[0] == "find" {
     if o["names"][terms[1]] == null { return null }
-    if not recall {
-      let choices = task_groundings(book,terms)
-      if chat_meaning(join(terms," ")) != null or len(choices) > 1 or
-          (len(choices) == 1 and choices[0]["kind"] != "find") {
-        return conflict
-      }
+    let choices = task_groundings(book,terms)
+    if chat_meaning(join(terms," ")) != null or len(choices) > 1 or
+        (len(choices) == 1 and choices[0]["kind"] != "find") {
+      return conflict
     }
     return object_turn(st,original,book,["body"] ++ terms)
   }

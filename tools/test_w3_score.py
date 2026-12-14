@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 
+from profile_checkpoint import encoded
+
 
 SCORER = Path(__file__).with_name("w3_score.py").resolve()
 TABLE = "turns | sparks\n1 3\n4 12\n"
@@ -27,13 +29,17 @@ class GeneratedWorld(unittest.TestCase):
         self.root = self.home / "trial"
         (self.root / "out").mkdir(parents=True)
 
-    def score(self, *answers, passed=True):
+    def score(self, *answers, passed=True, unavailable=False):
         transcript = self.root / "chat.txt"
         transcript.write_text("".join(f"Estimated {answer} from the assumptions.\n" for answer in answers))
         result = subprocess.run([sys.executable, SCORER, "--name", "trial",
                                  "--chat-out", transcript, "--profile", self.root],
                                 env=dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)),
                                 cwd=self.home, text=True, capture_output=True, timeout=10)
+        if unavailable:
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertNotIn("settings saved", result.stdout)
+            return result.stderr
         self.assertEqual(result.returncode, 0 if passed else 1, result.stdout + result.stderr)
         self.assertIn("VERDICT: PASS" if passed else "VERDICT: FAIL", result.stdout)
         return result.stdout
@@ -60,6 +66,23 @@ class GeneratedWorld(unittest.TestCase):
         self.score("21", "33 sparks")
         self.score("21 sparks", "33 watts", passed=False)
         self.score("21 sparks", "33 sparks", "11 sparks", passed=False)
+
+    def test_invalid_marker_and_foreign_owner_do_not_select_either_cache(self):
+        profile = self.root / ".pi-profile"
+        profile.mkdir()
+        for folder in [profile, self.root / "out"]:
+            (folder / "measurement_trial.measure.txt").write_text("1\n" + TABLE)
+        marker = profile / "active"
+        marker.write_bytes(b"0")
+        self.assertIn("profile marker", self.score("21", "33", unavailable=True))
+        marker.write_bytes(b"1\r\n")
+        self.assertIn("cache: 1 ['1']", self.score("21", "33"))
+        lease = self.root / ".pi-checkpoints/SESSION"
+        lease.parent.mkdir()
+        lease.write_bytes(encoded({"token": "another-launcher"}))
+        self.assertIn("coordinated checkpoints", self.score("21", "33", unavailable=True))
+        marker.unlink()
+        self.assertIn("profile marker", self.score("21", "33", unavailable=True))
 
 
 if __name__ == "__main__":

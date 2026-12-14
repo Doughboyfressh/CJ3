@@ -11,6 +11,15 @@ skill check_isolation(g,path,fixture) -> Any {
   if st["memory_restored"] != 2 or st["memory_rejected"] != 1 or judge_practice(st,trial) != expected {
     do fail("trial restored a profile rule or lost an explicit lesson")
   }
+  # A policy proposed by another worker cannot carry its memory paths,
+  # active profile, cached answers or teacher data into an independent run.
+  let proposed = put(put(put(trial,"__profile_discoveries",1),"__trace_out","out/foreign.trace"),"__epi_out","out/foreign.epi")
+  let prompts = [["numbers",["identity",fn(x) => x]]]
+  let clean = judge_evidence(g,prompts)
+  let isolated = judge_evidence(proposed,prompts)
+  if isolated != clean or read_file("out/foreign.trace") != null or read_file("out/foreign.epi") != null {
+    do fail("proposal changed the trial environment")
+  }
   let trace = trace_read(fixture)
   let recorded = genome_of(join(trace["meta"]["genome"],"\n"))
   let result = replay_life(trace,recorded)
@@ -122,8 +131,9 @@ skill main() -> Any {
     }
     return "rejected trace"
   }
-  let baseline = {"score": [1,100,1], "tasks": {"A":true}, "practice": {"P":true}}
-  let trade = {"score": [2,80,1], "tasks": {"B":true,"C":true}, "practice": {"P":true}}
+  let suite = {"A":true,"B":true,"C":true}
+  let baseline = {"suite":suite,"score": [1,100,1], "tasks": {"A":true}, "practice": {"P":true}}
+  let trade = {"suite":suite,"score": [2,80,1], "tasks": {"B":true,"C":true}, "practice": {"P":true}}
   if not judge_beats(trade["score"],baseline["score"]) { do fail("control must beat the aggregate score") }
   if judge_improves(trade,baseline) or judge_retains(trade,baseline) { do fail("lost task A") }
   let more = put(trade,"tasks",{"A":true,"B":true})
@@ -133,6 +143,20 @@ skill main() -> Any {
   if judge_improves(baseline,baseline) or not judge_retains(baseline,baseline) { do fail("unchanged final score") }
   if not judge_improves(put(baseline,"score",[1,90,1]),baseline) { do fail("missed effort gain") }
   if judge_improves(put(baseline,"score",[1,91,1]),baseline) { do fail("accepted small effort gain") }
+
+  # The selection paths must require the exact same evidence. An empty
+  # budget cannot improve on itself. No malformed result qualifies.
+  let idle = put(baseline,"score",[1,0,1])
+  if judge_improves(idle,idle) or replay_eligible(idle,idle) { do fail("zero-effort tie") }
+  for bad in [trade,forgot,put(more,"score",[3,80,1]),put(more,"score",[2,0-1,1]),
+              put(more,"score",[2,"1",1]),put(more,"suite",{"A":true,"B":true}),
+              put(more,"practice",null),put(more,"tasks",{"A":true,"B":false})] {
+    if judge_improves(bad,baseline) or replay_eligible(bad,baseline) or judge_retains(bad,baseline) {
+      do fail("incomplete or conflicting trial evidence")
+    }
+  }
+  if replay_eligible(put(more,"practice",null),put(baseline,"practice",null)) { do fail("count-only promotion") }
+  if not replay_eligible(more,baseline) { do fail("replay dropped eligible candidate") }
 
   # This cube passes ordinary inputs, but clips values above seven and
   # therefore fails the additional practice checks used at restoration.
@@ -152,6 +176,14 @@ skill main() -> Any {
   let detailed = judge_evidence(g,tasks)
   if len(aggregate) != 4 or detailed["score"] != aggregate { do fail("aggregate interface changed") }
   if len(keys(detailed["tasks"])) != 2 or len(keys(detailed["practice"])) != 1 { do fail("incomplete task identities") }
+  # Compare population and fresh improvement against independent replay.
+  let actual = live(g,null,all_tasks(false))
+  let repeated = score_tasks(actual,g,tasks)
+  if repeated[0] != 2 or len(keys(repeated[5]["tasks"])) != 2 { do fail("duplicate labels merged") }
+  let replayed = replay_evaluate(actual,g,{})
+  let fresh = judge_evidence(g,split_unseen(false))
+  if not judge_retains(fresh,replayed) or not judge_retains(replayed,fresh) or
+      slice(fresh["score"],0,3) != replayed["score"] { do fail("inconsistent trial scoring") }
   if arg(1) != null {
     do check_isolation(g,arg(1),arg(2))
     do check_retrieval()

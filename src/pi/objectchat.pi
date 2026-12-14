@@ -1,5 +1,6 @@
 import "situated.pi"
 import "trustchat.pi"
+import "tasklanguage.pi"
 
 skill object_help() -> Any {
   return "In a lift episode, use 'Body call luna' to name the crate in contact. Try 'Body visit 11', 'Body where luna', 'Body find luna', then 'Body verb busca luna'. Use 'Body objects' to review observations."
@@ -57,7 +58,7 @@ skill object_seek(book,command) -> Any {
   let recent = object_recent(o)
   if recent == null or recent[1] != at or recent[2] != o["seen"][at-1] or o["search"] != null { return failed }
   let noun = if command[0] == "find" { command[1] } else {
-    object_parse(o["verbs"],o["names"],slice(command,1,3)) }
+    task_typed(book,slice(command,1,3),"find")["noun"] }
   if not object_word(noun) or o["names"][noun] == null {
     return {"error":"I need a known crate name and, for 'Body do', a demonstrated search word."}
   }
@@ -125,7 +126,7 @@ skill object_turn(st,original,book,fields) -> Any {
   let scene = book["scene"]
   let o = book["objects"]
   if o == null and cmd != "call" { return object_usage(st) }
-  let why = "I recognize the marks of crates I touched. A remembered location can be out of date."
+  let why = object_recall_reason()
   if cmd == "objects" { return object_report(st,book,trace,"",why) }
   if cmd == "where" { return object_report(st,book,false,object_recall(o,fields[2]),why) }
   if chat_checkpoint_busy(st) { return ["I can act after the background job finishes.",st,false] }

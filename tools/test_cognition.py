@@ -502,6 +502,34 @@ class Cognition(unittest.TestCase):
             self.assertEqual(self.chat("6"),"52\n")
             self.assertIn("No completed",self.chat("Last experiment"))
 
+    def test_substituted_questions_cannot_receive_a_bare_observation(self):
+        goal = self.ambiguous_mix()
+        self.chat(goal)
+        original = self.state()
+        journal = self.profile/"demonstrations.txt"
+        before = journal.read_bytes()
+        wrong = "mix 8 beams with 2 struts"
+        self.assertNotEqual(original["pending"][0], wrong)
+        for pending in ([wrong, goal], [wrong, goal, {"pairs": []}],
+                        [wrong, goal, dict(original["pending"][2], point=[8, 2])],
+                        [3, goal], [wrong, None], ["mix 1\nbeams with 2 struts", goal]):
+            with self.subTest(pending=pending):
+                self.append_snapshot(dict(original, pending=pending))
+                self.assertIn("no longer pending", self.chat("Discovery answer: 99"))
+                self.assertEqual(journal.read_bytes(), before)
+                self.assertIsNone(self.state()["pending"])
+
+    def test_comparison_honors_the_same_input_limit_as_prediction(self):
+        pattern = "square {a} crates with {b} extras"
+        points = [(2,3),(3,4),(4,2),(5,3),(6,4),(7,2),(8,5),(10,9)]
+        self.teach(pattern,points,lambda a,b:b*b)
+        self.assertEqual(self.chat(pattern.format(a=11,b=7)), "49\n")
+        before = self.state()
+        self.assertIn("Prediction 49", self.chat("Compare models: "+pattern.format(a=1000000,b=7)))
+        for a, b in [(1000001,7), (11,1000001)]:
+            self.assertIn("cannot verify", self.chat("Compare models: "+pattern.format(a=a,b=b)))
+        self.assertEqual(before, self.state())
+
     def test_refuting_every_forecast_does_not_promote_a_model(self):
         goal = self.ambiguous_mix()
         self.chat(goal)

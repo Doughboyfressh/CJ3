@@ -153,13 +153,17 @@ skill main() -> Any {
   let p3 = rt_sw_pg()
   let held = rt_sw_ssd_gets(slot)
   let lines = split(recalled, "\n")
-  let word = load_lib(lines[0])[0]
+  # This record adds one word whose operands refer to both earlier
+  # lessons. Decode it at its original address in that vocabulary.
+  let word = word_decode_line(lines[0],lib)
   let lib2 = append(lib, word)
+  if not word_library_valid(lib2,false) { do fail("name: invalid recalled word") }
   let active2 = append(active, true)
   let fs = [chain_sum, chain_head, chain_last, chain_max, chain_min, chain_sort]
   let ran = 0
   for i in range(0, 6) {
-    let t = parse_at(split(lines[i + 1], " "), 0, lib2)[0]
+    let t = word_decode_program(lines[i + 1],lib2)
+    if not memory_program_valid(t,"lists",lib2,memory_word_mask(lib2)) { do fail("name: invalid recalled program") }
     if agrees(t, fs[i], lib2) { let ran = ran + 1 }
   }
   let later = 0

@@ -1,14 +1,106 @@
-# The launcher prepares a checkout-local profile. Standalone programs also
-# support existing working directories that keep their data in out/.
-skill chat_data(name) -> Any {
-  if read_file(".pi-profile/active") != null { return ".pi-profile/" ++ name }
-  return "out/" ++ name
+# 0 absent, 1 regular file, 2 directory, -1 link, special or inaccessible.
+# Inspect each component before opening it, including a dangling marker.
+skill rt_profile_kind(path) -> Any {
+  if ostarget() {
+    let st = rt_alloc(144)
+    let result = lsys(6,rt_cstr(path),st)  # x86-64 lstat
+    if result == 0 - 2 { return rt_tag(0) }
+    if result != 0 { return rt_tag(0 - 1) }
+    let kind = band(rt_peek32(st+24),61440)
+    if kind == 32768 { return rt_tag(1) }
+    if kind == 16384 { return rt_tag(2) }
+    return rt_tag(0 - 1)
+  }
+  let error = rt_proc("kernel32.dll","GetLastError")
+  let attrs = rt_u32(wcallp(rt_proc("kernel32.dll","GetFileAttributesA"),rt_cstr(path)))
+  if attrs == 4294967295 {
+    let code = wcallp(error)
+    if code == 2 or code == 3 { return rt_tag(0) }
+    return rt_tag(0 - 1)
+  }
+  if band(attrs,1024) != 0 { return rt_tag(0 - 1) }  # reparse point
+  if band(attrs,16) != 0 { return rt_tag(2) }
+  return rt_tag(1)
 }
 
-# True when a session profile is active (the ./pi launcher created it).
-# Organs use profile paths only then; standalone runs keep their old defaults.
+# A worker must carry this session's lease before it can read or publish
+# a lesson. An empty argument tests only whether a token was inherited.
+skill rt_profile_lease(token) -> Any {
+  let n = peek(token+8)
+  if ostarget() {
+    let sp = peek(gaddr(16))
+    let env = sp + 16 + 8 * peek(sp)
+    let expected = rt_concat("PI_SESSION_TOKEN=",token)
+    while peek(env) != 0 {
+      if n == 0 {
+        let p = peek(env)
+        let i = 0
+        while i < peek(expected+8) and peekb(p+i) == peekb(expected+16+i) { let i = i+1 }
+        if i == peek(expected+8) and peekb(p+i) != 0 { return rt_tag(1) }
+      } else if rt_lx_is(peek(env),expected) { return rt_tag(1) }
+      let env = env + 8
+    }
+    return rt_tag(0)
+  }
+  let buf = rt_alloc(n+1)
+  let got = wcallp(rt_proc("kernel32.dll","GetEnvironmentVariableA"),rt_cstr("PI_SESSION_TOKEN"),buf,n+1)
+  if n == 0 { return rt_tag(got > 0) }
+  if got != n { return rt_tag(0) }
+  for i in range(0,n) {
+    if peekb(buf+i) != peekb(token+16+i) { return rt_tag(0) }
+  }
+  return rt_tag(1)
+}
+
+# Match the bounded, compact SESSION written by tools/profile_checkpoint.py.
+# A stopped or unrelated launcher must not let a second native process
+# mutate the working copies before its first commit is rejected.
+skill profile_mode() -> Any {
+  let profile = rt_profile_kind(".pi-profile")
+  let control = rt_profile_kind(".pi-checkpoints")
+  if (profile != 0 and profile != 2) or (control != 0 and control != 2) {
+    do fail("Invalid Pi profile directory.")
+  }
+  if control == 2 and rt_profile_kind(".pi-checkpoints/RESTORE") != 0 {
+    do fail("An interrupted restore must finish. Restart ./pi.")
+  }
+  let session = if control == 2 { rt_profile_kind(".pi-checkpoints/SESSION") } else { 0 }
+  if session == 0 and rt_profile_lease("") == 1 {
+    do fail("Expired Pi session. Restart ./pi.")
+  }
+  let active = if profile == 2 { rt_profile_kind(".pi-profile/active") } else { 0 }
+  if active == 0 and session == 0 { return "standalone" }
+  if active != 1 { do fail("Invalid or missing Pi profile marker.") }
+  let marker = read_at(".pi-profile/active",0,4)
+  if marker != "1" and marker != "1\n" and marker != "1\r\n" {
+    do fail("Invalid or missing Pi profile marker.")
+  }
+  if session == 0 { return "profile" }
+  if session != 1 { do fail("Unreadable Pi session. Restart ./pi.") }
+  let lease = read_at(".pi-checkpoints/SESSION",0,1025)
+  if lease == null { do fail("Unreadable Pi session. Restart ./pi.") }
+  let parts = split(lease,"\"token\":\"")
+  if len(lease) <= 1024 and len(parts) == 2 and slice(lease,0,1) == "{" {
+    let rest = split(parts[1],"\"")
+    let token = rest[0]
+    if rest == [token,"}"] and len(token) > 0 and len(token) <= 128 and rt_profile_lease(token) == 1 {
+      return "managed"
+    }
+  }
+  do fail("Pi profile belongs to another session. Start Pi through ./pi.")
+}
+
 skill profile_active() -> Any {
-  return read_file(".pi-profile/active") != null
+  let m = mark()
+  return release(m,profile_mode() != "standalone")
+}
+
+# An empty name or . requests the directory itself. All journals are flat.
+skill chat_data(name) -> Any {
+  if name == ".." or contains(name,"/") or contains(name,"\\") or contains(name,":") {
+    do fail("Invalid Pi profile record name.")
+  }
+  return if profile_active() { ".pi-profile/" ++ name } else { "out/" ++ name }
 }
 
 # Native readers accept either one quoted question or individual words.

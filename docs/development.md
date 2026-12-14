@@ -2,7 +2,52 @@
 
 Run the commands in this guide from the repository root. To start a conversation, see the [chat guide](chat.md#start-pi).
 
-## Quick start
+## Phase 1 decision rules
+
+For a given question and the same observations, changing the entry point
+must preserve the answer or the reason to withhold it. A caller can supply
+a different journal to run an isolated trial. A trial cannot borrow the
+open conversation's lessons or use evaluation labels for practice.
+
+| Decision | Shared implementation | What can proceed |
+| --- | --- | --- |
+| Resolve a saved rule | [reasoning.pi](../src/pi/reasoning.pi) | A rule that still passes its observations, dependencies and independent Mind check |
+| Answer a concrete question | [worldtrace.pi](../src/pi/worldtrace.pi) | Every required intermediate call works on its actual arguments and the competing answers agree there |
+| Choose a measurement | [simulation.pi](../src/pi/simulation.pi) | A fresh search or saved comparison with the same pairing of programs and source calls |
+| Reuse a lesson | [mindmemory.pi](../src/pi/mindmemory.pi) | One supported meaning across inputs, with aliases, dependencies and vocabulary addresses checked again on restore |
+| Read a previous prediction | [predictions.pi](../src/pi/predictions.pi) | The historical answer stays distinct from what the latest evidence supports |
+| Explain or save a result | [chatlessons.pi](../src/pi/chatlessons.pi) | A saved query still returns the same result and supporting evidence without repeating a command |
+| Plan or perform a walk | [walkdecision.pi](../src/pi/walkdecision.pi) | The route uses the current terrain and direction. The body commits only after replaying its recorded observations |
+| Retain a new policy | [judge.pi](../src/pi/judge.pi) | Both policies were measured on the same suite and the candidate retains every earlier practice and validation success |
+
+For example, two programs may agree for seven crates and four extras but
+disagree for other quantities. Pi can answer the first question. Neither
+program can teach a worker a unique rule until another observation resolves
+the ambiguity. If an intermediate call is disputed, simplifying the final
+expression cannot rescue that answer.
+
+New callers should pass the captured journal and discovery state to
+`cog_library` for point queries or `evidence_reusable` for general reuse.
+Use `world_decision` for an explanation or `world_value` for the number.
+A proposed answer passes the same checks before publication. For a new
+trial, bind its own initial words, episodes and policy. The evaluator
+checks the Pi expression against Mind and checks the compiled Softwell
+program when one exists. A supported guest that faults cannot fall back
+to the native answer.
+
+When adding a read-only question to chat, put the resolved arguments
+in `chat_read_turn` so an explanation can check the same query later.
+Keep commands that teach, measure or start workers outside that function.
+For a numeric comparison, check the requested inputs as well as the
+proposed measurement. A resumed question must still be the question Pi
+would ask now, even if its old forecasts are missing.
+
+Practice checks which words the current attempt can use. A dormant word
+may implement part of an enabled word without becoming available as an
+independent choice. A cache hit that claims transfer from a prior task
+must reproduce the same proposal and effort from the recorded sources.
+
+## Verify a change
 
 Run `python3 tools/check_integration.py` from the repository root. The
 audit starts at each native, guest, compiler and standalone Softwell
@@ -16,8 +61,9 @@ reach a table reader or the simulated bench in chat. A name like
 `prepare_eval@1` identifies the first closure created in that skill.
 `shared_paths` gives one path for each required check. A new executable
 that calls a shared verifier inherits that verifier's checks, even if its
-name is absent from the list of deployed readers. The audit also checks
-who can enter the internal memory and cache functions. A valid path in
+name is absent from the list of deployed readers. The audit checks which source
+file owns each protected function and who can call it, directly or through
+a stored function. A local copy with the same name fails this check. A valid path in
 one branch cannot excuse another caller that skips admission.
 
 The audit follows named values, parameters, captures, returned callbacks
@@ -45,6 +91,13 @@ The [test](../tools/test_decision_consistency.py) restores a checkpoint
 and rotates which question Pi answers first. It compares live responses,
 nested calls, saved predictions and physical actions, then supplies one
 example that distinguishes the rules. Both platform suites run this test.
+
+With a bootstrap compiler, run
+`python3 tools/test_reasoning.py seed/pic` to exercise the decision rules
+directly, through a stored function, and through practice. The test
+substitutes a different Mind expression, a mismatched guest, a missing
+dependency, and conflicting evidence. It also checks that a failed
+prediction cannot leave a successful discovery on disk.
 
 See [shared tasks](shared-tasks.md) for a full cross-domain example and
 [build targets](shared-tasks.md#host-programs-and-softwell-guests) for how

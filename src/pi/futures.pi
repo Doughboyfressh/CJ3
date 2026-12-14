@@ -62,10 +62,10 @@ skill future_action(p,models,state,left,budget,a) -> Any {
   let groups = {}
   for model in models {
     if not world_ready(p["library"],model[3],xs) { return null }
-    let execution = swc_run(model[2],xs,cog_eval(model[0],xs,0),64)
+    let execution = evidence_execution(model[0],model[1],model[2],xs,64)
     if execution == null { return null }
     let y = execution[0]
-    if y == null or y < 0 or y > 1000000 or sev(model[1],null,xs,null,[]) != y { return null }
+    if y < 0 or y > 1000000 { return null }
     if not demo_agrees(p["inferred"],xs,y) { return null }
     let groups = put(groups,y,append(get(groups,y,[]),model))
   }
@@ -134,18 +134,8 @@ skill future_compare(p) -> Any {
   let candidates = world_search(state,data,name,rows)
   let search = candidates[0]
   let p = put(p,"library",candidates[1])
-  let candidates = world_searched_models(search)
-  let trees = candidates[0]
-  let calls = candidates[1]
-  # A still-supported saved interpretation also competes if a new
-  # search tier has since become available. Discard stale dependencies.
-  if state["library"][name] != null {
-    let entry = cog_library(state,data)[name]
-    if entry != null and not contains(trees,entry["tree"]) {
-      let trees = append(trees,entry["tree"])
-      let calls = append(calls,entry["call"])
-    }
-  }
+  let trees = candidates[2][0]
+  let calls = candidates[2][1]
   if len(trees) >= 16 or contains(["budget exhausted","too many explanations"],search[2]) {
     return "The model search reached its limit. I cannot rank these futures."
   }

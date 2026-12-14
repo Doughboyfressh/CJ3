@@ -120,12 +120,13 @@ skill chat_demonstration(st,text) -> Any {
     let pending = state["pending"]
     # A labelled example is always a lesson. It can complete a comparison
     # only when that comparison was still supported before this append.
-    if kind == "answer" and pending != null and demo_frame(pending[0]) == frame and cog_pending_open(state,before) {
+    let asked = if typeof(pending) == "list" and typeof(pending[0]) == "text" { demo_frame(pending[0]) } else { null }
+    if kind == "answer" and asked == frame and cog_pending_open(state,before) {
       return future_observed(cog_resume(st,state,hm_number(answer)),frame,hm_number(answer))
     }
     if cog_pending_stale(state) {
       if not cog_save(put(state,"pending",null)) { return ["Observation saved, but could not clear the question.",st,false] }
-      if kind != "answer" or demo_frame(pending[0])[0] != frame[0] { let st = cog_clear_wait(st,pending) }
+      if kind != "answer" or asked == null or asked[0] != frame[0] { let st = cog_clear_wait(st,pending) }
       let pending = null
     }
     if kind == "answer" {
@@ -163,7 +164,7 @@ skill chat_demonstration(st,text) -> Any {
   # Inferred arithmetic is also a proposal. Once an integer program
   # can compete, use the very same comparison as a quantity request.
   # Explicit worked formulas keep their precedence through discovery_rows.
-  if len(frame[1]) == 2 and len(outputs) > 0 and max(frame[1][0],frame[1][1]) <= 1000000 {
+  if len(outputs) > 0 and evidence_inputs(frame[1],2) {
     let n = len(discovery_rows(data,frame[0]))
     if n >= 5 and n <= 128 {
       let compared = cog_compare_arithmetic(st,prompt,frame)

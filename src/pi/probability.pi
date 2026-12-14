@@ -169,6 +169,10 @@ skill chat_probability(st,text) -> Any {
     if open != null and open[1][0] == group[0] { return chat_probability(put(st,"prob_pending",null),open[0]) }
     return ["Saved group " ++ group[1] ++ " in " ++ group[0] ++ ".",st,false]
   }
+  return chat_read_turn(st,["probability",text])
+}
+
+skill probability_query(st,text) -> Any {
   let prefix = "probability of "
   let original = text
   let comparison = null

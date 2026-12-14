@@ -1,0 +1,60 @@
+import "walkenergy.pi"
+import "terrainmodel.pi"
+import "worldtrace.pi"
+
+skill terrain_active(scene) -> Any {
+  return scene != null and scene["world"]["terrain"] != null
+}
+
+# A task may already have resolved these lessons for another clause.
+# Capture the direction convention with the same evidence as the rule.
+skill walking_flat(lib,symmetric) -> Any {
+  let name = "walk from @a to @b"
+  if lib[name] == null { return null }
+  return {"name":name,"library":lib,"symmetric":symmetric}
+}
+
+skill walking_terrain(scene,rates) -> Any {
+  if rates == null { let rates = terrain_model(scene) }
+  if rates == null { return null }
+  return {"terrain":scene["world"]["terrain"],"rates":rates}
+}
+
+skill walking_model(scene) -> Any {
+  if terrain_active(scene) { return walking_terrain(scene,null) }
+  let state = discovery_load()
+  if typeof(state["library"]["walk from @a to @b"]) != "map" { return null }
+  let data = read_file(chat_data("demonstrations.txt"))
+  return walking_flat(cog_library(state,data),walk_energy_owned(data))
+}
+
+skill flat_energy(model,a,b) -> Any {
+  let name = model["name"]
+  let lib = model["library"]
+  let pair = walk_energy_pair([a,b],model["symmetric"])
+  if pair == null { return null }
+  let cost = world_value(lib,[name,pair])
+  if typeof(cost) != "int" or cost <= 0 { return null }
+  return {"energy":cost,"pair":pair}
+}
+
+# A missing rate is useful for planning a measurement, never a price.
+# Carry the original steps into the explanation. No reader should reopen
+# the scene or substitute an unrelated flat rule to fill a gap.
+skill walking_decision(model,a,b) -> Any {
+  if model == null or not walk_endpoints(a,b) { return null }
+  if model["terrain"] != null { return terrain_forecast(model["rates"],model["terrain"],a,b) }
+  return flat_energy(model,a,b)
+}
+
+# Only a staged visit to the selected destination can consume a budget.
+# Use the replayed sensor deltas, even when the learned rule predicted less.
+skill walking_spent(scene,start,finish,remaining) -> Any {
+  let log = object_log(scene)
+  if len(log) == 0 { return null }
+  let entry = log[len(log)-1]
+  if entry["visit"]["from"] != start or entry["visit"]["to"] != finish { return null }
+  let cost = walk_energy_reading(scene,entry)
+  if cost == null { return null }
+  return {"energy":cost,"covered":cost <= remaining}
+}

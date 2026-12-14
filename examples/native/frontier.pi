@@ -103,10 +103,11 @@ skill trace_next() -> Any {
 }
 
 # one arm: two consecutive lives, the second continuing the first's episodes + library
-# -> [life1, life2, total work]
-skill run_arm(g, days, dir) -> Any {
+# -> [life1, life2, total work, validation report, trial evidence]
+skill run_arm(g, days, dir, valset) -> Any {
   # Start every comparison fresh. An old report directory may contain a
   # library from a different policy, or may not exist on a new install.
+  let g = trial_policy({},g)
   let temp = "out/frontier-" ++ str(rt_chat_pid())
   let lib = temp ++ "-lib.txt"
   let epi = temp ++ "-episodes.txt"
@@ -122,8 +123,10 @@ skill run_arm(g, days, dir) -> Any {
   do rt_chat_unlink(lib)
   do rt_chat_unlink(epi)
   let life1 = put(life1,"practice",len(keys(judge_practice(life1,g))))
-  let life2 = put(life2,"practice",len(keys(judge_practice(life2,g))))
-  return [life1, life2, life1["work"] + life2["work"]]
+  let val = score_tasks(life2,g,valset)
+  let evidence = judge_assess(life2,g,val[5],life1["work"])
+  let life2 = put(life2,"practice",evidence["score"][2])
+  return [life1, life2, life1["work"] + life2["work"], val, evidence]
 }
 
 # the locked set, read only after selection: lesson-task lines, one task each
@@ -179,13 +182,14 @@ skill check_locked(path) -> Any {
   if len(set) == 0 { return "LOCKED CHECK: invalid evaluation. Expected a complete set of distinct tasks." }
   let out = "LOCKED CHECK: " ++ str(len(set)) ++ " tasks\n"
   let bad = 0
-  for dt in set {
+  for i in range(0,len(set)) {
+    let dt = set[i]
     let d = dt[0]
     let ok = frontier_task_valid(dt)
     if ok == false { let bad = bad + 1 }
     let verdict = "FAILS"
     if ok { let verdict = "computes" }
-    let out = out ++ "  " ++ d ++ " " ++ dt[1][0] ++ ": " ++ verdict ++ "\n"
+    let out = out ++ "  " ++ d ++ " slot " ++ str(i+1) ++ ": " ++ verdict ++ "\n"
   }
   return out ++ "invalid: " ++ str(bad) ++ " of " ++ str(len(set))
 }
@@ -229,9 +233,9 @@ skill single_arm(locked_path, days_arg, hdpi_arg, analogy_arg, diffconst_arg, co
   if comp_arg != null and (comp_arg == "comp" or comp_arg == "1") { let g = put(g, "comp", 1) }
   if g["hdpi"] == 1 { do print("frontier: single no-reward arm, " ++ str(days) ++ " days x 2 lives, HDPI on") }
   if g["hdpi"] != 1 { do print("frontier: single no-reward arm, " ++ str(days) ++ " days x 2 lives") }
-  let arm = run_arm(g, days, "out/frontier/single")
   let valset = split_unseen(false)
-  let val = score_tasks(arm[1], g, valset)
+  let arm = run_arm(g, days, "out/frontier/single",valset)
+  let val = arm[3]
   let front = score_tasks(arm[1], g, frontier_set())
   # Hash exactly the bytes used to construct this evaluation.
   let source = read_file(locked_path)
@@ -242,31 +246,18 @@ skill single_arm(locked_path, days_arg, hdpi_arg, analogy_arg, diffconst_arg, co
   if issue != null { return out ++ issue }
   let lock = score_tasks(arm[1], g, lockedset)
   let out = out ++ arm_report("single", arm, g, val, valset, front, lock, lockedset)
-  # the locked solution trees: which words each locked solve actually used (the HDPI transfer check is
-  # mechanical -- a locked-time gain counts for HDPI only if a locked solution tree contains the HDPI word).
-  let out = out ++ "  locked word use:\n"
+  # Keep locked labels and solutions out of reports. Show aggregate word use only.
+  let uses = {}
   for dt in lockedset {
     let tr = lock[3][dt[1][0]]
-    if tr != null and tr[0] != null {
-      let ws = ""
-      for w in tr[1] {
-        if ws != "" { let ws = ws ++ "," }
-        let ws = ws ++ str(w)
-      }
-      let out = out ++ "    " ++ dt[1][0] ++ ": words [" ++ ws ++ "] " ++ tr[0] ++ "\n"
-    } else {
-      let out = out ++ "    " ++ dt[1][0] ++ ": not solved\n"
+    if tr != null {
+      for word in tr[1] { let uses = put(uses,word,get(uses,word,0)+1) }
     }
   }
+  let out = out ++ "  locked word use: " ++ str(len(keys(uses))) ++ " distinct words\n"
   # A1: which validation / frontier / locked tasks were solved by transport (the 5th score_tasks element).
   if g["analogy"] == 1 {
     let out = out ++ "  analogy transport: validation " ++ str(val[4]["won"]) ++ ", frontier " ++ str(front[4]["won"]) ++ ", locked " ++ str(lock[4]["won"]) ++ "\n"
-    let lt = ""
-    for nm in keys(lock[4]["tasks"]) {
-      if lt != "" { let lt = lt ++ ", " }
-      let lt = lt ++ nm
-    }
-    let out = out ++ "  locked transported: " ++ lt ++ "\n"
   }
   let lock_time = lock[2]["time"]
   let front_n = front[0]
@@ -301,23 +292,17 @@ skill main() -> Any {
   let control_g = frontier_settings(put(put(put(base, "surprise", 2), "hyperfocus", 4), "monotropic", 1),days)
   let lp_g = put(control_g, "lp", 1)
   do print("frontier: control arm (lp 0), " ++ str(days) ++ " days x 2 lives")
-  let control = run_arm(control_g, days, "out/frontier/control")
-  do print("frontier: lp arm (lp 1), " ++ str(days) ++ " days x 2 lives")
-  let lp = run_arm(lp_g, days, "out/frontier/lp")
-  # selection: validation only (frontier and locked never select)
   let valset = split_unseen(false)
-  let val_c = score_tasks(control[1], control_g, valset)
-  let val_l = score_tasks(lp[1], lp_g, valset)
-  let learned_c = control[1]["practice"]
-  let learned_l = lp[1]["practice"]
+  let control = run_arm(control_g, days, "out/frontier/control",valset)
+  do print("frontier: lp arm (lp 1), " ++ str(days) ++ " days x 2 lives")
+  let lp = run_arm(lp_g, days, "out/frontier/lp",valset)
+  # Match every verified task before another policy can win. Neither
+  # frontier nor locked answers are available during selection.
+  let v = judge_selection(lp[4],control[4])
+  let val_c = control[3]
+  let val_l = lp[3]
   let front_c = score_tasks(control[1], control_g, frontier_set())
   let front_l = score_tasks(lp[1], lp_g, frontier_set())
-  # selection: validation only (frontier and locked never select); the rule
-  # lives in judge.pi (judge_verdict on [solved, effort, learned]).
-  # Effort is total work (both lives + validation attempts).
-  let effort_c = control[2] + val_c[1]
-  let effort_l = lp[2] + val_l[1]
-  let v = judge_verdict([val_l[0], effort_l, learned_l], [val_c[0], effort_c, learned_c])
   let winner = "control"
   if v == "gain" { let winner = "lp" }
   if v == "effort" { let winner = "lp (effort)" }
@@ -339,10 +324,14 @@ skill main() -> Any {
   let out = out ++ "LOCKED VERDICT:\n"
   let out = out ++ "  time: control " ++ str(lock_time_c[0]) ++ "/" ++ str(lock_time_c[1]) ++ ", lp " ++ str(lock_time_l[0]) ++ "/" ++ str(lock_time_l[1]) ++ "\n"
   let out = out ++ "  total: control " ++ str(lock_c[0]) ++ "/" ++ str(len(lockedset)) ++ ", lp " ++ str(lock_l[0]) ++ "/" ++ str(len(lockedset)) ++ "\n"
-  if lock_time_l[0] > lock_time_c[0] and lock_l[0] >= lock_c[0] and val_l[0] >= val_c[0] and learned_l >= learned_c {
+  let retained = judge_retains(lp[4],control[4]) and judge_covers(lock_l[5]["tasks"],lock_c[5]["tasks"])
+  if retained and lock_time_l[0] > lock_time_c[0] {
     let out = out ++ "  SUCCESS (primary): lp solves more locked time tasks with no loss elsewhere."
   } else {
-    if lock_l[0] == lock_c[0] and val_l[0] == val_c[0] and learned_l == learned_c and (lp[2] + val_l[1] + lock_l[1]) * 10 <= (control[2] + val_c[1] + lock_c[1]) * 9 {
+    let after = lp[4]["score"]
+    let before = control[4]["score"]
+    if retained and lock_l[0] == lock_c[0] and after[0] == before[0] and after[2] == before[2] and
+        judge_effort(after[1]+lock_l[1],before[1]+lock_c[1]) {
       let out = out ++ "  SUCCESS (alternative): same locked + validation solves with >= 10% less total effort."
     } else {
       let out = out ++ "  NO IMPROVEMENT: the frontier life did not beat control on the locked test."

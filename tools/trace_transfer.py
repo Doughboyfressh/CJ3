@@ -1,6 +1,7 @@
 """Use a learned Heed transition table to propose plans in a renamed environment."""
 import argparse
 from collections import deque
+from contextlib import closing
 from math import factorial
 import json
 from pathlib import Path
@@ -8,6 +9,11 @@ from itertools import chain, islice, permutations, product
 import sqlite3
 import subprocess
 import tempfile
+
+if __package__:
+    from .repair_memory import checked_history
+else:
+    from repair_memory import checked_history
 
 
 def goal_sensor(examples):
@@ -423,28 +429,55 @@ def choose_diagnostic(records):
     return choice
 
 
+def read_comparisons(db, key, budget, width):
+    """Accept only paired totals and diagnostic subsets possible under this budget."""
+    def valid(tasks, ordinary, library):
+        return (all(type(value) is int for value in (tasks, ordinary, library)) and tasks > 0
+                and 0 <= ordinary <= tasks * budget and 0 <= library <= tasks * budget)
+
+    totals = db.execute("SELECT tasks, ordinary, library FROM costs WHERE context=?", (key,)).fetchmany(2)
+    if len(totals) > 1 or (totals and not valid(*totals[0])):
+        raise ValueError("Invalid paired repair costs")
+    row = totals[0] if totals else None
+    tasks, ordinary, library = row or (0, 0, 0)
+    records = db.execute("SELECT bits, ordinary, library, tasks FROM diagnostic_cases WHERE context=?",
+                         (key,)).fetchall()
+    seen = set()
+    for bits, first, second, count in records:
+        if (type(bits) is not str or len(bits) != width or set(bits) - {"0", "1"}
+                or bits in seen or not valid(count, first, second)):
+            raise ValueError("Invalid repair diagnostic record")
+        seen.add(bits)
+        tasks -= count
+        ordinary -= first
+        library -= second
+    # Earlier experiments may have run with diagnostics disabled.
+    if (tasks, ordinary, library) != (0, 0, 0) and not valid(tasks, ordinary, library):
+        raise ValueError("Repair diagnostics disagree with paired costs")
+    return row, records
+
+
 def cost_aware_transfer(binary, source, actions, examples, observe, bound, budget, patterns, history, diagnostic=False,
                         *, prefer_library_on_tie=False):
     """Choose from prior paired costs, then measure both policies on the verified table."""
+    if type(budget) is not int or budget < 0:
+        raise ValueError("Expected a nonnegative integer observation budget")
     sensor = goal_sensor(examples)
     # Action names and target outcomes are deliberately absent. Keep baseline
     # column order: probe tie-breaking can affect the costs being predicted.
     key = json.dumps([1, source, bound, budget, sorted(json.dumps(p, sort_keys=True) for p in patterns)])
     probes = list(islice(chain.from_iterable(product(range(len(actions)), repeat=n)
-                                            for n in range(4)), 256)) if diagnostic else []
-    records = []
-    with sqlite3.connect(history) as db:
+                                            for n in range(4)), 256))
+    with closing(sqlite3.connect(checked_history(history))) as db, db:
+        db.execute("BEGIN")
         db.execute("CREATE TABLE IF NOT EXISTS costs "
                    "(context TEXT PRIMARY KEY, tasks INTEGER, ordinary INTEGER, library INTEGER)")
-        row = db.execute("SELECT tasks, ordinary, library FROM costs WHERE context=?", (key,)).fetchone()
-        if diagnostic:
-            db.execute("CREATE TABLE IF NOT EXISTS diagnostic_cases "
-                       "(context TEXT, bits TEXT, ordinary INTEGER, library INTEGER, tasks INTEGER, "
-                       "PRIMARY KEY(context,bits))")
-            records = db.execute("SELECT bits, ordinary, library, tasks FROM diagnostic_cases WHERE context=?",
-                                 (key,)).fetchall()
+        db.execute("CREATE TABLE IF NOT EXISTS diagnostic_cases "
+                   "(context TEXT, bits TEXT, ordinary INTEGER, library INTEGER, tasks INTEGER, "
+                   "PRIMARY KEY(context,bits))")
+        row, records = read_comparisons(db, key, budget, len(probes))
     consult = row is not None and (row[2] < row[1] or (row[2] == row[1] and prefer_library_on_tie))
-    choice = choose_diagnostic(records) if budget > 0 else None
+    choice = choose_diagnostic(records) if diagnostic and budget > 0 else None
     early = None
     if choice is not None:
         index, policies = choice
@@ -480,7 +513,11 @@ def cost_aware_transfer(binary, source, actions, examples, observe, bound, budge
         return result
     actual, alternate = repair_cost, other["target_episodes"]
     ordinary, library = (alternate, actual) if consult else (actual, alternate)
-    with sqlite3.connect(history) as db:
+    with closing(sqlite3.connect(checked_history(history))) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        # The observer ran outside the transaction. Reject a damaged history
+        # even if it changed between selecting a policy and recording its cost.
+        read_comparisons(db, key, budget, len(probes))
         db.execute("INSERT INTO costs VALUES (?,1,?,?) ON CONFLICT(context) DO UPDATE SET "
                    "tasks=tasks+1, ordinary=ordinary+excluded.ordinary, library=library+excluded.library",
                    (key, ordinary, library))
@@ -489,6 +526,7 @@ def cost_aware_transfer(binary, source, actions, examples, observe, bound, budge
             db.execute("INSERT INTO diagnostic_cases VALUES (?,?,?,?,1) ON CONFLICT(context,bits) "
                        "DO UPDATE SET tasks=tasks+1, ordinary=ordinary+excluded.ordinary, "
                        "library=library+excluded.library", (key, bits, ordinary, library))
+        read_comparisons(db, key, budget, len(probes))
     result["paired_costs"] = {"ordinary": ordinary, "library": library}
     return result
 

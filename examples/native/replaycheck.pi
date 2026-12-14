@@ -101,7 +101,7 @@ skill main() -> Any {
   let cand_noop = put(cand, "surprise", 2)
   let ok3 = true
   let why3 = ""
-  if replay_policy_key(cand_noop) != replay_policy_key(cand) { let ok3 = false; let why3 = "policy key differs for an inert-key change" }
+  if trial_policy_key(cand_noop) != trial_policy_key(cand) { let ok3 = false; let why3 = "policy key differs for an inert-key change" }
   else {
     let rn = replay_life(trace, cand_noop)
     if rn[0] == null { let ok3 = false; let why3 = "walk failed at " ++ str(rn[5]) }
@@ -114,8 +114,7 @@ skill main() -> Any {
   # CHECK 4: worse-candidate — floor 99 learns no size<=3 word (the
   # fixture's night-1 word saves 6), so its validation score must be no
   # better than the deployed baseline's and judge_verdict must reject it.
-  # The comparison is replay_score (fresh validation) + replay_compare
-  # (judge_verdict on [solved, effort, learned]).
+  # Compare both complete validation and practice sets.
   let ok4 = true
   let why4 = ""
   let cand99 = put(cand, "floor", 99)
@@ -123,9 +122,11 @@ skill main() -> Any {
   if r99[0] == null { let ok4 = false; let why4 = "walk failed at " ++ str(r99[5]) }
   else if r99[5] == null { let ok4 = false; let why4 = "no divergence (floor 99 learned the same word?)" }
   else {
-    let base_sc = replay_score(r[1], cand)
-    let sc99 = replay_score(r99[1], cand99)
-    let verdict = replay_compare(sc99, base_sc)
+    let baseline = replay_evaluate(r[1],cand,{})
+    let candidate = replay_evaluate(r99[1],cand99,{})
+    let base_sc = baseline["score"]
+    let sc99 = candidate["score"]
+    let verdict = judge_selection(candidate,baseline)
     if verdict != "no" { let ok4 = false; let why4 = "floor 99 verdict is " ++ verdict ++ " (want no); base " ++ str(base_sc) ++ " vs floor99 " ++ str(sc99) }
     else { let out = out ++ "CHECK 4 (worse-candidate): PASS — floor 99 rejected (verdict no); base " ++ str(base_sc) ++ " vs floor99 " ++ str(sc99) ++ "\n" }
   }

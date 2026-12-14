@@ -65,8 +65,10 @@ if cmp -s out/t_gw.exe seed/pic.exe; then echo "ok   the Windows compiler built 
 python3 tools/test_bootstrap.py || exit 1
 python3 tools/check_integration.py || exit 1
 python3 tools/test_pi_calls.py out/t_g2 || exit 1
+python3 tools/test_reasoning.py out/t_g2 || exit 1
 python3 tools/test_experiment_unity.py out/t_g2 || exit 1
 python3 tools/test_w3_score.py || exit 1
+python3 tools/test_trace_transfer.py || exit 1
 # The golden loop, 4 at a time. mind runs first: it is the long pole (a full
 # life, ~13 min) and starting it first hides its latency under the rest of
 # the programs. Results are reported below in golden-file order, exactly as
@@ -128,6 +130,7 @@ if [ -x out/t_heed ]; then
   } > out/t_heed_memory.txt
   if cmp -s out/t_heed_memory.txt examples/native/golden/heed_memory.expect; then echo "ok   Heed transfers corrections across runs"; else echo "FAIL Heed lesson memory"; fail=1; fi
 fi
+python3 tools/test_legacy_words.py "$PWD/out/t_learn" "$PWD/out/t_listlearn" || exit 1
 # Exercise both native dialogue entry points with an isolated profile.
 (
   set -e

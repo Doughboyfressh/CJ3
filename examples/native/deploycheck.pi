@@ -9,8 +9,8 @@ skill main() -> Any {
   }
   let command = arg(1)
   if command == "retention" {
-    let prior = {"score":[1,100,1],"tasks":{"a":true},"practice":{"x":true}}
-    let gain = {"score":[2,100,2],"tasks":{"a":true,"b":true},"practice":{"y":true,"z":true}}
+    let prior = {"suite":{"a":true,"b":true},"score":[1,100,1],"tasks":{"a":true},"practice":{"x":true}}
+    let gain = {"suite":{"a":true,"b":true},"score":[2,100,2],"tasks":{"a":true,"b":true},"practice":{"y":true,"z":true}}
     if replay_eligible(gain,prior) { do fail("lost verified practice task") }
     if replay_eligible(put(prior,"score",[1,100,2]),prior) { do fail("unverified practice gain") }
     if not replay_eligible(put(gain,"practice",{"x":true,"y":true}),prior) { do fail("rejected retained gain") }

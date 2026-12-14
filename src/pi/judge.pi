@@ -17,18 +17,20 @@
 #                         finished life, with and without its words (mind.pi's
 #                         measure) -> [without, with, total, effort0, effort1,
 #                         detail lines]
-#   learned_count(life)   raw non-dream episode count for replay diagnostics
+#   judge_assess(life, g, validation, earlier) verified score and identities
+#   judge_selection(candidate, baseline) decision after checking retention
 #   judge_verdict(sc, bs) the selection rule: -> "gain" | "effort" | "no"
 #   judge_beats(sc, bs)   whether sc beats bs under that rule
 #
-# Scores for the selection rule are [solved, effort, learned] (evaluate's
+# Only complete evidence with the same trial slots can select a policy.
+# Scores for the aggregate rule are [solved, effort, learned] (evaluate's
 # first three elements). The rule, unchanged from improve.pi: eligible only
 # with no loss vs baseline on solved AND practice learned; beats baseline
 # only with a strict gain in solved or learned, or the same with at least
 # 10% less effort. No scalar is maximised: the rule is a gate, and the
 # locked test is never used for selection (frontier.pi reads it only after
 # selection, in check/single/locked modes).
-import "mindcore.pi"
+import "trialpolicy.pi"
 
 # never-practised tasks, split: even positions validate (selection), odd positions are the locked test
 skill split_unseen(locked) -> Any {
@@ -94,16 +96,6 @@ skill own_exam(per_domain) -> Any {
   return out
 }
 
-# Preserve the original count for recorded diaries. Selection needs the
-# verified identities from judge_practice, not the number of stored names.
-skill learned_count(life) -> Any {
-  let n = 0
-  for k in keys(life["episodes"]) {
-    if slice(k, 0, 6) != "dream:" { let n = n + 1 }
-  }
-  return n
-}
-
 # word indices used by a solution tree (for the transfer check: which words a locked solve actually used)
 skill tree_words(t, acc) -> Any {
   if t[0] == "v" or t[0] == "q" or t[0] == "p" { return acc }
@@ -120,20 +112,37 @@ skill judge_with_genome(life,g) -> Any {
   return g
 }
 
-# score a set of [domain, task] against a finished life
-# -> [solved, effort, per-domain [solved, total, effort], trees: task name -> [ser(tree)-or-null, [word indices]]]
+# Use one arm setup for whole trials, single scheduled units and independent
+# measurements. A control search cannot see the other arm's solved shapes.
+skill judge_attempt(life,g,d,task,with_words) -> Any {
+  let pl = life["pl"]
+  if not with_words {
+    return attempt_task_g(task,d,[],[],pl,life["pre"],put(g,"__solved",null))
+  }
+  let inputs = [pl[0],pl[1],life["consts"][d],life["counts"][d]]
+  return attempt_task_g(task,d,life["lib"],life["active"][d],inputs,life["pre"],judge_with_genome(life,g))
+}
+
+# Score an ordered set of [domain, task] against a finished life.
+# The first five elements are reports. Only the final element carries
+# the full set of distinct validation slots, including repeated labels.
 skill score_tasks(life, g, set) -> Any {
   let solved = 0
   let work = 0
   let per = {}
   let trees = {}
-  let g2 = judge_with_genome(life,g)
+  let tasks = {}
+  let suite = {}
   let ana_won = 0
   let ana_by = {}
   let ana_tasks = {}
-  for dt in set {
+  for i in range(0,len(set)) {
+    let dt = set[i]
     let d = dt[0]
-    let r = attempt_task_g(dt[1], d, life["lib"], life["active"][d], [life["pl"][0], life["pl"][1], life["consts"][d], life["counts"][d]], life["pre"], g2)
+    let slot = str(i) ++ " " ++ d ++ " " ++ dt[1][0]
+    let suite = put(suite,slot,true)
+    let r = judge_attempt(life,g,d,dt[1],true)
+    if r[0] != null { let tasks = put(tasks,slot,true) }
     let work = work + r[1]
     let got = 0
     if r[0] != null { let got = 1 }
@@ -150,7 +159,8 @@ skill score_tasks(life, g, set) -> Any {
     let per = put(per, d, [c[0] + got, c[1] + 1, c[2] + r[1]])
     if r[0] != null { let trees = put(trees, dt[1][0], [ser(r[0]), tree_words(r[0], [])]) } else { let trees = put(trees, dt[1][0], [null, []]) }
   }
-  return [solved, work, per, trees, {"won": ana_won, "by": ana_by, "tasks": ana_tasks}]
+  let validation = {"tasks":tasks,"suite":suite,"effort":work}
+  return [solved, work, per, trees, {"won": ana_won, "by": ana_by, "tasks": ana_tasks},validation]
 }
 
 # Use the same unit records as the sharded driver. Only the parent adds
@@ -190,7 +200,6 @@ skill score_unseen(life, g, d) -> Any {
 # One never-practised task in one arm, shared by both evaluation paths.
 skill score_unit(st, d, i, arm) -> Any {
   let t = unseen_of(d)[i]
-  let pl = st["pl"]
   let pre = st["pre"]
   let g = st["g"]
   let t0 = ticks()
@@ -208,14 +217,11 @@ skill score_unit(st, d, i, arm) -> Any {
       let replayed = 1
       if rr[3] != null { let progser = ser(rr[3]) }
     } else {
-      let r = attempt_task_g(t, d, [], [], pl, pre, put(g,"__solved",null))
+      let r = judge_attempt(st,g,d,t,false)
       if r[0] != null { let progser = ser(r[0]) }
     }
   } else {
-    # A1: the with-arm transports from the life's solved shapes (carried in the shard state); the
-    # without-arm above never sees a source.
-    let g1 = judge_with_genome(st,g)
-    let r = attempt_task_g(t, d, st["lib"], st["active"][d], [pl[0], pl[1], st["consts"][d], st["counts"][d]], pre, g1)
+    let r = judge_attempt(st,g,d,t,true)
   }
   let ms = ticks() - t0
   let s = "not found"
@@ -285,7 +291,9 @@ skill score_unit(st, d, i, arm) -> Any {
 # v10: independent lives exclude live discoveries. Earlier frontier
 # measurements can include practice from a different profile.
 # v11: shared unit scoring, verified certificate types and analogy sources.
-skill crep_version() -> Any { return "crep-v11" }
+# v12: shared scored attempts, independent programs and verified practice.
+# v13: shared attempt pools for fresh search and cached transport checks.
+skill crep_version() -> Any { return "crep-v13" }
 
 # the certificate key. "|" separated, never "\n": json_text does not escape,
 # so a newline inside a stored string would corrupt the certificate file.
@@ -377,7 +385,7 @@ skill crep_program(text,d) -> Any {
   if typeof(text) != "text" or text == "" { return null }
   let prog = word_decode_program(text,[])
   if prog == null { return null }
-  if not memory_shape(prog,[],[],0,0) or not memory_executable(prog,d,[]) { return null }
+  if not memory_program_valid(prog,d,[],[]) { return null }
   if ser(prog) != text { return null }
   return prog
 }
@@ -428,7 +436,8 @@ skill crep_replay_search(d, i, g, certs, pre) -> Any {
 # as memory restoration. Restrict credit to the curriculum this genome
 # actually practised. Dreams and alternate names cannot add extra solves.
 skill judge_practice(life, g) -> Any {
-  let curriculum = practice_curriculum(all_tasks(false),g,get(g,"__lessons",[]))[0]
+  let lessons = get(life,"__lessons",get(g,"__lessons",[]))
+  let curriculum = practice_curriculum(all_tasks(get(life,"__half",false)),g,lessons)[0]
   let mask = memory_word_mask(life["lib"])
   let verified = {}
   for d in mind_domains() {
@@ -437,8 +446,7 @@ skill judge_practice(life, g) -> Any {
       let tree = life["episodes"][name]
       if tree == null or life["taskdom"][name] != d { continue }
       let m = mark()
-      let ok = memory_shape(tree,life["lib"],mask,0,0) and
-        memory_task_rows(task,d,tree,life["lib"],life["pre"]) != null
+      let ok = memory_task_rows(task,d,tree,life["lib"],life["pre"],mask) != null
       if release(m,ok) {
         let verified = put(verified, d ++ ":" ++ name, true)
       }
@@ -463,60 +471,72 @@ skill judge_evidence(g, set) -> Any {
   return judge_run(g, set, true)
 }
 
-skill judge_run(g, set, evidence) -> Any {
-  let m = mark()
-  let life = live(g, null, all_tasks(false))
-  let g2 = judge_with_genome(life,g)
-  let solved = 0
-  let work = life["work"]
-  let tasks = {}
-  for i in range(0, len(set)) {
-    let dt = set[i]
-    let d = dt[0]
-    let r = attempt_task_g(dt[1], d, life["lib"], life["active"][d], [life["pl"][0], life["pl"][1], life["consts"][d], life["counts"][d]], life["pre"], g2)
-    let work = work + r[1]
-    if r[0] != null {
-      let solved = solved + 1
-      # Both lives get the same ordered set. An exam name can recur in
-      # another domain, and even two equal labels must keep separate slots.
-      if evidence { let tasks = put(tasks, i, true) }
-    }
-  }
-  let practice = judge_practice(life, g)
-  let score = [solved, work, len(keys(practice)), life["triggers"]]
-  if not evidence { return release(m,score) }
-  return release(m, {"score": score, "tasks": tasks, "practice": practice})
+# Every policy comparison obtains credit from the same two sets. The
+# validation search can be memoized, but its caller must supply its own
+# finished life and the cost of any earlier training in the same trial.
+skill judge_assess(life,g,validation,earlier) -> Any {
+  let practice = judge_practice(life,g)
+  let tasks = validation["tasks"]
+  let work = earlier + life["work"] + validation["effort"]
+  return {"score":[len(keys(tasks)),work,len(keys(practice))],
+    "tasks":tasks,"suite":validation["suite"],"practice":practice}
 }
 
-# the selection rule (improve.pi / population.pi / frontier.pi, unchanged):
-# eligible only with no loss vs baseline on solved AND practice learned;
-# beats baseline only with a strict gain in solved or learned, or the same
-# with at least 10% less effort. Scores are [solved, effort, learned].
-# -> "gain" | "effort" | "no"
+skill judge_run(g, set, evidence) -> Any {
+  let m = mark()
+  let g = trial_policy({},g)
+  let life = live(g, null, all_tasks(false))
+  let result = judge_assess(life,g,score_tasks(life,g,set)[5],0)
+  let score = append(result["score"],life["triggers"])
+  if not evidence { return release(m,score) }
+  return release(m,put(result,"score",score))
+}
+
+# A gain in totals alone cannot establish retention. Only judge_selection
+# uses this calculation to select a policy.
+skill judge_effort(candidate,baseline) -> Any {
+  # Round up the required saving without multiplying two large costs.
+  let saving = baseline // 10 + (if baseline % 10 == 0 { 0 } else { 1 })
+  return candidate < baseline and baseline-candidate >= saving
+}
+
 skill judge_verdict(sc, bs) -> Any {
   if sc[0] >= bs[0] and sc[2] >= bs[2] {
     if sc[0] > bs[0] or sc[2] > bs[2] { return "gain" }
-    if sc[1] * 10 <= bs[1] * 9 { return "effort" }
+    if judge_effort(sc[1],bs[1]) { return "effort" }
   }
   return "no"
 }
 
 skill judge_beats(sc, bs) -> Any { return judge_verdict(sc, bs) != "no" }
 
-skill judge_covers(candidate, baseline) -> Any {
-  if typeof(candidate) != "map" or typeof(baseline) != "map" { return false }
-  for key in keys(baseline) {
-    if candidate[key] != true { return false }
+# A count, a missing set, or a false entry cannot stand in for a verified
+# success. The fourth score element, if present, is a diagnostic report.
+skill judge_valid(result) -> Any {
+  if typeof(result) != "map" { return false }
+  let sc = result["score"]
+  if typeof(sc) != "list" or len(sc) < 3 or len(sc) > 4 { return false }
+  for i in range(0,3) { if typeof(sc[i]) != "int" or sc[i] < 0 { return false } }
+  for k in ["suite","tasks","practice"] {
+    let items = result[k]
+    if typeof(items) != "map" { return false }
+    for name in keys(items) { if items[name] != true { return false } }
   }
-  return true
+  if len(keys(result["suite"])) == 0 or not judge_covers(result["suite"],result["tasks"]) { return false }
+  return sc[0] == len(keys(result["tasks"])) and sc[2] == len(keys(result["practice"]))
 }
 
-# The final comparison only vetoes losses. Validation also requires a
-# strict improvement under the aggregate rule.
+# The final check can veto a proposal but cannot select one.
 skill judge_retains(candidate, baseline) -> Any {
+  if not judge_valid(candidate) or not judge_valid(baseline) or candidate["suite"] != baseline["suite"] { return false }
   return judge_covers(candidate["tasks"], baseline["tasks"]) and judge_covers(candidate["practice"], baseline["practice"])
 }
 
+skill judge_selection(candidate,baseline) -> Any {
+  if not judge_retains(candidate,baseline) { return "no" }
+  return judge_verdict(candidate["score"],baseline["score"])
+}
+
 skill judge_improves(candidate, baseline) -> Any {
-  return judge_beats(candidate["score"], baseline["score"]) and judge_retains(candidate, baseline)
+  return judge_selection(candidate,baseline) != "no"
 }

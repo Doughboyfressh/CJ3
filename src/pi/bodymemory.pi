@@ -64,8 +64,12 @@ skill body_name(book,token,setting,scene) -> Any {
   let pair = body_feedback(scene)
   if pair == null or not body_token(token) or len(book["names"]) >= 32 or book["names"][token] != null { return null }
   let result = pair[1]
+  # The original calibration records one rested witness per load.
+  # Later calibrations keep the complete label path across setting changes.
+  let path = if book["audit"] == null { book["proofs"][result["effort"]] } else { body_path_line(scene) }
+  if path == null { return null }
   let example = {"load":result["effort"],"answer":if result["event"] == "lifted" { 1 } else { 0 },
-    "setting":setting,"path":body_path_line(scene)}
+    "setting":setting,"path":path}
   return put(book,"names",put(book["names"],token,example))
 }
 
@@ -311,7 +315,10 @@ skill sw_clock_tick() -> Any {
   return if clock == null { null } else { clock["tick"] }
 }
 
-skill body_save(original,book) -> Any {
+# Every writer publishes the exact bytes that survived replay, including
+# the guest clock. The reconstructed evidence must support the state on
+# which this turn is about to report, even after a single manual action.
+skill body_commit(original,book) -> Any {
   if book == null or book["scene"] == null { return false }
   let clock = sw_clock_read(book["clock_base"],book["scene"])
   if clock == null { return false }
@@ -321,19 +328,18 @@ skill body_save(original,book) -> Any {
   let blob = body_encode(book)
   let limit = if book["objects"] == null { 32768 } else { 65536 }
   if len(blob) > limit or original != body_read() { return false }
+  let m = mark()
+  let replay = body_decode(blob)
+  let valid = replay != null
+  if valid {
+    for field in ["scene","objects","walks","bounds","proofs","names","setting","audit","clock_base"] {
+      if replay[field] != book[field] { let valid = false break }
+    }
+  }
+  if not release(m,valid) { return false }
   if write_file(temp,blob) == null or read_file(temp) != blob or original != body_read() or not rt_move(temp,path) {
     do rt_chat_unlink(temp)
     return false
   }
   return true
-}
-
-# A journey may combine visits, object contacts and several jobs. Check
-# the entire reconstructed journey before one conditional file replacement.
-skill body_commit(original,book) -> Any {
-  let m = mark()
-  let replay = body_decode(body_encode(book))
-  let valid = replay != null and replay["scene"] == book["scene"] and
-    replay["objects"] == book["objects"] and replay["walks"] == book["walks"]
-  return release(m,valid) and body_save(original,book)
 }

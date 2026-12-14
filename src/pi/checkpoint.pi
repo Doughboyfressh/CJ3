@@ -78,7 +78,8 @@ skill checkpoint_write(path,value) -> Any {
 }
 
 skill checkpoint_managed() -> Any {
-  return profile_active() and read_file(".pi-checkpoints/SESSION") != null
+  let m = mark()
+  return release(m,profile_mode() == "managed")
 }
 
 skill checkpoint_command(op) -> Any {

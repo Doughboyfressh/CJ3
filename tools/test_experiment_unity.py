@@ -102,6 +102,18 @@ class ExperimentUnity(unittest.TestCase):
         self.assertEqual([row[1] for row in json.loads(self.invoke("batch"))], ["0", "6", "7"])
         self.assertIn("Invalid population index", self.invoke("population", "val", 8))
 
+    def test_independent_trials_leave_live_timing_log_intact(self):
+        settings = SHORT + b"timing 1\n"
+        self.genome.write_bytes(settings)
+        log = self.home / "out/mind-timing.txt"
+        log.write_bytes(b"live timing\n")
+        self.assertIn(" solved=", self.invoke("population", "val", 0))
+        self.assertEqual(log.read_bytes(), b"live timing\n")
+        self.locked.write_text("task numbers synthetic := n\n")
+        self.assertIn("Frontier score recorded", self.invoke("frontier", "single", self.locked, 1))
+        self.assertEqual(log.read_bytes(), b"live timing\n")
+        self.assertEqual(self.genome.read_bytes(), settings)
+
     def test_invalid_settings_never_start_trials_or_publish_scores(self):
         self.locked.write_text("task numbers first := n\n")
         for bad in (b"days 0", b"days\t1", b"days 1 incomplete"):
@@ -131,7 +143,10 @@ class ExperimentUnity(unittest.TestCase):
     def test_held_out_labels_never_enter_a_trial_or_overwrite_an_earlier_trial(self):
         trace = lambda i: self.profile / f"pi_trace_{i}.trace"
         self.locked.write_text("task time audit-only := head x\n")
-        self.assertIn("Frontier score recorded", self.invoke("frontier", "single", self.locked, 1))
+        report = self.invoke("frontier", "single", self.locked, 1)
+        self.assertIn("Frontier score recorded", report)
+        self.assertNotIn("audit-only", report)
+        self.assertNotIn("audit-only", self.invoke("frontier", "check", self.locked))
         original = [trace(i).read_bytes() for i in (1, 2)]
         self.assertTrue(all(b"audit-only" not in trial for trial in original))
         (self.profile / "pi_trace_seq.txt").write_bytes(b"0")

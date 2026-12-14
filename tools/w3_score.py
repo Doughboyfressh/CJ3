@@ -27,14 +27,20 @@ from pathlib import Path
 import re
 import sys
 
+if __package__:
+    from .profile_checkpoint import CheckpointError, profile_active
+else:
+    from profile_checkpoint import CheckpointError, profile_active
+
 LOCKED_DIR = os.path.expanduser("~/workspace/pi-step1-locked")
 
 
 def cached_settings(root, name, locked):
     # Resolve chat_data relative to the supplied run, including offline copies.
-    profile = root / ".pi-profile"
-    store = profile if (profile / "active").is_file() else root / "out"
+    store = root / (".pi-profile" if profile_active(root) else "out")
     cache = store / f"measurement_{name}.measure.txt"
+    if store.is_symlink() or cache.is_symlink():
+        raise CheckpointError("The measurement cache must be local to the supplied run.")
     if not cache.is_file():
         return []
     first, _, table = cache.read_text().partition("\n")
@@ -76,7 +82,10 @@ def main():
             estimates.append(int(match.group(1)) if match else None)
 
     measured = re.findall(r"^Measured (\S+) ", transcript, re.M)
-    selected = cached_settings(Path(args.profile), args.name, locked)
+    try:
+        selected = cached_settings(Path(args.profile), args.name, locked)
+    except (CheckpointError, OSError, ValueError) as exc:
+        ap.error(str(exc))
     model_lines = re.findall(r"^Model from .*?: (.*)\.$", transcript, re.M)
     no_model = ("These readings do not establish a model" in transcript
                 or "do not establish a model" in transcript)

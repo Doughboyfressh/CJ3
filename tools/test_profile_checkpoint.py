@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import struct
 import sys
@@ -11,7 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from profile_checkpoint import ProfileStore, CheckpointError, locked
+from profile_checkpoint import ProfileStore, CheckpointError, locked, profile_active
 
 CHECK = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else None
 CHAT = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else None
@@ -119,6 +120,21 @@ class Checkpoints(unittest.TestCase):
         with self.store.session():
             self.assertEqual((self.profile / "fact").read_text(), "committed")
 
+    def test_direct_session_protects_standalone_practice_before_first_turn(self):
+        journal = self.profile / "pi_episodes.txt"
+        journal.write_bytes(b"original")
+        bookmark = self.store.commit(anchor=True)
+        journal.write_bytes(b"between sessions")
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            with self.store.session():
+                journal.write_bytes(b"incomplete")
+                raise RuntimeError("interrupted")
+        with self.store.session():
+            self.assertEqual(journal.read_bytes(), b"between sessions")
+            self.assertEqual(self.store.read("ANCHOR"), bookmark)
+            self.store.restore(bookmark)
+            self.assertEqual(journal.read_bytes(), b"original")
+
     def test_unchanged_checkpoints_reuse_the_committed_generation(self):
         first = self.store.commit()
         with patch("os.link") as link:
@@ -160,6 +176,152 @@ class Checkpoints(unittest.TestCase):
             with self.assertRaises(CheckpointError):
                 self.store.restore(anchor)
         self.store.restore(anchor)
+
+    def test_children_use_the_leased_root_even_when_caller_has_a_profile(self):
+        other = self.root / "other"
+        caller = other / ".pi-profile"
+        caller.mkdir(parents=True)
+        (caller / "active").write_bytes(b"1\n")
+        (caller / "lesson").write_bytes(b"foreign")
+        (self.profile / "lesson").write_bytes(b"local")
+        code = ("from pathlib import Path; import sys; p = Path('.pi-profile'); "
+                "(p / sys.argv[1]).write_bytes((p / 'lesson').read_bytes())")
+        previous = Path.cwd()
+        try:
+            os.chdir(other)
+            with self.store.session():
+                for name, run in (("chat", self.store.run_chat), ("worker", self.store.worker)):
+                    self.assertEqual(run([sys.executable, "-c", code, name]), 0)
+                    self.assertFalse((caller / name).exists())
+                    self.assertEqual((self.profile / name).read_bytes(), b"local")
+        finally:
+            os.chdir(previous)
+        _, meta = self.store.verify(self.store.read("HEAD"))
+        self.assertIn("chat", meta["files"])
+        self.assertIn("worker", meta["files"])
+
+    def test_missing_marker_cannot_send_a_live_session_to_standalone_storage(self):
+        marker = self.profile / "active"
+        with self.store.session():
+            parent = self.store.read("HEAD")
+            marker.unlink()
+            try:
+                for run in (self.store.run_chat, self.store.worker):
+                    with self.assertRaisesRegex(CheckpointError, "profile marker"):
+                        run([sys.executable, "-c", "pass"])
+                with self.assertRaisesRegex(CheckpointError, "profile marker"):
+                    self.store.commit()
+                self.assertEqual(self.store.read("HEAD"), parent)
+            finally:
+                marker.write_bytes(b"1\n")
+
+    def assert_profile_blocked(self):
+        head = self.store.read("HEAD")
+        for operation in (lambda: profile_active(self.root), self.store.commit,
+                          lambda: self.store.restore(head)):
+            with self.assertRaises(CheckpointError):
+                operation()
+        if CHAT:
+            result = subprocess.run([CHAT, "ask", "Tom is Bob's parent."], cwd=self.root,
+                                    timeout=30, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            for folder in (self.profile, self.root / "out"):
+                self.assertFalse((folder / "chat_facts.txt").exists())
+                self.assertFalse((folder / "pi_chat.state").exists())
+        self.assertEqual(self.store.read("HEAD"), head)
+
+    def test_expired_session_cannot_become_standalone(self):
+        with self.store.session():
+            expired = os.environ["PI_SESSION_TOKEN"]
+        self.assertTrue(profile_active(self.root))
+        with patch.dict(os.environ, PI_SESSION_TOKEN=expired):
+            self.assert_profile_blocked()
+            (self.profile / "active").unlink()
+            self.assert_profile_blocked()
+        self.assertFalse(profile_active(self.root))
+
+    def test_pending_restore_blocks_readers_until_recovery(self):
+        head = self.store.commit()
+        self.store.write("RESTORE", head)
+        (self.profile / "partial").write_text("unfinished")
+        self.assert_profile_blocked()
+        with self.store.session():
+            self.assertTrue(profile_active(self.root))
+            self.assertFalse((self.profile / "partial").exists())
+
+    def test_truncated_session_with_matching_token_is_not_a_lease(self):
+        self.store.commit()
+        (self.store.control / "SESSION").write_bytes(b'{"token":"old"')
+        with patch.dict(os.environ, PI_SESSION_TOKEN="old"):
+            self.assert_profile_blocked()
+
+    def test_linked_profile_marker_is_not_a_local_profile(self):
+        self.store.commit()
+        marker = self.profile / "active"
+        external = self.root / "external"
+        marker.rename(external)
+        try:
+            marker.symlink_to(external)
+        except OSError as exc:
+            self.skipTest(str(exc))
+        self.assert_profile_blocked()
+        external.unlink()
+        self.assert_profile_blocked()
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_foreign_chat_cannot_publish_before_its_first_commit(self):
+        link_or_copy(ROOT / "tools", self.root / "tools")
+        with self.store.session():
+            head = self.store.read("HEAD")
+            for token in (None, "another-session"):
+                with self.subTest(token=token), patch.dict(os.environ):
+                    if token is None:
+                        os.environ.pop("PI_SESSION_TOKEN")
+                    else:
+                        os.environ["PI_SESSION_TOKEN"] = token
+                    for operation in (lambda: profile_active(self.root), self.store.commit,
+                                      lambda: self.store.restore(head)):
+                        with self.assertRaisesRegex(CheckpointError, "Start Pi through"):
+                            operation()
+                    result = subprocess.run([CHAT, "ask", "Tom is Bob's parent."], cwd=self.root,
+                                            timeout=30, capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse((self.profile / "chat_facts.txt").exists())
+                    self.assertFalse((self.profile / "pi_chat.state").exists())
+                    self.assertEqual(self.store.read("HEAD"), head)
+            subprocess.check_output([CHAT, "ask", "Ada is Bob's parent."], cwd=self.root, timeout=30)
+            self.assertIn("Ada", (self.profile / "chat_facts.txt").read_text())
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_native_and_python_readers_select_the_same_root(self):
+        marker = self.profile / "active"
+        lesson = " is Bob's parent.\nBob is Ann's parent."
+        for folder, name in [(self.profile, "Ada"), (self.root / "out", "Tom")]:
+            (folder / "chat_facts.txt").write_text(name + lesson)
+
+        def ask():
+            return subprocess.run([CHAT, "ask", "Who is Ann's grandparent?"], cwd=self.root,
+                                  timeout=30, capture_output=True, text=True)
+
+        for value in (b"1", b"1\n", b"1\r\n"):
+            marker.write_bytes(value)
+            self.assertTrue(profile_active(self.root))
+            self.assertEqual(ask().stdout.strip(), "Ada is Ann's grandparent.")
+        marker.unlink()
+        self.assertFalse(profile_active(self.root))
+        self.assertEqual(ask().stdout.strip(), "Tom is Ann's grandparent.")
+        for value in (b"", b"0", b"1\r\nextra", None):
+            with self.subTest(value=value):
+                if value is None:
+                    marker.unlink()
+                    self.store.write("SESSION", {"token": "interrupted"})
+                else:
+                    marker.write_bytes(value)
+                with self.assertRaisesRegex(CheckpointError, "profile marker"):
+                    profile_active(self.root)
+                result = ask()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("profile marker", result.stdout + result.stderr)
 
     def test_worker_process_holds_a_lease_until_it_exits(self):
         with self.store.session():
@@ -408,6 +570,49 @@ class Checkpoints(unittest.TestCase):
         self.assertNotIn("Checkpoint unavailable", r.stdout)
         self.assertFalse((self.store.control / "SESSION").exists())
         return r.stdout
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_recovery_never_reimports_a_standalone_trial(self):
+        self.install_launcher()
+        fact = " is Bob's parent.\nBob is Ann's parent."
+        self.launch(turns=["Ada is Bob's parent.", "Bob is Ann's parent.", "Checkpoint Pi"])
+        out = self.root / "out"
+        (out / "chat_facts.txt").write_text("Tom" + fact)
+        with sqlite3.connect(out / "repair_history.sqlite") as db:
+            db.execute("CREATE TABLE alternate (id INTEGER)")
+        db.close()
+        # Simulate a lost working directory with an intact checkpoint store.
+        self.profile.rename(self.root / "moved")
+        self.assertEqual(self.launch("ask", "Who is Ann's grandparent?").strip(),
+                         "Ada is Ann's grandparent.")
+        repair = self.profile / "repair_history.sqlite"
+        self.assertFalse(repair.exists())
+        repair.write_bytes(b"later")
+        self.launch("ask", "Rollback Pi")
+        self.assertFalse(repair.exists())
+        self.launch("ask", "Checkpoint status")
+        self.assertFalse(repair.exists())
+        script = "from tools.repair_memory import repair_history; print(repair_history().exists())"
+        answer = subprocess.check_output([sys.executable, "-c", script], cwd=self.root, text=True)
+        self.assertEqual(answer.strip(), "False")
+
+    @unittest.skipUnless(CHAT, "native chat not supplied")
+    def test_first_managed_generation_includes_legacy_repair_history(self):
+        self.install_launcher()
+        name = "repair_history.sqlite"
+        db = sqlite3.connect(self.root / "out" / name)
+        self.addCleanup(db.close)
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("CREATE TABLE comparisons (observed INTEGER)")
+        db.execute("INSERT INTO comparisons VALUES (17)")
+        db.commit()
+        self.launch("ask", "Checkpoint status")
+        target, meta = self.store.verify(self.store.read("ANCHOR"))
+        self.assertIn(name, meta["files"])
+        self.assertEqual((target / "files" / name).read_bytes(), (self.profile / name).read_bytes())
+        imported = sqlite3.connect(self.profile / name)
+        self.addCleanup(imported.close)
+        self.assertEqual(imported.execute("SELECT * FROM comparisons").fetchall(), [(17,)])
 
     @unittest.skipUnless(CHAT, "native chat not supplied")
     def test_first_launch_carries_standalone_discovery_and_policy_evidence(self):

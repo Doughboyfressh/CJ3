@@ -99,7 +99,11 @@ class Improve(unittest.TestCase):
         night = next(i for i, row in enumerate(rows) if json.loads(row)["k"] == "night")
         queue = json.loads(rows[night - 1])["queue"]
         consts = json.loads(rows[night])["consts"]
+        altered = json.loads(rows[night])["sols"]
+        self.assertEqual(altered[0][0], "x^2")
+        altered[0][1] = ["v", "n"]
         cases = {
+            "unverified program counted as a practice success": replace(night, sols=altered),
             "missing answer record": rows[:1] + rows[2:],
             "duplicate attempt": rows[:2] + rows[1:],
             "duplicate checkpoint": rows[:night] + rows[night - 1:],
@@ -162,7 +166,14 @@ class Improve(unittest.TestCase):
                          diagnostics)
         trial = self.root / "trial.genome"
         trial.write_bytes(settings + b"days 2\nhdpi 1\n")
+        # A concurrent caller's scratch files must remain invisible and
+        # unchanged, even when continuing a life with nonempty episodes.
+        sentinels = [self.root / "out" / name for name in ("replay-lib.txt", "replay-epi.txt")]
+        self.assertTrue(rows[0]["epi0"])
+        for path in sentinels:
+            path.write_bytes(b"other trial")
         self.assertIn("REPLAY PROOF: PASS", run(replay, trace, trial, "check", diary))
+        self.assertTrue(all(path.read_bytes() == b"other trial" for path in sentinels))
         self.assertIn("different trial length", run(replay, trace, self.genome, "check", diary))
 
         # Do not let native true stand in for one recorded day.
@@ -230,6 +241,7 @@ class Improve(unittest.TestCase):
         ids = re.findall(r"daemon: spawn .*? id (\d+) ", log)
         self.assertEqual(sorted(map(int, ids)), list(range(2, count + 1)))
         self.assertIn("deployed: pi.genome", dream)
+        self.assertTrue(all(path.read_bytes() == b"other trial" for path in sentinels))
         self.assertIn("winner " + dream.split("replay: winner ")[1].split(" (validation")[0],
                       scheduled)
         receipt = json.loads((self.profile / "pi_deploy.txt").read_text())["data"]

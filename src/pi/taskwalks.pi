@@ -14,7 +14,7 @@ skill task_walk_edges(model,at,choices) -> Any {
     if move["target"] == 0 { continue }
     let to = move["target"]
     let m = mark()
-    let cost = release(m,walking_estimate(model,at,to))
+    let cost = release(m,walking_decision(model,at,to)["energy"])
     if cost == null or cost <= 0 { continue }
     let leg = put(put(put(step,"from",at),"to",to),"energy",cost)
     let edges = append(edges,leg)

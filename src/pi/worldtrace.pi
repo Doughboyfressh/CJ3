@@ -1,31 +1,7 @@
 # Read-only evaluation shared by the self-check, simulation and action.
 # Resolving a saved rule here must never run a new learning session.
-import "discoverybook.pi"
+import "reasoning.pi"
 import "representation.pi"
-
-# All readers of standalone two-input programs rebind support to the
-# current journal. A copied predicate must still have its original source.
-skill world_program(state,data,pre,name) -> Any {
-  let entry = state["library"][name]
-  let rows = discovery_rows(data,name)
-  if len(rows) < 5 or len(rows) > 128 or not discovery_supported(entry,rows,state,data,pre) { return null }
-  if not cog_fit(entry["tree"],rows) or not verify(entry["mind"],rows,[],pre) { return null }
-  return demo_guard(put(entry,"examples",rows),data,name,rows)
-}
-
-# Recheck named rules just as practice does, then add standalone
-# programs. The caller decides whether to save the checked graph.
-skill cog_library(state,data) -> Any {
-  let lib = discovery_resolve(state,data,null)
-  let pre = null
-  for name in keys(state["library"]) {
-    if discovery_named(state["library"][name]) { continue }
-    if pre == null { let pre = prelude() }
-    let entry = world_program(state,data,pre,name)
-    if entry != null { let lib = put(lib,name,entry) }
-  }
-  return lib
-}
 
 # Compile discoveries into Mind's existing instruction trees. The independent
 # Pi-in-Pi verifier checks these before admission. Softwell executes
@@ -40,7 +16,7 @@ skill cog_mind(t) -> Any {
 skill cog_outputs(trees,x) -> Any {
   let answers = []
   for t in trees {
-    let value = swc_value(t,x)
+    let value = evidence_value(t,x)
     if not contains(answers,value) { let answers = append(answers,value) }
   }
   return answers
@@ -187,31 +163,6 @@ skill world_alternatives(lib,goal,rows) -> Any {
   return world_saved_models(lib,goal,rows)[0]
 }
 
-# A point prediction can stand wherever several recipes agree. Practice
-# and status reports need one program for every input. Compare against
-# the entire graph before withdrawing any competing explanation.
-skill world_reusable(live) -> Any {
-  let kept = {}
-  for name in keys(live) {
-    let entry = live[name]
-    if entry["inferred"] != null { continue }
-    if entry["call"] != null {
-      let m = mark()
-      let unique = release(m,len(world_alternatives(live,name,entry["examples"])) == 1)
-      if not unique { continue }
-    }
-    let kept = put(kept,name,entry)
-  }
-  if len(keys(kept)) == len(keys(live)) { return live }
-  # Rebuild from names so an inlined descendant cannot keep a disputed
-  # call alive. Independent standalone programs have no named calls.
-  let graph = discovery_graph(kept)
-  for name in keys(kept) {
-    if not discovery_named(kept[name]) { let graph = put(graph,name,kept[name]) }
-  }
-  return graph
-}
-
 skill world_rival_models(lib,goal,rows,xs) -> Any {
   let models = world_saved_models(lib,goal,rows)
   if len(models[0]) == 0 { return models }
@@ -255,14 +206,19 @@ skill world_sources(lib,call,xs,forced,rivals) -> Any {
 # ingredient has two answers. Check the actual intermediate inputs
 # before publishing a result or ranking a hypothetical branch.
 skill world_ready(lib,call,xs) -> Any {
+  return world_ready_with(lib,call,xs,null)
+}
+
+skill world_ready_with(lib,call,xs,rivals) -> Any {
   if call == null { return true }
+  for source in call[1] { if lib[source] == null { return false } }
   if call[0] != "then" and discovery_depth(call,lib) < 2 {
     let guarded = false
     for source in call[1] { if lib[source]["inferred"] != null { let guarded = true } }
     if not guarded { return true }
   }
   let m = mark()
-  return release(m,world_sources(lib,call,xs,{},null) != null)
+  return release(m,world_sources(lib,call,xs,{},rivals) != null)
 }
 
 skill world_trace(lib,name,xs,forced) -> Any {
@@ -302,30 +258,13 @@ skill world_trace_with(lib,name,xs,forced,rivals) -> Any {
           let body = O("ite",[body,branches[1],branches[2]])
         }
       }
-      let y = swc_value(cog_unmind(body),xs)
-      if y == null or sev(body,null,xs,null,[]) != y { return null }
+      let tree = cog_unmind(body)
+      let run = evidence_execution(tree,body,swc_compile(tree,2),xs,64)
+      if run == null { return null }
+      let y = run[0]
     }
     if not demo_agrees(entry["inferred"],xs,y) { return null }
     if len(keys(forced)) == 0 and cog_eval(entry["tree"],xs,0) != y { return null }
   }
   return append(steps,[name,xs,y])
-}
-
-# A real prediction, including the baseline of an intervention, is one
-# replay of the current graph. Never substitute a flattened answer for
-# a disputed or out-of-range intermediate invocation.
-skill world_decision(lib,frame) -> Any {
-  if frame == null or typeof(frame[1]) != "list" or len(frame[1]) != 2 or lib[frame[0]] == null { return null }
-  for x in frame[1] { if typeof(x) != "int" or x < 0 or x > 1000000 { return null } }
-  let trace = world_trace(lib,frame[0],frame[1],{})
-  if trace == null or len(trace) == 0 or typeof(trace[len(trace)-1][2]) != "int" { return null }
-  return trace
-}
-
-skill world_value(lib,frame) -> Any {
-  let m = mark()
-  let trace = world_decision(lib,frame)
-  if trace == null { return release(m,null) }
-  let y = trace[len(trace)-1][2]
-  return release(m,y)
 }

@@ -4,7 +4,7 @@
 import "../../src/pi/minddriver.pi"
 
 skill main() -> Any {
-  if not profile_active() or read_file(".pi-profile/discovery-test") != "1\n" { return "This check requires an isolated test profile." }
+  if not profile_active() or read_file(chat_data("discovery-test")) != "1\n" { return "This check requires an isolated test profile." }
   let g = put(default_genome(),"__profile_discoveries",1)
   let g = put(put(put(put(g,"dreams",0),"attempts",0),"days",1),"cap",5000)
   let tasks = all_tasks(false)

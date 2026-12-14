@@ -84,7 +84,7 @@ skill main() -> Any {
   # the exhaustive triple audit. The inputs carry no answer labels.
   if not contains(["evaluate","evaluate-inputs"],mode) { return "unknown mode" }
   let tree = reuse_read(arg(3))
-  if not memory_shape(tree,lib,memory_word_mask(lib),0,0) or not memory_executable(tree,"lists",lib) {
+  if not memory_program_valid(tree,"lists",lib,memory_word_mask(lib)) {
     return "invalid evaluation program"
   }
   if mode == "evaluate-inputs" {

@@ -74,20 +74,11 @@ skill curiosity_plan(settings,rows,trees,method,measured) -> Any {
 }
 
 skill curiosity_topic(state,lib,pattern,settings,rows,assigned) -> Any {
-  let models = [[],[]]
-  let method = null
   let entry = lib[pattern]
-  if entry != null {
-    let models = world_saved_models(lib,pattern,rows)
-    let method = entry["method"]
-  } else {
-    if len(keys(lib)) >= 32 { return null }
-    if len(rows) >= 5 {
-      let search = cog_candidates(state,lib,pattern,rows)
-      let models = world_searched_models(search)
-      let method = search[2]
-    }
-  }
+  if entry == null and len(keys(lib)) >= 32 { return null }
+  let options = world_options(state,lib,pattern,rows,null)
+  let models = options[1]
+  let method = options[2]
   let plan = curiosity_plan(settings,rows,models[0],method,false)
   if plan == null { return null }
   # Break equal priorities by stable instrument order. A disagreement
@@ -105,8 +96,9 @@ skill curiosity_topic(state,lib,pattern,settings,rows,assigned) -> Any {
 skill curiosity_followup(old,lib,data,settings) -> Any {
   if typeof(old) != "map" or typeof(old["question"]) != "text" { return null }
   let frame = prediction_frame(old["question"],data)
-  let trace = world_decision(lib,frame)
-  if trace == null or prediction_record(lib,trace,data) != old { return null }
+  let current = prediction_replay(lib,frame,data)
+  if current == null or current != old { return null }
+  let trace = current["steps"]
   if contains(lib[frame[0]]["examples"],[frame[1],old["answer"]]) { return null }
   for step in reverse(trace) {
     let name = step[0]
@@ -197,14 +189,15 @@ skill curiosity_experiment(state,lib,data,topic) -> Any {
       break
     }
     if follow { let outcome = "I can no longer verify the saved rule." break }
-    let search = cog_candidates(state,lib,name,rows)
-    let models = world_searched_models(search)
+    let options = world_options(state,lib,name,rows,null)
+    let search = options[0]
+    let models = options[1]
     let trees = models[0]
     let plan = curiosity_plan(tool["settings"],rows,trees,search[2],true)
     if plan == null { break }
     if plan[1] == "admit" {
       if not cog_verified(trees[0],rows) { let outcome = "The independent verifier rejected the rule." break }
-      let saved = cog_admit(state,lib,data,name,rows,search)
+      let saved = cog_admit(state,lib,data,name,rows,search,null)
       let outcome = if saved[0] == null { saved[1] } else { "I verified a rule from " ++ str(len(rows)) ++ " observations." }
       break
     }

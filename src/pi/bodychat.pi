@@ -346,6 +346,6 @@ skill body_turn(st,text) -> Any {
     if next == null { return ["No move completed. Try 'Body status' or start a new scene.",st,false] }
     let book = body_record(book,next)
   } else { return [body_help(),st,false] }
-  if book == null or not body_save(original,book) { return ["I could not verify and save the body update.",st,false] }
+  if book == null or not body_commit(original,book) { return ["I could not verify and save the body update.",st,false] }
   return body_reply(st,book,prefix ++ body_summary(book["scene"]) ++ " " ++ body_limit(book))
 }

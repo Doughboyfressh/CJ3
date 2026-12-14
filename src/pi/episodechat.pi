@@ -48,9 +48,7 @@ skill episode_commit(st,original,book,scene,updated,trace) -> Any {
     if book == null { return failed }
   }
   let book = put(book,"scene",scene)
-  let check = body_decode(body_encode(book))
-  if check == null or check["scene"] != scene { return failed }
-  if not body_save(original,book) { return failed }
+  if not body_commit(original,book) { return failed }
   if updated != null { let st = put(st,"lift_instrument",updated) }
   return episode_reply(st,scene,trace)
 }
@@ -135,6 +133,6 @@ skill episode_manual(st,original,book,cmd) -> Any {
   let updated = put(scene["report"],"tick",body_last(next)["tick"])
   let next = put(put(next,"episode",e),"report",updated)
   let book = put(book,"scene",next)
-  if not body_save(original,book) { return ["I could not save the body movement.",st,false] }
+  if not body_commit(original,book) { return ["I could not save the body movement.",st,false] }
   return [body_summary(next),st,false]
 }

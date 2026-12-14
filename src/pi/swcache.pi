@@ -117,7 +117,7 @@ skill cache_read_entry(loc) -> Any {
   let text = swmem_bytes_text(bytes)
   let line = slice(text, off, off + ln)
   let rec = json_parse(line)
-  if rec == null or len(rec) != 5 { return null }
+  if typeof(rec) != "list" or len(rec) != 5 or typeof(rec[0]) != "map" { return null }
   return rec
 }
 
@@ -172,11 +172,11 @@ skill cache_merge() -> Any {
   for line in split(text, "\n") {
     if trim(line) == "" { continue }
     let rec = json_parse(line)
-    if rec == null or len(rec) != 5 { continue }
+    if typeof(rec) != "list" or len(rec) != 5 or typeof(rec[0]) != "map" { continue }
     let kobj = rec[0]
-    if kobj == null or kobj["lib"] == null { continue }
+    let lib = replay_library(kobj["lib"])
+    if lib == null or typeof(rec[1]) != "text" or typeof(rec[3]) != "text" { continue }
     let key = json_canon(kobj)
-    let lib = load_lib(join(kobj["lib"], "\n"))
     let prog = null
     let best = null
     if rec[1] != "" {

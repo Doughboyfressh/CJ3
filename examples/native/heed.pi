@@ -56,13 +56,14 @@ skill main() -> Any {
   let pl = pools()
   let pre = prelude()
   let g = default_genome()
-  # 1. practice: by search, from examples
+  # Search and its comparison arm share the admission gate for practice.
+  # Language repair can still inspect only the examples shown (hd_fits).
   do print("1. Pi practises (each task solved by search, from examples):")
   let pairs = []
   let steps = {}
   for d in domains {
     for t in hd_tasks(d, false) {
-      let r = attempt_task_g(t, d, [], [], pl, pre, g)
+      let r = practice_attempt(t,d,[],[],pl,pre,g)
       if r[0] == null { do print("  " ++ t[0] ++ ": not found") } else {
         let mn = hd_meaning(r[0], steps)
         let steps = mn[1]
@@ -93,7 +94,7 @@ skill main() -> Any {
       if r[1] == "right" {
         let right = right + 1
         # could Pi have found this one from examples, by search, as it found the tasks it practised?
-        let s = attempt_task_g(t, d, [], [], pl, pre, g)
+        let s = practice_attempt(t,d,[],[],pl,pre,g)
         if s[0] == null {
           let beyond = beyond + 1
           let line = line ++ "   (beyond its search: shown examples and no words, it finds nothing)"
@@ -110,7 +111,7 @@ skill main() -> Any {
   for ft in failed {
     let t = ft[0]
     let d = ft[1]
-    let r = attempt_task_g(t, d, [], [], pl, pre, g)
+    let r = practice_attempt(t,d,[],[],pl,pre,g)
     if r[0] == null { do print("  " ++ t[0] ++ ": not found by search") } else {
       let mn = hd_meaning(r[0], steps)
       let steps = mn[1]
@@ -372,7 +373,7 @@ skill hd_rounds() -> Any {
   let steps = {}
   for d in domains {
     for t in hd_tasks(d, false) {
-      let r = attempt_task_g(t, d, [], [], pl, pre, g)
+      let r = practice_attempt(t,d,[],[],pl,pre,g)
       if r[0] == null { do print("  " ++ t[0] ++ ": not found") } else {
         let mn = hd_meaning(r[0], steps)
         let steps = mn[1]
@@ -413,7 +414,7 @@ skill hd_rounds() -> Any {
           }
           if round == 1 {
             # could Pi have found this one from examples, by search, as it found the tasks it practised?
-            let s = attempt_task_g(t, d, [], [], pl, pre, g)
+            let s = practice_attempt(t,d,[],[],pl,pre,g)
             if s[0] == null {
               let beyond = beyond + 1
               let line = line ++ "   (beyond its search: shown examples and no words, it finds nothing)"
@@ -444,7 +445,7 @@ skill hd_rounds() -> Any {
           let mended = mended + 1
           do print("  " ++ t[0] ++ ": " ++ md[1] ++ "   " ++ show(hd_program(toks, steps, hd_input(d))))
         } else {
-          let r = attempt_task_g(t, d, [], [], pl, pre, g)
+          let r = practice_attempt(t,d,[],[],pl,pre,g)
           if r[0] == null { do print("  " ++ t[0] ++ ": not mended, and not found by search") } else {
             let mn = hd_meaning(r[0], steps)
             let steps = mn[1]

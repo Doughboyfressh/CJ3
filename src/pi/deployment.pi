@@ -3,27 +3,10 @@
 # genome is the commit point. A marker written before the final rename
 # lets the next writer distinguish a stopped publication from a winner.
 import "mindcore.pi"
+import "profilelock.pi"
 
-# Same local file handles as rt.pi. Windows shares only with readers. On
-# Linux the runtime handle is fd + 4096 and flock is released on close,
-# including process death. Never unlink the lock file out from under a peer.
-skill rt_deploy_lock(path) -> Any {
-  let h = wcall("CreateFileA",rt_cstr(path),1073741824,1,0,4,128,0)
-  if h == 0 - 1 { return 0 }
-  if ostarget() {
-    if lsys(73,h-4096,6) != 0 { do wcall("CloseHandle",h) return 0 }
-  }
-  return rt_tag(h)
-}
-
-skill rt_deploy_unlock(handle) -> Any {
-  do wcall("CloseHandle",rt_untag(handle))
-  return 0
-}
-
-# Only numeric genome maps, fixed labels and hex digests enter this codec.
-# json_text cannot quote embedded JSON strings. Store the maps themselves
-# and verify the frame before passing the body to the legacy JSON parser.
+# Both v2 writers use canonical JSON for numeric genome maps, fixed labels
+# and hex digests. The frame digest alone cannot validate the record.
 skill deployment_frame(body) -> Any {
   return "{\"data\":" ++ body ++ ",\"sha256\":\"" ++ rt_sw_sha256_hex(body) ++ "\"}"
 }
@@ -35,8 +18,11 @@ skill deployment_read(text) -> Any {
   if len(text) <= header+suffix { return null }
   let body = slice(text,header,len(text)-suffix)
   if deployment_frame(body) != text { return null }
-  let record = json_parse(body)
+  let record = json_record(body,["version","id","total","solved"],false)
   if typeof(record) != "map" or record["version"] != 2 { return null }
+  # Nested settings must also retain their exact encoding. On native Pi,
+  # a boolean can otherwise become indistinguishable from an integer.
+  if json_canon(record) != body { return null }
   return record
 }
 
@@ -156,22 +142,6 @@ skill deployment_blocked(ticket) -> Any {
 # Explicit absolute paths and ./ aliases of the profile genome must also
 # participate in the writer lock. Compare parent directories so this works
 # before the first genome exists.
-skill rt_deploy_same_dir(a,b) -> Any {
-  if ostarget() {
-    let left = rt_alloc(144)
-    let right = rt_alloc(144)
-    if lsys(4,rt_cstr(a),left) != 0 or lsys(4,rt_cstr(b),right) != 0 { return rt_tag(0) }
-    return rt_tag(peek(left) == peek(right) and peek(left+8) == peek(right+8))
-  }
-  let left = rt_alloc(32768)
-  let right = rt_alloc(32768)
-  let full = rt_proc("kernel32.dll","GetFullPathNameA")
-  let n = wcallp(full,rt_cstr(a),32768,left,0)
-  let m = wcallp(full,rt_cstr(b),32768,right,0)
-  if n <= 0 or m != n or n >= 32768 { return rt_tag(0) }
-  return rt_tag(wcallp(rt_proc("kernel32.dll","lstrcmpiA"),left,right) == 0)
-}
-
 skill deployment_profile(path) -> Any {
   let target = chat_data("pi.genome")
   if path == target { return true }
@@ -185,12 +155,17 @@ skill deployment_profile(path) -> Any {
 }
 
 skill deployment_ready(path) -> Any {
-  if not deployment_profile(path) { return null }
+  if not deployment_profile(path) {
+    if not explicit_memory_path_ok(path) { return "Invalid experiment genome path. Genome unchanged." }
+    return null
+  }
   return deployment_blocked(deployment_snapshot())
 }
 
 skill deployment_save_improvement(path,original,next) -> Any {
-  if not deployment_profile(path) { return read_file(path) == original and memory_save(path,next) }
+  if not deployment_profile(path) {
+    return explicit_memory_path_ok(path) and read_file(path) == original and memory_save(path,next)
+  }
   let h = rt_deploy_lock(chat_data("pi_deploy.lock"))
   if h == null { return false }
   let ticket = deployment_snapshot_locked()

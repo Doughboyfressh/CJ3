@@ -1132,6 +1132,58 @@ class Cognition(unittest.TestCase):
         self.assertEqual(r,"52\n")
         self.assertEqual(self.chat(p.format(a=17,b=6)),"138\n")
 
+    def test_cognition_record_recovery_preserves_verified_program(self):
+        p = "pack {a} crates with {b} extras"
+        self.teach(p,[(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)],lambda a,b:(a+b)*b)
+        self.assertEqual(self.chat(p.format(a=11,b=7)),"126\n")
+        path = self.profile/"cognition.txt"
+        with path.open("a") as f:
+            f.write('\n{"version":1,"library":{},"generation":7}broken|end\n')
+        before = path.read_bytes()
+        self.assertIn("Verified demonstration programs: 1", self.chat("Cognition status"))
+        self.assertIn("Simulated prediction: 90.", self.chat("Imagine: "+p.format(a=9,b=6)))
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_cognition_record_save_round_trips_literal_escapes(self):
+        label = {'a\\b"c':[r"one\ntwo", "one\ntwo", 'a"b', "x\\", "\r\t\b\f"]}
+        self.append_snapshot({"version":1, "library":{}, "generation":3, "label":label})
+        self.assertIn("Search procedure generation: 3.", self.chat("Cognition status"))
+        self.assertIn("Curiosity off", self.chat("Curiosity off"))
+        self.assertEqual(self.state()["label"], label)
+        self.assertIn("Curiosity off", self.chat("Curiosity status"))
+
+    def test_cognition_record_requires_a_complete_unambiguous_snapshot(self):
+        path = self.profile/"cognition.txt"
+        committed = b'{"version":1,"library":{},"generation":2} |end\r\n'
+        bad = [
+            '{"version":1,"generation":7}',
+            '{"version":1,"generation":7,"library":[]}',
+            '{"version":true,"generation":7,"library":{}}',
+            '{"version":1,"generation":true,"library":{}}',
+            '{"version":1,"generation":07,"library":{}}',
+            '{"version":1,"generation":-1,"library":{}}',
+            '{"version":1,"library":{},"generation":7,"generation":8}',
+            '{"version":1,"library"={}}',
+            '{"version":1,"library":{"a":null,"a":{}}}',
+            '{"version":1,"library":{},"policy":{}}',
+            '{"version":1,"library":{},"solver":[]}',
+            '{"version":1,"library":{},"pending":"unfinished',
+            r'{"version":1,"library":{},"pending":"\q"}',
+            '{"version":1,"library":{},"pending":nuls}',
+            '{"version":1,"library":{},"policy":[1,]}',
+            '{"version":1,"library":{},"policy":' + '['*100 + ']'*100 + '}',
+        ]
+        damaged = "".join(line+"|end\n" for line in bad).encode()
+        for prefix, generation in ((committed, 2), (b"", 0)):
+            with self.subTest(generation=generation):
+                path.write_bytes(prefix+damaged)
+                self.assertIn(f"Search procedure generation: {generation}.", self.chat("Cognition status"))
+                self.assertEqual(path.read_bytes(), prefix+damaged)
+        # A fresh, complete old-format snapshot can still supersede the damage.
+        path.write_bytes(committed+damaged)
+        self.append_snapshot({"version":1, "library":{}})
+        self.assertIn("Search procedure generation: 0.", self.chat("Cognition status"))
+
     def test_truncated_checkpoint_and_no_evidence_simulation(self):
         p = "pack {a} crates with {b} extras"
         self.teach(p,[(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)],lambda a,b:(a+b)*b)

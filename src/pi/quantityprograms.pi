@@ -27,10 +27,9 @@ skill qty_bindings(state) -> Any {
   return bindings
 }
 
-skill qty_patterns(state,verb) -> Any {
+skill qty_patterns(state,verb,data) -> Any {
   let names = keys(state["library"])
   for tool in pair_inventory() { let names = append(names,tool["input"]) }
-  let data = read_file(chat_data("demonstrations.txt"))
   if data != null {
     for line in split(data,"\n") {
       let row = split(line,"|")
@@ -53,10 +52,11 @@ skill chat_qty_binding(st,text) -> Any {
   let forget = slice(text,0,16) == "forget estimate "
   let list = text == "learned quantities"
   if not forget and not list and (slice(text,0,4) != "use " or not contains(text," to estimate ")) { return null }
-  let state = cog_load()
+  let snapshot = observation_snapshot()
+  let state = snapshot["state"]
   let rules = qty_bindings(state)
   if list {
-    let lib = evidence_reusable(state,read_file(chat_data("demonstrations.txt")),null)
+    let lib = evidence_reusable(state,snapshot["journal"],null)
     let lines = []
     for unit in sort(keys(rules)) {
       let pattern = rules[unit][0]
@@ -79,7 +79,7 @@ skill chat_qty_binding(st,text) -> Any {
     let rules = kept
     let reply = "Removed the estimate for " ++ unit ++ ". The examples and programs are unchanged."
   } else {
-    let matches = qty_patterns(state,trim(parts[0]))
+    let matches = qty_patterns(state,trim(parts[0]),snapshot["journal"])
     let names = sort(keys(matches))
     if len(names) == 0 { return ["I need a two-input example or instrument with distinct units, like 'pack 2 crates with 3 extras'.",st,false] }
     if len(names) > 1 { return ["Specify the full pattern: " ++ join(names," or ") ++ ".",st,false] }
@@ -91,7 +91,7 @@ skill chat_qty_binding(st,text) -> Any {
   }
   let saved = {}
   for key in keys(rules) { let saved = put(saved,key,rules[key][0]) }
-  if not cog_save(put(state,"quantities",saved)) { return ["Could not save the quantity assignment.",st,false] }
+  if not cog_save(snapshot,put(state,"quantities",saved)) { return ["Could not save the quantity assignment.",st,false] }
   return [reply,st,false]
 }
 
@@ -100,9 +100,11 @@ skill chat_qty_binding(st,text) -> Any {
 skill qty_network(st,target) -> Any {
   let rates = st["qty_rates"]
   if rates == null { let rates = {} }
-  let links = qty_learned_edges(qty_models(),rates)
+  let learned = qty_learned_edges(qty_models(),rates)
+  let links = learned[0]
   for key in keys(rates) { let links = append(links,rates[key]) }
-  let state = cog_load()
+  let snapshot = observation_snapshot()
+  let state = snapshot["state"]
   let bindings = qty_bindings(state)
   # Keep every forward conversion for partial answers. Even if a target
   # loses its last valid rate, the reachable intermediate units still help.
@@ -131,7 +133,7 @@ skill qty_network(st,target) -> Any {
       if not contains(need,src) { let need = append(need,src) }
     }
   }
-  if len(keys(rules)) > 0 { let lib = cog_library(state,read_file(chat_data("demonstrations.txt"))) }
+  if len(keys(rules)) > 0 { let lib = cog_library(state,snapshot["journal"]) }
   let rivals = {}
   for dest in keys(rules) {
     let name = rules[dest][0]
@@ -140,7 +142,43 @@ skill qty_network(st,target) -> Any {
     let trees = world_alternatives(lib,name,entry["examples"])
     if len(trees) > 1 { let rivals = put(rivals,name,trees) }
   }
-  return {"edges":edges,"links":links,"rules":rules,"library":lib,"order":need,"rivals":rivals}
+  return {"edges":edges,"links":links,"rules":rules,"library":lib,"order":need,"rivals":rivals,
+    "models":learned[1],"journal":snapshot["journal"]}
+}
+
+skill qty_dependencies(lib,name) -> Any {
+  if lib[name]["call"] == null { return [name] }
+  return discovery_ancestry(lib,name)
+}
+
+# Bind the input facts, active rates and named programs feeding this
+# target. A change of evidence can leave both the number and prose intact.
+# Unrelated observations do not invalidate the calculation.
+skill qty_query(st,net,kind,request) -> Any {
+  let inputs = []
+  let patterns = []
+  let rules = net["rules"]
+  let lib = net["library"]
+  for unit in sort(net["order"]) {
+    let count = st["qty_counts"][unit]
+    if count != null { let inputs = append(inputs,[unit,count,qty_fact(st,unit,count)]) }
+    let spec = rules[unit]
+    if spec == null or lib[spec[0]] == null { continue }
+    let patterns = patterns ++ qty_dependencies(lib,spec[0])
+  }
+  let sources = prediction_sources(lib,patterns,net["journal"])
+  if sources == null { return null }
+  # A rate and its inverse share the original observed sizes. Include
+  # each fitted model once, even when both directions were observed.
+  let links = []
+  for model in net["models"] {
+    if contains(net["order"],model[1]) { let links = append(links,model) }
+  }
+  for edge in net["links"] {
+    if len(edge) == 4 and contains(net["order"],edge[1]) { let links = append(links,edge) }
+  }
+  let stamp = rt_sw_sha256_hex(json_text([inputs,links,rules,sources]))
+  return [kind,request,st["qty_stock"],stamp]
 }
 
 skill qty_compute(net,spec,known) -> Any {
@@ -211,14 +249,19 @@ skill qty_fact(st,unit,n) -> Any {
 
 # Only explicit inventory questions use stock. Neither the hypothetical
 # setting nor a promised delivery can become a real count or assumption.
-skill qty_stock_answer(st,owner,request) -> Any {
+skill qty_stock_state(st,owner) -> Any {
   let book = st[owner]
-  if book == null { return ["Give a starting inventory count first.",st,false] }
+  if book == null { return null }
   let counts = {}
   for item in keys(book) {
     if book[item][0] != null { let counts = put(counts,item,book[item][0]) }
   }
-  let local = put(put(put(st,"qty_counts",counts),"qty_stock",owner),"qty_wait",null)
+  return put(put(put(st,"qty_counts",counts),"qty_stock",owner),"qty_wait",null)
+}
+
+skill qty_stock_answer(st,owner,request) -> Any {
+  let local = qty_stock_state(st,owner)
+  if local == null { return ["Give a starting inventory count first.",st,false] }
   let result = chat_qty_goal(local,request)
   if result == null {
     let target = qty_unit(split(slice(request,9,len(request))))
@@ -230,7 +273,10 @@ skill qty_stock_answer(st,owner,request) -> Any {
       if st[key] != result[1][key] { let st = put(st,key,result[1][key]) }
     }
   }
-  let updated = put(put(st,"number_reason",result[1]["number_reason"]),"program_result",result[0])
+  let updated = st
+  for key in ["number_reason","program_result","answer_query","prediction_proof"] {
+    let updated = put(updated,key,result[1][key])
+  }
   if result[1]["qty_wait"] != null { let updated = put(updated,"qty_wait",[result[1]["qty_wait"],owner,request]) }
   return [result[0],updated,false]
 }
@@ -263,7 +309,7 @@ skill qty_anchor(st,target,anchor) -> Any {
 }
 
 skill qty_read_count() -> Any {
-  let data = read_file(chat_data("demonstrations.txt"))
+  let data = observation_journal()
   return if data == null { 0 } else { len(split(data,"instrument|"))-1 }
 }
 

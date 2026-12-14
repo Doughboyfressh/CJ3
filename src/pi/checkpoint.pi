@@ -69,12 +69,7 @@ skill checkpoint_parse(text) -> Any {
 }
 
 skill checkpoint_write(path,value) -> Any {
-  let text = checkpoint_text(value)
-  let staged = path ++ ".next-" ++ str(rt_chat_pid())
-  if write_file(staged,text) == null { return false }
-  if read_file(staged) != text { do rt_chat_unlink(staged) return false }
-  if not rt_move(staged,path) { do rt_chat_unlink(staged) return false }
-  return true
+  return profile_replace(path,checkpoint_text(value),null)
 }
 
 skill checkpoint_managed() -> Any {

@@ -1,4 +1,5 @@
 import "english.pi"
+import "chatprofile.pi"
 
 skill load_facts(mem) -> Any {
   let st = new_state()
@@ -15,6 +16,7 @@ skill load_facts(mem) -> Any {
 }
 
 skill converse(mem) -> Any {
+  if mem != null and not explicit_memory_path_ok(mem) { return "Choose a separate memory file." }
   return converse_with(mem,handle,load_facts(mem))
 }
 
@@ -31,6 +33,7 @@ skill converse_with(mem,respond,st) -> Any {
       let r = release(m, r)
       let st = r[1]
       if mem != null and r[2] {
+        if not explicit_memory_path_ok(mem) { return "Choose a separate memory file." }
         if write_file(mem, join(st["said"], "\n")) == null { return "Could not save facts to " ++ mem }
       }
     }

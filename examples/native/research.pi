@@ -1618,21 +1618,6 @@ skill docs_for(terms) -> Any {
   return docs
 }
 
-skill remember(q, a) -> Any {
-  let old = read_file(chat_data("research.kb"))
-  let line = q ++ " ||| " ++ a[0] ++ " ||| " ++ a[3] ++ " ||| " ++ a[2]
-  if old == null { return write_file(chat_data("research.kb"), line) }
-  return write_file(chat_data("research.kb"), old ++ "\n" ++ line)
-}
-
-skill ask(q) -> Any {
-  let m = research_recall(q)
-  if m != null { return [m[1], "from memory", m[3], m[2]] }
-  let a = answer(q)
-  if a[0] != null { do remember(q, a) }
-  return [a[0], str(a[1]) ++ " votes", a[2], a[3]]
-}
-
 # ---- the sealed final (2026-11-02): part A written by Pi from facts the practice never used -- per relation 2 subjects
 # with a long local article (famous, 40,000+ bytes) and 2 with a short one (obscure, under 4,000); part B written
 # independently (out\\final_b.txt). Lines: question ||| key ||| subject ||| group
@@ -2502,6 +2487,10 @@ skill main() -> Any {
   let q = arg(1)
   if q == "--question" { let q = arg(2) }
   if q == null { return "usage: research.exe \"question\" | test" }
+  let saved = research_recall(q)
+  let refusal = research_refusal(q,saved)
+  if refusal != null { return refusal }
+  if saved != null { return research_reply(q,saved,"from memory") }
   if has_arg("why") {
     let types = null
     if has_arg("typed") {
@@ -2512,11 +2501,15 @@ skill main() -> Any {
     let a = answer_t(q, types)
     return "answer: " ++ str(a[0])
   }
-  let a = ask(q)
-  if a[0] == null { return "Pi could not find an answer to: " ++ q }
-  let ev = a[2]
-  if len(ev) > 260 { let ev = slice(ev, 0, 260) ++ "..." }
-  return "Q: " ++ q ++ "\nA: " ++ a[0] ++ "   (" ++ a[1] ++ ")\nevidence: " ++ ev ++ "\nsource: " ++ a[3]
+  let a = answer(q)
+  let row = research_record([q,a[0],a[3],a[2]])
+  if row == null { return "Pi could not find an answer to: " ++ q }
+  if research_missing_bit(row) { return research_refusal(q,["unknown"]) }
+  if not research_remember(row) { return "I could not verify that this answer was saved in research memory." }
+  # Another process may have found a different answer during the search.
+  let refusal = research_refusal(q,research_recall(q))
+  if refusal != null { return refusal }
+  return research_reply(q,row,str(a[1]) ++ " votes")
 }
 
 # digits -> an integer (num gives a real, which cannot index an array)

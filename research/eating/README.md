@@ -37,10 +37,14 @@ experiment artifacts, and retraining would not reproduce them bit-identically.
 
 ### Offline replay of Round 7 transfer
 
-The [Round 7 runner](pi-eat-weights-novel-6/r7_minduse.py) uses the same
-native Mind evaluator as the modular word study. The two studies supply
-different words, examples and task oracles. On Linux x64, run these commands
-from the checkout with Python 3.10 or later and a fresh results directory.
+The [Round 7 runner](pi-eat-weights-novel-6/r7_minduse.py) and the modular
+word study use one [paired search protocol](pi-mind-reuse/run.py) and the
+same native Mind evaluator. They share the split, five vocabulary controls,
+depth check and list curriculum. Each study supplies its own donor evidence,
+word, decoy, inputs and task law. Each native call runs in an empty temporary
+directory without the caller's session token. On Linux x64, run these commands
+from the checkout with Python 3.10 or later and a fresh results directory
+outside `.pi-profile` and `.pi-checkpoints`.
 
     mkdir -p out/reuse
     cp examples/native/mindcore.pi research/eating/pi-mind-reuse/mind-reuse.pi out/reuse/
@@ -54,6 +58,11 @@ fitting. It requires no model, weights or Python packages. Each transfer
 task has 16 practice inputs, 12 validation inputs and 34 withheld inputs.
 The replay saves the 62 input lists in `domain.json` and records where the
 word came from in `setup.json`.
+
+For a standalone Round 7 replay, keep `r7_minduse.py`, `r7_scores.py` and
+the two input JSON files together. Keep `run.py` and `heed-lessons.txt` in
+the sibling `pi-mind-reuse/` directory and pass `--binary PATH`. The
+[modular replay](pi-mind-reuse/README.md#reproduce) can still run on its own.
 
 ### Full experiments
 

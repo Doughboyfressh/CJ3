@@ -317,6 +317,15 @@ class Improve(unittest.TestCase):
         self.assertNotIn("deployed:", result.stdout)
         self.assertEqual(self.genome.read_bytes(), original)
 
+    def test_custom_genome_cannot_claim_an_evidence_file_or_writer_lock(self):
+        for target in (self.profile / "demonstrations.txt", self.root / "out/cognition.txt",
+                       self.root / "out/pi_deploy.lock"):
+            with self.subTest(target=target):
+                target.write_bytes(SHORT.encode())
+                self.assertIn("Invalid experiment genome path", self.worker(target).stdout)
+                self.assertEqual(target.read_bytes(), SHORT.encode())
+                self.assertFalse(Path(str(target) + ".improve").exists())
+
     def test_explicit_genome_deploys_only_the_winning_change(self):
         custom = self.root / "out" / "custom.genome"
         custom.write_text(WINNER)

@@ -1,4 +1,8 @@
 import "chatprofile.pi"
+import "profilelock.pi"
+import "chatbench.pi"
+import "sensors.pi"
+
 skill research_key(q) -> Any {
   let key = lower(trim(q))
   if len(key) > 0 and contains(["?","."],slice(key,len(key)-1,len(key))) {
@@ -7,13 +11,123 @@ skill research_key(q) -> Any {
   return key
 }
 
-skill research_recall(q) -> Any {
-  let t = read_file(chat_data("research.kb"))
-  if t == null { return null }
-  let key = research_key(q)
-  for line in split(t, "\n") {
-    let p = split(line, " ||| ")
-    if len(p) == 4 and research_key(p[0]) == key { return p }
+skill research_probe_clause() -> Any { return ", starting from reset, what is the outcome " }
+skill research_probe_prefix(subject) -> Any { return "For " ++ subject ++ research_probe_clause() }
+
+# Only a complete, ordered probe question can select saved measurements.
+skill research_probe(key) -> Any {
+  if slice(key,0,4) != "for " { return null }
+  let parts = split(slice(key,4,len(key)),research_probe_clause())
+  if len(parts) != 2 or trim(parts[0]) == "" { return null }
+  if parts[1] == "before any events" { return [parts[0],""] }
+  if slice(parts[1],0,6) != "after " or len(parts[1]) <= 6 { return null }
+  return [parts[0],slice(parts[1],6,len(parts[1]))]
+}
+
+# Validate on both sides of the line-oriented notebook. Keep the answer,
+# source and evidence together even when several sources agree.
+skill research_record(fields) -> Any {
+  if len(fields) != 4 { return null }
+  let row = []
+  for field in fields {
+    if typeof(field) != "text" or trim(field) == "" or contains(field,"\n") or contains(field,"\r") or contains(field,"|||") { return null }
+    let row = append(row,trim(field))
   }
+  if research_key(row[0]) == "" { return null }
+  return row
+}
+
+skill research_remember(row) -> Any {
+  let row = research_record(row)
+  if row == null or research_missing_bit(row) { return false }
+  let path = chat_data("research.kb")
+  # Serialize only the append and its read-back, never the search itself.
+  let lock = chat_data("pi_research.lock")
+  if not explicit_memory_file_ok(lock) { return false }
+  let h = rt_deploy_lock(lock)
+  if h == null { return false }
+  let old = profile_read(path)
+  if old == null { let old = "" }
+  let line = join(row," ||| ")
+  if len(old) > 0 and slice(old,len(old)-1,len(old)) != "\n" { let line = "\n" ++ line }
+  let saved = rt_append_file(path,line) and profile_read(path) == old ++ line
+  do rt_deploy_unlock(h)
+  return saved
+}
+
+skill research_missing_bit(row) -> Any {
+  return not contains(["0","1"],row[1]) and research_probe(research_key(row[0])) != null
+}
+
+# A missing binary reading can be superseded by a measurement. A real
+# disagreement cannot be undone by repeating either side of the dispute.
+skill research_index(needle,exact) -> Any {
+  let rows = profile_read(chat_data("research.kb"))
+  let known = {}
+  if rows == null { return known }
+  for line in split(rows,"\n") {
+    let fields = split(trim(line)," ||| ")
+    if len(fields) != 4 { continue }
+    let key = research_key(fields[0])
+    if exact and key != needle { continue }
+    if not exact and slice(key,0,len(needle)) != needle { continue }
+    let row = research_record(fields)
+    if row == null { continue }
+    let prior = known[key]
+    if prior == ["conflict"] { continue }
+    if research_missing_bit(row) {
+      if prior == null { let known = put(known,key,["unknown"]) }
+      continue
+    }
+    if prior != null and prior != ["unknown"] {
+      if prior[1] != row[1] { let row = ["conflict"] }
+      else {
+        # A stable citation makes replay independent of notebook order.
+        let first = join(prior," ||| ")
+        if sort([first,join(row," ||| ")])[0] == first { continue }
+      }
+    }
+    let known = put(known,key,row)
+  }
+  return known
+}
+
+skill research_disagrees(row,bit) -> Any {
+  if row == ["conflict"] or bit == "conflict" { return true }
+  return bit != null and row != null and row != ["unknown"] and row[1] != bit
+}
+
+skill research_observation(row,q,bench,trace,bit) -> Any {
+  if research_disagrees(row,bit) { return ["conflict"] }
+  if bit == null or (row != null and row != ["unknown"]) { return row }
+  let replay = if trace == "" { "reset" } else { "reset, then " ++ trace }
+  return [q,bit,bench[0],"Recalled " ++ replay ++ " with measured outcome " ++ bit ++ "."]
+}
+
+skill research_recall(q) -> Any {
+  let key = research_key(q)
+  let row = research_index(key,true)[key]
+  let probe = research_probe(key)
+  if probe == null or row == ["conflict"] { return row }
+  let bench = chat_bench(probe[0])
+  if bench == null { return row }
+  let channel = null
+  if bench[4] != null {
+    let channel = sensor_saved(bench)
+    if channel == null { return row }
+  }
+  let saved = bench_recall(bench,channel)
+  return research_observation(row,q,bench,probe[1],saved[probe[1]])
+}
+
+skill research_refusal(q,row) -> Any {
+  if row == ["conflict"] { return "Sources disagree: " ++ q }
+  if row == ["unknown"] { return "I need a sourced binary outcome for: " ++ q }
   return null
+}
+
+skill research_reply(q,row,method) -> Any {
+  let ev = row[3]
+  if len(ev) > 260 { let ev = slice(ev,0,260) ++ "..." }
+  return "Q: " ++ q ++ "\nA: " ++ row[1] ++ "   (" ++ method ++ ")\nevidence: " ++ ev ++ "\nsource: " ++ row[2]
 }

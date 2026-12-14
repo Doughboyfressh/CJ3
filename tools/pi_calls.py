@@ -189,6 +189,23 @@ class Reader:
             if end is None or self.i != end + 1:
                 raise ValueError(f"Could not trace the full body of {name}")
 
+    def literals(self):
+        """Include constant ++ chains as well as their individual parts."""
+        chain = ""
+        owner = None
+        for i, token in enumerate(self.tokens):
+            if self.tokens[i - 1] == "skill":
+                owner = token
+            if not token.startswith(("'", '"')):
+                continue
+            value = token[1:-1].replace(r"\/", "/")
+            yield owner, value
+            if self.tokens[i - 1] == "++" and self.tokens[i - 2].startswith(("'", '"')):
+                chain += value
+                yield owner, chain
+            else:
+                chain = value
+
     def peek(self, offset=0):
         return self.tokens[self.i + offset]
 
@@ -591,7 +608,7 @@ def trace(skills, entry="main", builtins=(), *, evidence=None):
             raw = owner.startswith("rt_") and "@" not in owner
             for name, local, args, result in skills[owner].calls:
                 if not raw and name in builtins:
-                    if name in ("write_file", "read_file", "spawn"):
+                    if name in ("write_file", "read_file", "read_at", "spawn"):
                         calls[owner].add("rt_" + name)
                     continue
                 if name in skills:

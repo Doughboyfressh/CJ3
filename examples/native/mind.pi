@@ -49,6 +49,11 @@ skill main() -> Any {
   # replay or replace the profile's episodes, even in the same checkout.
   let vocab = arg(1)
   let profile_vocab = if profile_active() { mind_profile_vocab(vocab) } else { null }
+  if profile_vocab == null and vocab != null and not explicit_memory_path_ok(vocab) {
+    do fail("mind: invalid experiment vocabulary path")
+  }
+  if profile_vocab != null and not explicit_memory_file_ok(profile_vocab) { do fail("mind: invalid profile vocabulary") }
+  if arg(6) != null and not explicit_memory_path_ok(arg(6)) { do fail("mind: invalid trace path") }
   let g = default_genome()
   if checkpoint_managed() and (arg(4) == null or deployment_profile(arg(4))) {
     let g = mind_profile_genome()
@@ -63,6 +68,10 @@ skill main() -> Any {
   # Pi's own record of what it was told, and its words are verified by exact search, not by trust.
   let lesson_path = arg(5)
   if lesson_path == null and profile_vocab != null { let lesson_path = chat_data("chat_lessons.txt") }
+  if lesson_path != null {
+    let lesson_path = explicit_lesson_path(lesson_path)
+    if lesson_path == null { do fail("mind: invalid lesson path") }
+  }
   if lesson_path != null { let g = put(g, "__lessons", load_lessons(read_file(lesson_path))) }
   if profile_vocab != null {
     let vocab = profile_vocab
@@ -97,6 +106,7 @@ skill main() -> Any {
 # Store complete solved trees. Prefix text loses literal tables, and a
 # parser without this library cannot know the arity of a learned word.
 skill write_mind_state(path, g, life) -> Any {
+  if not explicit_memory_path_ok(path) { return null }
   let slines = []
   if life["solved"] != null {
     for row in life["solved"] { let slines = append(slines,json_text(row)) }
@@ -127,7 +137,10 @@ skill read_mind_state(path) -> Any {
     else if ln == "state v1" or ln == "state v2" { let section = "" }
     else if section == "g" { let glines = append(glines, ln) }
     else if section == "l" { let llines = append(llines, ln) }
-    else if section == "j" { let jline = ln }
+    else if section == "j" {
+      if jline != "" { return null }
+      let jline = ln
+    }
     else if section == "s" { let slines = append(slines, ln) }
   }
   if jline == "" or len(glines) == 0 { return null }
@@ -135,7 +148,7 @@ skill read_mind_state(path) -> Any {
   if g == null { return null }
   let lib = word_decode_local(join(llines, "\n"))
   if lib == null { return null }
-  let st = json_parse(jline)
+  let st = json_record(jline,["solutions"],false)
   if typeof(st) != "map" or not word_active_valid(lib,st["active"]) { return null }
   if not legacy and st["solutions"] != len(slines) { return null }
   let mask = memory_word_mask(lib)
@@ -149,10 +162,7 @@ skill read_mind_state(path) -> Any {
       if back == null { return null }
       let row = [f[0],f[1],back,f[2]]
     } else {
-      let cs = chars(ln)
-      let value = word_json_at(cs,0,0)
-      if value == null or value[1] != len(cs) { return null }
-      let row = value[0]
+      let row = word_json(ln)
     }
     if typeof(row) != "list" or len(row) != 4 or typeof(row[0]) != "text" or
       typeof(row[1]) != "text" or typeof(row[3]) != "text" or not memory_program_valid(row[2],row[0],lib,mask) { return null }
@@ -166,6 +176,9 @@ skill read_mind_state(path) -> Any {
 # record per unit plus a summary line. Returns a short string (goes to the
 # per-shard log via rt_spawn_out). Writes nothing to the diary.
 skill shard_main() -> Any {
+  for path in [arg(2),arg(3),arg(4)] {
+    if not explicit_memory_path_ok(path) { return "shard failed: invalid file path" }
+  }
   let t0 = ticks()
   let st = read_mind_state(arg(2))
   if st == null { return "shard failed: no state" }
@@ -185,7 +198,7 @@ skill shard_main() -> Any {
     }
   }
   let recs = append(recs, json_text({"ms": ticks() - t0, "units": len(recs)}))
-  do write_file(arg(4), join(recs, "\n"))
+  if write_file(arg(4), join(recs, "\n")) == null { return "shard failed: could not save results" }
   return "shard done: " ++ str(len(recs) - 1) ++ " units in " ++ str(ticks() - t0) ++ " ms"
 }
 
@@ -197,6 +210,7 @@ skill eval_sharded(life, g, domains) -> Any {
   if n == null or n < 2 { return null }
   if n > 8 { let n = 8 }
   let spath = "out/mind-state.txt"
+  if not explicit_memory_path_ok("out/mind-shard-report.txt") { return null }
   if write_mind_state(spath,g,life) == null { return null }
   let order = ["time"]
   for d in domains { if d != "time" { let order = append(order, d) } }
@@ -211,18 +225,22 @@ skill eval_sharded(life, g, domains) -> Any {
     for i in range(0, len(units)) {
       if i % n == s { let lines = append(lines, units[i][0] ++ "|" ++ str(units[i][1]) ++ "|" ++ str(units[i][2])) }
     }
-    let upath = "out/mind-shard-" ++ str(s) ++ ".units"
+    let base = "out/mind-shard-" ++ str(s)
+    let upath = base ++ ".units"
+    for path in [upath,base ++ ".json",base ++ ".log"] {
+      if not explicit_memory_path_ok(path) { return null }
+    }
     if write_file(upath, join(lines, "\n")) == null { return null }
     # An unsuccessful worker may exit normally without writing its file.
     # A result from an earlier life must never fill the missing slot.
-    if write_file("out/mind-shard-" ++ str(s) ++ ".json","") == null { return null }
+    if write_file(base ++ ".json","") == null { return null }
     let upaths = append(upaths, upath)
   }
   let hs = []
   for s in range(0, n) {
     let sp = spath
     if g["shardfail"] != null and g["shardfail"] == s { let sp = "out/mind-state-missing.txt" }
-    let cmd = arg(0) ++ " shard " ++ sp ++ " " ++ upaths[s] ++ " out/mind-shard-" ++ str(s) ++ ".json"
+    let cmd = "\"" ++ arg(0) ++ "\" shard " ++ sp ++ " " ++ upaths[s] ++ " out/mind-shard-" ++ str(s) ++ ".json"
     let h = rt_spawn_out(cmd, "out/mind-shard-" ++ str(s) ++ ".log")
     if h == null or h == 0 { return null }
     let hs = append(hs, h)
@@ -243,8 +261,8 @@ skill eval_sharded(life, g, domains) -> Any {
     if text == null or text == "" { return null }
     for ln in split(text, "\n") {
       if ln != "" {
-        let r = json_parse(ln)
-        if r == null { return null }
+        let r = json_record(ln,["ms","units","i","arm","effort","solved","replayed","transported"],false)
+        if typeof(r) != "map" { return null }
         if r["d"] == null {
           if r["ms"] == null { return null }
           let shard_ms = append(shard_ms, r["ms"])

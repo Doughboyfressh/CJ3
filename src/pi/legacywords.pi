@@ -1,5 +1,7 @@
 # The scalar and list experiments use different prefix languages. Each
 # supplies its own signatures. They share all file, index and tree checks.
+import "chatprofile.pi"
+
 skill legacy_number(token) -> Any {
   if len(token) == 0 or len(token) > 19 { return null }
   for c in chars(token) { if not contains("0123456789",c) { return null } }
@@ -49,9 +51,11 @@ skill legacy_decode(text) -> Any {
 # A new path starts empty. Never silently keep a partially decoded file.
 skill legacy_load(path) -> Any {
   if path == null { return [[],null] }
-  let text = read_file(path)
-  if text == null and rt_file_size(path) == 0 { return [[],null] }
-  let lib = if text == null { null } else { legacy_decode(text) }
+  let path = join(split(path,"\\"),"/")
+  if not explicit_memory_path_ok(path) { do fail("Invalid experiment vocabulary path.") }
+  let text = profile_read(path)
+  if text == null { return [[],null] }
+  let lib = legacy_decode(text)
   if lib == null { do fail("Invalid experiment vocabulary.") }
   return [lib,text]
 }
@@ -60,9 +64,8 @@ skill legacy_load(path) -> Any {
 skill legacy_save(path,lib,previous) -> Any {
   let text = save_lib(lib)
   if legacy_decode(text) != lib { do fail("Invalid experiment vocabulary.") }
-  let staged = path ++ ".next-" ++ str(rt_chat_pid())
-  if write_file(staged,text) == null or read_file(staged) != text or read_file(path) != previous or not rt_move(staged,path) {
-    do rt_chat_unlink(staged)
+  let path = join(split(path,"\\"),"/")
+  if not explicit_memory_path_ok(path) or not profile_replace(path,text,[previous]) {
     do fail("Could not save experiment vocabulary.")
   }
   return text

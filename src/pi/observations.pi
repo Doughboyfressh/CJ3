@@ -1,0 +1,99 @@
+# The profile keeps raw observations separate from proposed programs.
+# Readers can pass the same bytes to multiple evaluators or use an
+# explicit snapshot in an isolated trial without opening another profile.
+import "chatprofile.pi"
+import "profilelock.pi"
+
+reach { direct observation_path from observation_journal observation_commit observation_fixture }
+reach { direct discovery_path from discovery_journal observation_save }
+reach { direct observation_commit from pair_remember chat_demonstration cog_turn walk_energy_turn walk_study_publish }
+reach { direct observation_save from cog_save }
+reach { direct observation_fixture from main }
+
+skill observation_path() -> Any { return profile_path(observation_source()) }
+skill discovery_path() -> Any { return profile_path(discovery_source()) }
+
+skill observation_journal() -> Any { return profile_read(observation_path()) }
+
+# Bracket the state read with the journal. Retain the exact bytes as
+# version tokens, including the difference between absent and empty.
+skill observation_snapshot() -> Any {
+  for attempt in range(0,3) {
+    let data = observation_journal()
+    let raw = discovery_journal()
+    if observation_journal() == data {
+      return {"journal":data,"cognition":raw,"state":discovery_state(raw)}
+    }
+  }
+  do fail("The observations changed while reading. Try the question again.")
+}
+
+# Keep one stable lock file per profile. The OS releases the lock on
+# close or process death. Hold it only while checking and publishing,
+# never while measuring, evaluating a proposal or taking a checkpoint.
+skill observation_lock() -> Any {
+  let path = chat_data("pi_observations.lock")
+  if not explicit_memory_file_ok(path) { return null }
+  return rt_deploy_lock(path)
+}
+
+# All producers delimit a complete record or batch by newlines. Verify the
+# prior journal before appending and check the bytes that became visible.
+skill observation_commit(snapshot,record) -> Any {
+  if typeof(record) != "text" or len(record) < 6 or slice(record,0,1) != "\n" or
+      slice(record,len(record)-5,len(record)) != "|end\n" { return false }
+  let path = observation_path()
+  let h = observation_lock()
+  if h == null { return false }
+  let before = snapshot["journal"]
+  let prior = if before == null { "" } else { before }
+  let ok = discovery_journal() == snapshot["cognition"] and profile_read(path) == before and
+    rt_append_file(path,record) and
+    profile_read(path) == prior ++ record
+  do rt_deploy_unlock(h)
+  return ok
+}
+
+# Advance only by the caller's own verified bytes. A new read here
+# could instead adopt a concurrent writer's changes as our own.
+skill observation_extend(snapshot,suffix) -> Any {
+  let data = snapshot["journal"]
+  return put(snapshot,"journal",(if data == null { "" } else { data }) ++ suffix)
+}
+
+skill observation_advance(snapshot,state) -> Any {
+  let raw = snapshot["cognition"]
+  let next = (if raw == null { "" } else { raw }) ++ "\n" ++ json_record_text(state) ++ "|end\n"
+  return put(put(snapshot,"cognition",next),"state",state)
+}
+
+skill observation_save(snapshot,state) -> Any {
+  let path = discovery_path()
+  let payload = json_record_text(state)
+  if discovery_record(payload) != state { return false }
+  let record = "\n" ++ payload ++ "|end\n"
+  let kind = rt_profile_kind(path)
+  if kind != 0 and kind != 1 { return false }
+  let h = observation_lock()
+  if h == null { return false }
+  let size = rt_file_size(path)
+  let ok = discovery_journal() == snapshot["cognition"] and observation_journal() == snapshot["journal"] and
+    rt_append_file(path,record) and rt_file_size(path) == size+len(record) and
+    read_at(path,size,len(record)) == record
+  do rt_deploy_unlock(h)
+  return ok
+}
+
+# Only the isolated withdrawal driver can replace a journal. A managed
+# session, even with a copied fixture marker, must never use this path.
+skill observation_fixture(data) -> Any {
+  if profile_mode() != "profile" or read_file(chat_data("discovery-test")) != "1\n" { return false }
+  let path = observation_path()
+  let kind = rt_profile_kind(path)
+  if kind != 0 and kind != 1 { return false }
+  let h = observation_lock()
+  if h == null { return false }
+  let ok = explicit_memory_file_ok(path) and write_file(path,data) != null and profile_read(path) == data
+  do rt_deploy_unlock(h)
+  return ok
+}

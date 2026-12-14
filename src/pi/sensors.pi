@@ -46,8 +46,10 @@ skill sensor_saved(bench) -> Any {
   let saved = read_file(bench[7])
   if saved != null {
     let rows = split(saved,"\n")
-    let ch = hm_number(rows[0])
-    if ch != null and ch >= 0 and ch < bench[5] and slice(saved,len(rows[0])+1,len(saved)) == bench[6] {
+    if slice(saved,len(rows[0])+1,len(saved)) != bench[6] { return null }
+    # Only exact, canonical channel numbers within the instrument width.
+    for ch in range(0,bench[5]) {
+      if rows[0] != str(ch) { continue }
       let m = mark()
       return release(m,if sensor_verified(bench,sensor_trials(bench),ch,{}) { ch } else { null })
     }

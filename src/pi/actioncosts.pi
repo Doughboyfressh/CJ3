@@ -39,7 +39,10 @@ skill action_prices(net,spec,unit,events,inputs) -> Any {
     }
     let reasons = append(reasons,event ++ " (" ++ demo_fill(spec[0],xs) ++ ") costs an estimated " ++ str(value[0]) ++ " " ++ unit ++ ".")
   }
-  return [costs,reasons]
+  let patterns = qty_dependencies(net["library"],spec[0])
+  let sources = prediction_sources(net["library"],patterns,net["journal"])
+  if sources == null { return null }
+  return [costs,reasons,rt_sw_sha256_hex(json_text(sources))]
 }
 
 # Enumerate the entire bounded space before probing. Integer keys order
@@ -102,24 +105,50 @@ skill action_probe(bench,subject,goal,paths,imagine) -> Any {
   let saved = bench_recall(bench,channel)
   let known = chat_known_outcomes(subject)
   let fresh = []
-  let checked = 0
+  let result = action_check(bench,subject,goal,paths,saved,known,channel,notes,0,0)
+  while not imagine and result[3] != null {
+    let index = result[3]
+    let trace = paths[index][0]
+    if len(fresh) >= 32 {
+      let result = [null,"I reached 32 new readings. Say 'continue plan' to check the remaining traces.",result[2]]
+      break
+    }
+    let item = chat_bench_probe(bench,trace,channel)
+    if item == null {
+      let where = if trace == "" { "reset" } else { "reset then " ++ trace }
+      let result = [null,"I could not measure " ++ where ++ ". I cannot establish a minimum.",result[2]]
+      break
+    }
+    let saved = put(saved,trace,item[0])
+    let fresh = append(fresh,trim(item[0] ++ " " ++ trace))
+    let result = action_check(bench,subject,goal,paths,saved,known,channel,notes,len(fresh),index)
+  }
+  if len(fresh) > 0 and not bench_remember(bench,channel,fresh) {
+    return [null,"I could not save the new bench readings.",[]]
+  }
+  return result
+}
+
+# Both discovery and replay require an unopposed reading for every
+# cheaper trace. Only discovery may supply a missing reading and resume.
+skill action_check(bench,subject,goal,paths,saved,known,channel,calibration,fresh,checked) -> Any {
+  let notes = calibration
   let chosen = null
+  let missing = null
   let message = "No trace reached outcome " ++ goal ++ " within the requested limit."
-  for path in paths {
+  while checked < len(paths) {
+    let path = paths[checked]
     let trace = path[0]
     let where = if trace == "" { "reset" } else { "reset then " ++ trace }
     let bit = saved[trace]
     let other = known[research_key(chat_probe_question(subject,trace))]
-    if bit == null {
-      if imagine { let message = "I need a recorded outcome for " ++ where ++ " before I can compare costs." break }
-      if len(fresh) >= 32 { let message = "I reached 32 new readings. Say 'continue plan' to check the remaining traces." break }
-      let item = chat_bench_probe(bench,trace,channel)
-      if item == null { let message = "I could not measure " ++ where ++ ". I cannot establish a minimum." break }
-      let bit = item[0]
-      let fresh = append(fresh,trim(bit ++ " " ++ trace))
-    }
-    if bit == "conflict" or (other != null and other[0] != bit) {
+    if research_disagrees(other,bit) {
       let message = "Sources disagree for " ++ where ++ ". I cannot establish a minimum."
+      break
+    }
+    if bit == null {
+      let missing = checked
+      let message = "I need a recorded outcome for " ++ where ++ " before I can compare costs."
       break
     }
     if bit == goal {
@@ -130,12 +159,25 @@ skill action_probe(bench,subject,goal,paths,imagine) -> Any {
     }
     checked += 1
   }
-  if len(fresh) > 0 and not bench_remember(bench,channel,fresh) {
-    return [null,"I could not save the new bench readings.",[]]
-  }
   let count = checked + if chosen == null { 0 } else { 1 }
-  let notes = append(notes,bench[0] ++ " supplied " ++ str(count) ++ " outcomes, including " ++ str(len(fresh)) ++ " new readings.")
-  return [chosen,message,notes]
+  let notes = append(notes,bench[0] ++ " supplied " ++ str(count) ++ " outcomes, including " ++ str(fresh) ++ " new readings.")
+  let receipt = null
+  if chosen != null or checked == len(paths) {
+    let receipt = [calibration,fresh,rt_sw_sha256_hex(bench_stamp(bench,channel))]
+  }
+  return [chosen,message,notes,missing,receipt]
+}
+
+skill action_bounded(events,steps) -> Any {
+  if typeof(steps) != "int" or steps < 1 or steps > 6 { return false }
+  let size = 1
+  for i in range(0,steps) { let size = 1+size*len(events) }
+  return size <= 512
+}
+
+skill action_meter_prices(tool,record) -> Any {
+  let evidence = [record["stamp"],record["tree"],record["observed"]]
+  return [{},[meter_explain(tool,record)],rt_sw_sha256_hex(json_text(evidence))]
 }
 
 skill action_plan(st,request,imagine) -> Any {
@@ -144,9 +186,7 @@ skill action_plan(st,request,imagine) -> Any {
   if bench == null or len(bench[3]) == 0 { return ["I need a resettable bench for " ++ subject ++ ".",st,false] }
   let events = bench[3]
   let steps = request["steps"]
-  let size = 1
-  for i in range(0,steps) { let size = 1+size*len(events) }
-  if size > 512 { return ["This search exceeds 512 traces. Choose fewer steps.",st,false] }
+  if not action_bounded(events,steps) { return ["This search exceeds 512 traces. Choose fewer steps.",st,false] }
   let unit = request["unit"]
   if len(request["fields"]) == 0 {
     let tool = meter_open(subject)
@@ -154,8 +194,7 @@ skill action_plan(st,request,imagine) -> Any {
     if not imagine { let st = action_start(st,request) }
     let learned = meter_use(tool,imagine)
     if learned[0] == null { return [join(learned[1],"\n"),st,false] }
-    let why = meter_explain(tool,learned[0])
-    return action_finish(st,request,bench,imagine,[{},[why]],learned[1],learned[0])
+    return action_finish(st,request,bench,imagine,action_meter_prices(tool,learned[0]),learned[1],learned[0])
   }
   let net = qty_network(st,unit)
   let spec = net["rules"][unit]
@@ -202,12 +241,58 @@ skill action_start(st,request) -> Any {
 }
 
 skill action_finish(st,request,bench,imagine,prices,report,meter) -> Any {
+  let paths = action_order(bench[3],request["steps"],prices[0],meter)
+  if paths == null { return ["A sequence cost could not be verified. I cannot establish a minimum.",st,false] }
+  let result = action_probe(bench,request["subject"],request["goal"],paths,imagine)
+  let turn = action_result(st,request,imagine,prices,meter,result)
+  return [join(append(report,turn[0]),"\n"),turn[1],false]
+}
+
+# Resolve prices again and rerank every control sequence. Calibration notes
+# and the original number of new readings are display history only.
+skill action_replay(st,query) -> Any {
+  let request = query[1]
+  if len(query) != 5 or typeof(request) != "map" or typeof(request["fields"]) != "list" { return null }
+  if typeof(query[3][0]) != "list" or typeof(query[3][1]) != "int" { return null }
+  let subject = request["subject"]
+  let unit = request["unit"]
+  if typeof(subject) != "text" or typeof(unit) != "text" or not contains(["0","1"],request["goal"]) { return null }
+  let bench = chat_bench(subject)
+  if bench == null or len(bench[3]) == 0 or not action_bounded(bench[3],request["steps"]) { return null }
+  let prices = null
+  let meter = null
+  if len(request["fields"]) == 0 {
+    let tool = meter_open(subject)
+    if tool == null or tool["unit"] != unit { return null }
+    let meter = meter_load(tool)
+    if not meter_verified(tool,meter) { return null }
+    let prices = action_meter_prices(tool,meter)
+  } else {
+    let net = qty_network(st,unit)
+    let spec = net["rules"][unit]
+    if spec == null or net["library"][spec[0]] == null { return null }
+    let inputs = action_inputs(request["fields"],bench[3],spec)
+    if inputs == null { return null }
+    let prices = action_prices(net,spec,unit,bench[3],inputs)
+    if prices == null { return null }
+  }
+  let paths = action_order(bench[3],request["steps"],prices[0],meter)
+  if paths == null { return null }
+  let channel = null
+  if bench[4] != null {
+    let channel = sensor_saved(bench)
+    if channel == null { return null }
+  }
+  let saved = bench_recall(bench,channel)
+  let known = chat_known_outcomes(subject)
+  let result = action_check(bench,subject,request["goal"],paths,saved,known,channel,query[3][0],query[3][1],0)
+  return action_result(st,request,query[2],prices,meter,result)
+}
+
+skill action_result(st,request,imagine,prices,meter,result) -> Any {
   let subject = request["subject"]
   let steps = request["steps"]
   let unit = request["unit"]
-  let paths = action_order(bench[3],steps,prices[0],meter)
-  if paths == null { return ["A sequence cost could not be verified. I cannot establish a minimum.",st,false] }
-  let result = action_probe(bench,subject,request["goal"],paths,imagine)
   let path = result[0]
   let reason = join(prices[1] ++ result[2],"\n")
   let reply = result[1]
@@ -221,8 +306,8 @@ skill action_finish(st,request,bench,imagine,prices,report,meter) -> Any {
     if len(terms) > 1 { let reason = reason ++ "\n" ++ join(terms," + ") ++ " = " ++ str(path[1]) ++ " " ++ unit ++ "." }
   }
   if imagine { let reply = "Simulated comparison using saved readings only.\n" ++ reply }
-  let reply = join(append(report,reply),"\n")
-  return [reply,put(put(st,"number_reason",reason),"program_result",reply),false]
+  if result[4] == null { return [reply,chat_clear_output(st),false] }
+  return qty_result(st,reply,reason,["action_cost",request,imagine,result[4],prices[2]])
 }
 
 skill action_turn(st,text) -> Any {

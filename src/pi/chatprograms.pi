@@ -419,12 +419,31 @@ skill chat_world_check(st, name) -> Any {
   return [join(lines, "\n"), st]
 }
 
-# A research record carries its question, claim, source and evidence together.
+skill chat_research_memory(st,q) -> Any {
+  let row = research_recall(q)
+  if row == null { return null }
+  let refusal = research_refusal(q,row)
+  if refusal != null { return [refusal,st,false] }
+  let reply = research_reply(q,row,"from memory")
+  return [reply,put(st,"program_result",reply),false]
+}
+
 # Bind a lookup to the system under study and the exact ordered event trace.
 skill chat_research(st,line) -> Any {
   let text = lower(line)
-  if slice(text,0,9) != "research " { return null }
-  let q = trim(slice(line,9,len(line)))
+  let q = null
+  if slice(text,0,9) == "research " { let q = trim(slice(line,9,len(line))) }
+  else {
+    let command = chat_program_request(line)
+    if command == null or command[0] != "research" { return null }
+    let args = command[1]
+    if len(args) == 2 and args[0] == "--question" { let q = args[1] }
+    else if len(args) == 1 and ends(args[0],"?") { let q = args[0] }
+    # Bare arguments may also be benchmark modes. Only intercept a
+    # recognized memory lookup and leave the other modes to the CLI.
+    else if len(args) == 1 { return chat_read_turn(st,["research",args[0]]) }
+    else { return null }
+  }
   let subject = st["plan_subject"]
   let request = st["goal_request"]
   let shortcut = text == "research plan" or slice(text,0,18) == "research plan for "
@@ -448,8 +467,13 @@ skill chat_research(st,line) -> Any {
     if shortcut { let q = question }
   }
   if question == null or research_key(q) != research_key(question) {
+    let cached = chat_read_turn(st,["research",q])
+    if cached != null { return cached }
     let reply = chat_run("research",["--question",q])
-    return [reply,put(st,"program_result",reply),false]
+    let saved = chat_read_turn(st,["research",q])
+    if saved == null { return [reply,st,false] }
+    if saved[1]["program_result"] == null { return saved }
+    return [reply,saved[1],false]
   }
   let record = research_recall(q)
   let reply = ""
@@ -457,47 +481,27 @@ skill chat_research(st,line) -> Any {
     let reply = chat_run("research",["--question",q])
     let record = research_recall(q)
   }
-  if record != null {
-    let reply = record[0] ++ "\n" ++ record[1] ++ "\nevidence: " ++ record[3] ++ "\nsource: " ++ record[2]
+  if record == ["conflict"] {
+    return [research_refusal(q,record) ++ "\nGive outcome 0 or outcome 1.",st,false]
   }
-  let next = put(st,"program_result",reply)
-  let known = chat_known_outcomes(subject)
-  let observation = known[research_key(q)]
-  if observation != null and observation[0] == "conflict" {
-    return ["Sources disagree: " ++ q ++ "\nGive outcome 0 or outcome 1.",st,false]
+  if record == null or record == ["unknown"] {
+    if reply != "" { let reply = reply ++ "\n" }
+    return [reply ++ "The plan still needs a sourced binary outcome.",st,false]
   }
-  if observation == null {
-    return [reply ++ "\nThe plan still needs a sourced binary outcome.",next,false]
-  }
-  let reply = q ++ "\n" ++ observation[0] ++ "\nevidence: " ++ observation[2] ++ "\nsource: " ++ observation[1]
-  let plan = goal_answer(st,request,observation[0])
-  return [reply ++ "\n" ++ plan[0],put(plan[1],"program_result",reply),false]
+  let reply = research_reply(q,record,"from memory")
+  let plan = goal_answer(st,request,record[1])
+  let next = put(put(plan[1],"program_result",reply),"answer_query",["research",q])
+  return [reply ++ "\n" ++ plan[0],next,false]
 }
 
 skill chat_probe_question(subject,trace) -> Any {
   let experiment = if trace == "" { "before any events" } else { "after " ++ trace }
-  return "For " ++ subject ++ ", starting from reset, what is the outcome " ++ experiment ++ "?"
+  return research_probe_prefix(subject) ++ experiment ++ "?"
 }
 
 # Read the notebook once per turn. Conflicting sourced readings need a human observation.
 skill chat_known_outcomes(subject) -> Any {
-  let rows = read_file(chat_data("research.kb"))
-  let known = {}
-  if rows == null { return known }
-  let prefix = lower("For " ++ subject ++ ", starting from reset, what is the outcome ")
-  for line in split(rows,"\n") {
-    let fields = split(line," ||| ")
-    if len(fields) != 4 { continue }
-    let key = research_key(fields[0])
-    if slice(key,0,len(prefix)) != prefix { continue }
-    let bit = trim(fields[1])
-    if not contains(["0","1"],bit) or trim(fields[2]) == "" or trim(fields[3]) == "" { continue }
-    let previous = known[key]
-    if previous != null and previous[0] != bit { known = put(known,key,["conflict"]) } else {
-      known = put(known,key,[bit,trim(fields[2]),trim(fields[3])])
-    }
-  }
-  return known
+  return research_index(lower(research_probe_prefix(subject)),false)
 }
 
 skill chat_follow_goal(turn) -> Any {
@@ -518,36 +522,31 @@ skill chat_follow_goal(turn) -> Any {
   }
   let stored = bench_recall(bench,channel)
   let measured = []
+  let disputed = false
   while st["goal_request"] != null {
     let request = st["goal_request"]
     let q = request["question"]
-    let item = known[research_key(q)]
     let trace = request["context"]
-    let saved = stored[trace]
-    if saved != null {
-      if saved == "conflict" or (item != null and item[0] != saved) { let item = ["conflict"] }
-      else if item == null {
-        let replay = if trace == "" { "reset" } else { "reset, then " ++ trace }
-        let item = [saved,bench[0],"Recalled " ++ replay ++ " with measured outcome " ++ saved ++ "."]
-      }
+    let item = research_observation(known[research_key(q)],q,bench,trace,stored[trace])
+    if item == ["conflict"] {
+      let findings = append(findings,research_refusal(q,item))
+      let disputed = true
+      break
     }
-    if item == null {
+    if item == null or item == ["unknown"] {
       if probes >= 32 {
         let findings = append(findings,"The probe budget for this turn is used. Say 'continue plan' to test the next trace.")
         break
       }
-      let item = chat_bench_probe(bench,request["context"],channel)
-      if item == null { break }
+      let reading = chat_bench_probe(bench,trace,channel)
+      if reading == null { break }
+      let item = [q] ++ reading
       let known = put(known,research_key(q),item)
       let probes = probes+1
-      let measured = append(measured,trim(item[0] ++ " " ++ trace))
+      let measured = append(measured,trim(item[1] ++ " " ++ trace))
     }
-    if item[0] == "conflict" {
-      let findings = append(findings,"Sources disagree: " ++ q)
-      break
-    }
-    let turn = goal_answer(st,request,item[0])
-    let findings = append(findings,q ++ " " ++ item[0] ++ "\nevidence: " ++ item[2] ++ "\nsource: " ++ item[1])
+    let turn = goal_answer(st,request,item[1])
+    let findings = append(findings,q ++ " " ++ item[1] ++ "\nevidence: " ++ item[3] ++ "\nsource: " ++ item[2])
     let st = turn[1]
     if st["goal_request"] != null and st["goal_request"]["id"] == request["id"] { break }
   }
@@ -556,6 +555,7 @@ skill chat_follow_goal(turn) -> Any {
   }
   if len(findings) == 0 { return turn }
   let reply = join(append(findings,turn[0]),"\n")
+  if disputed { return [reply,put(st,"program_result",null),false] }
   return [reply,put(st,"program_result",reply),false]
 }
 

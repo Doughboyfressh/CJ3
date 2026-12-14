@@ -51,7 +51,7 @@ skill walk_energy_pair(pair,symmetric) -> Any {
 # slots untouched until task_route_count binds them to actual contacts.
 skill walk_energy_query(text) -> Any {
   let request = walk_energy_request(text)
-  if request == null or request[2] or not walk_energy_owned(read_file(chat_data("demonstrations.txt"))) { return text }
+  if request == null or request[2] or not walk_energy_owned(observation_journal()) { return text }
   let pair = walk_energy_pair(request[1],true)
   if pair == null { return text }
   return request[0] ++ "walk from " ++ str(pair[0]) ++ " to " ++ str(pair[1])
@@ -125,15 +125,11 @@ skill walk_energy_turn(st,book) -> Any {
     }
   }
   if len(samples) == 0 { return ["I need a direct walk first. Try 'Body visit 6'.",st,false] }
-  let path = chat_data("demonstrations.txt")
-  let data = read_file(path)
-  if data == null and contains(listdir(chat_data("")),"demonstrations.txt") {
-    return ["I could not read the examples. No changes made.",st,false]
-  }
-  let batch = walk_energy_batch(samples,data)
+  let snapshot = observation_snapshot()
+  let batch = walk_energy_batch(samples,snapshot["journal"])
   if batch == null { return ["The walking energy readings conflict. No examples recorded.",st,false] }
   if len(batch) == 0 { return ["These walking energy readings are already recorded.",st,false] }
-  if data != read_file(path) or not rt_append_file(path,"\n" ++ join(batch,"\n") ++ "\n") {
+  if not observation_commit(snapshot,"\n" ++ join(batch,"\n") ++ "\n") {
     return ["I could not save the walking energy readings.",st,false]
   }
   let why = "I summed the energy drops on steps marked walked in direct visits. Rest and lifting are excluded. Each pair of stations counts once, lower number first."

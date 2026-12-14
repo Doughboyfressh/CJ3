@@ -3,6 +3,10 @@
 import "reasoning.pi"
 import "representation.pi"
 
+reach { direct world_trace from evidence_decide }
+reach { direct world_sources from world_ready_with world_trace_with }
+reach { direct world_trace_with from world_trace world_sources }
+
 # Compile discoveries into Mind's existing instruction trees. The independent
 # Pi-in-Pi verifier checks these before admission. Softwell executes
 # supported predictions with sev and the proposal as independent checks.

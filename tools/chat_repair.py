@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 
 from profile_checkpoint import CheckpointError, profile_active
-from repair_memory import repair_history
+from repair_memory import checked_history, repair_history
 
 from trace_transfer import cost_aware_transfer, predict
 
@@ -16,6 +16,7 @@ from trace_transfer import cost_aware_transfer, predict
 def run(name, prefer_library_on_tie):
     if not re.fullmatch("[a-z]+", name):
         raise ValueError("Use a lowercase task name.")
+    history = checked_history(repair_history())
     path = Path(f"out/repair_{name}.json")
     if not path.exists():
         path = Path("examples/repair") / (name + ".json")
@@ -53,7 +54,7 @@ def run(name, prefer_library_on_tie):
     result = cost_aware_transfer(binary, config["source"], actions,
                                  [({"goal": 0}, 0), ({"goal": 1}, 1)], observe,
                                  bound, config["budget"], config["patterns"],
-                                 repair_history(), diagnostic=True,
+                                 history, diagnostic=True,
                                  prefer_library_on_tie=prefer_library_on_tie)
     if measured != result["target_episodes"]:
         raise ValueError("Reported experiment count disagrees with the target observer.")

@@ -1,6 +1,10 @@
 # One verified episode-restoration path for host profiles and Softwell.
 # Stored programs are proposals: current tasks/observations remain the judge.
 import "numericsearch.pi"
+import "chatprofile.pi"
+
+reach { direct memory_discoveries from memory_restore_lessons discovery_ingest }
+reach { direct memory_executable from memory_program_valid }
 
 skill memory_shape(t,lib,valid,params,depth) -> Any {
   if depth > 32 or typeof(t) != "list" or len(t) < 2 { return false }
@@ -80,9 +84,8 @@ skill memory_load(text) -> Any {
   for line in split(text,"\n") {
     let line = trim(line)
     if len(line) < 2 or len(line) > 131072 or slice(line,0,1) != "[" { continue }
-    let cs = chars(line)
-    let value = word_json_at(cs,0,0)
-    if value != null and value[1] == len(cs) { let records = append(records,value[0]) }
+    let value = word_json(line)
+    if value != null { let records = append(records,value) }
   }
   return records
 }
@@ -91,8 +94,9 @@ skill memory_load(text) -> Any {
 # Pair programs have priority, then unique transfers. Even a partial
 # checkpoint must not revive a displaced alias or a 33rd discovery.
 skill memory_discoveries(lib,pre) -> Any {
-  let state = discovery_load()
-  let data = read_file(chat_data("demonstrations.txt"))
+  let snapshot = observation_snapshot()
+  let state = snapshot["state"]
+  let data = snapshot["journal"]
   let operations = evidence_reusable(state,data,pre)
   let transfers = transfer_programs(data,lib,pre)
   let seen = {}
@@ -404,11 +408,7 @@ skill memory_signature_forms(episodes,sigof) -> Any {
 # Vocabulary is saved before episodes, so old word indices remain resolvable
 # if a process stops between the two atomic replacements.
 skill memory_save(path,text) -> Any {
-  let staged = path ++ ".next-" ++ str(rt_chat_pid())
-  if write_file(staged,text) == null { return false }
-  if read_file(staged) != text { do rt_chat_unlink(staged) return false }
-  if not rt_move(staged,path) { do rt_chat_unlink(staged) return false }
-  return true
+  return profile_replace(path,text,null)
 }
 
 # Independent replay must reconstruct the supplied tasks and proposals
@@ -423,6 +423,19 @@ skill memory_trace_lessons(lessons) -> Any {
     }
   }
   return lines
+}
+
+# An independent trace uses a caller-selected file. Frontier instead
+# reserves numbered slots inside the profile before starting each arm.
+skill memory_trace_path_ok(path) -> Any {
+  if explicit_memory_path_ok(path) { return true }
+  if typeof(path) != "text" { return false }
+  let parts = split(path,"/")
+  let name = parts[len(parts)-1]
+  if len(name) <= 15 or slice(name,0,9) != "pi_trace_" or slice(name,len(name)-6,len(name)) != ".trace" { return false }
+  let seq = num(slice(name,9,len(name)-6))
+  return typeof(seq) == "int" and seq > 0 and path == chat_data("pi_trace_" ++ str(seq) ++ ".trace") and
+    explicit_memory_file_ok(path)
 }
 
 skill memory_trace_start(st) -> Any {
@@ -440,7 +453,9 @@ skill memory_trace_start(st) -> Any {
     let st = put(st,"mind_sw_steps",get(st,"mind_sw_steps",0))
   }
   if g["__trace_out"] != null {
-    if write_file(g["__trace_out"],"") == null { return put(st,"g",put(g,"__trace_out",null)) }
+    if not memory_trace_path_ok(g["__trace_out"]) or write_file(g["__trace_out"],"") == null {
+      return put(st,"g",put(g,"__trace_out",null))
+    }
     let curr = st["trace_base"][0]
     let meta = {"k":"meta","genome":trace_text_lines(genome_text(g)),"days":g["days"],"curriculum":curr,"seed":12345,"trace":"trace-v1","lib0":trace_text_lines(save_lib(st["lib"])),"epi0":memory_records(st)}
     if managed {

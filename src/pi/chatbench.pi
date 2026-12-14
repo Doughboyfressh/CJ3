@@ -1,3 +1,17 @@
+import "instrumentcall.pi"
+
+skill instrument_bench(data,trace) -> Any {
+  let states = data[1]
+  let state = states[data[0]]
+  for event in split(trace) {
+    let target = state[1][event]
+    if target == null { return null }
+    let state = states[target]
+    if state == null { return null }
+  }
+  return state[0]
+}
+
 # A resettable simulated instrument. The planner sees only the reading after
 # replaying its chosen trace, never the transition table or intermediate states.
 skill chat_bench(subject) -> Any {
@@ -81,8 +95,9 @@ skill bench_recall(bench,channel) -> Any {
   if log == null { return known }
   let stamp = bench_stamp(bench,channel)
   for block in split(log,"\n[bench observations]\n") {
-    if slice(block,0,len(stamp)) != stamp or not ends(block,"\n[end]\n") { continue }
-    let rows = slice(block,len(stamp),len(block)-len("\n[end]\n"))
+    let stop = len(block)-len("\n[end]\n")
+    if stop < len(stamp) or slice(block,0,len(stamp)) != stamp or slice(block,stop,len(block)) != "\n[end]\n" { continue }
+    let rows = slice(block,len(stamp),stop)
     for row in split(rows,"\n") {
       let cells = split(trim(row))
       if len(cells) == 0 or not contains(["0","1"],cells[0]) { continue }

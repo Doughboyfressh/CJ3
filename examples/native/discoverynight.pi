@@ -32,7 +32,7 @@ skill main() -> Any {
   if arg(2) != null {
     let changed = read_file(arg(2))
     if changed == null { return "Missing replacement observations." }
-    if write_file(chat_data("demonstrations.txt"),changed) == null { return "Could not replace observations." }
+    if not observation_fixture(changed) { return "Could not replace observations." }
     let st = discovery_ingest(st)
     # Empty save map models a restart; stale database rows must still vanish.
     let saved = md_save_episodes(st,{})

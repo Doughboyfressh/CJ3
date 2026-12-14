@@ -20,13 +20,14 @@ def repair_history(root=Path(".")):
     return root / (".pi-profile" if profile_active(root) else "out") / HISTORY
 
 
-def checked_history(path):
-    """Keep independent studies private and recheck managed files at each open."""
+def _history_binding(path):
+    """Independent studies belong to their own path, live files to their profile and session."""
     path = Path(path).absolute()
     if path.is_symlink() or (path.exists() and path.stat().st_nlink != 1):
         raise CheckpointError("Repair history cannot be a symbolic link or hard link.")
     # Check the requested location and the target of any linked directory.
     resolved = path.resolve()
+    token = None
     for candidate in {path, resolved}:
         parent = candidate.parent
         parts = tuple(map(os.path.normcase, candidate.parts))
@@ -35,7 +36,25 @@ def checked_history(path):
         if ".pi-profile" in parts or parts[-2:] == ("out", HISTORY):
             if parent.is_symlink() or candidate != repair_history(parent.parent):
                 raise CheckpointError("Use the active repair history for this run.")
-    return resolved
+            token = os.environ.get("PI_SESSION_TOKEN") or None
+    return resolved, token
+
+
+def checked_history(path):
+    return _history_binding(path)[0]
+
+
+def bind_history(path):
+    """Keep the chosen checkout and lease across calls into the observer."""
+    requested = Path(path).absolute()
+    selected = _history_binding(requested)
+
+    def current():
+        if _history_binding(requested) != selected:
+            raise CheckpointError("Repair history or session changed during observation.")
+        return selected[0]
+
+    return current
 
 
 def import_repair_history(standalone, profile):

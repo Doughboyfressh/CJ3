@@ -95,9 +95,32 @@ skill profile_active() -> Any {
   return release(m,profile_mode() != "standalone")
 }
 
-# An empty name or . requests the directory itself. All journals are flat.
+# Journal names also occur in stored evidence labels. Resolve them in one
+# place and reject computed names through the general profile interface.
+skill observation_source() -> Any { return "demonstrations.txt" }
+skill discovery_source() -> Any { return "cognition.txt" }
+
+skill profile_record_key(name) -> Any {
+  let key = lower(trim(name))
+  # Windows normalizes trailing spaces and periods in a file component.
+  while len(key) > 0 and slice(key,len(key)-1,len(key)) == "." {
+    let key = trim(slice(key,0,len(key)-1))
+  }
+  return key
+}
+
+reach { direct profile_path from chat_data observation_path discovery_path }
 skill chat_data(name) -> Any {
-  if name == ".." or contains(name,"/") or contains(name,"\\") or contains(name,":") {
+  let key = profile_record_key(name)
+  if key == observation_source() or key == discovery_source() {
+    do fail("Use the observation journal for discovery records.")
+  }
+  return profile_path(name)
+}
+
+# An empty name or . requests the directory itself. All journals are flat.
+skill profile_path(name) -> Any {
+  if name == ".." or contains(name,chr(0)) or contains(name,"/") or contains(name,"\\") or contains(name,":") {
     do fail("Invalid Pi profile record name.")
   }
   return if profile_active() { ".pi-profile/" ++ name } else { "out/" ++ name }
@@ -112,4 +135,173 @@ skill profile_question(first) -> Any {
     let i = i+1
   }
   return if len(words) == 0 { null } else { join(words," ") }
+}
+
+# Compare existing parents, including before a memory file is created.
+skill rt_deploy_same_dir(a,b) -> Any {
+  if ostarget() {
+    let left = rt_alloc(144)
+    let right = rt_alloc(144)
+    if lsys(4,rt_cstr(a),left) != 0 or lsys(4,rt_cstr(b),right) != 0 { return rt_tag(0) }
+    return rt_tag(peek(left) == peek(right) and peek(left+8) == peek(right+8))
+  }
+  let left = rt_alloc(32768)
+  let right = rt_alloc(32768)
+  let full = rt_proc("kernel32.dll","GetFullPathNameA")
+  let n = wcallp(full,rt_cstr(a),32768,left,0)
+  let m = wcallp(full,rt_cstr(b),32768,right,0)
+  if n <= 0 or m != n or n >= 32768 { return rt_tag(0) }
+  return rt_tag(wcallp(rt_proc("kernel32.dll","lstrcmpiA"),left,right) == 0)
+}
+
+# The native runtime treats both slash forms as separators. Include the
+# current directory so a relative name entered from a profile cannot bypass
+# the component checks. Preserve Linux link boundaries until we inspect them.
+skill rt_memory_absolute(path) -> Any {
+  if ostarget() {
+    if peekb(path+16) == 47 { return path }
+    let cwd = rt_text_new(4096)
+    let n = lsys(79,cwd+16,4096)
+    if n <= 0 or n > 4096 { return 0 }
+    do poke(cwd+8,n-1)
+    return rt_concat(rt_concat(cwd,"/"),path)
+  }
+  let full = rt_text_new(32768)
+  let n = wcallp(rt_proc("kernel32.dll","GetFullPathNameA"),rt_cstr(path),32768,full+16,0)
+  if n <= 0 or n >= 32768 { return 0 }
+  do poke(full+8,n)
+  return full
+}
+
+# A Windows temporary directory can itself be supplied as a short name.
+# Check the long component instead of banning every path containing "~".
+skill rt_memory_long_name(path) -> Any {
+  if ostarget() { return path }
+  let full = rt_text_new(32768)
+  let n = wcallp(rt_proc("kernel32.dll","GetLongPathNameA"),rt_cstr(path),full+16,32768)
+  if n <= 0 or n >= 32768 { return 0 }
+  do poke(full+8,n)
+  return full
+}
+
+# A regular file with a second name may belong to a protected journal.
+skill rt_memory_single_link(path) -> Any {
+  if ostarget() {
+    let st = rt_alloc(144)
+    return rt_tag(lsys(6,rt_cstr(path),st) == 0 and peek(st+16) == 1)
+  }
+  let h = wcall("CreateFileA",rt_cstr(path),0,7,0,3,2097152,0)
+  if h == 0 - 1 { return rt_tag(0) }
+  let info = rt_alloc(52)
+  let ok = wcallp(rt_proc("kernel32.dll","GetFileInformationByHandle"),h,info)
+  do wcall("CloseHandle",h)
+  return rt_tag(ok != 0 and rt_peek32(info+40) == 1)
+}
+
+# A trusted producer has already resolved its parent through chat_data.
+skill explicit_memory_file_ok(path) -> Any {
+  if typeof(path) != "text" or trim(path) == "" or contains(path,chr(0)) { return false }
+  let kind = rt_profile_kind(path)
+  return kind == 0 or (kind == 1 and rt_memory_single_link(path) == 1)
+}
+
+# An absent journal is an empty history. An unreadable one cannot justify
+# a new decision, a replacement state or an append.
+skill profile_read(path) -> Any {
+  let kind = rt_profile_kind(path)
+  if kind == 0 { return null }
+  if kind == 1 and rt_memory_single_link(path) == 1 {
+    let size = rt_file_size(path)
+    let text = read_at(path,0,size+1)
+    if text != null and len(text) == size { return text }
+  }
+  do fail("Could not read the learning records. No new decision can be verified.")
+}
+
+# CREATE_NEW refuses an existing stage, including a link or another
+# process's file. Only clean up a stage that we actually created.
+skill rt_profile_stage(path,text) -> Any {
+  let n = peek(text+8)
+  if n > 4294967295 { return 0 }
+  let h = wcall("CreateFileA",rt_cstr(path),1073741824,0,0,1,128,0)
+  if h == 0 - 1 { return 0 }
+  return rt_tag(rt_write_and_close(h,text+16,n))
+}
+
+# Stage in the destination directory and verify the exact bytes before
+# replacing it. An optional [prior] also distinguishes absent from empty.
+# Callers that coordinate multiple writers still hold their own lock.
+reach { direct profile_replace from memory_save checkpoint_write body_commit legacy_save }
+skill profile_replace(path,text,expected) -> Any {
+  if typeof(text) != "text" or not explicit_memory_file_ok(path) { return false }
+  let staged = path ++ ".next-" ++ str(rt_chat_pid())
+  let written = rt_profile_stage(staged,text)
+  if written == null { return false }
+  if not written or profile_read(staged) != text or not explicit_memory_file_ok(path) or
+      (expected != null and profile_read(path) != expected[0]) or not rt_move(staged,path) {
+    do rt_chat_unlink(staged)
+    return false
+  }
+  return true
+}
+
+skill explicit_memory_location(name) -> Any {
+  if typeof(name) != "text" or trim(name) == "" or contains(name,chr(0)) { return null }
+  let full = rt_memory_absolute(join(split(name,"\\"),"/"))
+  if full == null { return null }
+  let parts = split(join(split(full,"\\"),"/"),"/")
+  let dir = parts[0]
+  let windows = platform() == "windows"
+  if windows and (len(dir) != 2 or slice(dir,1,2) != ":") { return null }
+  let end = len(parts)-1
+  for i in range(1,len(parts)) {
+    let part = parts[i]
+    if part == "." or part == "" {
+      if i == end { return null }
+      continue
+    }
+    if contains(part,":") { return null }
+    let dir = dir ++ "/" ++ part
+    if windows and contains(part,"~") and rt_profile_kind(dir) != 0 {
+      let long = rt_memory_long_name(dir)
+      if long == null { return null }
+      let names = split(join(split(long,"\\"),"/"),"/")
+      let part = names[len(names)-1]
+    }
+    let key = profile_record_key(part)
+    if key == ".pi-profile" or key == ".pi-checkpoints" { return null }
+    if i == end { return [dir,key] }
+    if rt_profile_kind(dir) != 2 { return null }
+  }
+  return null
+}
+
+# Custom files remain available to independent experiments. An argument
+# cannot select a profile, checkpoint, journal or an alias through a link.
+skill explicit_memory_path_ok(name) -> Any {
+  let m = mark()
+  let file = explicit_memory_location(name)
+  # Replacing a lock file would leave the current writer holding a lock
+  # on the old inode while the next writer opened a different one.
+  let reserved = [observation_source(),discovery_source(),"research.kb",
+                  "pi_observations.lock","pi_deploy.lock","pi_research.lock","pi_m5.lock"]
+  let ok = file != null and not contains(reserved,file[1]) and explicit_memory_file_ok(file[0])
+  return release(m,ok)
+}
+
+# Heed and chat may share exactly the active lesson book. Resolve the
+# supplied parent and reopen the canonical path under the profile lease.
+skill explicit_lesson_path(path) -> Any {
+  if explicit_memory_path_ok(path) { return path }
+  if typeof(path) != "text" or contains(path,chr(0)) { return null }
+  let path = join(split(path,"\\"),"/")
+  let parts = split(path,"/")
+  if len(parts) < 2 { return null }
+  let name = parts[len(parts)-1]
+  if platform() == "windows" { let name = lower(name) }
+  if name != "chat_lessons.txt" or lower(parts[len(parts)-2]) != ".pi-profile" { return null }
+  let target = chat_data("chat_lessons.txt")
+  let parent = slice(path,0,len(path)-len(name)) ++ "."
+  if not rt_deploy_same_dir(parent,chat_data(".")) or not explicit_memory_file_ok(target) { return null }
+  return target
 }

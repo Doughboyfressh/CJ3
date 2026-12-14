@@ -59,6 +59,11 @@ for a walk. In that case Pi asks which result you mean. Ask the original
 question again to get a current answer. Reviewing a prediction leaves
 the historical record intact and does not repeat the walk.
 
+This also covers estimates, inventory totals and minimum quantities.
+If a new lesson changes a rule used in an intermediate calculation,
+ask the original question again before saving the result. Unrelated
+observations can leave the answer valid.
+
 On the first launch after upgrading, Pi may clear the immediate follow-up
 if an older answer lacks the information needed to recheck it. Saved
 notes and prediction history remain available.

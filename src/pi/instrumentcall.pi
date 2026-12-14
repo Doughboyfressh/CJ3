@@ -1,0 +1,7 @@
+# Only locally constructed instruments supply a reader. Stored observations
+# name an input and an expected output, never a function to execute.
+skill instrument_call(tool,input) -> Any {
+  let read = tool["read"]
+  if typeof(read) != "fn" { return null }
+  return read(tool["data"],input)
+}

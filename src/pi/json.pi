@@ -82,7 +82,117 @@ skill js_value(cs, i) -> Any {
 
 skill json_parse(text) -> Any { return js_value(chars(text), 0)[0] }
 
-skill json_text(v) -> Any {
+# Persistent records use text and canonical integers. The general
+# reader accepts prefixes and assumes well-formed input, which is unsafe for
+# a torn journal. Reject ambiguous keys, missing delimiters and partial values.
+skill js_record_escapes() -> Any {
+  return {"n":"\n","r":"\r","t":"\t","b":chr(8),"f":chr(12),"\\":"\\","\"":"\"","/":"/"}
+}
+
+skill js_record_atom(cs,i,escapes) -> Any {
+  let c = cs[i]
+  if c == "\"" {
+    let j = i+1
+    let start = j
+    let parts = []
+    while j < len(cs) and cs[j] != "\"" {
+      if ord(cs[j]) < 32 { return null }
+      if cs[j] == "\\" {
+        if not escapes or j+1 >= len(cs) { return null }
+        let e = cs[j+1]
+        let decoded = js_record_escapes()
+        if decoded[e] == null { return null }
+        let parts = append(append(parts,join(slice(cs,start,j),"")),decoded[e])
+        let j = j+1
+        let start = j+1
+      }
+      let j = j+1
+    }
+    if j >= len(cs) { return null }
+    let tail = join(slice(cs,start,j),"")
+    if len(parts) == 0 { return [tail,j+1] }
+    return [join(append(parts,tail),""),j+1]
+  }
+  let j = i
+  if c == "-" { let j = j+1 }
+  while j < len(cs) and contains("0123456789",cs[j]) { let j = j+1 }
+  if j == i or (c == "-" and j == i+1) or j-i > 20 { return null }
+  let token = join(slice(cs,i,j),"")
+  let n = int(token)
+  if str(n) != token { return null }
+  return [n,j]
+}
+
+# A null field list selects the narrower word/episode grammar: only
+# lists, strings and integers, with save_lib's nesting and width limits.
+skill js_record_at(cs,offset,depth,integer_fields,escapes) -> Any {
+  let i = js_ws(cs,offset)
+  let words = integer_fields == null
+  if i >= len(cs) or depth > 96 or (words and depth > 72) { return null }
+  let object = cs[i] == "{"
+  if words and object { return null }
+  if not object and cs[i] != "[" {
+    if words { return js_record_atom(cs,i,false) }
+    if cs[i] == "n" and join(slice(cs,i,i+4),"") == "null" { return [null,i+4] }
+    if cs[i] == "t" and join(slice(cs,i,i+4),"") == "true" { return [true,i+4] }
+    if cs[i] == "f" and join(slice(cs,i,i+5),"") == "false" { return [false,i+5] }
+    return js_record_atom(cs,i,escapes)
+  }
+  let close = if object { "}" } else { "]" }
+  let value = if object { {} } else { [] }
+  let i = js_ws(cs,i+1)
+  if i < len(cs) and cs[i] == close { return [value,i+1] }
+  while i < len(cs) {
+    if words and len(value) >= 1024 { return null }
+    let key = null
+    if object {
+      if cs[i] != "\"" { return null }
+      let field = js_record_atom(cs,i,escapes)
+      if field == null or contains(keys(value),field[0]) { return null }
+      let key = field[0]
+      let i = js_ws(cs,field[1])
+      if i >= len(cs) or cs[i] != ":" { return null }
+      let i = i+1
+      # Native true compares equal to 1. Check numeric fields before decoding.
+      if depth == 0 and contains(integer_fields,key) {
+        let i = js_ws(cs,i)
+        if i >= len(cs) or not contains("-0123456789",cs[i]) { return null }
+      }
+    }
+    let part = js_record_at(cs,i,depth+1,integer_fields,escapes)
+    if part == null { return null }
+    if object { let value = put(value,key,part[0]) }
+    else { let value = append(value,part[0]) }
+    let i = js_ws(cs,part[1])
+    if i >= len(cs) { return null }
+    if cs[i] == close { return [value,i+1] }
+    if cs[i] != "," { return null }
+    let i = js_ws(cs,i+1)
+  }
+  return null
+}
+
+skill json_record(text,integer_fields,escapes) -> Any {
+  let cs = chars(text)
+  let part = js_record_at(cs,0,0,integer_fields,escapes)
+  if part == null or js_ws(cs,part[1]) != len(cs) { return null }
+  return part[0]
+}
+
+# Keep the legacy wire format and cache keys byte-identical. Only callers
+# writing escaped journals opt in. Escape backslashes before inserting any.
+skill json_text(v) -> Any { return js_render(v,null) }
+skill json_record_text(v) -> Any { return js_render(v,js_record_escapes()) }
+
+skill js_escape(text,escapes) -> Any {
+  for code in ["\\","\"","n","r","t","b","f"] {
+    let c = escapes[code]
+    if contains(text,c) { let text = join(split(text,c),"\\" ++ code) }
+  }
+  return text
+}
+
+skill js_render(v,escapes) -> Any {
   let t = typeof(v)
   if t == "null" { return "null" }
   if t == "bool" {
@@ -90,14 +200,20 @@ skill json_text(v) -> Any {
     return "false"
   }
   if t == "int" or t == "real" { return str(v) }
-  if t == "text" { return "\"" ++ v ++ "\"" }
+  if t == "text" {
+    if escapes != null { let v = js_escape(v,escapes) }
+    return "\"" ++ v ++ "\""
+  }
   if t == "list" {
     let parts = []
-    for x in v { let parts = append(parts, json_text(x)) }
+    for x in v { let parts = append(parts, js_render(x,escapes)) }
     return "[" ++ join(parts, ",") ++ "]"
   }
   let parts = []
-  for k in keys(v) { let parts = append(parts, "\"" ++ k ++ "\":" ++ json_text(v[k])) }
+  for k in keys(v) {
+    let key = if escapes == null { k } else { js_escape(k,escapes) }
+    let parts = append(parts, "\"" ++ key ++ "\":" ++ js_render(v[k],escapes))
+  }
   return "{" ++ join(parts, ",") ++ "}"
 }
 

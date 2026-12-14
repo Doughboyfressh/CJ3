@@ -14,7 +14,10 @@ BASE = b"attempts 8\ndays 1\nmonotropic 0\n"
 
 
 def frame(data):
-    body = json.dumps(data, sort_keys=True, separators=(",", ":"))
+    return frame_body(json.dumps(data, sort_keys=True, separators=(",", ":")))
+
+
+def frame_body(body):
     digest = hashlib.sha256(body.encode("ascii")).hexdigest()
     return '{"data":' + body + ',"sha256":"' + digest + '"}'
 
@@ -137,6 +140,35 @@ class Deployment(unittest.TestCase):
         self.assertEqual(self.worker("recover"), "none")
         self.publish()
         self.assertIn("No comparable", self.score(1))
+        self.assertEqual(self.attempts(), 6)
+
+    def test_valid_digest_cannot_authorize_a_damaged_receipt(self):
+        self.publish()
+        winner = self.active.read_bytes()
+        backup = self.backup.read_bytes()
+        body = json.dumps(self.receipt(), sort_keys=True, separators=(",", ":"))
+        for damaged in (body+"junk", '{"id":7,'+body[1:],
+                        body.replace('"id":1', '"id":true'),
+                        body.replace('"days":1,', '"days":true,', 1)):
+            with self.subTest(body=damaged):
+                self.assertNotEqual(damaged, body)
+                framed = frame_body(damaged).encode("ascii")
+                self.marker.write_bytes(framed)
+                self.assertIn("Cannot verify", self.worker("recover"))
+                self.assertEqual(self.marker.read_bytes(), framed)
+                self.assertEqual(self.active.read_bytes(), winner)
+                self.assertEqual(self.backup.read_bytes(), backup)
+
+    def test_valid_digests_cannot_make_damaged_scores_comparable(self):
+        self.score(9)
+        prior = self.read(self.ledger.read_text().strip())
+        body = json.dumps(prior, sort_keys=True, separators=(",", ":"))
+        rows = [body+"junk", '{"solved":0,'+body[1:], body.replace('"solved":9', '"solved":true')]
+        self.assertNotIn(body, rows)
+        self.ledger.write_bytes("".join(frame_body(row)+"\n" for row in rows).encode("ascii"))
+        self.publish()
+        self.assertIn("No comparable", self.score(1))
+        self.assertEqual(self.worker("recover"), "unverified")
         self.assertEqual(self.attempts(), 6)
 
     def test_stale_score_and_superseding_profile_change(self):

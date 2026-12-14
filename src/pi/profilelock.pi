@@ -1,0 +1,16 @@
+# Same local file handles as rt.pi. Windows shares only with readers. On
+# Linux the runtime handle is fd + 4096 and flock is released on close,
+# including process death. Never unlink the lock file out from under a peer.
+skill rt_deploy_lock(path) -> Any {
+  let h = wcall("CreateFileA",rt_cstr(path),1073741824,1,0,4,128,0)
+  if h == 0 - 1 { return 0 }
+  if ostarget() {
+    if lsys(73,h-4096,6) != 0 { do wcall("CloseHandle",h) return 0 }
+  }
+  return rt_tag(h)
+}
+
+skill rt_deploy_unlock(handle) -> Any {
+  do wcall("CloseHandle",rt_untag(handle))
+  return 0
+}

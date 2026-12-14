@@ -44,7 +44,7 @@ skill terrain_query(st,text) -> Any {
   if not terrain_active(book["scene"]) {
     # Leave first-time discovery to chat. Only constrain a physical
     # question, never a user's calculation with the same wording.
-    if not request[2] and not walk_endpoints(pair[0],pair[1]) and walk_energy_owned(read_file(chat_data("demonstrations.txt"))) {
+    if not request[2] and not walk_endpoints(pair[0],pair[1]) and walk_energy_owned(observation_journal()) {
       return ["Choose two different stations from 1 to 12.",st,false]
     }
     return null

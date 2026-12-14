@@ -24,59 +24,11 @@ import "judge.pi"
 import "deployment.pi"
 
 # ---- trace reading -----------------------------------------------------------
-# The general JSON reader accepts prefixes and assumes every string ends.
-# Trace records need complete, bounded values and unambiguous object keys.
-# Use the vocabulary reader for trace_write's strings and integers.
-skill trace_value(cs,offset,depth) -> Any {
-  let i = js_ws(cs,offset)
-  if i >= len(cs) or depth > 96 { return null }
-  let object = cs[i] == "{"
-  if not object and cs[i] != "[" {
-    if cs[i] == "n" and join(slice(cs,i,i+4),"") == "null" { return [null,i+4] }
-    if cs[i] == "t" and join(slice(cs,i,i+4),"") == "true" { return [true,i+4] }
-    if cs[i] == "f" and join(slice(cs,i,i+5),"") == "false" { return [false,i+5] }
-    return word_json_at(cs,i,0)
-  }
-  let close = if object { "}" } else { "]" }
-  let value = if object { {} } else { [] }
-  let i = js_ws(cs,i+1)
-  if i < len(cs) and cs[i] == close { return [value,i+1] }
-  while i < len(cs) {
-    let key = null
-    if object {
-      if cs[i] != "\"" { return null }
-      let field = word_json_at(cs,i,0)
-      if field == null or contains(keys(value),field[0]) { return null }
-      let key = field[0]
-      let i = js_ws(cs,field[1])
-      if i >= len(cs) or cs[i] != ":" { return null }
-      let i = i+1
-      # Native true compares equal to 1. Numeric checkpoints cannot
-      # accept booleans in place of a prediction, index or work count.
-      if depth == 0 and contains(["day","days","p","solved_prefix","lib_night","effort","work",
-                                 "budget","attempts","habits","gained","rot","rot_before","rot_after"],key) {
-        let i = js_ws(cs,i)
-        if i >= len(cs) or not contains("-0123456789",cs[i]) { return null }
-      }
-    }
-    let part = trace_value(cs,i,depth+1)
-    if part == null { return null }
-    if object { let value = put(value,key,part[0]) }
-    else { let value = append(value,part[0]) }
-    let i = js_ws(cs,part[1])
-    if i >= len(cs) { return null }
-    if cs[i] == close { return [value,i+1] }
-    if cs[i] != "," { return null }
-    let i = js_ws(cs,i+1)
-  }
-  return null
-}
-
 skill trace_record(line) -> Any {
-  let cs = chars(line)
-  let part = trace_value(cs,0,0)
-  if part == null or js_ws(cs,part[1]) != len(cs) or typeof(part[0]) != "map" { return null }
-  return part[0]
+  let rec = json_record(line,["day","days","p","solved_prefix","lib_night","effort","work",
+                              "budget","attempts","habits","gained","rot","rot_before","rot_after"],false)
+  if typeof(rec) != "map" { return null }
+  return rec
 }
 
 # Each day has attempts, a day checkpoint, retrievals and a night checkpoint.

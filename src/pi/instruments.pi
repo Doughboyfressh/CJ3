@@ -1,18 +1,6 @@
 import "gridinstrument.pi"
 import "instrumentreader.pi"
 
-skill instrument_bench(data,trace) -> Any {
-  let states = data[1]
-  let state = states[data[0]]
-  for event in split(trace) {
-    let target = state[1][event]
-    if target == null { return null }
-    let state = states[target]
-    if state == null { return null }
-  }
-  return state[0]
-}
-
 skill instrument_inventory() -> Any {
   let found = []
   for tool in pair_inventory() { let found = append(found,[tool,null]) }
@@ -46,9 +34,10 @@ skill chat_instrument(line) -> Any {
     let input = join(split(trim(parts[1]))," ")
     if tool["kind"] == "grid" { return grid_read_direct(tool,lower(input)) }
     if tool["kind"] == "pair" {
+      let snapshot = observation_snapshot()
       let value = instrument_call(tool,input)
       if value == null { return "Unavailable setting. Available settings: " ++ join(tool["settings"],", ") }
-      if not pair_remember(tool,input,value) { return "Measured, but could not save the observation." }
+      if not pair_remember(snapshot,tool,input,value) { return "Measured, but could not save the observation." }
       return input ++ " -> " ++ str(value) ++ "\nsource: " ++ tool["source"]
     }
     if tool["kind"] == "measurement" {

@@ -1,55 +1,16 @@
+import "json.pi"
 import "wordmerge.pi"
 
 # A profile vocabulary can contain compact prefix expressions and JSON
 # expressions with literal tables. Decode complete lines or reject the whole
 # library. Skipping a damaged word could change the meaning of every later
 # reference. The grammar here is restricted to the values in save_lib.
-skill word_json_at(cs,offset,depth) -> Any {
-  let i = js_ws(cs,offset)
-  if i >= len(cs) or depth > 72 { return null }
-  let c = cs[i]
-  if c == "[" {
-    let i = js_ws(cs,i+1)
-    let values = []
-    if i < len(cs) and cs[i] == "]" { return [values,i+1] }
-    while i < len(cs) {
-      if len(values) >= 1024 { return null }
-      let part = word_json_at(cs,i,depth+1)
-      if part == null { return null }
-      let values = append(values,part[0])
-      let i = js_ws(cs,part[1])
-      if i >= len(cs) { return null }
-      if cs[i] == "]" { return [values,i+1] }
-      if cs[i] != "," { return null }
-      let i = i+1
-    }
-    return null
-  }
-  if c == "\"" {
-    let j = i+1
-    while j < len(cs) and cs[j] != "\"" {
-      if cs[j] == "\\" or ord(cs[j]) < 32 { return null }
-      let j = j+1
-    }
-    if j >= len(cs) { return null }
-    return [join(slice(cs,i+1,j),""),j+1]
-  }
-  let j = i
-  if c == "-" { let j = j+1 }
-  while j < len(cs) and contains("0123456789",cs[j]) { let j = j+1 }
-  if j == i or j-i > 20 { return null }
-  let token = join(slice(cs,i,j),"")
-  if str(int(token)) != token { return null }
-  return [int(token),j]
-}
+skill word_json(text) -> Any { return json_record(text,null,false) }
 
 skill word_decode_line(line,lib) -> Any {
   if line == "" or len(line) > 65536 { return null }
   if slice(line,0,1) == "[" {
-    let cs = chars(line)
-    let parsed = word_json_at(cs,0,0)
-    if parsed == null or js_ws(cs,parsed[1]) != len(cs) { return null }
-    let w = parsed[0]
+    let w = word_json(line)
     if typeof(w) != "list" or len(w) != 3 or typeof(w[1]) != "text" or typeof(w[2]) != "text" { return null }
     return w
   }

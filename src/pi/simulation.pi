@@ -30,7 +30,8 @@ skill world_imagine(prompt) -> Any {
   if frame == null { return "Give a learned question with two or three inputs after Imagine:." }
   let goal = frame[0]
   let xs = frame[1]
-  let data = read_file(chat_data("demonstrations.txt"))
+  let snapshot = observation_snapshot()
+  let data = snapshot["journal"]
   let symmetric = goal == "walk from @a to @b" and walk_energy_owned(data)
   let stations = "Choose two different stations from 1 to 12."
   let inputs = walk_energy_pair(xs,symmetric)
@@ -46,7 +47,7 @@ skill world_imagine(prompt) -> Any {
     if fit == null { return missing }
     let base = world_word_trace(fit,goal,xs)
   } else {
-    let lib = cog_library(cog_load(),data)
+    let lib = cog_library(snapshot["state"],data)
     if lib[goal] == null { return missing }
     let order = if lib[goal]["call"] == null { [goal] } else { discovery_ancestry(lib,goal) }
     let base = world_decision(lib,[goal,inputs])
@@ -231,10 +232,10 @@ skill world_observed(state,trial,y) -> Any {
   return put(state,"last_test",put(trial,"observed",y))
 }
 
-skill world_result(state) -> Any {
-  let test = state["last_test"]
+skill world_result(snapshot) -> Any {
+  let test = snapshot["state"]["last_test"]
   if not world_valid(test) or typeof(test["observed"]) != "int" { return "No completed model comparison yet." }
-  let rows = cog_rows(read_file(chat_data("demonstrations.txt")),test["pattern"])
+  let rows = cog_rows(snapshot["journal"],test["pattern"])
   for row in rows {
     if row[0] == test["point"] and row[1] != test["observed"] {
       return "The observations for the last experiment conflict."
@@ -284,8 +285,9 @@ skill world_compare(prompt) -> Any {
   let frame = demo_frame(trim(prompt))
   if frame == null or len(frame[1]) != 2 { return "Give a two-input question after Compare models:." }
   if not evidence_inputs(frame[1],2) { return "I cannot verify the comparison for those inputs." }
-  let state = cog_load()
-  let data = read_file(chat_data("demonstrations.txt"))
+  let snapshot = observation_snapshot()
+  let state = snapshot["state"]
+  let data = snapshot["journal"]
   let rows = cog_rows(data,frame[0])
   if len(rows) < 5 or len(rows) > 128 { return "I need between 5 and 128 observations to compare models." }
   let candidates = world_search(state,data,frame[0],rows)

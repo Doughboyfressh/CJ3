@@ -18,8 +18,8 @@ class DiscoveryNight(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.profile = self.root / ".pi-profile"
         self.profile.mkdir()
-        (self.profile / "active").write_text("1\n")
-        (self.profile / "discovery-test").write_text("1\n")
+        (self.profile / "active").write_bytes(b"1\n")
+        (self.profile / "discovery-test").write_bytes(b"1\n")
         (self.root / "out").mkdir()
         self.patterns = ["pack {a} crates with {b} extras", "ship {a} pallets with {b} bundles", "stack {a} boxes with {b} tiers"]
         functions = [lambda a,b:(a+b)*b,lambda a,b:(a+b)*b+a,lambda a,b:(a+b)*b*a]
@@ -34,7 +34,7 @@ class DiscoveryNight(unittest.TestCase):
         args=[str(NIGHT),mode]
         if replacement is not None:
             path=self.root/"changed.txt"
-            path.write_text(replacement)
+            path.write_bytes(replacement.encode())
             args.append(str(path))
         r=subprocess.run(args,cwd=self.root,text=True,capture_output=True,timeout=180)
         self.assertEqual(r.returncode,0,r.stdout+r.stderr)
@@ -86,7 +86,7 @@ class DiscoveryNight(unittest.TestCase):
         journal=self.profile/"demonstrations.txt"
         # A five-row fit still exists, but dropping a recorded row requires
         # a new decision by chat before the night can import that program.
-        journal.write_text(journal.read_text().replace("answer|pack 2 crates with 3 extras||15|end",""))
+        journal.write_bytes(journal.read_bytes().replace(b"answer|pack 2 crates with 3 extras||15|end",b""))
         report=self.run_night()
         self.assertEqual(report["imported"],2)
         self.assertFalse(any(r[0].startswith("chat:pack") for r in report["database"]))
@@ -154,11 +154,11 @@ class DiscoveryNight(unittest.TestCase):
         name=next(k for k in state["library"] if k.startswith("pack"))
         alias=name.replace("pack","wrap")
         state["library"][alias]=state["library"][name]
-        with path.open("a") as f:
+        with path.open("a", newline="\n") as f:
             f.write("\n"+json.dumps(state)+"|end\n")
         obs=self.profile/"demonstrations.txt"
         rows=[r.replace("pack","wrap") for r in obs.read_text().splitlines() if "|pack " in r]
-        with obs.open("a") as f:
+        with obs.open("a", newline="\n") as f:
             f.write("\n"+"\n".join(rows)+"\n")
         self.assertEqual(self.run_night()["imported"],3)
 
@@ -189,7 +189,7 @@ class DiscoveryNight(unittest.TestCase):
         (self.profile/"pi_vocab.txt").write_text("")
         absent=subprocess.run([CHAT],input=query,text=True,capture_output=True,cwd=self.root,check=True)
         self.assertIn("No verified program fits",absent.stdout)
-        (self.profile/"pi_vocab.txt").write_text(vocabulary)
+        (self.profile/"pi_vocab.txt").write_bytes(vocabulary.encode())
         present=subprocess.run([CHAT],input=query,text=True,capture_output=True,cwd=self.root,check=True)
         self.assertTrue(present.stdout.startswith("137\n"),present.stdout)
         restarted=subprocess.run([CHAT],input=pattern.format(a=17,b=9)+"\n",text=True,capture_output=True,cwd=self.root,check=True)

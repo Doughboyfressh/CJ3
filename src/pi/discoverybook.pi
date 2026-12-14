@@ -1,11 +1,15 @@
 import "demoframe.pi"
 import "transferquery.pi"
 import "chatprofile.pi"
+import "observations.pi"
 import "json.pi"
 import "cycles.pi"
 import "sequences.pi"
 import "featurebasis.pi"
 import "dimensions.pi"
+
+reach { direct discovery_resolve from evidence_resolve }
+reach { direct discovery_supported from world_program }
 
 # Reconstruct a specialist from its recorded training prefix. Two
 # expressions can agree and still lack the evidence for the claimed
@@ -55,7 +59,7 @@ skill discovery_evidence(entry,rows) -> Any {
   let method = entry["method"]
   if typeof(method) != "text" or limits[method] == null { return false }
   let minimum = limits[method]
-  if entry["source"] != null and entry["source"] != "demonstrations.txt" { return false }
+  if entry["source"] != null and entry["source"] != observation_source() { return false }
   if entry["validation"] != null and entry["validation"] != 2 { return false }
   if method == "learned polynomial" {
     if not contains([2,3],entry["degree"]) { return false }
@@ -432,15 +436,33 @@ skill discovery_source_current(stamp) -> Any {
   return release(m,pair_open(parts[0])["stamp"] == stamp)
 }
 
+skill discovery_journal() -> Any { return profile_read(discovery_path()) }
+
+skill discovery_load() -> Any { return discovery_state(discovery_journal()) }
+
+# Older records lack replay counters. Validate the envelope here and let the
+# evidence checks decide which individual entries can still be used.
+skill discovery_record(payload) -> Any {
+  let state = json_record(payload,["version","generation"],true)
+  if typeof(state) != "map" or state["version"] != 1 or typeof(state["library"]) != "map" { return null }
+  if state["solver"] != null and typeof(state["solver"]) != "map" { return null }
+  if state["generation"] == null { let state = put(state,"generation",0) }
+  if state["generation"] < 0 { return null }
+  if state["policies"] == null { let state = put(state,"policies",[]) }
+  if state["policy"] == null { let state = put(state,"policy",[]) }
+  if typeof(state["policies"]) != "list" or typeof(state["policy"]) != "list" { return null }
+  return state
+}
+
 # Latest complete snapshot. A truncated append cannot erase a committed state.
-skill discovery_load() -> Any {
-  let data = read_file(chat_data("cognition.txt"))
+skill discovery_state(data) -> Any {
   if data != null {
     for line in reverse(split(data,"\n")) {
-      if len(line) >= 4 and slice(line,len(line)-4,len(line)) == "|end" {
-        let state = json_parse(slice(line,0,len(line)-4))
-        if typeof(state) == "map" and state["version"] == 1 { return state }
-      }
+      if len(line) > 0 and slice(line,len(line)-1,len(line)) == "\r" { let line = slice(line,0,len(line)-1) }
+      if len(line) < 4 or slice(line,len(line)-4,len(line)) != "|end" { continue }
+      let m = mark()
+      let state = release(m,discovery_record(slice(line,0,len(line)-4)))
+      if state != null { return state }
     }
   }
   return {"version":1,"library":{},"pending":null,"policies":[],"policy":[],"generation":0}

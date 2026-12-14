@@ -6,10 +6,11 @@ import "predictions.pi"
 # synthetic chat question or changes the user's outstanding prediction.
 skill curiosity_control(text) -> Any {
   if not profile_active() { return "Start Pi with ./pi to use automatic curiosity." }
-  let state = cog_load()
+  let snapshot = observation_snapshot()
+  let state = snapshot["state"]
   if text != "curiosity status" {
     let state = put(state,"curiosity",text == "curiosity on")
-    if not cog_save(state) { return "Could not save the curiosity setting." }
+    if not cog_save(snapshot,state) { return "Could not save the curiosity setting." }
   }
   if state["curiosity"] == false { return "Curiosity off. I can still measure when you ask a question." }
   return "Curiosity on. I can explore one local pair table after examples or before sleep, with up to eight readings. Ask 'What did you learn?' for the record."
@@ -126,7 +127,9 @@ skill curiosity_forecast(lib,models,rows,point) -> Any {
   return values
 }
 
-skill curiosity_experiment(state,lib,data,topic) -> Any {
+skill curiosity_experiment(snapshot,lib,topic) -> Any {
+  let state = snapshot["state"]
+  let data = snapshot["journal"]
   let tool = topic["tool"]
   let rows = topic["rows"]
   let plan = topic["plan"]
@@ -162,10 +165,12 @@ skill curiosity_experiment(state,lib,data,topic) -> Any {
     if plan[1] == "separate" { let why = "Separating competing rules." }
     if plan[1] == "test" { let why = "Checking a prediction." }
     if len(forecasts) > 0 { let why = why ++ " Predicted " ++ str(forecasts) ++ "." }
-    let result = pair_read(tool,plan[0],"Curiosity. " ++ why)
+    let result = pair_read(snapshot,tool,plan[0],"Curiosity. " ++ why)
     if result == null { let outcome = "I could not save the reading." break }
     let messages = append(messages,result[0])
-    let data = read_file(chat_data("demonstrations.txt"))
+    let snapshot = observation_extend(snapshot,result[2])
+    let data = snapshot["journal"]
+    if observation_journal() != data { let outcome = "The evidence changed during the experiment." break }
     let next = discovery_rows(data,name)
     if next != append(rows,[point,result[1]]) { let outcome = "The evidence changed during the experiment." break }
     let rows = next
@@ -181,7 +186,7 @@ skill curiosity_experiment(state,lib,data,topic) -> Any {
     }
     let lib = cog_library(state,data)
     if lib[name] != null {
-      if not cog_save_comparisons(lib,name) {
+      if not cog_save_comparisons(lib,name,data) {
         let outcome = "I saved the reading but could not save the updated rate comparison."
         break
       }
@@ -197,7 +202,7 @@ skill curiosity_experiment(state,lib,data,topic) -> Any {
     if plan == null { break }
     if plan[1] == "admit" {
       if not cog_verified(trees[0],rows) { let outcome = "The independent verifier rejected the rule." break }
-      let saved = cog_admit(state,lib,data,name,rows,search,null)
+      let saved = cog_admit(state,lib,snapshot,name,rows,search,null)
       let outcome = if saved[0] == null { saved[1] } else { "I verified a rule from " ++ str(len(rows)) ++ " observations." }
       break
     }
@@ -210,7 +215,8 @@ skill curiosity_experiment(state,lib,data,topic) -> Any {
 
 skill curiosity_run(st,focus,before) -> Any {
   if not profile_active() or chat_checkpoint_busy(st) or curiosity_pending(st) { return "" }
-  let state = cog_load()
+  let snapshot = observation_snapshot()
+  let state = snapshot["state"]
   if state["curiosity"] == false or state["pending"] != null { return "" }
   if focus == null {
     if st["body_curiosity"] == true {
@@ -222,7 +228,7 @@ skill curiosity_run(st,focus,before) -> Any {
   }
   let tools = pair_inventory()
   if len(tools) == 0 { return "" }
-  let data = read_file(chat_data("demonstrations.txt"))
+  let data = snapshot["journal"]
   let lib = null
   let assigned = qty_bindings(state)
   let best = null
@@ -264,5 +270,5 @@ skill curiosity_run(st,focus,before) -> Any {
     }
   }
   if best == null { return "" }
-  return curiosity_experiment(state,lib,data,best)
+  return curiosity_experiment(snapshot,lib,best)
 }

@@ -14,6 +14,10 @@ skill cp_tasks() -> Any {
 }
 
 skill main() -> Any {
+  # Resume modes also publish the next checkpoint to their input path.
+  if arg(2) != null and not explicit_memory_path_ok(arg(2)) {
+    do fail("checkpointcheck: invalid experiment checkpoint path")
+  }
   if arg(1) == "busyimage" {
     do sys_boot()
     do sys_e_put(0,sw_e_state(),sw_st_blocked())

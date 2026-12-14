@@ -2,13 +2,17 @@
 import "../../src/pi/minddriver.pi"
 
 skill main() -> Any {
-  if arg(1) == "write" { return json_text({"saved":memory_save(arg(2),"complete checkpoint\n")}) }
+  if arg(1) == "write" {
+    if not explicit_memory_path_ok(arg(2)) { return json_text({"saved":false}) }
+    return json_text({"saved":memory_save(arg(2),"complete checkpoint\n")})
+  }
   let g = put(put(put(default_genome(),"attempts",1),"dreams",0),"cap",100)
   let g = put(g,"__profile_discoveries",1)
   let g = put(g,"__trace_out","out/restore-trace.txt")
   let tasks = all_tasks(false)
   let tasks = put(tasks,"numbers",[find_task(tasks["numbers"],"x^2")])
   if arg(1) == "seed" {
+    if not explicit_memory_path_ok(arg(3)) { return json_text({"saved":0-1}) }
     do sys_boot()
     if md_seed(genome_text(g)) != 0 { return "seed failed" }
     for rec in memory_load(read_file(arg(2))) {

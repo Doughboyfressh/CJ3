@@ -11,12 +11,16 @@ import "simulation.pi"
 import "predictions.pi"
 import "futures.pi"
 
+reach { direct cog_candidates from world_options }
+
 skill cog_rows(data,pattern) -> Any { return discovery_rows(data,pattern) }
 
 skill cog_load() -> Any { return discovery_load() }
 
-skill cog_save(state) -> Any {
-  return rt_append_file(chat_data("cognition.txt"),"\n" ++ json_text(state) ++ "|end\n")
+reach { direct cog_save from cog_save_comparisons solver_turn cog_turn cog_resume cog_admit cog_answer_checked
+  curiosity_control chat_demonstration pair_probe qty_investigate chat_qty_binding walk_study_publish }
+skill cog_save(snapshot,state) -> Any {
+  return observation_save(snapshot,state)
 }
 
 skill cog_full(lib) -> Any { return len(keys(lib)) >= 32 }
@@ -40,14 +44,19 @@ skill cog_snapshot(state,lib,data) -> Any {
 # A real answer or reading can recheck a polynomial several calls below
 # the requested result. Other readers can repeat the comparison without
 # saving it. Publish only the checks used by this verified rule.
-skill cog_save_comparisons(lib,goal) -> Any {
+skill cog_save_comparisons(lib,goal,data) -> Any {
   if not discovery_named(lib[goal]) { return true }
+  let snapshot = null
   let state = null
   let changed = false
   for name in discovery_ancestry(lib,goal) {
     let entry = lib[name]
     if entry["method"] != "learned polynomial" or entry["rate_check"] == null { continue }
-    if state == null { let state = cog_load() }
+    if state == null {
+      let snapshot = observation_snapshot()
+      if snapshot["journal"] != data { return false }
+      let state = snapshot["state"]
+    }
     let prior = state["library"][name]
     if prior["rate_check"] == entry["rate_check"] { continue }
     if prior["tree"] != entry["tree"] or
@@ -55,7 +64,7 @@ skill cog_save_comparisons(lib,goal) -> Any {
     let state = put(state,"library",put(state["library"],name,entry))
     let changed = true
   }
-  return not changed or cog_save(state)
+  return not changed or cog_save(snapshot,state)
 }
 
 # Inline only acyclic, bounded nightly bodies. Imported words are proposals:
@@ -202,7 +211,8 @@ skill cog_evolve(state,pattern,tree,rows,lib) -> Any {
 
 skill solver_turn(st,text) -> Any {
   if text != "search procedures" and text != "rollback search" { return null }
-  let state = cog_load()
+  let snapshot = observation_snapshot()
+  let state = snapshot["state"]
   let s = solver_state(state)
   if text == "search procedures" {
     let lines = ["Solver generation " ++ str(s["generation"]) ++ "; candidate budget 8192."]
@@ -245,7 +255,7 @@ skill solver_turn(st,text) -> Any {
   let state = put(put(state,"solver",s),"library",prev["library"])
   let state = put(put(put(state,"policy",prev["policy"]),"policies",prev["policies"]),"generation",prev["replay_generation"])
   let state = put(state,"pending",null)
-  if not cog_save(state) { return ["Could not save solver rollback.",st,false] }
+  if not cog_save(snapshot,state) { return ["Could not save solver rollback.",st,false] }
   do pi_report_append("cognition: restored solver generation " ++ str(s["generation"]) ++ ", discovery library and replay procedure. Observations retained.\n")
   let st = put(put(put(st,"cog_prediction",null),"number_reason",null),"demo_cache",null)
   return ["Restored solver generation " ++ str(s["generation"]) ++ " with its discovery library and replay procedure. Observations retained.",st,false]
@@ -265,27 +275,29 @@ skill cog_turn(st,text) -> Any {
   if procedure != null { return procedure }
   if slice(text,0,9) == "imagine: " { return [world_imagine(slice(text,9,len(text))),st,false] }
   if slice(text,0,16) == "compare models: " { return [world_compare(slice(text,16,len(text))),st,false] }
-  if text == "last experiment" { return [world_result(cog_load()),st,false] }
+  if text == "last experiment" { return [world_result(observation_snapshot()),st,false] }
   if text == "cognition status" or text == "rollback cognition" or text == "learned operations" {
-    let state = cog_load()
+    let snapshot = observation_snapshot()
+    let state = snapshot["state"]
     if text == "rollback cognition" {
       let history = state["policies"]
       if len(history) == 0 { return ["No earlier search procedure is saved.",st,false] }
       let prev = history[len(history)-1]
       let state = put(put(put(state,"policy",prev["policy"]),"generation",prev["generation"]),"policies",slice(history,0,len(history)-1))
-      if not cog_save(state) { return ["Could not save rollback.",st,false] }
+      if not cog_save(snapshot,state) { return ["Could not save rollback.",st,false] }
       do pi_report_append("cognition: restored replay procedure generation " ++ str(state["generation"]) ++ ". Observations retained.\n")
       return ["Restored the previous search procedure. Observations and verified programs are retained.",st,false]
     }
-    let data = read_file(chat_data("demonstrations.txt"))
+    let data = snapshot["journal"]
     let lib = evidence_reusable(state,data,null)
     if text == "learned operations" { return [feature_report(lib),st,false] }
     let solver = solver_state(state)
-    return ["Verified demonstration programs: " ++ str(len(keys(lib))) ++ ". Search procedure generation: " ++ str(state["generation"]) ++ ". Solver generation: " ++ str(solver["generation"]) ++ ", generated inverse routines: " ++ str(len(keys(solver["rules"]))) ++ ". Reusable distinctions: " ++ str(len(dim_retained(lib))) ++ ". Repeating coordinates: " ++ str(len(cycle_sources(lib)[0])) ++ ". Named operations: " ++ str(len(feature_names(lib))) ++ ". Pending observation: " ++ str(state["pending"] != null and not cog_pending_stale(state)) ++ ".",st,false]
+    return ["Verified demonstration programs: " ++ str(len(keys(lib))) ++ ". Search procedure generation: " ++ str(state["generation"]) ++ ". Solver generation: " ++ str(solver["generation"]) ++ ", generated inverse routines: " ++ str(len(keys(solver["rules"]))) ++ ". Reusable distinctions: " ++ str(len(dim_retained(lib))) ++ ". Repeating coordinates: " ++ str(len(cycle_sources(lib)[0])) ++ ". Named operations: " ++ str(len(feature_names(lib))) ++ ". Pending observation: " ++ str(state["pending"] != null and not cog_pending_stale(state,snapshot["journal"])) ++ ".",st,false]
   }
   let explicit = slice(text,0,18) == "discovery answer: "
   if not explicit and text != "cancel" and text != "what do you need" and hm_number(text) == null { return null }
-  let state = cog_load()
+  let snapshot = observation_snapshot()
+  let state = snapshot["state"]
   let pending = state["pending"]
   if pending == null { return null }
   if explicit { let text = trim(slice(text,18,len(text))) }
@@ -294,19 +306,20 @@ skill cog_turn(st,text) -> Any {
   if another and not explicit { return null }
   # Pair tables can change without a chat turn. Never turn a reply to an
   # obsolete comparison into evidence for the new instrument.
-  if text != "cancel" and cog_pending_stale(state) {
-    if not cog_save(put(state,"pending",null)) { return ["Could not clear the question.",st,false] }
+  if text != "cancel" and cog_pending_stale(state,snapshot["journal"]) {
+    if not cog_save(snapshot,put(state,"pending",null)) { return ["Could not clear the question.",st,false] }
     return ["The evidence changed. That question is no longer pending.",cog_clear_wait(st,pending),false]
   }
   if text == "what do you need" { return ["What is the answer to: " ++ pending[0] ++ "?",st,false] }
   if text == "cancel" {
-    if not cog_save(put(state,"pending",null)) { return ["Could not save cancellation.",st,false] }
+    if not cog_save(snapshot,put(state,"pending",null)) { return ["Could not save cancellation.",st,false] }
     if st["qty_wait"] == pending[1] { let st = put(put(st,"qty_objective",null),"qty_target",null) }
     return ["Question cancelled.",put(st,"qty_wait",null),false]
   }
   if hm_number(text) == null { return null }
-  if not rt_append_file(chat_data("demonstrations.txt"),"\nanswer|" ++ pending[0] ++ "||" ++ text ++ "|end\n") { return ["Could not save the observation.",st,false] }
-  return cog_resume(st,state,hm_number(text))
+  let record = "\nanswer|" ++ pending[0] ++ "||" ++ text ++ "|end\n"
+  if not observation_commit(snapshot,record) { return ["Could not save the observation.",st,false] }
+  return cog_resume(st,observation_extend(snapshot,record),hm_number(text))
 }
 
 skill cog_arithmetic_pending(pending) -> Any {
@@ -318,10 +331,10 @@ skill cog_clear_wait(st,pending) -> Any {
   return put(put(put(st,"qty_wait",null),"qty_objective",null),"qty_target",null)
 }
 
-skill cog_pending_stale(state) -> Any {
+skill cog_pending_stale(state,data) -> Any {
   if state["pending"] == null { return false }
   let m = mark()
-  return release(m,not cog_pending_open(state,read_file(chat_data("demonstrations.txt"))))
+  return release(m,not cog_pending_open(state,data))
 }
 
 # Rebuild the alternatives using the current observations and the actual
@@ -361,7 +374,9 @@ skill cog_pending_open(state,data) -> Any {
   return true
 }
 
-skill cog_resume(st,state,y) -> Any {
+skill cog_resume(st,snapshot,y) -> Any {
+  let state = snapshot["state"]
+  let data = snapshot["journal"]
   let pending = state["pending"]
   if len(pending) > 2 and not cog_arithmetic_pending(pending) { let state = world_observed(state,pending[2],y) }
   # A deciding observation can confirm the old polynomial or transfer.
@@ -369,15 +384,13 @@ skill cog_resume(st,state,y) -> Any {
   # comparison now for the next night and for memory restoration.
   let frame = demo_frame(pending[1])
   if frame != null and state["library"][frame[0]]["method"] == "learned polynomial" and solver_state(state)["rates"] != null {
-    let data = read_file(chat_data("demonstrations.txt"))
     let lib = cog_library(state,data)
     let state = put(state,"library",cog_snapshot(state,lib,data))
   } else if frame != null and state["library"][frame[0]]["method"] == "transferred distinction" {
-    let data = read_file(chat_data("demonstrations.txt"))
     let kept = cog_library(state,data)[frame[0]]
     if kept != null { let state = put(state,"library",put(state["library"],frame[0],kept)) }
   }
-  if not cog_save(put(state,"pending",null)) { return ["Observation saved, but could not clear the question.",st,false] }
+  if not cog_save(snapshot,put(state,"pending",null)) { return ["Observation saved, but could not clear the question.",st,false] }
   # Resume the request that needed the observation. Run discovery once,
   # inside that request, so a numeric answer cannot become a stock update.
   if qty_wait_prompt(st) == pending[1] {
@@ -387,7 +400,6 @@ skill cog_resume(st,state,y) -> Any {
   # An observed answer may leave only the exact arithmetic interpretation.
   # Accept the reading without inventing a reusable integer program.
   if cog_arithmetic_pending(pending) and frame != null {
-    let data = read_file(chat_data("demonstrations.txt"))
     let rows = cog_rows(data,frame[0])
     let forms = demo_inferred(data,frame[0],rows)
     if len(forms) > 0 and contains(rows,[frame[1],y]) and demo_agrees(forms,frame[1],y) {
@@ -401,7 +413,9 @@ skill cog_resume(st,state,y) -> Any {
 
 # Chat and autonomous experiments share the same evidence, dependency
 # checks and solver promotion. Call only after resolving competing fits.
-skill cog_admit(state,lib,data,pattern,rows,search,request) -> Any {
+skill cog_admit(state,lib,snapshot,pattern,rows,search,request) -> Any {
+  let data = snapshot["journal"]
+  if discovery_rows(data,pattern) != rows { return [null,"The observations changed. Try the question again."] }
   let next = cog_prepare(state,lib,data,pattern,rows,search)
   if next[0] == null { return next }
   # A fresh result must also survive a cold reader's decision before
@@ -413,7 +427,7 @@ skill cog_admit(state,lib,data,pattern,rows,search,request) -> Any {
       return [null,"I need another observation to verify the intermediate calculations."]
     }
   }
-  if not cog_save(next[0]) { return [null,"Verified a program, but could not save it."] }
+  if not cog_save(snapshot,next[0]) { return [null,"Verified a program, but could not save it."] }
   do cog_admission_report(next[0],next[1],pattern,rows)
   return [next[2],null,trace]
 }
@@ -435,7 +449,7 @@ skill cog_prepare(state,lib,data,pattern,rows,search) -> Any {
     else { let call = search[3][0] }
   }
   if cog_full(lib) { return [null,"The current discovery library has reached its 32-program limit."] }
-  let entry = {"tree":tree,"mind":cog_mind(tree),"examples":rows,"effort":effort,"source":"demonstrations.txt","validation":2,"method":method,"solver_generation":solver_state(state)["generation"]}
+  let entry = {"tree":tree,"mind":cog_mind(tree),"examples":rows,"effort":effort,"source":observation_source(),"validation":2,"method":method,"solver_generation":solver_state(state)["generation"]}
   if fit != null { let entry = put(entry,"fit",fit) }
   if cycle != null {
     let entry = put(put(entry,"axis",cycle[0]),"levels",cycle[1])
@@ -523,7 +537,8 @@ skill cog_compare_arithmetic(st,prompt,frame) -> Any {
 # need an admitted rule. A comparison already has arithmetic to fall back on.
 skill cog_answer_checked(st,prompt,frame,budget,mode) -> Any {
   if frame == null or not evidence_inputs(frame[1],2) { return null }
-  let data = read_file(chat_data("demonstrations.txt"))
+  let snapshot = observation_snapshot()
+  let data = snapshot["journal"]
   let rows = cog_rows(data,frame[0])
   let inputs = []
   for row in rows {
@@ -532,18 +547,19 @@ skill cog_answer_checked(st,prompt,frame,budget,mode) -> Any {
     }
     let inputs = append(inputs,row[0])
   }
-  let state = cog_load()
-  if cog_pending_stale(state) {
+  let state = snapshot["state"]
+  if cog_pending_stale(state,snapshot["journal"]) {
     let st = cog_clear_wait(st,state["pending"])
     let state = put(state,"pending",null)
-    if not cog_save(state) { return ["Could not clear the question.",st,false] }
+    if not cog_save(snapshot,state) { return ["Could not clear the question.",st,false] }
+    let snapshot = observation_advance(snapshot,state)
   }
   let lib = null
   let prior = state["library"][frame[0]]
   if budget == 8 and prior != null and discovery_named(prior) and data != null and contains(data,"instrument|") {
     let lib = cog_library(state,data)
     if lib[frame[0]] == null {
-      let recovery = pair_recover(state,data,frame[0],budget)
+      let recovery = pair_recover(snapshot,frame[0],budget)
       if recovery != null {
         if recovery[2] { return [recovery[0],st,false] }
         let r = cog_answer_checked(st,prompt,frame,recovery[1],mode)
@@ -560,7 +576,7 @@ skill cog_answer_checked(st,prompt,frame,budget,mode) -> Any {
       let candidates = demo_current(data,frame)
     }
     if budget > 0 and (candidates == null or len(candidates) == 0) {
-      let measured = pair_probe(lib,[[],[]],frame,rows)
+      let measured = pair_probe(lib,[[],[]],frame,rows,snapshot)
       if measured != null {
         let r = cog_answer_checked(st,prompt,frame,budget-1,mode)
         if r == null { return [measured ++ "\nMore observations are needed.",st,false] }
@@ -588,7 +604,8 @@ skill cog_answer_checked(st,prompt,frame,budget,mode) -> Any {
     if search[2] == "no operation" and solver_state(state)["paired"] == null {
       let updated = paired_evolve(state,lib)
       if updated != state {
-        if not cog_save(updated) { return ["Could not save the solver trial.",st,false] }
+        if not cog_save(snapshot,updated) { return ["Could not save the solver trial.",st,false] }
+        let snapshot = observation_advance(snapshot,updated)
         let state = updated
         let body = solver_state(state)["paired"]
         if body != null {
@@ -617,7 +634,8 @@ skill cog_answer_checked(st,prompt,frame,budget,mode) -> Any {
           let lib = cog_library(state,data)
           let state = put(state,"library",cog_snapshot(state,lib,data))
         }
-        if not cog_save(state) { return ["Could not save the solver trial.",st,false] }
+        if not cog_save(snapshot,state) { return ["Could not save the solver trial.",st,false] }
+        let snapshot = observation_advance(snapshot,state)
         if len(search[0]) > 0 { do pi_report_append("cognition: " ++ solver_report(state) ++ "\n") }
       }
     }
@@ -632,14 +650,14 @@ skill cog_answer_checked(st,prompt,frame,budget,mode) -> Any {
       return ["My candidate programs disagree. Give another example for " ++ ask ++ ".",st,false]
     }
     let next = [ask,ask,"inferred"]
-    if pending != next and not cog_save(put(state,"pending",next)) {
+    if pending != next and not cog_save(snapshot,put(state,"pending",next)) {
       return ["Could not save the pending observation.",st,false]
     }
     return ["My candidate programs disagree. What is the answer to: " ++ ask ++ "?",st,false]
   }
   if len(trees) == 0 {
     if budget > 0 {
-      let measured = pair_probe(lib,models,frame,rows)
+      let measured = pair_probe(lib,models,frame,rows,snapshot)
       if measured != null {
         let r = cog_answer_checked(st,prompt,frame,budget-1,mode)
         return [measured ++ "\n" ++ r[0],r[1],false]
@@ -652,7 +670,7 @@ skill cog_answer_checked(st,prompt,frame,budget,mode) -> Any {
   let unresolved = ["I need another observation to verify the intermediate calculations.",st,false]
   if question != null or (fitting and len(trees) > 1) {
     if budget > 0 {
-      let measured = pair_probe(lib,models,frame,rows)
+      let measured = pair_probe(lib,models,frame,rows,snapshot)
       if measured != null {
         let r = cog_answer_checked(st,prompt,frame,budget-1,mode)
         return [measured ++ "\n" ++ r[0],r[1],false]
@@ -665,7 +683,7 @@ skill cog_answer_checked(st,prompt,frame,budget,mode) -> Any {
     let trial = world_trial(lib,models,frame,question,rows)
     if trial == null { return unresolved }
     let state = put(state,"pending",[ask,prompt,trial])
-    if not cog_save(state) { return ["Could not save the pending observation.",st,false] }
+    if not cog_save(snapshot,state) { return ["Could not save the pending observation.",st,false] }
     return ["My candidate programs disagree. What is the answer to: " ++ ask ++ "?",st,false]
   }
   let tree = trees[0]
@@ -681,13 +699,13 @@ skill cog_answer_checked(st,prompt,frame,budget,mode) -> Any {
   let pending = state["pending"]
   if cog_arithmetic_pending(pending) and demo_frame(pending[0]) == frame {
     let state = put(state,"pending",null)
-    if (cached != null or answer_only) and not cog_save(state) { return ["Could not clear the question.",st,false] }
+    if (cached != null or answer_only) and not cog_save(snapshot,state) { return ["Could not clear the question.",st,false] }
     let st = cog_clear_wait(st,pending)
   }
   if answer_only { return [str(value),st,false] }
   let trace = null
   if cached == null {
-    let saved = cog_admit(state,lib,data,frame[0],rows,search,[frame,value])
+    let saved = cog_admit(state,lib,snapshot,frame[0],rows,search,[frame,value])
     if saved[0] == null { return [saved[1],st,false] }
     let lib = saved[0]
     let call = lib[frame[0]]["call"]
@@ -737,7 +755,7 @@ skill cog_answer_checked(st,prompt,frame,budget,mode) -> Any {
 # A known answer is a retrieval, not a new test of the program. Ordinary
 # questions and direct predictions from inventory share one feedback route.
 skill cog_prediction_reply(st,prompt,frame,rows,value,reply,lib,trace,data) -> Any {
-  if not cog_save_comparisons(lib,frame[0]) {
+  if not cog_save_comparisons(lib,frame[0],data) {
     return ["Could not save the updated rate comparison.",chat_clear_output(st),false]
   }
   return prediction_accept(st,prompt,frame,rows,value,reply,prediction_record(lib,trace,data))

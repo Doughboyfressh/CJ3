@@ -5,11 +5,13 @@ from itertools import product
 from pathlib import Path
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import sequence_lessons as seq
 import unittest
+from profile_checkpoint import ProfileStore
 
 CHAT = Path(sys.argv.pop(1) if len(sys.argv) > 1 else "out/chat").resolve()
 
@@ -26,9 +28,9 @@ class Cognition(unittest.TestCase):
         self.profile.mkdir(parents=True)
         (self.profile / "active").write_text("1\n")
 
-    def chat(self, *lines):
+    def chat(self, *lines, timeout=45):
         r = subprocess.run([CHAT], input="\n".join(lines)+"\n", cwd=self.root,
-                           text=True, capture_output=True, timeout=45, check=True)
+                           text=True, capture_output=True, timeout=timeout, check=True)
         return r.stdout.removesuffix("Goodbye. I know 0 facts.\n")
 
     def teach(self, pattern, points, fn):
@@ -36,6 +38,10 @@ class Cognition(unittest.TestCase):
 
     def state(self):
         return json.loads((self.profile / "cognition.txt").read_text().strip().splitlines()[-1][:-4])
+
+    def append_snapshot(self, state):
+        with (self.profile / "cognition.txt").open("a") as file:
+            file.write("\n"+json.dumps(state)+"|end\n")
 
     def test_discovery_reuse_explanation_simulation_and_feedback(self):
         p = "pack {a} crates with {b} extras"
@@ -87,6 +93,19 @@ class Cognition(unittest.TestCase):
         self.assertEqual(copy["tree"][1], origin["tree"][1])
         self.assertNotEqual(copy["tree"][2:], origin["tree"][2:])
         self.assertLessEqual(max(copy["effort"],origin["effort"]),8192)
+        # A borrowed predicate must meet the same checks as direct use
+        # of its source, even if both saved expressions still fit.
+        original = self.state()
+        for key,value in (("call",["use",["missing"],1,0]),("basis","missing"),
+                          ("validation",0),("source","imagined")):
+            with self.subTest(key=key):
+                changed = json.loads(json.dumps(original))
+                changed["library"]["charge @a crates with @b extras"][key] = value
+                self.append_snapshot(changed)
+                reply = self.chat("Cognition status","Imagine: cool 2 units for 3 minutes")
+                self.assertIn("Verified demonstration programs: 0",reply)
+                self.assertIn("need a verified",reply)
+        self.append_snapshot(original)
         journal = self.profile / "demonstrations.txt"
         before = journal.read_bytes()
         self.assertIn("Simulated prediction: 23.",self.chat("Imagine: cool 2 units for 3 minutes"))
@@ -95,6 +114,118 @@ class Cognition(unittest.TestCase):
         self.assertIn("Reusable distinctions: 0",self.chat("Cognition status"))
         self.assertIn("need a verified",self.chat("Imagine: cool 2 units for 3 minutes"))
         self.assertIn("No verified program",self.chat("cool 7 units for 9 minutes"))
+
+    def teach_role_boundary(self, rival=False):
+        points = [(1,4),(2,7),(4,3),(5,9),(8,10),(7,6),(3,1),(6,8)]
+        if rival:
+            self.teach("stock {a} bundles with {b} labels",[(a+1,b) for a,b in points],
+                       lambda a,b:3*b+21 if a<6 else 7*b+31)
+            self.assertEqual(self.chat("stock 7 bundles with 9 labels"),"94\n")
+        else:
+            self.teach("charge {a} crates with {b} extras",points,
+                       lambda a,b:3*b+7 if a<5 else 2*b+11)
+            self.assertEqual(self.chat("charge 7 crates with 9 extras"),"29\n")
+
+    def test_swapped_distinction_refits_responses_and_requires_its_original(self):
+        self.teach_role_boundary()
+        target = "cool {a} units for {b} minutes"
+        def cool(a,b): return 5*a+13 if b<5 else 7*a+2
+        self.teach(target,[(1,4),(6,3),(1,11),(6,8),(3,2)],cool)
+        self.assertIn("No verified program",self.chat("cool 7 units for 2 minutes"))
+        self.teach(target,[(3,10)],cool)
+        origin = "charge @a crates with @b extras"
+        name = "cool @a units for @b minutes"
+        prompt = "cool 7 units for 2 minutes"
+        journal = self.profile/"demonstrations.txt"
+        before = journal.read_bytes()
+        reply = self.chat(prompt,"Why?")
+        self.assertTrue(reply.startswith("48\n"),reply)
+        self.assertIn("transferred distinction",reply)
+        self.assertIn(origin,reply)
+        self.assertIn("swapped",reply)
+        self.assertEqual(self.chat("cool 7 units for 9 minutes"),"51\n")
+        self.assertEqual(before,journal.read_bytes())
+        state = self.state()
+        entry = state["library"][name]
+        self.assertEqual(entry["basis"],origin)
+        self.assertEqual(entry["basis_order"],[1,0])
+        self.assertEqual(entry["tree"][1],["<",["v",1],["k",5]])
+        self.assertEqual(len(entry["examples"]),6)
+        self.assertLessEqual(entry["effort"],8192)
+        for key,value in (("basis",name),("basis","missing"),("basis_order",None),
+                          ("basis_order",[0,1]),("basis_order",[1,1]),("basis_order","swap")):
+            with self.subTest(key=key,value=value):
+                changed = json.loads(json.dumps(state))
+                changed["library"][name][key] = value
+                self.append_snapshot(changed)
+                self.assertIn("need a verified",self.chat("Imagine: "+prompt))
+        self.append_snapshot(state)
+        self.assertIn("Simulated prediction: 48.",self.chat("Imagine: "+prompt))
+        self.chat("Example: charge 1 crates with 4 extras => 777")
+        self.assertIn("need a verified",self.chat("Imagine: "+prompt))
+        self.assertIn("No verified program",self.chat(prompt))
+
+    def test_swapped_difference_preserves_the_integer_boundary(self):
+        self.teach("charge {a} crates with {b} extras",
+                   [(1,4),(4,2),(8,9),(4,1),(8,4),(7,2),(3,6),(9,1)],
+                   lambda a,b:3*b+7 if a-b<3 else 2*b+11)
+        self.assertEqual(self.chat("charge 7 crates with 9 extras"),"34\n")
+        self.teach("cool {a} units for {b} minutes",[(1,4),(6,12),(1,2),(6,8),(3,2),(3,10)],
+                   lambda a,b:5*a+13 if b-a<3 else 7*a+2)
+        self.assertEqual(self.chat("cool 5 units for 7 minutes"),"38\n")
+        self.assertEqual(self.chat("cool 5 units for 8 minutes"),"37\n")
+        entry = self.state()["library"]["cool @a units for @b minutes"]
+        self.assertEqual(entry["basis_order"],[1,0])
+        self.assertEqual(entry["tree"][1],["<",["-",["v",0],["v",1]],["k",-2]])
+
+    def test_direct_and_swapped_distinctions_require_a_real_decision(self):
+        self.teach_role_boundary()
+        # Both inputs fall on the same side of five in every observed pair.
+        self.teach("cool {a} units for {b} minutes",[(1,2),(4,3),(8,5),(6,8),(3,2),(7,9)],
+                   lambda a,b:5*a+13 if b<5 else 7*a+2)
+        prompt = "cool 7 units for 2 minutes"
+        journal = self.profile/"demonstrations.txt"
+        before = journal.read_bytes()
+        preview = self.chat("Compare models: "+prompt)
+        self.assertIn("Prediction 48",preview)
+        self.assertIn("Prediction 51",preview)
+        self.assertIn("candidate programs disagree",self.chat(prompt))
+        self.assertNotIn("cool @a units for @b minutes",self.state()["library"])
+        self.assertEqual(before,journal.read_bytes())
+        question = self.state()["pending"][0]
+        self.assertIn("Proposed test: "+question,preview)
+        _,a,_,_,b,_ = question.split()
+        a,b = int(a),int(b)
+        self.assertNotEqual(a<5,b<5)
+        answer = 5*a+13 if b<5 else 7*a+2
+        self.assertEqual(self.chat("Discovery answer: "+str(answer)),"48\n")
+        self.assertEqual(self.chat(prompt),"48\n")
+        journal.write_bytes(before)
+        self.assertIn("need a verified",self.chat("Imagine: "+prompt))
+
+    def test_a_later_distinction_reopens_a_verified_transfer(self):
+        self.teach_role_boundary()
+        self.teach("cool {a} units for {b} minutes",[(4,1),(3,6),(11,1),(8,6),(2,3),(10,3)],
+                   lambda a,b:5*b+13 if a<5 else 7*b+2)
+        prompt = "cool 5 units for 7 minutes"
+        self.assertEqual(self.chat(prompt),"51\n")
+        self.teach_role_boundary(rival=True)
+        journal = self.profile/"demonstrations.txt"
+        before = journal.read_bytes()
+        preview = self.chat("Compare models: "+prompt)
+        self.assertIn("Prediction 48",preview)
+        self.assertIn("Prediction 51",preview)
+        self.assertIn("Verified demonstration programs: 2",self.chat("Cognition status"))
+        self.assertIn("need a verified",self.chat("Imagine: "+prompt))
+        self.assertIn("candidate programs disagree",self.chat(prompt))
+        self.assertEqual(before,journal.read_bytes())
+        _,a,_,_,b,_ = self.state()["pending"][0].split()
+        self.assertEqual(int(a),5)
+        self.assertEqual(self.chat("Discovery answer: "+str(7*int(b)+2)),"51\n")
+        self.assertEqual(len(self.state()["library"]["cool @a units for @b minutes"]["examples"]),7)
+        self.assertIn("Simulated prediction: 51.",self.chat("Imagine: "+prompt))
+        journal.write_bytes(before)
+        self.assertIn("need a verified",self.chat("Imagine: "+prompt))
 
     def test_no_arbitrary_threshold_or_validation_leak(self):
         # The validation examples touch the boundary. The training examples
@@ -517,6 +648,74 @@ class Cognition(unittest.TestCase):
                 f.write("\n"+json.dumps(changed)+"|end\n")
             self.assertIn("Verified demonstration programs: 1",self.chat("Cognition status"))
             self.assertIn("need a verified",self.chat("Imagine: budget 11 crates with 7 shifts"))
+
+    def test_polynomial_replays_distinct_training_evidence_before_reuse(self):
+        self.chat(*seq.lesson())
+        original = self.state()
+        name = seq.WEIGH.format(a="@a",b="@b")
+        self.teach(seq.WEIGH,[(3,0)],seq.weight)
+        journal = self.profile / "demonstrations.txt"
+        before = journal.read_bytes()
+        for fault in ("duplicate","missing rank","different rule","higher degree","different method"):
+            with self.subTest(fault=fault):
+                journal.write_bytes(before)
+                state = json.loads(json.dumps(original))
+                entry = state["library"][name]
+                if fault == "duplicate":
+                    # Eight distinct readings remain, but the saved record
+                    # counts its first input twice to replace a lost holdout.
+                    rows = [r for r in before.splitlines() if b"weigh 3 beams with 5 struts" not in r]
+                    journal.write_bytes(b"\n".join(rows)+b"\n")
+                    entry["examples"][-1] = entry["examples"][0]
+                elif fault == "missing rank":
+                    # Only the two held-out rows now have a nonzero a*b.
+                    entry["examples"][3] = [[3,0],seq.weight(3,0)]
+                elif fault == "different rule":
+                    # Both interpreters agree on the fabricated branch.
+                    head = ["op","head",[["v","x"]]]
+                    entry["tree"] = ["if",["=",["v",0],["k",5]],["k",999],entry["tree"]]
+                    entry["mind"] = ["op","ite",[["op","==",[head,["q",5]]],["q",999],entry["mind"]]]
+                elif fault == "higher degree":
+                    # Add a polynomial that vanishes at every observed a.
+                    extra = ["v",0]
+                    body = head = ["op","head",[["v","x"]]]
+                    for i in range(1,5):
+                        extra = ["*",extra,["-",["v",0],["k",i]]]
+                        body = ["op","*",[body,["op","-",[head,["q",i]]]]]
+                    entry["tree"] = ["+",entry["tree"],extra]
+                    entry["mind"] = ["op","+",[entry["mind"],body]]
+                else:
+                    entry["method"] = "forward enumeration"
+                self.append_snapshot(state)
+                reply = self.chat("Cognition status","Imagine: weigh 5 beams with 4 struts",
+                                  "Imagine: invoice 5 beams with 4 struts","Imagine: rate 5 grams with 4 struts")
+                self.assertIn("Verified demonstration programs: 1",reply)
+                self.assertEqual(reply.count("need a verified"),2)
+                self.assertIn(f"Simulated prediction: {seq.rate(5,4)}.",reply)
+        self.append_snapshot(original)
+        self.assertEqual(self.chat("invoice 5 beams with 4 struts"),f"{seq.invoice(5,4)}\n")
+
+    def test_sequence_requires_a_defined_inner_call_on_both_holdouts(self):
+        # The second operation uses the intermediate only when b == 3.
+        # A flattened expression can return 91 on the other branch
+        # without ever computing the out-of-range first operation.
+        def rate(a,b): return 3*(b-3)**2+2*(b-3)+7
+        def apply(a,b): return 17*a+19 if rate(a,b)<8 else 91
+        def invoice(a,b): return apply(seq.weight(a,b),b)
+        self.teach(seq.WEIGH,seq.SOURCES,seq.weight)
+        self.teach(seq.RATE,seq.SOURCES,rate)
+        self.chat("weigh 7 beams with 4 struts","rate 7 grams with 4 struts")
+        self.teach("apply {a} grams with {b} extras",
+                   [(1,3),(3,3),(8,3),(5,2),(2,5),(3,0),(6,3),(3,4)],apply)
+        self.assertEqual(self.chat("apply 7 grams with 4 extras"),"91\n")
+        self.teach(seq.INVOICE,[(1,3),(2,3),(4,3),(3,1),(6,3),(7,4)],invoice)
+        prompt = "invoice 7 beams with 4 struts"
+        self.assertEqual(self.chat(prompt),"91\n")
+        self.assertIn("Named operations: 4",self.chat("Cognition status"))
+        self.teach(seq.INVOICE,[(601,4)],invoice)
+        self.assertIn("Named operations: 3",self.chat("Cognition status"))
+        self.assertIn("need a verified",self.chat("Imagine: "+prompt))
+        self.assertIn("No verified program",self.chat(prompt))
 
     def test_sequence_explanations_simulation_and_inventory_use_actual_arguments(self):
         prompt = seq.INVOICE.format(a=5,b=4)
@@ -1352,6 +1551,114 @@ class Cognition(unittest.TestCase):
         self.ambiguous_mix()
         self.assertIn("model search reached its limit",self.chat(
             "Compare futures: mix 1 beams with 1 to 3 struts | 2 steps | budget 4 | maximize"))
+
+    def teach_invoice_with_competing_rates(self):
+        # Generate the rival solver through real lessons. Its comparison
+        # against each polynomial depends on the exact journal inputs.
+        self.chat(*seq.lesson())
+        rows = [(2,3),(3,4),(4,2),(5,3),(6,4),(7,2)]
+        quotes = [(1,5),(6,1),(2,7),(5,2),(3,8),(7,3),(1,6),(8,1)]
+        for pattern, points, fn in [
+            ("price {a} parts with {b} fees", rows, lambda a,b: 19*a+b),
+            ("fill {a} bins with {b} layers", rows, lambda a,b: (a+23)*b),
+            ("tally {a} beams with {b} struts", rows, lambda a,b: 17*a-11*b),
+            ("quote {a} boxes with {b} extras", quotes, lambda a,b: min(17*a+4*b,5*a+13*b)),
+        ]:
+            self.chat(*seq.examples(pattern,points,fn), pattern.format(a=9,b=4))
+        self.assertIsNotNone(self.state()["solver"]["rates"])
+
+    def test_curiosity_and_live_answers_refresh_only_verified_sources(self):
+        self.teach_invoice_with_competing_rates()
+        invoice = "invoice 5 beams with 4 struts"
+        trace = "Trace prediction: " + invoice
+        inventory = ("Use invoice to estimate credits", "I have 5 beams", "I have 4 struts",
+                     "Using my inventory, how many credits?")
+        for example, request in [
+            ("weigh 3 beams with 0 struts => 34", (invoice,)),
+            ("rate 3 grams with 0 struts => 20", inventory),
+        ]:
+            self.chat("Example: " + example)
+            before = self.state()
+            self.assertIn("cannot verify", self.chat(trace))
+            self.assertIn("Simulated prediction: 16907.", self.chat("Imagine: " + invoice))
+            self.assertEqual(self.state(), before)
+            self.assertIn("16907", self.chat(*request))
+            self.assertEqual(json.loads(self.chat(trace))["answer"], 16907)
+        self.chat("Example: weigh 3 beams with 0 struts => 999")
+        self.assertNotIn("16907", self.chat(invoice))
+        self.assertIn("cannot verify", self.chat(trace))
+
+    def test_curiosity_checks_recent_predictions_before_sleep(self):
+        # A real night worker starts after the reading. Use the same temporary
+        # checkout across restarts, with no instruments from the distribution.
+        root = Path(__file__).resolve().parents[1]
+        for folder in ("src", "examples/native"):
+            shutil.copytree(root/folder, self.root/folder,
+                            ignore=shutil.ignore_patterns("measurements", "golden"))
+        for folder in ("out", "tools"):
+            (self.root/folder).mkdir()
+        shutil.copy2(root/"tools/profile_checkpoint.py", self.root/"tools")
+        compiler = "pic.exe" if sys.platform == "win32" else "pic"
+        shutil.copy2(root/"seed"/compiler, self.root/"out")
+        (self.profile/"pi.genome").write_text(
+            "days 1\nattempts 0\ncap 40\nshards 1\ndreams 0\nnightwords 0\n")
+
+        def night(*turns):
+            output = self.chat(*turns, timeout=120)
+            self.assertRegex(output, r"Job \d+ \(mind\) done\.")
+            return output
+
+        def readings():
+            return [line.split("|")[1] for line in journal.read_text().splitlines()
+                    if line.startswith("instrument|")]
+
+        self.teach_invoice_with_competing_rates()
+        journal = self.profile/"demonstrations.txt"
+        with ProfileStore(self.root).session():
+            # Keep an older prediction on a different source. Each call
+            # reopens the checkpoint in a fresh native chat process.
+            self.chat("weigh 5 beams with 4 struts", "invoice 5 beams with 4 struts")
+            folder = self.chain_table("weigh", [(5,4)], seq.weight).parent
+            rates = folder/"rate.pair"
+            rates.write_text("rate @a grams with @b struts\n5 4 88\n126 4 16907\n55 3 3375\n")
+            self.chain_table("aaa", [(0,0)], lambda a,b: 7)
+            before = journal.read_bytes()
+            self.assertNotIn("Measured", night("Curiosity off", "Sleep"))
+            self.assertEqual(journal.read_bytes(), before)
+
+            first = night("Curiosity on", "Sleep")
+            self.assertIn("Measured pair/rate at 126 4: 16907.", first)
+            self.assertIn("I predicted 16907 for 'rate 126 grams with 4 struts' as one step in 'invoice 5 beams with 4 struts'.", first)
+            self.assertEqual(readings(), ["rate 126 grams with 4 struts"])
+            checked = json.loads(self.chat("Recheck prediction"))
+            self.assertEqual((checked["status"], checked["outcome"]), ("refreshed", "unobserved"))
+            episodes = self.profile/"pi_episodes.txt"
+            self.assertIn("chat:invoice @a beams with @b struts", episodes.read_text())
+            original = rates.read_bytes()
+            rates.write_bytes(original+b"\n")
+            self.assertEqual(json.loads(self.chat("Recheck prediction"))["status"], "withdrawn")
+            rates.write_bytes(original)
+
+            # The invoice now has different support. Do not prioritize its
+            # old trace even though the final setting has become available.
+            self.chain_table("invoice", [(5,4),(3,3)], lambda a,b: 999)
+            second = night("Live a day")
+            self.assertIn("Measured pair/weigh at 5 4: 126.", second)
+            self.assertEqual(json.loads(self.chat("Recheck prediction 2"))["outcome"], "confirmed")
+            self.assertEqual(readings(), ["rate 126 grams with 4 struts", "weigh 5 beams with 4 struts"])
+            self.assertIn("chat:invoice @a beams with @b struts", episodes.read_text())
+
+            # With both the final and intermediate settings available, a
+            # fresh prediction tests the final one, even when it is wrong.
+            self.assertEqual(self.chat("invoice 3 beams with 3 struts"), "3375\n")
+            third = night("Sleep")
+            self.assertIn("Measured pair/invoice at 3 3: 999.", third)
+            self.assertIn("ruled out every prediction [3375]", third)
+            self.assertEqual(readings(), ["rate 126 grams with 4 struts", "weigh 5 beams with 4 struts",
+                                         "invoice 3 beams with 3 struts"])
+            self.assertNotIn("chat:invoice @a beams with @b struts", episodes.read_text())
+            checked = json.loads(self.chat("Recheck prediction"))
+            self.assertEqual((checked["outcome"], checked["readings"]), ("refuted", [999]))
 
     def test_curiosity_generalizes_before_any_request_for_a_prediction(self):
         # The only teaching turns in each fresh profile are the same three

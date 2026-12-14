@@ -22,7 +22,7 @@ skill mind_checkpoint_value(st,day,phase,end) -> Any {
     let data = put(data,"word_stamp",word_signature(st["lib"],st["active"],word_practice(st)))
   }
   for key in keys(st) {
-    if not contains(["tasks","pl","pre","mem","g","nstate","nearmiss","word_stamp"],key) { let data = put(data,key,st[key]) }
+    if not contains(["tasks","pl","pre","mem","g","nstate","nearmiss","word_stamp","trace_base"],key) { let data = put(data,key,st[key]) }
   }
   let failures = {}
   for name in keys(st["nstate"]["failures"]) {
@@ -36,24 +36,41 @@ skill mind_checkpoint_value(st,day,phase,end) -> Any {
   return {"version":1,"state":data,"tasks":mind_checkpoint_tasks(st["tasks"]),"genome":genome_text(put(st["g"],"days",0)),"day":day,"phase":phase,"end":end}
 }
 
-# A withdrawn chat rule may have been the only reason to keep a list
+# A withdrawn episode may have been the only reason to keep a domain
 # word awake. Follow nested calls on both sides, leave unrelated flags
 # intact, and let awake_lessons reapply any current explicit lessons.
-skill mind_withdraw_words(data,removed) -> Any {
+skill mind_withdraw_words(data,domain,removed) -> Any {
   let lib = data["lib"]
   let used = awake_words(lib,removed)
   let kept = []
   for name in keys(data["episodes"]) {
-    if data["taskdom"][name] == "lists" { let kept = append(kept,data["episodes"][name]) }
+    if data["taskdom"][name] == domain { let kept = append(kept,data["episodes"][name]) }
   }
   let supported = awake_words(lib,kept)
   let active = data["active"]
   let flags = []
   for i in range(0,len(lib)) {
-    let old = active["lists"][i]
+    let old = active[domain][i]
     let flags = append(flags,if used[i] and not supported[i] { false } else { old })
   }
-  return put(data,"active",put(active,"lists",flags))
+  return put(data,"active",put(active,domain,flags))
+}
+
+# A completed schedule can admit new lessons. An interrupted schedule
+# can lose a withdrawn proposal, but never acquire a replacement early.
+skill mind_checkpoint_rewrites(data,current,complete) -> Any {
+  if data["rewrites"] == current { return data }
+  let old = memory_rewrite_map(data["rewrites"])
+  let next = memory_rewrite_map(current)
+  let applied = {}
+  let kept = []
+  for r in data["rewrites"] {
+    if old[r[1]] == next[r[1]] { let kept = append(kept,r) }
+  }
+  for name in keys(data["applied"]) {
+    if old[name] != null and old[name] == next[name] { let applied = put(applied,name,true) }
+  }
+  return put(put(data,"applied",applied),"rewrites",if complete { current } else { kept })
 }
 
 skill mind_checkpoint_restore(st,value) -> Any {
@@ -68,39 +85,47 @@ skill mind_checkpoint_restore(st,value) -> Any {
   }
   let data = value["state"]
   do memory_check_library(data["lib"])
-  let records = memory_load(save_episodes(data["episodes"],data["taskdom"],data["task_tried"],data["task_won"],data["episode_age"],data["episode_retrieved"]))
+  let data = mind_checkpoint_rewrites(data,st["rewrites"],complete)
   let real = []
   let mask = memory_word_mask(data["lib"])
-  for rec in records {
+  for name in keys(data["episodes"]) {
+    let rec = md_episode_record(name,data)
     if slice(rec[0],0,6) == "dream:" {
       # Dreams stay explicitly labelled simulations. They never become
       # verified real episodes merely because a checkpoint restores them.
       if not contains(mind_domains(),rec[2]) or not memory_shape(rec[1],data["lib"],mask,0,0) { do fail("mind: malformed checkpoint dream") }
     } else { let real = append(real,rec) }
   }
-  let checked = memory_restore(real,data["lib"],st["tasks"],st["pre"],memory_uses_chat(st["g"]))
+  let checked = memory_restore_lessons(real,data["lib"],st["tasks"],st["pre"],memory_uses_chat(st["g"]),data["rewrites"])
   let withdrawn = false
   if checked["rejected"] != 0 {
-    # A complete historical snapshot is not authority over changed evidence.
-    # Withdraw stale episodes and their accounting together; valid memories,
-    # simulations, scheduling, and search priors can continue. Every future
-    # answer still has to pass the ordinary verifier against current evidence.
+    # An interrupted day must not use a stale search prior before the
+    # next night. Retain unrelated memories, counters and scheduling.
     let invalid = []
-    let removed = []
+    let removed = {}
+    let signatures = false
+    let alternates = 0
     for rec in real {
       if checked["episodes"][rec[0]] == null {
         let invalid = append(invalid,rec[0])
+        if data["sigof"][rec[0]] != null { let signatures = true }
+        let d = rec[2]
+        if not contains(mind_domains(),d) { continue }
+        let trees = get(removed,d,[])
+        if memory_shape(rec[1],data["lib"],mask,0,0) { let trees = append(trees,rec[1]) }
+        let removed = put(removed,d,trees)
         # The per-episode demonstration marker never contributed to
         # live_day's domain counts. Do not subtract a real practice win.
         if slice(rec[0],0,5) == "chat:" {
           let withdrawn = true
-          if managed and complete and rec[2] == "lists" and memory_shape(rec[1],data["lib"],mask,0,0) {
-            let removed = append(removed,rec[1])
-          }
           continue
         }
+        if memory_rewrite_base(rec[0]) != null { let alternates = alternates+1 continue }
         for pair in [["tried",3],["won",4]] {
-          let data = put(data,pair[0],put(data[pair[0]],rec[2],max(0,data[pair[0]][rec[2]]-rec[pair[1]])))
+          let n = rec[pair[1]]
+          if typeof(n) == "int" and n > 0 {
+            let data = put(data,pair[0],put(data[pair[0]],d,max(0,data[pair[0]][d]-n)))
+          }
         }
       }
     }
@@ -109,8 +134,27 @@ skill mind_checkpoint_restore(st,value) -> Any {
       for name in keys(data[field]) { if not contains(invalid,name) { let kept = put(kept,name,data[field][name]) } }
       let data = put(data,field,kept)
     }
-    if len(removed) > 0 { let data = mind_withdraw_words(data,removed) }
-    let data = put(data,"checkpoint_rejected",checked["rejected"])
+    for d in keys(removed) {
+      let data = mind_withdraw_words(data,d,removed[d])
+      let data = memory_refresh_domain(data,d)
+    }
+    if signatures { let data = put(data,"sigcounts",memory_signature_forms(data["episodes"],data["sigof"])) }
+    if withdrawn {
+      let count = 0
+      for name in keys(data["episodes"]) { if slice(name,0,5) == "chat:" { let count = count+1 } }
+      let data = put(data,"chat_imported",count)
+    }
+    if alternates > 0 {
+      let n = max(0,data["taught_rewrites"]-alternates)
+      let data = put(put(data,"taught_rewrites",n),"taught_seen",min(n,data["taught_seen"]))
+    }
+    let applied = {}
+    for name in keys(data["applied"]) {
+      if not contains(invalid,name) and not contains(invalid,"seen another way: " ++ name) {
+        let applied = put(applied,name,true)
+      }
+    }
+    let data = put(data,"applied",applied)
     let data = put(data,"out",data["out"] ++ "Pi withdrew " ++ str(checked["rejected"]) ++ " checkpoint memories that no longer verify.\n")
   }
   let failures = {}
@@ -141,7 +185,6 @@ skill mind_checkpoint_restore(st,value) -> Any {
     # Membership follows the current curriculum. Keep historical attempts
     # in comp_tried, just as we keep the other practice counters.
     let data = put(data,"comp_set",st["comp_set"])
-    let data = put(data,"rewrites",st["rewrites"])
     let woke = awake_lessons(data["lib"],data["active"],st["g"]["__lessons"])
     let data = put(put(data,"lib",woke[0]),"active",woke[1])
   }
@@ -149,12 +192,12 @@ skill mind_checkpoint_restore(st,value) -> Any {
   let st = put(put(put(st,"checkpoint_day",value["day"]),"checkpoint_phase",value["phase"]),"checkpoint_end",value["end"])
   # Preserve the original schedule when resuming a partial run. Night
   # still rechecks the journal before it learns anything.
-  if managed and complete {
+  if managed or checked["rejected"] > 0 {
     # Report this restore, even after a previous wake had rejections.
     let st = put(put(st,"memory_restored",checked["restored"]),"memory_rejected",checked["rejected"])
     let st = put(st,"checkpoint_rejected",checked["rejected"])
-    let st = memory_profile_wake(word_wake(st),withdrawn)
   }
+  if managed and complete { let st = memory_profile_wake(word_wake(st),withdrawn) }
   return st
 }
 

@@ -24,8 +24,56 @@ import "judge.pi"
 import "deployment.pi"
 
 # ---- trace reading -----------------------------------------------------------
-# A trace file is one JSON record per line. A bad line is skipped, never
-# trusted (the CREP discipline: a record that does not parse is dropped).
+# The general JSON reader accepts prefixes and assumes every string ends.
+# Trace records need complete, bounded values and unambiguous object keys.
+# Use the vocabulary reader for trace_write's strings and integers.
+skill trace_value(cs,offset,depth) -> Any {
+  let i = js_ws(cs,offset)
+  if i >= len(cs) or depth > 96 { return null }
+  let object = cs[i] == "{"
+  if not object and cs[i] != "[" {
+    if cs[i] == "n" and join(slice(cs,i,i+4),"") == "null" { return [null,i+4] }
+    if cs[i] == "t" and join(slice(cs,i,i+4),"") == "true" { return [true,i+4] }
+    if cs[i] == "f" and join(slice(cs,i,i+5),"") == "false" { return [false,i+5] }
+    return word_json_at(cs,i,0)
+  }
+  let close = if object { "}" } else { "]" }
+  let value = if object { {} } else { [] }
+  let i = js_ws(cs,i+1)
+  if i < len(cs) and cs[i] == close { return [value,i+1] }
+  while i < len(cs) {
+    let key = null
+    if object {
+      if cs[i] != "\"" { return null }
+      let field = word_json_at(cs,i,0)
+      if field == null or contains(keys(value),field[0]) { return null }
+      let key = field[0]
+      let i = js_ws(cs,field[1])
+      if i >= len(cs) or cs[i] != ":" { return null }
+      let i = i+1
+    }
+    let part = trace_value(cs,i,depth+1)
+    if part == null { return null }
+    if object { let value = put(value,key,part[0]) }
+    else { let value = append(value,part[0]) }
+    let i = js_ws(cs,part[1])
+    if i >= len(cs) { return null }
+    if cs[i] == close { return [value,i+1] }
+    if cs[i] != "," { return null }
+    let i = js_ws(cs,i+1)
+  }
+  return null
+}
+
+skill trace_record(line) -> Any {
+  let cs = chars(line)
+  let part = trace_value(cs,0,0)
+  if part == null or js_ws(cs,part[1]) != len(cs) or typeof(part[0]) != "map" { return null }
+  return part[0]
+}
+
+# Each day has attempts, a day checkpoint, retrievals and a night checkpoint.
+# Reject duplicates and out-of-order rows before grouping can hide them.
 # Returns {"meta": rec-or-null, "day": {str(day): rec}, "attempt":
 # {str(day): [recs]}, "night": {str(day): rec}, "retrieval": {str(day):
 # [recs]}, "final": rec-or-null, "bad": n, "path": path}.
@@ -33,32 +81,34 @@ skill trace_read(path) -> Any {
   let text = read_file(path)
   let out = {"meta": null, "day": {}, "attempt": {}, "night": {}, "retrieval": {}, "final": null, "bad": 0, "path": path}
   if text == null { return out }
+  let day = 1
+  let night = false
   for line in split(text, "\n") {
     if trim(line) == "" { continue }
-    let rec = json_parse(line)
-    if rec == null or rec["k"] == null {
-      let out = put(out, "bad", out["bad"] + 1)
-      continue
+    let m = mark()
+    let rec = release(m,trace_record(line))
+    if rec == null or typeof(rec["k"]) != "text" { return put(out,"bad",1) }
+    let k = rec["k"]
+    if k == "meta" {
+      if out["meta"] != null or replay_genome(rec) == null { return put(out,"bad",1) }
+      let out = put(out,"meta",rec)
+    } else if k == "final" {
+      if out["meta"] == null or night or out["final"] != null { return put(out,"bad",1) }
+      let out = put(out,"final",rec)
+    } else if contains(["attempt","day","retrieval","night"],k) {
+      if out["meta"] == null or out["final"] != null or rec["day"] != day { return put(out,"bad",1) }
+      if night != (k == "retrieval" or k == "night") { return put(out,"bad",1) }
+      if k == "attempt" or k == "retrieval" {
+        let out = put(out,k,put(out[k],str(day),append(get(out[k],str(day),[]),rec)))
+      } else {
+        let out = put(out,k,put(out[k],str(day),rec))
+        if night { let day = day+1 }
+        let night = not night
+      }
+    } else if k == "recall" {
+      let out = put(out,"recall",true)
     }
-    if rec["k"] == "meta" { let out = put(out, "meta", rec) }
-    else if rec["k"] == "final" { let out = put(out, "final", rec) }
-    else if rec["k"] == "day" { let out = put(out, "day", put(out["day"], str(rec["day"]), rec)) }
-    else if rec["k"] == "night" { let out = put(out, "night", put(out["night"], str(rec["day"]), rec)) }
-    else if rec["k"] == "attempt" {
-      let lst = out["attempt"][str(rec["day"])]
-      if lst == null { let lst = [] }
-      let out = put(out, "attempt", put(out["attempt"], str(rec["day"]), append(lst, rec)))
-    }
-    else if rec["k"] == "retrieval" {
-      let lst = out["retrieval"][str(rec["day"])]
-      if lst == null { let lst = [] }
-      let out = put(out, "retrieval", put(out["retrieval"], str(rec["day"]), append(lst, rec)))
-    }
-    else {
-      # unknown kind (e.g. a future "eval" record): kept out of the walk,
-      # never trusted. Not counted as bad: the format may grow.
-      continue
-    }
+    # Future record kinds (e.g. eval) do not enter the walk.
   }
   return out
 }
@@ -86,26 +136,279 @@ skill replay_chat_rows(rows) -> Any {
 skill replay_needs_chat(trace) -> Any {
   # Only managed Mind records active0. Its dormant-word recall policy
   # is absent from genome_text, even on a run with no chat episodes.
-  if trace["meta"]["active0"] != null { return true }
+  if contains(keys(trace["meta"]),"active0") or trace["recall"] != null { return true }
   if replay_chat_rows(trace["meta"]["epi0"]) { return true }
   for day in keys(trace["night"]) {
     let night = trace["night"][day]
     if replay_chat_rows(night["sols"]) or replay_chat_rows(night["episodes"]) { return true }
+    if trace["day"][day]["mind_sw_steps"] != null { return true }
   }
   return false
 }
 
+# A trace describes an actual schedule. Never silently supply a default
+# search setting after a damaged row, or relabel its attempts for a candidate.
+skill replay_genome(meta) -> Any {
+  if typeof(meta) != "map" or meta["k"] != "meta" or meta["trace"] != "trace-v1" { return null }
+  if not contains(["half","full"],meta["curriculum"]) or typeof(meta["genome"]) != "list" { return null }
+  let seen = {}
+  for line in meta["genome"] {
+    if typeof(line) != "text" { return null }
+    let pair = split(line," ")
+    if len(pair) != 2 or seen[pair[0]] != null or str(int(pair[1])) != pair[1] { return null }
+    let seen = put(seen,pair[0],int(pair[1]))
+  }
+  for k in ["days","attempts","maxsize","cap","diffconst","analogy","fallback","prior"] {
+    if seen[k] == null { return null }
+  }
+  if seen["days"] < 1 or seen["days"] != meta["days"] or meta["seed"] != 12345 { return null }
+  let g = genome_of(join(meta["genome"],"\n"))
+  # live_state also records the optional retrieval schedule, which is
+  # absent from default_genome and would otherwise be lost by genome_of.
+  if seen["retrieval"] != null { let g = put(g,"retrieval",seen["retrieval"]) }
+  let lessons = replay_lessons(meta)
+  if lessons == null { return null }
+  if len(lessons) > 0 { let g = put(g,"__lessons",lessons) }
+  return g
+}
+
+# Rebuild only the explicit lesson book that was part of this trial. Heed
+# words are already in lib0, so check their addresses and replay the original
+# additions from the shorter vocabulary that was present before waking.
+skill replay_lessons(meta) -> Any {
+  let lines = get(meta,"lessons",[])
+  if typeof(lines) != "list" { return null }
+  for line in lines {
+    if typeof(line) != "text" or (slice(line,0,5) != "task " and slice(line,0,8) != "rewrite ") { return null }
+  }
+  let lessons = []
+  if len(lines) > 0 {
+    let lessons = load_lessons(join(lines,"\n"))
+    if memory_trace_lessons(lessons) != lines { return null }
+  }
+  if meta["lesson_words"] == null and meta["before_words"] == null { return lessons }
+  let lib = replay_library(meta["lib0"])
+  let count = meta["before_words"]
+  if lib == null or typeof(count) != "int" or count < 0 or count > len(lib) or typeof(meta["lesson_words"]) != "list" { return null }
+  let words = []
+  for ref in meta["lesson_words"] {
+    if typeof(ref) != "list" or len(ref) != 2 or typeof(ref[0]) != "text" { return null }
+    if typeof(ref[1]) != "int" or ref[1] < 0 or ref[1] >= len(lib) { return null }
+    let words = append(words,["word",ref[0],lib[ref[1]]])
+  }
+  if awake_lessons(slice(lib,0,count),{},words)[0] != lib { return null }
+  return words ++ lessons
+}
+
+skill replay_curriculum(meta,g) -> Any {
+  return practice_curriculum(all_tasks(meta["curriculum"] == "half"),g,get(g,"__lessons",[]))
+}
+
+skill replay_library(lines) -> Any {
+  if typeof(lines) != "list" { return null }
+  for line in lines { if typeof(line) != "text" { return null } }
+  return word_decode_local(join(lines,"\n"))
+}
+
+skill replay_episodes(rows,lib,proposals) -> Any {
+  if typeof(rows) != "list" { return null }
+  let mask = memory_word_mask(lib)
+  let names = {}
+  for row in rows {
+    if typeof(row) != "list" or len(row) != 7 or typeof(row[0]) != "text" or names[row[0]] != null { return null }
+    if not contains(mind_domains(),row[2]) or not memory_shape(row[1],lib,mask,0,0) { return null }
+    for i in range(3,7) { if typeof(row[i]) != "int" or row[i] < 0 { return null } }
+    if row[4] > row[3] { return null }
+    let names = put(names,row[0],row)
+  }
+  for row in rows {
+    let base = memory_rewrite_base(row[0])
+    if base == null { continue }
+    if names[base] == null or names[base][2] != row[2] or proposals[base] == null { return null }
+    if not memory_executable(row[1],row[2],lib) or expand(row[1],lib) != proposals[base] { return null }
+  }
+  return names
+}
+
 # The candidate may depart from the recorded policy. It still needs a
-# complete trial. A truncated life must never win by doing less work.
+# complete trial. Check the recorded schedule and work, independently of
+# any candidate, before turning even one recorded outcome into a cache hit.
 skill replay_complete(trace) -> Any {
-  let meta = trace["meta"]
-  if meta == null or trace["final"] == null or typeof(meta["days"]) != "int" { return false }
-  let days = meta["days"]
-  if days < 0 or len(keys(trace["day"])) != days or len(keys(trace["night"])) != days { return false }
-  for day in range(1,days+1) {
-    if trace["day"][str(day)] == null or trace["night"][str(day)] == null { return false }
+  let m = mark()
+  return release(m,replay_consistent(trace))
+}
+
+# The same deterministic search may appear as an attempt, retry or
+# retrieval. Check its cost and outcome before the cache keeps one copy.
+skill replay_search_key(g,state,lib,dd,task) -> Any {
+  let fc = null
+  if g["prior"] == 1 { let fc = state["fcounts"][dd] }
+  if g["prior"] == 2 { let fc = ["bysig",state["sigcounts"]] }
+  return cache_key(g,dd,[task,null],lib,state["active"][dd],state["consts"][dd],fc)
+}
+
+skill replay_observe(seen,g,state,lib,dd,rec) -> Any {
+  # Analogy uses a different solved prefix at each attempt. These
+  # searches always run fresh, as their complete keys are unavailable.
+  if g["analogy"] == 1 { return seen }
+  let key = replay_search_key(g,state,lib,dd,rec["task"])
+  let got = if rec["k"] == "attempt" { rec["got"] } else { rec["won"] }
+  let prior = seen[key]
+  if prior != null {
+    if prior[0] != rec["effort"] or prior[1] != got { return null }
+    # Retrieval logs omit the failed search's best program. An erased
+    # success is still repaired by replay_answer and a fresh search.
+    if got == 0 and prior[2] != null and rec["best"] != null and prior[2] != rec["best"] { return null }
+    if got == 1 and prior[3] != "" and rec["prog"] != "" and prior[3] != rec["prog"] { return null }
+    if (got == 0 and prior[2] != null) or (got == 1 and prior[3] != "") { return seen }
+  }
+  return put(seen,key,[rec["effort"],got,rec["best"],rec["prog"]])
+}
+
+skill replay_counts_valid(counts) -> Any {
+  if typeof(counts) != "map" { return false }
+  for key in keys(counts) {
+    if typeof(counts[key]) != "int" or counts[key] < 1 { return false }
   }
   return true
+}
+
+skill replay_consistent(trace) -> Any {
+  if typeof(trace) != "map" or trace["bad"] != 0 { return false }
+  let meta = trace["meta"]
+  let fin = trace["final"]
+  let g = replay_genome(meta)
+  if g == null or typeof(fin) != "map" or fin["k"] != "final" or typeof(fin["triggers"]) != "map" { return false }
+  let days = g["days"]
+  for k in ["day","night","attempt","retrieval"] {
+    if typeof(trace[k]) != "map" { return false }
+    if (k == "day" or k == "night") and len(keys(trace[k])) != days { return false }
+    for d in keys(trace[k]) { if trace["day"][d] == null { return false } }
+  }
+  let lines = meta["lib0"]
+  let lib = replay_library(lines)
+  if lib == null { return false }
+  let curriculum = replay_curriculum(meta,g)
+  let tasks = curriculum[0]
+  let proposals = memory_rewrite_map(curriculum[2])
+  let known = replay_episodes(meta["epi0"],lib,proposals)
+  if known == null { return false }
+  let restored = {}
+  if len(meta["epi0"]) > 0 {
+    let restored = memory_restore_lessons(meta["epi0"],lib,tasks,prelude(),false,curriculum[2])
+    if restored["rejected"] != 0 { return false }
+  }
+  let tries = get(restored,"tried",{})
+  let wins = get(restored,"won",{})
+  let task_tries = get(restored,"task_tried",{})
+  let task_wins = get(restored,"task_won",{})
+  let retries = []
+  let retried = {}
+  let observed = {}
+  let domains = mind_domains()
+  let next_at = {}
+  for dd in domains { let next_at = put(next_at,dd,0) }
+  let rot = g["rot"]
+  let work = 0
+  let predictions = 0
+  let tried = 0
+  let won = 0
+  for day in range(1,days+1) {
+    let d = trace["day"][str(day)]
+    let n = trace["night"][str(day)]
+    if typeof(d) != "map" or d["k"] != "day" or d["day"] != day or typeof(d["queue"]) != "list" { return false }
+    if not contains(domains,d["domain"]) or d["next_at_before"] != next_at or d["rot_before"] != rot { return false }
+    let queue = practice_queue(tasks,domains,d["domain"],day,next_at,g,retries)
+    if practice_queue_names(queue) != d["queue"] { return false }
+    let retries = []
+    if typeof(n) != "map" or n["k"] != "night" or n["day"] != day or n["lib_before"] != lines { return false }
+    if typeof(n["rot"]) != "int" or typeof(n["next_at"]) != "map" or typeof(n["seed"]) != "int" { return false }
+    if n["rot"] != d["rot_after"] or n["next_at"] != d["next_at_after"] or d["budget"] != g["attempts"] { return false }
+    let rot = n["rot"]
+    let before = replay_before(trace,day)
+    let sols = replay_episodes(n["sols"],lib,proposals)
+    if sols == null { return false }
+    let attempts = get(trace["attempt"],str(day),[])
+    let retrievals = get(trace["retrieval"],str(day),[])
+    if typeof(attempts) != "list" or typeof(retrievals) != "list" or d["attempts"] != len(attempts) { return false }
+    let gained = 0
+    let pos = 0
+    let count = 0
+    for item in d["queue"] {
+      if count >= d["budget"] { break }
+      let pos = pos+1
+      let dd = item[0]
+      let name = item[1]
+      let next_at = put(next_at,dd,(next_at[dd]+1)%len(tasks[dd]))
+      # Only an already known answer can skip a queue position.
+      if known[item[1]] != null { continue }
+      let a = attempts[count]
+      if typeof(a) != "map" or a["k"] != "attempt" or a["day"] != day or a["lib_night"] != day-1 { return false }
+      if a["solved_prefix"] != gained or not contains([0,1],a["got"]) or typeof(a["effort"]) != "int" or a["effort"] < 0 { return false }
+      if item != [a["domain"],a["task"]] { return false }
+      let observed = replay_observe(observed,g,before,lib,dd,a)
+      if observed == null { return false }
+      let tt = get(task_tries,name,0)
+      let tw = get(task_wins,name,0)
+      let dt = get(tries,dd,0)
+      let dw = get(wins,dd,0)
+      let p = predict_permille(dw,dt,tw,tt)
+      if a["p"] != p { return false }
+      let tries = put(tries,dd,dt+1)
+      let wins = put(wins,dd,dw+a["got"])
+      let task_tries = put(task_tries,name,tt+1)
+      let task_wins = put(task_wins,name,tw+a["got"])
+      if a["got"] == 0 and p > 666 and g["nearmiss"] == 1 and retried[name] == null {
+        let retries = append(retries,queue[pos-1])
+        let retried = put(retried,name,true)
+      }
+      let solved = sols[item[1]]
+      if a["got"] == 1 {
+        if solved == null or solved[2] != item[0] { return false }
+        let known = put(known,item[1],solved)
+      } else if solved != null and g["analogy"] != 1 { return false }
+      let count = count+1
+      let gained = gained+a["got"]
+      let work = work+a["effort"]
+    }
+    if next_at != n["next_at"] or gained != d["gained"] or count != len(attempts) or pos-count != d["habits"] { return false }
+    let predictions = predictions+len(attempts)
+    let lines = n["lib_after"]
+    let lib = replay_library(lines)
+    if lib == null or not word_active_valid(lib,n["active"]) { return false }
+    if typeof(n["consts"]) != "map" or typeof(n["fcounts"]) != "map" or typeof(n["sigcounts"]) != "map" { return false }
+    for dd in domains {
+      if typeof(n["consts"][dd]) != "list" or not replay_counts_valid(n["fcounts"][dd]) { return false }
+      for c in n["consts"][dd] { if typeof(c) != "int" { return false } }
+    }
+    for sig in keys(n["sigcounts"]) { if not replay_counts_valid(n["sigcounts"][sig]) { return false } }
+    let known = replay_episodes(n["episodes"],lib,proposals)
+    if known == null or len(retrievals) > get(g,"retrieval",0) { return false }
+    let retrieved = {}
+    for r in retrievals {
+      if typeof(r) != "map" or r["k"] != "retrieval" or r["day"] != day or typeof(r["task"]) != "text" { return false }
+      if not contains([0,1],r["won"]) or typeof(r["effort"]) != "int" or r["effort"] < 0 { return false }
+      if known[r["task"]] == null or retrieved[r["task"]] != null { return false }
+      let observed = replay_observe(observed,g,n,lib,known[r["task"]][2],r)
+      if observed == null { return false }
+      let retrieved = put(retrieved,r["task"],true)
+      let tried = tried+1
+      let won = won+r["won"]
+      let work = work+r["effort"]
+    }
+  }
+  let last = trace["night"][str(days)]
+  if fin["lib"] != lines or fin["active"] != last["active"] or fin["consts"] != last["consts"] { return false }
+  if fin["counts"] != prior_counts(g,last["fcounts"],last["sigcounts"]) { return false }
+  if typeof(fin["solved"]) != "list" or len(fin["solved"]) != len(keys(known)) { return false }
+  for row in fin["solved"] {
+    if typeof(row) != "list" or len(row) != 4 or typeof(row[1]) != "text" or typeof(row[3]) != "text" { return false }
+    let ep = known[row[1]]
+    if ep == null or row[0] != ep[2] or row[2] != ep[1] { return false }
+    let known = put(known,row[1],null)
+  }
+  let t = fin["triggers"]
+  return fin["work"] == work and t["predictions"] == predictions and t["retrieval_tried"] == tried and t["retrieval_won"] == won and t["retrieval_failed"] == tried-won
 }
 
 # ---- checkpoint comparison ---------------------------------------------------
@@ -148,8 +451,38 @@ skill replay_prog(ser_text, lib) -> Any {
   return prog
 }
 
+# A different program can pass exactly the same examples yet teach the
+# next night a different word. Reuse only the tree the checkpoint saw.
+skill replay_answer(rec,lib,rows) -> Any {
+  let prog = replay_prog(rec["prog"],lib)
+  if prog == null { return null }
+  for row in rows {
+    if row[0] == rec["task"] and row[1] == prog { return prog }
+  }
+  return null
+}
+
+# Attempt keys and learning probes see the same state at the start of
+# each day. Night D's statistics become available only on day D+1.
+skill replay_before(trace,day) -> Any {
+  if day > 1 { return trace["night"][str(day-1)] }
+  let lines = trace["meta"]["lib0"]
+  let lib = replay_library(lines)
+  let active = {}
+  let consts = {}
+  let counts = {}
+  for dd in mind_domains() {
+    let active = put(active,dd,all_awake(lib))
+    let consts = put(consts,dd,[])
+    let counts = put(counts,dd,{})
+  }
+  return {"lib_after":lines,"active":active,"consts":consts,"fcounts":counts,"sigcounts":{}}
+}
+
 # replay_cache_populate(trace, cand) -> a cache bundle {"map", "hits",
 # "misses"} for the candidate genome cand, built from one recorded trace.
+# A rejected trial returns an empty cache with a reason, so the walker
+# can distinguish it from a valid trial requiring all fresh searches.
 # Each recorded attempt / retrieval record contributes one entry: its outcome
 # under the input tuple reconstructed from the trace's checkpoints. The
 # library / active / consts / counts in force on day D are the night-(D-1)
@@ -166,54 +499,36 @@ skill replay_prog(ser_text, lib) -> Any {
 skill replay_cache_populate(trace, cand) -> Any {
   let cache = {"map": {}, "hits": 0, "misses": 0}
   let meta = trace["meta"]
-  if not replay_complete(trace) or meta["genome"] == null or replay_needs_chat(trace) { return cache }
-  let recorded = genome_of(join(meta["genome"], "\n"))
+  if not replay_complete(trace) { return put(cache,"rejected","incomplete trial") }
+  if replay_needs_chat(trace) {
+    let reason = if meta["active0"] != null { "managed trace depends on profile recall" } else { "profile observations are missing from this trace" }
+    return put(cache,"rejected",reason)
+  }
+  let recorded = replay_genome(meta)
   if recorded["analogy"] == 1 { return cache }
   for k in ["maxsize", "cap", "diffconst", "analogy", "fallback", "prior"] {
     if cand[k] != recorded[k] { return cache }
   }
-  let tasks = all_tasks(meta["curriculum"] == "half")
+  let tasks = replay_curriculum(meta,recorded)[0]
   let tdom = {}
   for dd in mind_domains() {
     for tk in tasks[dd] { let tdom = put(tdom, tk[0], dd) }
   }
   for day in range(1, meta["days"] + 1) {
-    let nprev = trace["night"][str(day - 1)]
+    let nprev = replay_before(trace,day)
     let nrec = trace["night"][str(day)]
-    if nrec == null { continue }
-    # the day-D state: night-(D-1) checkpoints, or the starting state.
-    let libd = null
-    let actd = null
-    let consd = null
-    let fcd = {}
-    let sgd = {}
-    if day == 1 {
-      let libd = load_lib(join(meta["lib0"], "\n"))
-      let actd = {}
-      for dd in mind_domains() { let actd = put(actd, dd, all_awake(libd)) }
-      let consd = {}
-      for dd in mind_domains() {
-        let consd = put(consd, dd, [])
-        let fcd = put(fcd, dd, {})
-      }
-    } else {
-      if nprev == null { continue }
-      let libd = load_lib(join(nprev["lib_after"], "\n"))
-      let actd = nprev["active"]
-      let consd = nprev["consts"]
-      let fcd = nprev["fcounts"]
-      let sgd = nprev["sigcounts"]
-    }
+    let libd = replay_library(nprev["lib_after"])
     let att = trace["attempt"][str(day)]
     if att != null {
       for rec in att {
+        # An erased answer is not a failed search. Let attempt_cached
+        # recompute the outcome when the recorded fields disagree.
+        if (rec["got"] == 1) != (rec["prog"] != "") or rec["transport"] != 0 { continue }
+        if rec["got"] == 1 and rec["best"] != "" { continue }
         let dd = rec["domain"]
-        let fc = null
-        if recorded["prior"] == 1 { let fc = fcd[dd] }
-        if recorded["prior"] == 2 { let fc = ["bysig", sgd] }
-        let key = cache_key(recorded, dd, [rec["task"], null], libd, actd[dd], consd[dd], fc)
+        let key = replay_search_key(recorded,nprev,libd,dd,rec["task"])
         if cache["map"][key] == null {
-          let prog = replay_prog(rec["prog"], libd)
+          let prog = replay_answer(rec,libd,nrec["sols"])
           let best = replay_prog(rec["best"], libd)
           if (rec["prog"] == "" or prog != null) and (rec["best"] == "" or best != null) {
             let cache = put(cache, "map", put(cache["map"], key, [prog, rec["effort"], best, rec["transport"]]))
@@ -222,18 +537,16 @@ skill replay_cache_populate(trace, cand) -> Any {
       }
     }
     # the retrieval re-solves under the night-D end state.
-    let libn = load_lib(join(nrec["lib_after"], "\n"))
+    let libn = replay_library(nrec["lib_after"])
     let ret = trace["retrieval"][str(day)]
     if ret != null {
       for rec in ret {
+        if rec["won"] != 1 { continue }
         let dd = tdom[rec["task"]]
         if dd == null { continue }
-        let fc = null
-        if recorded["prior"] == 1 { let fc = nrec["fcounts"][dd] }
-        if recorded["prior"] == 2 { let fc = ["bysig", nrec["sigcounts"]] }
-        let key = cache_key(recorded, dd, [rec["task"], null], libn, nrec["active"][dd], nrec["consts"][dd], fc)
+        let key = replay_search_key(recorded,nrec,libn,dd,rec["task"])
         if cache["map"][key] == null {
-          let prog = replay_prog(rec["prog"], libn)
+          let prog = replay_answer(rec,libn,nrec["episodes"])
           if prog != null {
             let cache = put(cache, "map", put(cache["map"], key, [prog, rec["effort"], null, 0]))
           }
@@ -279,6 +592,7 @@ skill replay_validation(fin, g) -> Any {
 # The score always includes this life's work plus the full validation effort.
 # Only a fresh search charges validation tries to the dream's budget.
 skill replay_evaluate(fin, g, memo) -> Any {
+  if fin["__lessons"] != null { let g = put(g,"__lessons",fin["__lessons"]) }
   let key = replay_validation_key(fin, g)
   let val = memo[key]
   let hit = val != null
@@ -321,27 +635,30 @@ skill replay_policy_key(g) -> Any {
 skill replay_life(trace, cand) -> Any {
   let meta = trace["meta"]
   if meta == null { return [null, null, 0, 0, 0, [0, "meta", "no meta record"], null] }
-  if replay_needs_chat(trace) {
-    let reason = if meta["active0"] != null { "managed trace depends on profile recall" } else { "profile observations are missing from this trace" }
-    return [null,null,0,0,0,[0,"trace",reason],null]
-  }
-  if not replay_complete(trace) { return [null,null,0,0,0,[0,"trace","incomplete trial"],null] }
-  let g = genome_of(join(meta["genome"], "\n"))
+  let g = replay_genome(meta)
+  if g == null { return [null,null,0,0,0,[0,"trace","invalid metadata"],null] }
   # the candidate overrides the recorded genome: a candidate is the recorded
   # genome with some keys changed (replay_candidates builds it that way). The
   # recorded genome is the base; the candidate's keys win.
-  for k in keys(cand) { let g = put(g, k, cand[k]) }
+  for k in keys(cand) {
+    if slice(k,0,2) != "__" { let g = put(g,k,cand[k]) }
+  }
+  if g["days"] != meta["days"] { return [null,null,0,0,0,[0,"trace","different trial length"],null] }
   # the replay itself writes no trace.
   let g = put(g, "__trace_out", null)
   # the outcome cache, populated from this trace for the candidate genome.
-  let g = put(g, "__cache", replay_cache_populate(trace, g))
+  let initial = replay_cache_populate(trace,g)
+  if initial["rejected"] != null { return [null,null,0,0,0,[0,"trace",initial["rejected"]],null] }
+  let g = put(g,"__cache",initial)
   # M4: merge persistent cache entries (banked re-run outcomes from
   # cache.db, passed by the driver in the __cache_extra genome key) into
   # the populated cache. Absent key = empty merge, behaviour unchanged.
   # Populated (trace) entries win on conflict: the same input tuple must
   # give the same outcome (deterministic search), so a conflict would be
   # a bug, and the trace is the ground truth.
-  let extra = g["__cache_extra"]
+  # Persistent keys identify a task by name. An older teacher may have
+  # used that name for a different task.
+  let extra = if meta["lessons"] == null { cand["__cache_extra"] } else { null }
   if extra != null {
     let cache = g["__cache"]
     let merged = cache["map"]
@@ -353,8 +670,9 @@ skill replay_life(trace, cand) -> Any {
   let tasks = all_tasks(meta["curriculum"] == "half")
   # the starting library / episodes, through the same files live_state reads.
   let mem = null
-  if len(meta["lib0"]) > 0 {
-    if write_file("out/replay-lib.txt", join(meta["lib0"], "\n")) == null { return [null, null, 0, 0, 0, [0, "meta", "lib0 write failed"], null] }
+  let start = slice(meta["lib0"],0,get(meta,"before_words",len(meta["lib0"])))
+  if len(start) > 0 {
+    if write_file("out/replay-lib.txt", join(start, "\n")) == null { return [null, null, 0, 0, 0, [0, "meta", "lib0 write failed"], null] }
     let mem = "out/replay-lib.txt"
   }
   if len(meta["epi0"]) > 0 {
@@ -372,6 +690,7 @@ skill replay_life(trace, cand) -> Any {
     let chk = trace_cmp("epi0", meta["epi0"], trace_ep_lines(save_episodes(st["episodes"], st["taskdom"], st["task_tried"], st["task_won"], st["episode_age"], st["episode_retrieved"])))
     if chk != null { let div = [0, "meta", chk] }
   }
+  if div != null { return [null,null,0,0,0,div,null] }
   for day in range(1, st["g"]["days"] + 1) {
     let drec = trace["day"][str(day)]
     let nrec = trace["night"][str(day)]
@@ -426,6 +745,7 @@ skill replay_life(trace, cand) -> Any {
     # needs it) — but no further checkpoint is reported.
   }
   let fin = live_finish(st)
+  let fin = put(fin,"__lessons",get(g,"__lessons",[]))
   let cache = st["g"]["__cache"]
   let hits = 0
   let misses = 0
@@ -544,114 +864,59 @@ skill replay_candidates(deployed) -> Any {
 # recorded inputs). For other candidates the sols differ from recorded
 # and the probe is not used (caller treats them as fresh).
 #
-# replay_probe_night(nrec, nprev, cand, tasks, pl, pre) -> [lib] or null.
-# One night's learn_g on the recorded sols. lib_before / sols are the
-# night-start checkpoints; active is the night-start active (all-awake
-# for night 1, the previous night's end state after that — the day does
-# not change active); consts / fcounts / sigcounts are the night's own
-# record (the night does not change them when retrieval is off, so the
-# night-end record equals the night-start values); tried is rebuilt from
-# the sols lines (night-start task_tried). Returns null if a sol tree is
-# missing. Assumes no lessons were taught in the recorded life (nw =
-# nightwords; a taught night learns two more words) — the fixture life
-# has no teaching, and the verify step checks predictions against actuals.
-skill replay_probe_night(nrec, nprev, cand, tasks, pl, pre) -> Any {
-  let lib0 = load_lib(join(nrec["lib_before"], "\n"))
-  return replay_probe_night_lib(nrec, nprev, cand, tasks, pl, pre, lib0)
-}
-
-# The same night's learn_g with the input library given (not the recorded
-# lib_before). Used for the n1-differs heuristic: night 2 re-run from the
-# candidate's own night-1 library. The active / consts / counts still come
-# from the recorded night (they belong to the recorded library), so the
-# result is a heuristic, not an exact prediction — see replay_probe_lib.
-skill replay_probe_night_lib(nrec, nprev, cand, tasks, pl, pre, lib0) -> Any {
-  let active = null
-  if nprev == null {
-    let active = {}
-    for dd in mind_domains() { let active = put(active, dd, all_awake(lib0)) }
-  } else {
-    let active = nprev["active"]
-  }
-  let sols = []
-  let real = []
-  let doms = []
-  let tried = {}
-  for line in nrec["sols"] {
-    let tree = line[1]
-    if tree == null { return null }
-    let sols = append(sols, tree)
-    let real = append(real, slice(line[0], 0, 6) != "dream:")
-    let dd = line[2]
-    if dd == null { let dd = "" }
-    let doms = append(doms, dd)
-    let tt = line[3]
-    if tt == null { let tt = 0 }
-    let tried = put(tried, line[0], tt)
-  }
-  let probe = {"tasks": tasks, "tried": tried, "active": active, "pl": pl, "pre": pre, "g": cand, "consts": nrec["consts"], "fcounts": nrec["fcounts"], "sigcounts": nrec["sigcounts"]}
-  let l = learn_g(lib0, sols, cand["nightwords"], real, cand["realw"], cand["floor"], doms, probe)
-  return [l[0]]
-}
-
-# replay_probe_lib(trace, cand) -> [lib_lines, n1_match, n2_match, note, exact].
-# The predicted final library as save_lib text lines, whether each night's
-# predicted library matched the recorded lib_after, a note ("ok",
-# "night-N-differs", "no-night-N", "night-N-unparsable", "no-meta",
-# "n1-differs-heur"), and exact (true when the prediction is exact: the
-# probe's inputs were the recorded ones, so the returned library is the
-# candidate's actual final library). Night 2 runs only when night 1
-# matched (day-2 sols are then the recorded ones); a night-2 mismatch
-# still returns the predicted library (it is the candidate's actual
-# final library — the probe's inputs were exact — it just differs from
-# the recorded one, so the candidate pays a fresh validation). When
-# night 1 diverges, the final library is not exactly predictable; the
-# probe returns the heuristic night-2 library from the candidate's own
-# night-1 library (note "n1-differs-heur", exact false) — a
-# low-confidence grouping only, never a proven memo hit.
-skill replay_probe_lib(trace, cand) -> Any {
+# Return [library lines, first match, all match, note, exact]. Reuse a
+# recorded night's inputs only while the candidate shares the prefix.
+# A changed library can invalidate every later word address. Stop at that
+# boundary instead of running another night's programs against it.
+skill replay_probe_lib(trace,cand) -> Any {
   let meta = trace["meta"]
-  if meta == null { return [null, false, false, "no-meta", false] }
-  let tasks = all_tasks(meta["curriculum"] == "half")
+  if meta == null { return [null,false,false,"no-meta",false] }
+  if not replay_complete(trace) or replay_needs_chat(trace) { return [null,false,false,"invalid-trace",false] }
+  let g = replay_genome(meta)
+  # Taught rewrites, mined failures and new dreams can change the next
+  # day's memories independently of the learned library. Use a fresh walk.
+  if meta["lessons"] != null or g["hdpi"] == 1 { return [null,false,false,"fresh-walk",false] }
+  for k in keys(cand) {
+    if slice(k,0,2) == "__" { continue }
+    if cand[k] != g[k] and not contains(["floor","realw","probek","nightwords","surprise","hyperfocus","lp"],k) {
+      return [null,false,false,"changed-policy",false]
+    }
+    let g = put(g,k,cand[k])
+  }
+  let tasks = replay_curriculum(meta,g)[0]
   let pl = pools()
   let pre = prelude()
-  let days = meta["days"]
-  let n1 = trace["night"]["1"]
-  if n1 == null { return [null, false, false, "no-night-1", false] }
-  let r1 = replay_probe_night(n1, null, cand, tasks, pl, pre)
-  if r1 == null { return [null, false, false, "night-1-unparsable", false] }
-  let lib = r1[0]
-  let n1m = json_canon(trace_text_lines(save_lib(lib))) == json_canon(n1["lib_after"])
-  if n1m == false {
-    # Night 1 diverged: the day-2 sols are unknown, so the final library
-    # is not exactly predictable. Heuristic: re-run night 2 from the
-    # candidate's own night-1 library on the recorded night-2 sols. The
-    # recorded night added no word on night 2, so when the heuristic also
-    # adds none the predicted final library is the night-1 library; when
-    # it adds one, the prediction is the heuristic night-2 library. Either
-    # way the prediction is a heuristic (the night-2 sols, active and
-    # counts belong to the recorded library) — the caller must treat it
-    # as a low-confidence grouping, never as a proven memo hit.
-    let lib1 = lib
-    for d in range(2, days + 1) {
-      let nd = trace["night"][str(d)]
-      if nd == null { return [trace_text_lines(save_lib(lib1)), false, false, "n1-differs-heur", false] }
-      let rd = replay_probe_night_lib(nd, trace["night"][str(d - 1)], cand, tasks, pl, pre, lib1)
-      if rd == null { return [trace_text_lines(save_lib(lib1)), false, false, "n1-differs-heur", false] }
-      let lib1 = rd[0]
+  let tried = {}
+  for ep in meta["epi0"] { let tried = put(tried,ep[0],ep[3]) }
+  for day in range(1,meta["days"]+1) {
+    let before = replay_before(trace,day)
+    let nrec = trace["night"][str(day)]
+    let lib = replay_library(before["lib_after"])
+    # A failed attempt is also ineligible for effort_probe's held-out set.
+    for a in get(trace["attempt"],str(day),[]) { let tried = put(tried,a["task"],true) }
+    let sols = []
+    let real = []
+    let doms = []
+    for row in nrec["sols"] {
+      if not memory_executable(row[1],row[2],lib) { return [null,false,false,"invalid-input",false] }
+      let sols = append(sols,row[1])
+      let real = append(real,slice(row[0],0,6) != "dream:")
+      let doms = append(doms,row[2])
     }
-    return [trace_text_lines(save_lib(lib1)), false, false, "n1-differs-heur", false]
+    let probe = {"tasks":tasks,"tried":tried,"active":before["active"],"pl":pl,"pre":pre,"g":g,
+      "consts":before["consts"],"fcounts":before["fcounts"],"sigcounts":before["sigcounts"]}
+    let learned = null
+    if g["perdomain"] == 1 {
+      let learned = learn_g_domains(lib,sols,real,doms,g["nightwords"],g["realw"],g["floor"],probe,mind_domains())
+    } else {
+      let learned = learn_g(lib,sols,g["nightwords"],real,g["realw"],g["floor"],doms,probe)
+    }
+    let lines = trace_text_lines(save_lib(learned[0]))
+    if lines != nrec["lib_after"] {
+      return [lines,day > 1,false,"night-" ++ str(day) ++ "-differs",day == meta["days"]]
+    }
   }
-  for d in range(2, days + 1) {
-    let nd = trace["night"][str(d)]
-    if nd == null { return [trace_text_lines(save_lib(lib)), true, false, "no-night-" ++ str(d), false] }
-    let rd = replay_probe_night(nd, trace["night"][str(d - 1)], cand, tasks, pl, pre)
-    if rd == null { return [trace_text_lines(save_lib(lib)), true, false, "night-" ++ str(d) ++ "-unparsable", false] }
-    let lib = rd[0]
-    let nm = json_canon(trace_text_lines(save_lib(lib))) == json_canon(nd["lib_after"])
-    if nm == false { return [trace_text_lines(save_lib(lib)), true, false, "night-" ++ str(d) ++ "-differs", true] }
-  }
-  return [trace_text_lines(save_lib(lib)), true, true, "ok", true]
+  return [trace["final"]["lib"],true,true,"ok",true]
 }
 
 # ---- the dream phase (R3) -------------------------------------------------------

@@ -383,8 +383,13 @@ skill qty_answer_with(st,target,net) -> Any {
   # prediction even when an earlier request went unanswered.
   if len(result) == 4 {
     let frame = result[3]
-    let rows = trial[2]["library"][frame[0]]["examples"]
-    return cog_prediction_reply(st,demo_fill(frame[0],frame[1]),frame,rows,result[2][0],reply)
+    let lib = trial[2]["library"]
+    let rows = lib[frame[0]]["examples"]
+    let trace = world_decision(lib,frame)
+    if trace == null or trace[len(trace)-1][2] != result[2][0] {
+      return ["I cannot verify the inventory calculation.",chat_clear_output(st),false]
+    }
+    return cog_prediction_reply(st,demo_fill(frame[0],frame[1]),frame,rows,result[2][0],reply,lib,trace,read_file(chat_data("demonstrations.txt")))
   }
   return [reply,st,false]
 }

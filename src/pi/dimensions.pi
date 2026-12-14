@@ -35,18 +35,38 @@ skill dim_generate(train) -> Any {
   return tests
 }
 
-# Read distinctions only from currently verified source programs. A copy
-# of a transferred program cannot serve as fresh evidence for its source.
-skill dim_retained(lib) -> Any {
-  let tests = []
-  for name in sort(keys(lib)) {
-    let entry = lib[name]
-    if entry["method"] != "learned distinction" { continue }
-    let t = entry["tree"]
-    if t[0] == "if" and not contains(tests,t[1]) { let tests = append(tests,t[1]) }
-  }
-  return tests
+# The swapped difference b-a < k is the complement of a-b < 1-k on
+# integer inputs. Keep the latter orientation and refit both branches.
+# Swapping a sum or product adds no new distinction.
+skill dim_project(pred,order) -> Any {
+  if order == null { return pred }
+  if order != [1,0] { return null }
+  let axis = pred[1]
+  if axis[0] == "v" { return ["<",["v",1-axis[1]],pred[2]] }
+  if axis[0] == "-" { return ["<",axis,["k",1-pred[2][1]]] }
+  return null
 }
+
+# Only verified originals can supply a predicate. Keep one stable link
+# for each distinct test, preferring a direct spelling when equivalent.
+# Both orders compete in the same tier when their predictions differ.
+skill dim_sources(lib,swaps) -> Any {
+  let tests = []
+  let links = []
+  let names = sort(keys(lib))
+  let orders = if swaps { [null,[1,0]] } else { [null] }
+  for order in orders { for name in names {
+    let e = lib[name]
+    if e["method"] != "learned distinction" { continue }
+    let pred = dim_project(e["tree"][1],order)
+    if pred == null or contains(tests,pred) { continue }
+    let tests = append(tests,pred)
+    let links = append(links,[name,order])
+  } }
+  return [tests,links]
+}
+
+skill dim_retained(lib) -> Any { return dim_sources(lib,false)[0] }
 
 # Search just beside known examples as well as on the small shared grid.
 # Two distinct boundaries can agree on the whole grid when inputs are large.
@@ -112,37 +132,45 @@ skill dim_fit(train,valid,axis,pred,support) -> Any {
   return ["if",pred,other,body]
 }
 
+# Charge each fit against the candidate budget. An incomplete comparison
+# cannot authorize a choice during either search or evidence replay.
+skill dim_tier(train,valid,tests,support,method,used,cap) -> Any {
+  let found = []
+  for pred in tests { for axis in [0,1] {
+    if used >= cap { return [[],used,"budget exhausted"] }
+    used += 1
+    let mark_fit = mark()
+    let t = release(mark_fit,dim_fit(train,valid,axis,pred,support))
+    if t != null and cog_fit(t,train) and cog_fit(t,valid) and not contains(found,t) {
+      if len(found) >= 16 { return [[],used,"too many explanations"] }
+      let found = append(found,t)
+    }
+  } }
+  if len(found) > 0 { return [found,used,method] }
+  return [[],used,"no distinction"]
+}
+
+skill dim_transfer(rows,lib,used,cap) -> Any {
+  if len(rows) < 6 or len(rows) > 128 { return [[],used,"no distinction"] }
+  let n = len(rows)-2
+  return dim_tier(slice(rows,0,n),slice(rows,n,n+2),dim_sources(lib,true)[0],2,"transferred distinction",used,cap)
+}
+
+skill dim_unique(tree,rows,lib) -> Any {
+  let m = mark()
+  let fits = dim_transfer(rows,lib,0,8192)
+  return release(m,len(fits[0]) == 1 and fits[0][0] == tree)
+}
+
 # The last two answers are reserved for selection. Prefer a single rule,
 # then a previously established distinction, then a newly discovered one.
-# Charge each fit against the same candidate budget as the original search.
 skill dim_search(rows,lib,used,cap) -> Any {
   if len(rows) < 5 or len(rows) > 128 { return [[],used,"insufficient data"] }
   let train = slice(rows,0,len(rows)-2)
   let valid = slice(rows,len(rows)-2,len(rows))
-  for method in ["affine response","transferred distinction","learned distinction"] {
-    let tests = [null]
-    let support = 2
-    if method == "transferred distinction" {
-      if len(train) < 4 { continue }
-      let tests = dim_retained(lib)
-    }
-    if method == "learned distinction" {
-      if len(train) < 6 { continue }
-      let support = 3
-      let tests = dim_generate(train)
-    }
-    let found = []
-    for pred in tests { for axis in [0,1] {
-      if used >= cap { return [[],used,"budget exhausted"] }
-      used += 1
-      let mark_fit = mark()
-      let t = release(mark_fit,dim_fit(train,valid,axis,pred,support))
-      if t != null and cog_fit(t,train) and cog_fit(t,valid) and not contains(found,t) {
-        if len(found) >= 16 { return [[],used,"too many explanations"] }
-        let found = append(found,t)
-      }
-    } }
-    if len(found) > 0 { return [found,used,method] }
-  }
-  return [[],used,"no distinction"]
+  let fit = dim_tier(train,valid,[null],2,"affine response",used,cap)
+  if fit[2] != "no distinction" { return fit }
+  let fit = dim_transfer(rows,lib,fit[1],cap)
+  if fit[2] != "no distinction" or len(train) < 6 { return fit }
+  return dim_tier(train,valid,dim_generate(train),3,"learned distinction",fit[1],cap)
 }

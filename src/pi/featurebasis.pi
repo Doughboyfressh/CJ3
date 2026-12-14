@@ -1,0 +1,110 @@
+# The inputs are ordinary two-slot examples. Infer a feature in the
+# smallest supported polynomial space with an exact, unique solution.
+# Terms are generated in increasing total degree, starting with 1.
+skill feature_terms(degree) -> Any {
+  let terms = [["k",1]]
+  for d in range(1,degree+1) {
+    for j in range(0,d+1) {
+      let term = null
+      for i in range(0,d) {
+        let x = ["v",if i < j { 1 } else { 0 }]
+        let term = if term == null { x } else { ["*",term,x] }
+      }
+      let terms = append(terms,term)
+    }
+  }
+  return terms
+}
+
+# Bound the total degree without requiring one spelling of a polynomial.
+# The caller has already checked the expression's shape and depth.
+skill feature_degree(tree) -> Any {
+  let op = tree[0]
+  if op == "k" { return 0 }
+  if op == "v" { return 1 }
+  if not contains(["+","-","*"],op) { return null }
+  let left = feature_degree(tree[1])
+  let right = feature_degree(tree[2])
+  if left == null or right == null { return null }
+  return if op == "*" { left+right } else { max(left,right) }
+}
+
+# Add a row to a fraction-free echelon basis. The last column never
+# selects a pivot. Probe planning uses zero there and sees no answers.
+skill feature_extend(pivots,terms,x,y) -> Any {
+  let n = len(terms)
+  let v = []
+  for t in terms {
+    let value = cog_eval(t,x,0)
+    if value == null or abs(value) > 1000000 { return null }
+    let v = append(v,value)
+  }
+  let v = append(v,y)
+  for i in range(0,n) {
+    if v[i] == 0 { continue }
+    let p = pivots[i]
+    if p == null { return put(pivots,i,v) }
+    let m = v[i]
+    let divisor = 0
+    for j in range(i,n+1) {
+      v[j] = v[j]*p[i]-m*p[j]
+      let divisor = gcd_of(divisor,v[j])
+    }
+    if divisor > 1 {
+      for j in range(i+1,n+1) { v[j] = v[j]//divisor }
+    }
+  }
+  return pivots
+}
+
+# Skip dependent rows, so the first few examples can be collinear.
+# Reserved answers never supply missing rank.
+skill feature_solve(train,terms) -> Any {
+  let n = len(terms)
+  let pivots = {}
+  for row in train {
+    let pivots = feature_extend(pivots,terms,row[0],row[1])
+    if pivots == null { return null }
+    if len(keys(pivots)) == n { break }
+  }
+  if len(keys(pivots)) != n { return null }
+  let weights = {}
+  for i in reverse(range(0,n)) {
+    let p = pivots[i]
+    let y = p[n]
+    for j in range(i+1,n) { let y = y-p[j]*weights[j] }
+    if y % p[i] != 0 { return null }
+    let w = y//p[i]
+    if abs(w) > 1000000 { return null }
+    let weights = put(weights,i,w)
+  }
+  return weights
+}
+
+# Balance the sum so even two dense cubics can fit in a Mind expression.
+skill feature_polynomial(train,terms) -> Any {
+  let weights = feature_solve(train,terms)
+  if weights == null { return null }
+  let parts = []
+  for i in range(0,len(terms)) {
+    let c = weights[i]
+    if c == 0 { continue }
+    let t = terms[i]
+    if i == 0 { let t = ["k",c] }
+    else if c != 1 { let t = ["*",["k",c],t] }
+    let parts = append(parts,t)
+  }
+  if len(parts) == 0 { return null }
+  while len(parts) > 1 {
+    let sums = []
+    let i = 0
+    while i < len(parts) {
+      let t = parts[i]
+      if i+1 < len(parts) { let t = ["+",t,parts[i+1]] }
+      let sums = append(sums,t)
+      i += 2
+    }
+    let parts = sums
+  }
+  return parts[0]
+}

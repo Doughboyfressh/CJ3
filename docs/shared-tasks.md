@@ -230,6 +230,50 @@ It refuses competing interpretations, chains of translations and arbitrary
 commands. Bare learned phrases and `Where is NAME?` only recall knowledge.
 Use `What did you learn?` to review the simulation alongside earlier reports.
 
+## Choose a path using learned walks
+
+Give Pi a destination, a walking budget and the phrases it may use.
+This example starts in a fresh profile. Teach two strides to the right
+and one to the left, then ask Pi to choose its own sequence.
+
+```text
+Body episode 4 0 1
+Body visit 6
+Body teach sava nera
+Body visit 3
+Body teach tala miro
+Body visit 6
+Body teach sava tala
+Teach language hop => sava nera
+Body episode 4 0 1
+Body study 6
+Body episode 4 0 1
+Body plan to 8 within 8 using sava tala | hop
+Why?
+Body act to 8 within 8 using sava tala | hop
+Body stations trace
+```
+
+Starting at station 4, Pi can move three stations with `sava tala`
+or two with `hop`. Taking the longer stride first would leave a gap of
+one station. Pi uses `hop` twice, stopping at 6 and then 8. The verified
+flat rule predicts four energy units for each walk. The trace shows only
+the two walks Pi actually made in this episode.
+
+- `Body plan to N within B using PHRASE | PHRASE` accepts one to eight
+  choices. Each phrase must resolve to one learned walk. Pi may repeat
+  a choice or leave it unused. The destination must be another station
+  from 1 to 12. The budget is 0 to 99 units for walking alone.
+- Pi checks paths of up to eight walks within the episode's remaining
+  visits. Each leg needs a verified cost in its direction of travel.
+  On terrain, every surface along that leg needs a measured rate.
+  Pi prefers the lowest predicted total, then fewer visits, then the
+  supplied phrase order. `Why?` shows each leg's estimate.
+- `Body act` plans again using the current position, lessons and
+  measurements. Pi checks actual walking energy across the whole trip
+  and replays the visits before saving them together. If the trip
+  exceeds the budget, no visits or contacts are saved.
+
 ## Task rules
 
 - `Body plan` checks meanings and reserves the minimum visits needed for
@@ -328,11 +372,73 @@ places the only dissenting prediction seventeenth, beyond the 16 results
 kept during ordinary discovery. The body stays put on the disputed input
 and can still plan where all sources agree.
 
+### Follow one calculation
+
+After teaching the [invoice example](../tools/sequence_lessons.py), try
+`Trace prediction: invoice 5 beams with 4 struts`. The JSON response includes
+the following calls in execution order.
+
+| Operation | Inputs | Result |
+| --- | --- | ---: |
+| Weigh the beams and struts | 5, 4 | 126 |
+| Rate the weight with the struts | 126, 4 | 16,907 |
+| Invoice the beams and struts | 5, 4 | 16,907 |
+
+The second operation receives the weight produced by the first. The
+`steps` list keeps each call even when an operation runs twice. The
+`sources` map also includes any original lesson that supplied a borrowed
+distinction or repeating coordinate. Each entry identifies its method,
+example count, and separate SHA-256 digests of its program and evidence.
+An instrument reading contributes its table version after replay. A
+digest identifies the inputs to a comparison and cannot validate a
+program by itself.
+
+This question only reads verified two-input discoveries. Pi withholds
+the trace if a required example, source or intermediate value fails a
+check. It leaves discovery, experiments, physical actions and the most
+recent explanation untouched. [Cross-reader tests](../tools/test_predictions.py)
+exercise chat, nested and standalone questions and the self-check.
+
+#### Revisit an earlier prediction
+
+In a managed profile, a new prediction about two inputs is saved with its
+actual calculation. Direct inventory estimates from reported counts use
+the same history. A known answer, an imagined outcome and a planning
+preview leave it alone. Asking the same question twice in succession
+with the same evidence records one entry.
+
+| Ask Pi | What to expect |
+| --- | --- |
+| `What did you predict?` | The most recent prediction and its current standing in plain language. |
+| `Prediction history` | The latest eight predictions, newest first, as JSON. |
+| `Prediction history 2` | The next eight. Older pages are saved with the managed profile and checked before decoding. |
+| `Recheck prediction` | The original calculation, the current result if available and any observations for the original inputs. |
+| `Recheck prediction 9` | The first entry on page two. Entries are numbered from one, newest first. |
+
+The recheck reports two independent results. The rule can be
+`unchanged`, `refreshed` with different support for the same number,
+`revised` to a different number or `withdrawn`. The original prediction
+can be `unobserved`, `confirmed`, `refuted` or have `conflicting` readings.
+For example, an observation can confirm one invoice even if a later
+correction invalidates its pricing rule. The `changed_sources` list identifies
+which lessons have different evidence. A recheck leaves history intact.
+
+With curiosity enabled, `Sleep` can test a recent prediction against a
+local pair table. If the table only covers the intermediate rate, Pi can
+test the rate at 126 and 4. That measurement counts toward the rate
+lesson. The invoice remains unobserved until someone checks it directly.
+The [experiment tests](../tools/test_cognition.py) exercise both cases.
+`Curiosity off` disables automatic checks. Movement during sleep requires
+the separate `Body curiosity on` setting.
+
+### Practice and saved programs
+
 On a fresh start or after a completed schedule, the host and Softwell
 [recheck chat discoveries](../tools/test_mind_memory.py) against current
 examples before practice. Each keeps its own vocabulary indices, counters
-and schedule. Interrupted runs resume their existing schedule and check
-again at night. Withdrawing a chat rule does not subtract a practice win.
+and schedule. At a mid-run restart they keep the schedule, withdraw unsupported
+episodes and refresh affected search priorities before the next attempt.
+New discoveries can enter at the next normal learning boundary. Withdrawing a chat rule does not subtract a practice win.
 The [self-check and chat](../tools/test_situated.py) use the same saved
 observations for walking estimates, search explanations and lesson history.
 

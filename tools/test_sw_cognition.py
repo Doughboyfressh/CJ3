@@ -29,10 +29,19 @@ skill main() -> Any {
     let result = null
     if row[0] == "word" {
       let result = swc_word(term,lib,row[1],row[2])
-    } else if row[0] == "callback" {
-      let words = word_decode(row[3])
+    } else if row[0] == "callback" or row[0] == "reuse" {
+      let words = word_decode(if row[0] == "callback" { row[3] } else { row[1] })
       if words == null { do fail("invalid callback test library") }
-      let result = swc_word(["w",len(words)-1,[["v","x"]]],words,row[1],row[2])
+      let call = ["w",len(words)-1,[["v","x"]]]
+      if row[0] == "callback" { let result = swc_word(call,words,row[1],row[2]) }
+      else {
+        let program = swc_word_compile(call,words)
+        if program == null { do fail("expected a compiled word") }
+        let result = []
+        for test in row[2] {
+          let result = append(result,swc_run(program,test[0],test[1],test[2]))
+        }
+      }
     } else if row[0] == "readings" {
       let result = swc_readings(row[1],row[2],row[3],row[4],row[5])
     } else {
@@ -124,15 +133,114 @@ class CognitiveGuest(unittest.TestCase):
                 for words in (direct, wrapped):
                     rows.extend([["callback", xs, steps + 1, words], ["callback", xs, steps, words]])
                     expected.extend([[answer, steps], None])
-        # A data-dependent list length remains outside the guest subset.
-        rows.append(["callback", [6, 4, 9], 1, filtered])
-        expected.append([4, None])
+        rows.extend([["callback", [6, 4, 9], 13, filtered], ["callback", [6, 4, 9], 12, filtered]])
+        expected.extend([[4, 12], None])
+        self.assertEqual(self.evaluate(rows), expected)
+
+    def test_abbreviating_a_callback_does_not_bypass_the_guest_budget(self):
+        # The scalar word adds a call boundary but no arithmetic. Twenty
+        # reversals put the old projection just at its nesting limit.
+        prefix = "I I + p0 1\nL I sum " + "rev " * 20 + "map "
+        for body in ("+ e 1", "w0 e"):
+            text = prefix + body + " p0"
+            self.assertEqual(self.evaluate([["callback", [0, 2, 3], n, text] for n in (6, 5)]),
+                             [[8, 5], None])
+        # Projection is specific to triples and supported predicates.
+        self.assertEqual(self.evaluate([
+            ["callback", [2, 3], 1, "L I len p0"],
+            ["callback", [6, 5, 9], 1, "L I sum filter isprime e p0"],
+        ]), [[2, None], [5, None]])
+
+    def test_filter_order_and_reductions_match_native_and_independent_answers(self):
+        prefix = "P,L L filter p0 p1\nL,P L w0 p1 p0\nL I "
+        rows, expected = [], []
+        for xs in product((-2, 0, 1, 4), repeat=3):
+            keep = [x for x in xs if x > 0]
+            for op, answer in (
+                ("sum", sum(keep)), ("len", len(keep)),
+                ("head", keep[0] if keep else None), ("last", keep[-1] if keep else None),
+                ("minl", min(keep, default=None)), ("maxl", max(keep, default=None)),
+                ("fold - p0 e 7", 7 - sum(keep)), ("sum filter < e 3", sum(x for x in keep if x < 3)),
+                ("head rev", keep[-1] if keep else None),
+                ("len tail", len(keep) - 1 if keep else None),
+                ("head tail", keep[1] if len(keep) > 1 else None),
+                ("sum tail rev", sum(keep[:-1]) if keep else None),
+                ("sum tail tail", sum(keep[2:]) if len(keep) > 1 else None),
+                ("fold - p0 e 7 tail", 7 - sum(keep[1:]) if keep else None),
+            ):
+                rows.append(["callback", xs, 64, prefix + op + " w1 p0 < 0 e"])
+                expected.append(answer)
+        results = self.evaluate(rows)
+        self.assertEqual(len(results), len(rows))
+        for case, answer, result in zip(rows, expected, results):
+            if answer is None:
+                self.assertIsNone(result, case)
+            else:
+                self.assertEqual(result[0], answer, case)
+                self.assertIsNotNone(result[1], case)
+                self.assertTrue(0 < result[1] < 64, case)
+
+    def test_filter_guards_survive_reuse_and_reject_disagreement_or_timeout(self):
+        # Run one compiled program against different presence masks. An
+        # excluded zero would divide by zero if the map were eager.
+        squares = "L I sum map ite == e 0 // 1 0 * e e filter < 0 e p0"
+        runs = [
+            [[0, 2, 3], 13, 18], [[0, 2, 3], 13, 17], [[0, 2, 3], 14, 64],
+            [[0, 0, 0], 0, 12], [[0, 0, 0], 0, 11], [[9, 1, 7], 131, 21],
+        ]
+        self.assertEqual(self.evaluate([["reuse", squares, runs]]),
+                         [[[13, 17], None, None, [0, 11], None, [131, 20]]])
+        # No item survived. Even a forged native zero or fold seed cannot
+        # justify a selected empty read, but a guard may skip it.
+        for op in ("head", "last", "minl", "maxl", "sum tail", "len tail", "fold + p0 e 7 tail"):
+            expr = op + " filter < 0 e p0"
+            guarded = "L I ite == len filter < 0 e p0 0 99 " + expr
+            empty = 7 if op.startswith("fold") else 0
+            absent, skipped = self.evaluate([
+                ["reuse", "L I " + expr, [[[0, 0, 0], empty, 64]]],
+                ["callback", [0, 0, 0], 64, guarded],
+            ])
+            self.assertEqual(absent, [None])
+            self.assertEqual(skipped, [99, 9])
+
+    def test_filter_and_equivalent_numeric_tree_share_execution_counts(self):
+        terms = [["if", ["<", ZERO, x], x, ZERO] for x in (A, B, ["v", 2])]
+        tree = ["+", ["+", terms[0], terms[1]], terms[2]]
+        word = "L I sum filter < 0 e p0"
+        rows, expected = [], []
+        for xs in product((0, 3), repeat=3):
+            # A surviving item executes one more jump. HALT is fetched
+            # after all retired instructions in both execution paths.
+            steps = 11 + xs.count(3)
+            for budget in (steps, steps + 1):
+                rows.extend([[tree, xs, sum(xs), budget], ["callback", xs, budget, word]])
+                expected.extend([None if budget == steps else [sum(xs), steps]] * 2)
         self.assertEqual(self.evaluate(rows), expected)
 
 
 @unittest.skipUnless(CHAT, "supply compiler and chat")
 class CognitiveDecision(ManagedChat):
     binary = CHAT
+
+    def test_filtered_job_count_agrees_in_conversation_and_action(self):
+        self.state.with_name("pi_vocab.txt").write_bytes(
+            b"P,L L filter p0 p1\nL I sum tail w0 < 0 e p0\n")
+        train = [(1, 2, 3), (0, 3, 4), (6, 0, 2), (1, 2, 0),
+                 (2, 0, 0), (0, 5, 0), (0, 0, 6), (1, 4, 5)]
+        samples = []
+        for a, b, c in train:
+            keep = [x for x in (a, b, c) if x > 0]
+            samples.append(f"Example: batch {a} with {b} plus {c} => {sum(keep[1:])}")
+        self.chat(*samples, "Body episode 4 0 1")
+        route = "route 6 2 for batch @station with 2 plus 5"
+        answer, why, plan, blocked = self.inspect(
+            "Batch 4 with 2 plus 5", "Why?", "Body plan " + route,
+            "Body act route 6 2 for batch 0 with 0 plus 0")
+        self.assertEqual(answer, "7")
+        self.assertIn("w1(x)", why)
+        self.assertIn("1 of 7", plan)
+        self.assertIn("No changes made", blocked)
+        self.assertIn("1 of 7", self.chat("Body act " + route)[0])
 
     def test_later_explanation_blocks_disputed_deliveries_until_measured(self):
         pattern = "charge {a} beams with {b} struts"

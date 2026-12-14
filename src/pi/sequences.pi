@@ -56,6 +56,12 @@ skill sequence_fit(call,lib,train,valid) -> Any {
   if not used { return null }
   let tree = cog_unmind(discovery_call(call,lib))
   if tree == null or not cog_fit(tree,train) or not cog_fit(tree,valid) { return null }
+  # A constant branch can skip the inner result in the expanded tree.
+  # Replay the named calls, including nested mappings, at every actual
+  # input. A held-out reading cannot excuse an undefined intermediate.
+  for rows in [train,valid] { for row in rows {
+    if not world_ready(lib,call,row[0]) { return null }
+  } }
   return tree
 }
 

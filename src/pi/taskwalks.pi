@@ -1,0 +1,117 @@
+import "tasklanguage.pi"
+import "situated.pi"
+import "routehistory.pi"
+
+# Resolve each permitted movement in the guest. A missing or disputed
+# price cannot authorize a leg, even if a generous budget would cover it.
+# The first phrase for each motion wins ties in the supplied order.
+skill task_walk_edges(scene,at,choices) -> Any {
+  let edges = []
+  for step in choices {
+    let motion = step["motion"]
+    let move = station_policy(at,motion[0],motion[1])
+    if move == null { return null }
+    if move["target"] == 0 { continue }
+    let to = move["target"]
+    let m = mark()
+    let cost = release(m,walking_estimate(scene,at,to))
+    if cost == null or cost <= 0 { continue }
+    let leg = put(put(put(step,"from",at),"to",to),"energy",cost)
+    let edges = append(edges,leg)
+  }
+  return edges
+}
+
+# One layer per visit. A cheaper prefix dominates another only when it
+# needs no more visits. Keep the previous layer's costs fixed until all
+# its paths have had their turn. Positive prices rule out useful cycles.
+skill task_walk_search(scene,start,target,choices,limit,budget) -> Any {
+  let edges = {}
+  let frontier = [{"at":start,"energy":0,"steps":[]}]
+  let lowest = put({},start,0)
+  let best = null
+  for depth in range(0,limit) {
+    let prior = lowest
+    let next = []
+    for path in frontier {
+      let at = path["at"]
+      let used = path["energy"]
+      if used > prior[at] or (best != null and used >= best["energy"]) { continue }
+      if edges[at] == null {
+        let walks = task_walk_edges(scene,at,choices)
+        if walks == null { return null }
+        let edges = put(edges,at,walks)
+      }
+      for leg in edges[at] {
+        let to = leg["to"]
+        if leg["energy"] > budget-used { continue }
+        let cost = used+leg["energy"]
+        # Earlier arrivals take fewer walks or use an earlier phrase.
+        if cost >= get(lowest,to,budget+1) { continue }
+        let lowest = put(lowest,to,cost)
+        let candidate = {"at":to,"energy":cost,"steps":append(path["steps"],leg)}
+        if to == target { let best = candidate }
+        else { let next = append(next,candidate) }
+      }
+    }
+    if len(next) == 0 { break }
+    let frontier = next
+  }
+  return best
+}
+
+# "using" supplies a vocabulary, not an ordered script. Resolve the whole
+# list before considering reachability. World boundaries cannot disambiguate
+# a lesson and a translation may never introduce an arbitrary command.
+skill task_walk_plan(book,fields,at) -> Any {
+  let target = body_number(fields[3])
+  let budget = route_number(fields[5])
+  let clauses = split(join(slice(fields,7,len(fields))," "),"|")
+  let usage = {"error":"Choose another station from 1 to 12, a budget from 0 to 99 and one to eight learned walks."}
+  if target == null or target == at or budget == null or len(clauses) < 1 or len(clauses) > 8 { return usage }
+  let choices = []
+  let motions = []
+  for clause in clauses {
+    let text = trim(clause)
+    if text == "" or len(text) > 512 { return usage }
+    let step = task_phrase(book,text)
+    if step == null or step["kind"] != "walk" {
+      return {"error":"I need one unambiguous learned walk for '" ++ text ++ "'."}
+    }
+    if contains(motions,step["motion"]) { continue }
+    let motions = append(motions,step["motion"])
+    let choices = append(choices,put(step,"text",text))
+  }
+  let scene = book["scene"]
+  let limit = min(8,12-len(object_log(scene)))
+  if limit <= 0 { return {"error":"No visits remain."} }
+  if not station_ready(scene) { return {"error":"Finish the pending deliveries first."} }
+  let m = mark()
+  let plan = release(m,task_walk_search(scene,at,target,choices,limit,budget))
+  let visits = str(limit) ++ (if limit == 1 { " visit" } else { " visits" })
+  if plan == null {
+    return {"error":"I could not verify a path to station " ++ str(target) ++ " within " ++
+            str(budget) ++ " walking energy units and " ++ visits ++ " using those walks.",
+            "why":"Each walk needs a verified cost. I found no path meeting both the visit and walking energy limits."}
+  }
+  let source = if terrain_active(scene) { "measured terrain rates" } else { "the current walking rule" }
+  return put(put(put(plan,"budget",budget),"visits",visits),"source",source)
+}
+
+skill task_walk_report(st,plan,spent) -> Any {
+  let moves = []
+  let terms = []
+  for leg in plan["steps"] {
+    let label = "'" ++ leg["text"] ++ "' from station " ++ str(leg["from"]) ++ " to station " ++ str(leg["to"])
+    let moves = append(moves,label)
+    let terms = append(terms,label ++ " costs " ++ str(leg["energy"]))
+  }
+  let lead = if spent == null { "Plan only. I would use " } else { "Task complete. I used " }
+  let text = lead ++ join(moves,", then ") ++ ". Predicted " ++ str(plan["energy"]) ++ " walking energy units."
+  if spent != null { let text = text ++ " Spent " ++ str(spent) ++ " of " ++ str(plan["budget"]) ++ "." }
+  let why = "I used " ++ plan["source"] ++ " to minimize walking energy within " ++ plan["visits"] ++
+    ". For equal costs I prefer fewer visits, then the supplied phrase order. " ++ join(terms,". ") ++
+    ". I predicted " ++ str(plan["energy"]) ++ " units against a walking budget of " ++ str(plan["budget"]) ++ "."
+  if spent != null and spent != plan["energy"] { let why = why ++ " The walks used " ++ str(spent) ++ " units." }
+  return [text,put(st,"evidence_reason",why),false]
+}

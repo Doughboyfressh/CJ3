@@ -14,6 +14,26 @@ One entry point (`./pi`), one session = one Pi day, one memory, one library, one
 
 The locked test — 15 tasks outside the repo — is read only by the frontier check after selection, never by learning, and never printed. It is the untainted judge of whether Pi actually got better.
 
+## Five phases of embodied learning
+
+Pi's current goal is to carry one lesson through five phases. The
+[profile test](../tools/test_predictions.py) follows a prediction from
+a conversation into a real measurement and a delivery decision. Each
+phase has a separate test of what the experience changed.
+
+| Phase | What Pi should be able to do | Test of the current implementation |
+| --- | --- | --- |
+| 1. Unification | Reach the same decision from the same evidence across entry points. | A missing intermediate answer stops chat, planning and execution. [Callback tests](../tools/test_pi_calls.py) check indirect calls. Independent trials reconstruct their own lessons. |
+| 2. Continuity | Recall what it predicted before the evidence changed. | A [restart, correction and rollback](../tools/test_profile_unity.py) leave the historical answer distinct from what the current rule supports. |
+| 3. Autonomy | Choose what to check next with a limited measurement budget. | Before sleep, [curiosity](../src/pi/curiosity.pi) can check a forecast or one of its actual intermediate calls. A measurement can disprove the prediction. |
+| 4. Complexity | Combine learned language, movement, terrain and cost in a plan. | [Route tests](../tools/test_shared_tasks.py) change the price of a path between preview and action and check that the whole trip stays within budget. |
+| 5. Generalization | Recognize a familiar distinction in a new task with different input roles and outputs. | [Held-out questions](../tools/test_transfer_roles.py) use new names, thresholds, response parameters and examples. A competing interpretation must reopen the question. |
+
+These are bounded capabilities. The local tests exercise small programs,
+a twelve-station world and explicit examples. The external frontier test
+remains separate. See [the worked example](shared-tasks.md#follow-one-calculation)
+for a direct way to inspect Pi's evidence.
+
 ## Benchmark results
 
 These results come from the December 6, 2026 evaluation on the locked test and held-out tasks.

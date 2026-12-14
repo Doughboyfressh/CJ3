@@ -86,6 +86,52 @@ class Improve(unittest.TestCase):
         self.assertFalse(self.history.exists())
         self.assertEqual(self.genome.read_bytes(), SHORT.encode())
 
+    def test_replay_rejects_incomplete_or_mismatched_records(self):
+        helper = self.build_helper("improvecheck")
+        rows = (ROOT / "examples/native/golden/replay-trace.txt").read_text().splitlines()
+        target = self.root / "out" / "invalid.trace"
+
+        def replace(i, **fields):
+            changed = rows.copy()
+            changed[i] = json.dumps({**json.loads(rows[i]), **fields})
+            return changed
+
+        night = next(i for i, row in enumerate(rows) if json.loads(row)["k"] == "night")
+        queue = json.loads(rows[night - 1])["queue"]
+        consts = json.loads(rows[night])["consts"]
+        cases = {
+            "missing answer record": rows[:1] + rows[2:],
+            "duplicate attempt": rows[:2] + rows[1:],
+            "duplicate checkpoint": rows[:night] + rows[night - 1:],
+            "duplicate final": rows + rows[-1:],
+            "truncated final": rows[:-1] + [rows[-1][:-1]],
+            "truncated string": rows + ['{"k":"attempt'],
+            "duplicate field": rows[:-1] + ['{"work":0,' + rows[-1][1:]],
+            "trailing junk": rows[:-1] + [rows[-1] + "x"],
+            "reordered attempts": rows[:1] + [rows[2], rows[1]] + rows[3:],
+            "wrong domain": replace(1, domain="lists"),
+            "wrong library": replace(1, lib_night=1),
+            "missing prediction": replace(1, p=None),
+            "inconsistent prediction": replace(1, p=900),
+            "phantom retry": replace(night - 1, queue=queue + queue[:1]),
+            "invalid constant": replace(night, consts={**consts, "numbers": ["x"]}),
+            "missing effort": replace(1, effort=None),
+            "changed work": replace(1, effort=0),
+            "changed outcome": replace(1, got=0, prog=""),
+            "missing schedule": replace(0, genome=[]),
+            "invalid initial vocabulary": replace(0, lib0=["I I * n"]),
+            "malformed episode": replace(night, sols=[["x^2"]]),
+            "missing active mask": replace(night, active={}),
+            "missing final checkpoint": replace(-1, lib=[]),
+        }
+        for reason, lines in cases.items():
+            with self.subTest(reason=reason):
+                target.write_bytes(("\n".join(lines) + "\n").encode())
+                run = subprocess.run([helper, "invalid-trace", target], cwd=self.root,
+                                     text=True, capture_output=True, timeout=10)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertIn("rejected trace", run.stdout)
+
     def test_chat_discoveries_cannot_change_validation_or_final_comparison(self):
         def trial():
             path = self.root / "out" / "trial.genome"

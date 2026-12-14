@@ -15,6 +15,45 @@ MINDSVC=Path(sys.argv.pop(1)).resolve() if len(sys.argv)>1 else None
 V=["v","x"]
 SQUARE=["op","*",[V,V]]
 
+# Stop at the actual logical worker boundaries, without racing a kill
+# against the atomic file or image replacement.
+RESUME_DRIVER = r'''
+import "../../src/pi/mindcore.pi"
+
+skill main() -> Any {
+  let g = genome_of("days 3\nattempts 0\ncap 40\ndreams 0\nnightwords 0\n")
+  let g = put(g,"__lessons",load_lessons(read_file("lessons")))
+  let g = put(g,"__defer_trace",1)
+  let tasks = all_tasks(false)
+  let st = null
+  if arg(1) == "save" {
+    let g = put(put(g,"__profile_discoveries",1),"__epi_in","episodes.txt")
+    let st = live_state(g,"vocab",tasks)
+    let st = live_night(live_day(st,1),1)
+    if arg(2) == "night" { let st = live_day(st,2) }
+    let end = if arg(2) == "complete" { 1 } else { 3 }
+    let phase = if arg(2) == "night" { "night" } else { "day" }
+    if not checkpoint_write("saved",mind_checkpoint_value(st,2,phase,end)) { return null }
+  } else {
+    let st = live_state(g,null,tasks)
+    let g = st["g"]
+    if arg(1) == "host" {
+      let g = put(put(g,"__profile_discoveries",1),"__checkpoint",chat_data("pi_mind.state"))
+    }
+    if arg(1) == "image" { let g = put(g,"__managed_image",1) }
+    let st = mind_checkpoint_restore(put(st,"g",g),checkpoint_parse(read_file("saved")))
+    if arg(2) == "practice" { let st = live_day(st,2) }
+  }
+  let out = {}
+  for key in ["episodes","episode_age","episode_retrieved","task_tried","tried","won","active",
+      "consts","fcounts","sigcounts","memory_restored","memory_rejected","chat_imported","rot",
+      "checkpoint_day","checkpoint_phase","checkpoint_end","applied","taught_rewrites","rewrites"] {
+    let out = put(out,key,st[key])
+  }
+  return json_text(out)
+}
+'''
+
 
 class MindMemory(unittest.TestCase):
     def setUp(self):
@@ -30,6 +69,28 @@ class MindMemory(unittest.TestCase):
 
     def store(self,records):
         self.records.write_text("\n".join(map(json.dumps,records))+"\n")
+
+    @classmethod
+    def resume_driver(cls):
+        if not hasattr(cls, "_resume"):
+            root = Path(__file__).resolve().parents[1]
+            (root / "out").mkdir(exist_ok=True)
+            tmp = tempfile.TemporaryDirectory(dir=root / "out")
+            cls.addClassCleanup(tmp.cleanup)
+            src = Path(tmp.name) / "resume.pi"
+            src.write_bytes(RESUME_DRIVER.encode())
+            compiler = root / "out" / ("t_g2" + CHECK.suffix)
+            if not compiler.exists():
+                compiler = root / "seed" / ("pic" + CHECK.suffix)
+            binary = src.with_suffix(CHECK.suffix)
+            subprocess.check_output([compiler, src, binary], cwd=root, timeout=120)
+            cls._resume = binary
+        return cls._resume
+
+    def resume(self, worker, phase="day"):
+        out = subprocess.check_output([self.resume_driver(), worker, phase], cwd=self.root,
+                                      text=True, timeout=60)
+        return json.loads(out.splitlines()[-1])
 
     def append_record(self,path,record):
         # The native Pi journal uses literal LF and checks the |end suffix.
@@ -215,6 +276,95 @@ class MindMemory(unittest.TestCase):
         restored = self.run_check("host", self.records, vocab)
         self.assertEqual(restored["episodes"]["chat:"+name], compressed)
         self.assertEqual(restored["episode_age"]["chat:"+name], 7)
+
+    def test_partial_resume_withdraws_sources_dependents_and_list_priors(self):
+        store, teach, _ = self.managed_workers()
+        teach(*seq.lesson())
+        source, rate, child = ("chat:" + p.format(a="@a", b="@b")
+                               for p in (seq.WEIGH, seq.RATE, seq.INVOICE))
+        journal = self.root / ".pi-profile/demonstrations.txt"
+        original = journal.read_bytes()
+        (self.root / "vocab").write_bytes(b"I I * p0 p0\nI I * 3 w0 p0\n")
+        self.store([self.sample()[1]])
+        with store.session():
+            for phase in ("day", "night"):
+                journal.write_bytes(original)
+                before = self.resume("save", phase)
+                self.assertEqual(set(before["episodes"]), {source, rate, child, "sum"})
+                self.assertEqual(before["active"]["lists"], [1, 1])
+                self.append_record(journal, "answer|weigh 3 beams with 5 struts||999")
+                for worker in ("host", "image", "independent"):
+                    with self.subTest(phase=phase, worker=worker):
+                        after = self.resume(worker)
+                        managed = worker != "independent"
+                        kept = {"sum", rate} if managed else {"sum"}
+                        self.assertEqual(set(after["episodes"]), kept)
+                        for field in ("episode_age", "episode_retrieved", "task_tried"):
+                            self.assertEqual(after[field], {k: v for k,v in before[field].items() if k in kept})
+                        for field in ("rot", "tried", "won"):
+                            self.assertEqual(after[field], before[field])
+                        self.assertEqual([after["checkpoint_day"], after["checkpoint_phase"],
+                                          after["checkpoint_end"]], [2, phase, 3])
+                        self.assertEqual(after["active"]["lists"], [int(managed), 0])
+                        self.assertEqual(after["consts"]["lists"], [11] if managed else [])
+                        self.assertNotIn("w:1", after["fcounts"]["lists"])
+                        self.assertEqual(after["chat_imported"], int(managed))
+                        self.assertEqual(after["memory_restored"], len(kept))
+                        self.assertEqual(after["memory_rejected"], 4-len(kept))
+
+    def test_teacher_alternate_survives_only_while_the_proposal_is_current(self):
+        store, _, _ = self.managed_workers()
+        self.store([self.sample()[1]])
+        lesson = self.root / "lessons"
+        alt = "seen another way: sum"
+        with store.session():
+            for phase in ("day", "complete"):
+                lesson.write_bytes(b"rewrite sum := + 17 - sum x 17\n")
+                before = self.resume("save", phase)
+                self.assertIn(alt, before["episodes"])
+                for worker in ("host", "image"):
+                    self.assertEqual(self.resume(worker)["episodes"], before["episodes"])
+                lesson.write_bytes(b"rewrite sum := sum rev x\n")
+                for worker in ("host", "image"):
+                    changed = self.resume(worker)
+                    self.assertEqual(set(changed["episodes"]), {"sum"})
+                    self.assertNotIn("sum", changed["applied"])
+                    self.assertEqual(changed["taught_rewrites"], 0)
+                    self.assertEqual(changed["consts"]["lists"], [])
+                    self.assertEqual(changed["tried"], before["tried"])
+                    changed = self.resume(worker, "practice")
+                    if phase == "complete":
+                        self.assertEqual(changed["episodes"][alt], ["op","sum",[["op","rev",[V]]]])
+                    else:
+                        self.assertNotIn(alt, changed["episodes"])
+
+    def test_corrected_task_withdraws_its_rewrite_and_shape_prior(self):
+        store, _, _ = self.managed_workers()
+        lesson = self.root / "lessons"
+        original = b"task lists tally := sum x\nrewrite taught: tally := sum rev x\n"
+        corrected = original.replace(b"tally := sum x", b"tally := len x")
+        self.store([self.sample()[1], ["taught: tally", ["op","sum",[V]], "lists", 2, 1, 4, 1]])
+        with store.session():
+            lesson.write_bytes(original)
+            self.resume("save")
+            lesson.write_bytes(corrected)
+            for worker in ("host", "image"):
+                rejected = subprocess.run([self.resume_driver(), worker], cwd=self.root, text=True,
+                                          capture_output=True, timeout=60)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn("unfinished checkpoint curriculum changed", rejected.stdout+rejected.stderr)
+            lesson.write_bytes(original)
+            before = self.resume("save", "complete")
+            self.assertTrue(before["sigcounts"])
+            self.assertIn("seen another way: taught: tally", before["episodes"])
+            lesson.write_bytes(corrected)
+            for worker in ("host", "image"):
+                after = self.resume(worker)
+                self.assertEqual(set(after["episodes"]), {"sum"})
+                self.assertEqual(after["memory_rejected"], 2)
+                self.assertEqual(after["sigcounts"], {})
+                self.assertEqual(after["applied"], {})
+                self.assertEqual((after["tried"]["lists"], after["won"]["lists"]), (5, 4))
 
     def test_managed_wake_refreshes_both_checkpoints_and_respects_rollback(self):
         from test_profile_checkpoint import native_value

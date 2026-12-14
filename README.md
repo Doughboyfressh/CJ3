@@ -9,7 +9,12 @@ Pi runs locally. It has [its own language](LANGUAGE.md), a
 [Softwell](softwell/README.md). [Mind](src/pi/mindcore.pi) evaluates the
 programs Pi learns.
 
-Pi's current goal is [embodied learning](docs/embodiment.md). It can find
+Pi's [five phases](docs/research.md#five-phases-of-embodied-learning) connect
+reasoning and memory with autonomous experiments, planning and transfer.
+You can [trace a prediction](docs/shared-tasks.md#follow-one-calculation) and
+see how new evidence changes it.
+
+In its [simulated world](docs/embodiment.md), Pi can find
 a simulated crate, learn its lifting limit and test for changes while
 moving cargo. It can also [learn words by walking](docs/embodiment.md#learn-words-by-walking)
 and [find a named crate after it moves](docs/embodiment.md#find-a-crate-after-it-moves).

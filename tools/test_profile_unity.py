@@ -197,6 +197,71 @@ class ProfileUnity(ManagedChat):
                 self.assertEqual(programs(map(json.loads, journal.read_text().splitlines())), expected)
             self.assertEqual(self.state.read_bytes(), body)
 
+    @unittest.skipUnless(ASK, "supply --ask with the one-shot native reader")
+    def test_prediction_survives_worker_restarts_correction_and_rollback(self):
+        import sequence_lessons as seq
+
+        self.genome.write_bytes(self.genome.read_bytes().replace(b"attempts 0", b"attempts 1"))
+        question = seq.INVOICE.format(a=5, b=4)
+        answer = seq.invoice(5, 4)
+        replies = self.chat("Body episode 4 0 1", *seq.lesson())
+        self.assertEqual(replies[-1], str(answer))
+        history = json.loads(self.inspect("Prediction history")[0])
+        original = history[0]
+        self.assertEqual((original["question"], original["answer"]), (question, answer))
+        names = [p.format(a="@a", b="@b") for p in (seq.WEIGH, seq.RATE, seq.INVOICE)]
+        self.assertEqual([step[0] for step in original["steps"]], names)
+        self.assertEqual(set(original["sources"]), set(names))
+        journal = self.profile / "demonstrations.txt"
+        self.assertNotIn(question.encode() + b"|", journal.read_bytes())
+        cognition = self.profile / "cognition.txt"
+        library = json.loads(cognition.read_bytes().strip().splitlines()[-1][:-4])["library"]
+        rules = {"chat:" + name: library[name]["mind"] for name in names}
+        host_rows = self.profile / "pi_episodes.txt"
+        saved = [journal, cognition, host_rows, self.profile / "pi_mind.state", self.profile / "pi_softwell.swssd"]
+
+        def check(status):
+            # A history read or recheck must not add an observation, teach
+            # the old answer to a worker or advance its practice schedule.
+            before = [path.read_bytes() for path in saved]
+            log, recheck, practice = self.inspect("Prediction history", "Recheck prediction", RECENT)
+            self.assertEqual(json.loads(log), history)
+            result = json.loads(recheck)
+            self.assertEqual(result["status"], status)
+            self.assertEqual((result["outcome"], result["readings"]), ("unobserved", []))
+            self.assertEqual(result["original"], original)
+            self.assertEqual(result["current"], original if status == "unchanged" else None)
+            with self.store.session():
+                for request, expected in [("Prediction history", history), ("Recheck prediction", result)]:
+                    reply = subprocess.check_output([ASK, request], cwd=self.root, text=True, timeout=60)
+                    self.assertEqual(json.loads(reply), expected)
+            self.assertEqual([path.read_bytes() for path in saved], before)
+            return practice
+
+        self.workers(rules, service_first=True)
+        for rows in (host_rows, self.root / "out/mindsvc-final-episodes.txt"):
+            self.assertEqual({json.loads(row)[0] for row in rows.read_text().splitlines()},
+                             {"x^2", *rules})
+        self.assertIn("3 rules from examples", check("unchanged"))
+        self.inspect("Checkpoint Pi")
+        anchor = [path.read_bytes() for path in saved]
+
+        # Challenge the second operation, leaving only the first usable.
+        self.inspect(f"Example: rate 1 grams with 1 struts => {seq.rate(1, 1) + 1}")
+        self.assertIn("1 rule from examples", check("withdrawn"))
+        first = "chat:" + names[0]
+        self.workers({first: rules[first]}, service_first=False)
+        self.assertIn("1 rule from examples", check("withdrawn"))
+
+        # Make the most recent prediction different before rolling back.
+        fresh = seq.WEIGH.format(a=2, b=6)
+        prediction, changed = self.inspect(fresh, "Prediction history")
+        self.assertEqual(prediction, str(seq.weight(2, 6)))
+        self.assertEqual(json.loads(changed)[0]["question"], fresh)
+        self.chat("Rollback Pi")
+        self.assertEqual([path.read_bytes() for path in saved], anchor)
+        self.assertIn("3 rules from examples", check("unchanged"))
+
     def test_compound_skill_is_rebuilt_from_examples_in_both_workers(self):
         from test_word_transfer import FIXTURE, QUESTION, ROUTE, examples
 

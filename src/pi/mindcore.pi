@@ -4761,6 +4761,13 @@ skill live_state(g, mem, tasks) -> Any {
   # lessons: stepping-stone tasks join their domain's practice (tagged "taught: "); rewrites wait for their memory
   let lessons = g["__lessons"]
   if lessons == null { let lessons = [] }
+  # Record the base curriculum before optional tasks and taught words
+  # extend it. A half curriculum can gain extra list tasks during setup.
+  let trace_base = null
+  if g["__trace_out"] != null {
+    let half = len(tasks["numbers"]) == 8 and len(tasks["lists"]) == 8
+    let trace_base = [if half { "half" } else { "full" },len(lib)]
+  }
   let woke = awake_lessons(lib, active, lessons)
   let lib = woke[0]
   let active = woke[1]
@@ -4851,9 +4858,41 @@ skill live_state(g, mem, tasks) -> Any {
     "nm_done": nm_done,
     "comp_set": comp_set,
     "comp_tried": comp_tried}
+  if trace_base != null { let st = put(st,"trace_base",trace_base) }
   if g["__epi_in"] != null { let st = memory_apply(st,memory_load(read_file(g["__epi_in"]))) }
   if g["__checkpoint"] != null { let st = mind_checkpoint_restore(st,checkpoint_parse(read_file(g["__checkpoint"]))) }
   return memory_trace_start(st)
+}
+
+# Both live practice and independent replay use the same queue. Retries
+# come first and the domain pointers advance only as tasks are visited.
+skill practice_queue(tasks,domains,d,day,next_at,g,nearmiss) -> Any {
+  let queue = nearmiss
+  if g["monotropic"] > 0 {
+    let ts = tasks[d]
+    for pos in range(0, len(ts)) {
+      let queue = append(queue, [d, ts[(next_at[d] + pos) % len(ts)]])
+    }
+  } else {
+    let longest = 0
+    for dd in domains {
+      if len(tasks[dd]) > longest { let longest = len(tasks[dd]) }
+    }
+    for pos in range(0, longest) {
+      for off in range(0, len(domains)) {
+        let dd = domains[(day - 1 + off) % len(domains)]
+        let ts = tasks[dd]
+        if pos < len(ts) { let queue = append(queue, [dd, ts[(next_at[dd] + pos) % len(ts)]]) }
+      }
+    }
+  }
+  return queue
+}
+
+skill practice_queue_names(queue) -> Any {
+  let names = []
+  for q in queue { let names = append(names,[q[0],q[1][0]]) }
+  return names
 }
 
 # one day of a life over the explicit state record. Returns the updated state.
@@ -4983,36 +5022,10 @@ skill live_day(st, day) -> Any {
     let hyper_delta = 0
     let day_budget_start = budget
     let surprise_granted_day = 0
-    # the day's queue of [domain, task]: monotropic = today's domain only, in its usual order from next_at;
-    # otherwise every domain's tasks interleaved round-robin (starting domain rotates by day), each domain
-    # still in its usual order from its own next_at
-    # near-miss retries go first, at the head of today's queue, at the normal cap and
-    # inside the normal budget: they are work, not extra work
-    let queue = []
+    let queue = practice_queue(tasks,domains,d,day,next_at,g,nearmiss)
     let retry_today = {}
-    for nm in nearmiss {
-      let queue = append(queue, nm)
-      let retry_today = put(retry_today, nm[1][0], true)
-    }
+    for nm in nearmiss { let retry_today = put(retry_today,nm[1][0],true) }
     let nearmiss = []
-    if g["monotropic"] > 0 {
-      let ts = tasks[d]
-      for pos in range(0, len(ts)) {
-        let queue = append(queue, [d, ts[(next_at[d] + pos) % len(ts)]])
-      }
-    } else {
-      let longest = 0
-      for dd in domains {
-        if len(tasks[dd]) > longest { let longest = len(tasks[dd]) }
-      }
-      for pos in range(0, longest) {
-        for off in range(0, len(domains)) {
-          let dd = domains[(day - 1 + off) % len(domains)]
-          let ts = tasks[dd]
-          if pos < len(ts) { let queue = append(queue, [dd, ts[(next_at[dd] + pos) % len(ts)]]) }
-        }
-      }
-    }
     if len(queue) > day_budget_start { let queue_gt_budget_days = queue_gt_budget_days + 1 }
     if g["monotropic"] > 0 { let mono_days = mono_days + 1 } else { let inter_days = inter_days + 1 }
     let prev_dd = ""
@@ -5236,8 +5249,7 @@ skill live_day(st, day) -> Any {
         }
       }
     }
-    let qnames = []
-    for q in queue { let qnames = append(qnames, [q[0], q[1][0]]) }
+    let qnames = practice_queue_names(queue)
     let day_trace = {"k": "day", "day": day, "domain": d, "rot_before": rot_before, "rot_after": rot, "next_at_before": next_at_before, "next_at_after": next_at, "queue": qnames, "budget": budget, "attempts": attempts, "gained": gained, "habits": habits}
     if managed {
       let st = put(st,"mind_sw_steps",steps)
@@ -5517,33 +5529,13 @@ skill live_night(st, day) -> Any {
     # remembered magnitudes: constants beyond 0..3 that this domain's (real) memories use
     let tc0 = ticks()
     for dd in domains {
-      let cl = []
-      for j in range(0, len(names)) {
-        if taskdom[names[j]] == dd and slice(names[j], 0, 6) != "dream:" { let cl = consts_in(l[1][j], cl) }
-      }
-      let consts = put(consts, dd, cl)
-      # experience: which forms this domain's real memories use, for the next day's search
-      let mine = []
-      for j in range(0, len(names)) {
-        if taskdom[names[j]] == dd and slice(names[j], 0, 6) != "dream:" { let mine = append(mine, l[1][j]) }
-      }
-      let fcounts = put(fcounts, dd, form_counts(mine))
+      let forms = memory_domain_forms(episodes,taskdom,dd)
+      let consts = put(consts,dd,forms[0])
+      let fcounts = put(fcounts,dd,forms[1])
     }
     do tlog(g, "phase|consts " ++ str(day) ++ "|" ++ str(ticks() - tc0))
     # experience by shape: forms used by real memories of each task shape (only shapes seen at least twice)
-    let bysig = {}
-    for j in range(0, len(names)) {
-      let sg = sigof[names[j]]
-      if sg != null {
-        let lst = bysig[sg]
-        if lst == null { let lst = [] }
-        let bysig = put(bysig, sg, append(lst, l[1][j]))
-      }
-    }
-    let sigcounts = {}
-    for sg in keys(bysig) {
-      if len(bysig[sg]) >= 2 { let sigcounts = put(sigcounts, sg, form_counts(bysig[sg])) }
-    }
+    let sigcounts = memory_signature_forms(episodes,sigof)
     # spaced retrieval (reconsolidation): the oldest real memories are re-solved
     # with tonight's library. Success rewrites the memory in its current form
     # and resets its age; failure is counted and the memory is retried after a
